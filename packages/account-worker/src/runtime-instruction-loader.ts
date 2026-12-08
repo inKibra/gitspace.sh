@@ -1,4 +1,4 @@
-import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, REPOSITORY_READS, type ArtifactsPacedReader } from '@gitspace/runtime-workspace-do';
 import { parse as parseYaml } from 'yaml';
 import { readRuntimeRules } from './runtime-instructions.js';
 import { artifactsRepositoryOf, locate, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -45,6 +45,14 @@ export type RuntimeInstructionLoader = {
 export type InstructionsState =
   | { state: 'degraded'; failure: string; commit: string; loadedAt: number; notify: boolean }
   | { state: 'recovered'; failures: number; degradedMs: number; notify: boolean };
+/** What composing the instructions read: the repositories, the directories the nested AGENTS.md walks visited, the
+ * trees read from Artifacts (none memoized), the repositories whose nested listing was the saved one, and its
+ * milliseconds. */
+export type InstructionsLoad = { repositories: number; directories: number; treeReads: number; saved: number; ms: number };
+type LoadCounts = Omit<InstructionsLoad, 'repositories' | 'ms'>;
+const noCounts = (): LoadCounts => ({ directories: 0, treeReads: 0, saved: 0 });
+/** One repository's reads in one call: one handle for all of them, and the counts they add to. */
+type Reads = { reader: ArtifactsPacedReader; counts: LoadCounts };
 /** The least time between two degraded notices. */
 const DEGRADED_NOTICE_INTERVAL_MS = 3_600_000;
 /** The root instruction files, read in this order. */
@@ -93,12 +101,51 @@ function cut(text: string, bytes: number): string {
   return text.slice(0, end);
 }
 
+/** `read` of each item, at most `limit` at once, its results in the items' order. A failure starts no further read and
+ * stands once every started one has settled, so the handle they use is released with none in flight. */
+async function pooled<T, R>(items: readonly T[], limit: number, read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  const failures: unknown[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && !failures.length) {
+      const index = next++;
+      try { results[index] = await read(items[index]!); } catch (error) { failures.push(error); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failures.length) throw failures[0];
+  return results;
+}
+/** Both values; a failure stands once both have settled. */
+async function both<A, B>(a: Promise<A>, b: Promise<B>): Promise<[A, B]> {
+  const [first, second] = await Promise.allSettled([a, b]);
+  if (first.status === 'rejected') throw first.reason;
+  if (second.status === 'rejected') throw second.reason;
+  return [first.value, second.value];
+}
+
+/** Each repository's nested AGENTS.md listing at the root tree it was walked at, in the workspace object's SQLite: one
+ * row per repository, the latest walk's. A restart, or a new commit of the same files, finds the same root tree. */
+function nestedListings(sql: SqlStorage) {
+  sql.exec('CREATE TABLE IF NOT EXISTS instruction_nested_listing(repository TEXT PRIMARY KEY, tree TEXT NOT NULL, folder TEXT NOT NULL, listing TEXT NOT NULL)');
+  return {
+    get: (repository: string, tree: string, folder: string): string | null => sql.exec<{ listing: string }>('SELECT listing FROM instruction_nested_listing WHERE repository=? AND tree=? AND folder=?', repository, tree, folder).toArray()[0]?.listing ?? null,
+    put(repository: string, tree: string, folder: string, listing: string) {
+      sql.exec('INSERT INTO instruction_nested_listing(repository,tree,folder,listing) VALUES(?,?,?,?) ON CONFLICT(repository) DO UPDATE SET tree=excluded.tree, folder=excluded.folder, listing=excluded.listing', repository, tree, folder, listing);
+    },
+  };
+}
+
 /** Every generation's instructions come from here. Each repository's branch commit is resolved each time; the files are
  * read again only when one changed. A read of the first repository that fails while an earlier copy exists keeps that
  * copy (the instructions are degraded until a read succeeds), so one Artifacts error never fails a turn; without a copy
- * the error names the step. Another repository that cannot be read becomes a line saying so. */
-export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeStore; repositories(): InstructionRepository[]; onState?(change: InstructionsState): void; now?(): number }): RuntimeInstructionLoader {
+ * the error names the step. Another repository that cannot be read becomes a line saying so. With `storage`, the
+ * workspace object's, each repository's nested AGENTS.md listing outlives the object's restarts. `onLoaded` hears what
+ * each composition read. */
+export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeStore; repositories(): InstructionRepository[]; storage?: Pick<DurableObjectStorage, 'sql'>; onState?(change: InstructionsState): void; onLoaded?(load: InstructionsLoad): void; now?(): number }): RuntimeInstructionLoader {
   const now = options.now ?? Date.now;
+  const listings = options.storage ? nestedListings(options.storage.sql) : null;
   let loaded: { key: string; commit: string; text: string; at: number } | null = null;
   let degraded: { since: number; failures: number; noticed: boolean } | null = null;
   let lastNoticeAt = -Infinity;
@@ -107,50 +154,56 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
   const trees = new Map<string, Promise<TreeEntry[]>>();
   const skillsByCommit = new Map<string, Promise<Skill[]>>();
   async function snapshot(source: InstructionRepository) { const ref = await source.ref(); return ref ? options.code.resolveRef(source.repository, ref) : null; }
-  async function file(source: InstructionRepository, commit: string, path: string) { const blob = await options.code.readFile(source.repository, commit, path); if (!blob) return null; if (blob.size > ROOT_FILE_BYTES) throw new Error(`Instruction exceeds 256 KiB: ${path}`); return blob.text(); }
-  function tree(source: InstructionRepository, oid: string): Promise<TreeEntry[]> {
+  /** `run` with one handle on `source`'s repository, released after. */
+  async function withReads<T>(source: InstructionRepository, counts: LoadCounts, run: (reads: Reads) => Promise<T>): Promise<T> {
+    const reads = { reader: options.code.pacedReader(source.repository), counts };
+    try { return await run(reads); } finally { await reads.reader.close(); }
+  }
+  async function file(reads: Reads, commit: string, path: string) { const blob = await reads.reader.readFile(commit, path); if (!blob) return null; if (blob.size > ROOT_FILE_BYTES) throw new Error(`Instruction exceeds 256 KiB: ${path}`); return blob.text(); }
+  function tree(reads: Reads, oid: string): Promise<TreeEntry[]> {
     const memo = trees.get(oid);
     if (memo) return memo;
-    const entries = options.code.readTree(source.repository, oid).then(read => { if (!read) throw new Error('Instruction tree unavailable'); return read; });
+    reads.counts.treeReads++;
+    const entries = reads.reader.readTree(oid).then(read => { if (!read) throw new Error('Instruction tree unavailable'); return read; });
     if (trees.size >= TREE_MEMO_LIMIT) trees.clear();
     trees.set(oid, entries);
     void entries.catch(() => { if (trees.get(oid) === entries) trees.delete(oid); });
     return entries;
   }
-  async function rootTree(source: InstructionRepository, commit: string) {
-    const metadata = await options.code.readCommit(source.repository, commit);
+  async function rootTree(reads: Reads, commit: string) {
+    const metadata = await reads.reader.readCommit(commit);
     if (!metadata) throw new Error('Instruction source commit unavailable');
     return metadata.treeHash;
   }
   /** The blob oid of `path` at `commit`, null when there is none. */
-  async function blobOid(source: InstructionRepository, commit: string, path: string): Promise<string | null> {
-    let hash = await rootTree(source, commit);
+  async function blobOid(reads: Reads, commit: string, path: string): Promise<string | null> {
+    let hash = await rootTree(reads, commit);
     const parts = path.split('/');
     for (const [index, part] of parts.entries()) {
-      const entry = (await tree(source, hash)).find(item => item.name === part);
+      const entry = (await tree(reads, hash)).find(item => item.name === part);
       if (!entry || (index < parts.length - 1) !== (entry.type === 'tree')) return null;
       hash = entry.hash;
     }
     return hash;
   }
-  async function walkSkills(source: InstructionRepository, commit: string): Promise<Skill[]> {
-    const pending = [{ hash: await rootTree(source, commit), path: '' }];
+  async function walkSkills(reads: Reads, commit: string): Promise<Skill[]> {
+    const pending = [{ hash: await rootTree(reads, commit), path: '' }];
     const result: Skill[] = [];
     while (pending.length) {
       const directory = pending.pop()!;
-      for (const entry of await tree(source, directory.hash)) {
+      for (const entry of await tree(reads, directory.hash)) {
         const path = directory.path ? `${directory.path}/${entry.name}` : entry.name;
         let skillPath: string | null = null;
         if (entry.type === 'tree' && (path === '.agents' || path === '.omp' || path === '.agents/skills' || path === '.omp/skills' || path.startsWith('.agents/skills/') || path.startsWith('.omp/skills/'))) pending.push({ hash: entry.hash, path });
         else if (entry.type === 'blob' && /^(?:\.agents|\.omp)\/skills\/[^/]+\/SKILL\.md$/u.test(path)) skillPath = path;
         else if (entry.type === 'blob' && entry.mode === '120000' && /^(?:\.agents|\.omp)\/skills\/[^/]+$/u.test(path)) {
           // A skill directory committed as a symlink (`.agents/skills/x -> ../../skills/x`) names the directory it points to.
-          const link = await options.code.readBlob(source.repository, entry.hash);
+          const link = await reads.reader.readBlob(entry.hash);
           const target = link && link.size <= 4096 ? resolveLink(directory.path, await link.text()) : null;
           if (target) skillPath = `${target}/SKILL.md`;
         }
         if (skillPath === null) continue;
-        const content = await file(source, commit, skillPath);
+        const content = await file(reads, commit, skillPath);
         // A symlink to a directory without SKILL.md is not a skill; a listed SKILL.md must be readable.
         if (content === null) {
           if (skillPath === path) throw new Error('Committed skill unavailable');
@@ -169,12 +222,12 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
     return result.sort((a, b) => a.path.localeCompare(b.path)).filter((item, index, all) => all.findIndex(other => other.name === item.name) === index);
   }
   /** One repository's skills at `commit`, walked once per commit (only its latest commit is kept). */
-  function skills(source: InstructionRepository, commit: string): Promise<Skill[]> {
+  function skills(reads: Reads, source: InstructionRepository, commit: string): Promise<Skill[]> {
     const key = `${source.repository}\0${commit}`;
     let result = skillsByCommit.get(key);
     if (!result) {
       for (const other of skillsByCommit.keys()) if (other.startsWith(`${source.repository}\0`)) skillsByCommit.delete(other);
-      result = walkSkills(source, commit);
+      result = walkSkills(reads, commit);
       skillsByCommit.set(key, result);
       void result.catch(() => { if (skillsByCommit.get(key) === result) skillsByCommit.delete(key); });
     }
@@ -194,11 +247,11 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
     return result;
   }
   /** The root files joined, at most `ROOT_TEXT_BYTES`; a cut file is named with the bytes not shown. */
-  async function rootText(source: InstructionRepository, commit: string): Promise<string> {
+  async function rootText(reads: Reads, source: InstructionRepository, commit: string): Promise<string> {
     const parts: string[] = [];
     let used = 0;
     for (const path of ROOT_INSTRUCTION_FILES) {
-      const blob = await options.code.readFile(source.repository, commit, path);
+      const blob = await reads.reader.readFile(commit, path);
       if (!blob) continue;
       const shown = inFolder(source.folder, path);
       if (blob.size > ROOT_FILE_BYTES) { parts.push(`[${path} is ${blob.size} bytes, too large to include; read ${shown}]`); continue; }
@@ -213,18 +266,25 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
     return parts.join('\n\n');
   }
   /** The AGENTS.md files below the root, shallowest first, at most `NESTED_LIMIT`, from a walk of at most
-   * `NESTED_TREE_BUDGET` directories. */
-  async function nested(source: InstructionRepository, commit: string): Promise<string> {
+   * `NESTED_TREE_BUDGET` directories, breadth first in path order, each level's directories read `REPOSITORY_READS` at a
+   * time. A listing saved for the commit's root tree is used without a walk. */
+  async function nested(reads: Reads, source: InstructionRepository, commit: string): Promise<string> {
+    const root = await rootTree(reads, commit);
+    const saved = listings?.get(source.repository, root, source.folder) ?? null;
+    if (saved !== null) { reads.counts.saved++; return saved; }
     const found: string[] = [];
-    let queue = [{ hash: await rootTree(source, commit), path: '' }];
+    let queue = [{ hash: root, path: '' }];
     let visited = 0;
     let stopped = false;
     while (queue.length && !stopped) {
+      // The level's directories within the budget, in order; one past it stops the walk.
+      const level = queue.slice(0, NESTED_TREE_BUDGET - visited);
+      stopped = level.length < queue.length;
+      visited += level.length;
+      const listed = await pooled(level, REPOSITORY_READS, directory => tree(reads, directory.hash));
       const next: typeof queue = [];
-      for (const directory of queue) {
-        if (visited === NESTED_TREE_BUDGET) { stopped = true; break; }
-        visited++;
-        for (const entry of await tree(source, directory.hash)) {
+      for (const [index, directory] of level.entries()) {
+        for (const entry of listed[index]!) {
           const path = directory.path ? `${directory.path}/${entry.name}` : entry.name;
           if (entry.type === 'tree' && !SKIPPED_DIRECTORIES.has(entry.name)) next.push({ hash: entry.hash, path });
           else if (directory.path && entry.name === 'AGENTS.md' && entry.type !== 'tree') found.push(path);
@@ -232,6 +292,12 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
       }
       queue = next.sort((a, b) => a.path.localeCompare(b.path));
     }
+    reads.counts.directories += visited;
+    const listing = nestedText(source, found, stopped);
+    listings?.put(source.repository, root, source.folder, listing);
+    return listing;
+  }
+  function nestedText(source: InstructionRepository, found: string[], stopped: boolean): string {
     if (!found.length) return stopped ? `(No AGENTS.md below the root in the first ${NESTED_TREE_BUDGET} directories searched; the search stopped there.)` : '';
     const depth = (path: string) => path.split('/').length;
     found.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
@@ -240,8 +306,8 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
     if (stopped) lines.push(`(The search stopped after ${NESTED_TREE_BUDGET} directories; more may exist.)`);
     return lines.join('\n');
   }
-  async function block(source: InstructionRepository, commit: string): Promise<string> {
-    const [root, list] = await Promise.all([rootText(source, commit), nested(source, commit)]);
+  async function block(reads: Reads, source: InstructionRepository, commit: string): Promise<string> {
+    const [root, list] = await both(rootText(reads, source, commit), nested(reads, source, commit));
     return [`Applies to files under ${source.folder}/ (commit ${commit}):`, root || 'No AGENTS.md, .agents/instructions.md or .omp/instructions.md at its root.', list].filter(Boolean).join('\n\n');
   }
   /** Each repository's commit; another repository than the first that cannot be resolved is its failure's message. */
@@ -249,7 +315,7 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
     return Promise.all(sources.map((source, index) => index === 0 ? snapshot(source)
       : snapshot(source).catch((error: unknown) => ({ failure: error instanceof Error ? error.message : String(error) }))));
   }
-  async function compose(sources: readonly InstructionRepository[], resolved: ResolvedCommits): Promise<string> {
+  async function compose(sources: readonly InstructionRepository[], resolved: ResolvedCommits, counts: LoadCounts): Promise<string> {
     const blocks: string[] = [];
     const found: Array<{ source: InstructionRepository; commit: string; skills: Skill[] }> = [];
     for (const [index, source] of sources.entries()) {
@@ -257,7 +323,7 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
       if (commit === null || commit === undefined) { blocks.push(`Files under ${source.folder}/: its branch has no commit to read instructions from yet.`); continue; }
       if (typeof commit !== 'string') { blocks.push(`Files under ${source.folder}/: its instructions could not be read (${commit.failure}); read its AGENTS.md before working in it.`); continue; }
       try {
-        const [text, list] = await Promise.all([block(source, commit), skills(source, commit)]);
+        const [text, list] = await withReads(source, counts, reads => both(block(reads, source, commit), skills(reads, source, commit)));
         blocks.push(text);
         found.push({ source, commit, skills: list });
       } catch (error) {
@@ -277,7 +343,12 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
         const first = resolved[0];
         if (typeof first !== 'string') return '';
         const key = JSON.stringify(resolved);
-        if (loaded?.key !== key) loaded = { key, commit: first, text: await compose(sources, resolved), at: now() };
+        if (loaded?.key !== key) {
+          const started = Date.now();
+          const counts = noCounts();
+          loaded = { key, commit: first, text: await compose(sources, resolved, counts), at: now() };
+          options.onLoaded?.({ repositories: sources.length, ...counts, ms: Date.now() - started });
+        }
         if (degraded) {
           options.onState?.({ state: 'recovered', failures: degraded.failures, degradedMs: now() - degraded.since, notify: degraded.noticed });
           degraded = null;
@@ -308,14 +379,14 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
           const commit = resolved[index];
           if (typeof commit !== 'string') continue;
           // Another repository that cannot be read only loses its own skills.
-          const list = await skills(source, commit).catch((error: unknown) => { if (index === 0) throw error; return null; });
+          const list = await withReads(source, noCounts(), reads => skills(reads, source, commit)).catch((error: unknown) => { if (index === 0) throw error; return null; });
           if (list) found.push({ source, commit, skills: list });
         }
         const skill = named(found).find(item => item.name === match[2]);
         if (!skill) throw new Error('Skill not found');
         const suffix = match[3];
         if (suffix?.split('/').some(part => part === '..' || part === '')) throw new Error('Invalid skill subpath');
-        const content = await file(skill.source, skill.commit, suffix ? `${skill.path.slice(0, -'SKILL.md'.length)}${suffix}` : skill.path);
+        const content = await withReads(skill.source, noCounts(), reads => file(reads, skill.commit, suffix ? `${skill.path.slice(0, -'SKILL.md'.length)}${suffix}` : skill.path));
         if (content === null) throw new Error('Skill file not found'); return content;
       }
       if (match[3]) throw new Error('Rules do not have subpaths');
@@ -323,7 +394,7 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
       const commit = source ? await snapshot(source) : null;
       if (!source || !commit) throw new Error('No committed instruction source');
       const rule = (await readRuntimeRules({ code: options.code, repository: source.repository }, commit)).find(item => item.name === match[2]);
-      if (rule) { const content = await file(source, commit, rule.path); if (content !== null) return content; }
+      if (rule) { const content = await withReads(source, noCounts(), reads => file(reads, commit, rule.path)); if (content !== null) return content; }
       throw new Error('Rule not found');
     },
     async rootFileChanges(pinned: string) {
@@ -334,10 +405,12 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
         if (!source || !from) continue;
         const commit = await snapshot(source);
         if (!commit || commit === from) continue;
-        for (const path of ROOT_INSTRUCTION_FILES) {
-          const [before, after] = await Promise.all([blobOid(source, from, path), blobOid(source, commit, path)]);
-          if (before !== after) changes.push({ folder: source.folder, path, oid: after, commit });
-        }
+        await withReads(source, noCounts(), async reads => {
+          for (const path of ROOT_INSTRUCTION_FILES) {
+            const [before, after] = await both(blobOid(reads, from, path), blobOid(reads, commit, path));
+            if (before !== after) changes.push({ folder: source.folder, path, oid: after, commit });
+          }
+        });
       }
       return changes;
     },
@@ -352,24 +425,26 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
       const commit = await snapshot(source);
       if (!commit) return { folder: source.folder, chain: [], missing: false };
       const parts = found.repoPath === '.' ? [] : found.repoPath.split('/');
-      // cwd's directories in the commit's tree (memoized by oid), outermost first, down to the first one it lacks.
-      const levels: TreeEntry[][] = [];
-      let entries = await tree(source, await rootTree(source, commit));
-      for (const part of parts) {
-        const entry = entries.find(item => item.name === part && item.type === 'tree');
-        if (!entry) break;
-        entries = await tree(source, entry.hash);
-        levels.push(entries);
-      }
-      const truncated = /^\[(?:truncated: |\S+ is \d+ bytes, too large)/mu.test(await rootText(source, commit));
-      const dirs = [...truncated ? [''] : [], ...levels.flatMap((level, index) => level.some(item => item.name === 'AGENTS.md' && item.type !== 'tree') ? [parts.slice(0, index + 1).join('/')] : [])];
-      const read = await Promise.all(dirs.map(async path => {
-        const shown = path ? inFolder(source.folder, path) : source.folder;
-        const blob = await options.code.readFile(source.repository, commit, path ? `${path}/AGENTS.md` : 'AGENTS.md');
-        if (!blob) return [];
-        return [{ dir: shown, text: blob.size > ROOT_FILE_BYTES ? `[AGENTS.md is ${blob.size} bytes, too large to include; read ${shown}/AGENTS.md]` : await blob.text() }];
-      }));
-      return { folder: source.folder, chain: read.flat(), missing: levels.length < parts.length };
+      return withReads(source, noCounts(), async reads => {
+        // cwd's directories in the commit's tree (memoized by oid), outermost first, down to the first one it lacks.
+        const levels: TreeEntry[][] = [];
+        let entries = await tree(reads, await rootTree(reads, commit));
+        for (const part of parts) {
+          const entry = entries.find(item => item.name === part && item.type === 'tree');
+          if (!entry) break;
+          entries = await tree(reads, entry.hash);
+          levels.push(entries);
+        }
+        const truncated = /^\[(?:truncated: |\S+ is \d+ bytes, too large)/mu.test(await rootText(reads, source, commit));
+        const dirs = [...truncated ? [''] : [], ...levels.flatMap((level, index) => level.some(item => item.name === 'AGENTS.md' && item.type !== 'tree') ? [parts.slice(0, index + 1).join('/')] : [])];
+        const read = await pooled(dirs, REPOSITORY_READS, async path => {
+          const shown = path ? inFolder(source.folder, path) : source.folder;
+          const blob = await reads.reader.readFile(commit, path ? `${path}/AGENTS.md` : 'AGENTS.md');
+          if (!blob) return [];
+          return [{ dir: shown, text: blob.size > ROOT_FILE_BYTES ? `[AGENTS.md is ${blob.size} bytes, too large to include; read ${shown}/AGENTS.md]` : await blob.text() }];
+        });
+        return { folder: source.folder, chain: read.flat(), missing: levels.length < parts.length };
+      });
     },
   };
 }

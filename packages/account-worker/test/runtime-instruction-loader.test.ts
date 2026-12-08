@@ -1,7 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
-import { createRuntimeInstructionLoader, instructionRepositories, rootFileAddendum, type InstructionsState } from '../src/runtime-instruction-loader.js';
+import { createRuntimeInstructionLoader, instructionRepositories, rootFileAddendum, type InstructionsLoad, type InstructionsState } from '../src/runtime-instruction-loader.js';
 import { createRuntimeRuleServices, readRuntimeRules } from '../src/runtime-instructions.js';
+
+/** The loader's handle reads go through the store's per-call reads, which the fixture mocks. */
+function readThroughStore(code: ArtifactsCodeStore) {
+  vi.spyOn(code, 'pacedReader').mockImplementation(repository => ({
+    readTree: oid => code.readTree(repository, oid),
+    readBlob: oid => code.readBlob(repository, oid),
+    readCommit: oid => code.readCommit(repository, oid),
+    readFile: (commit, path) => code.readFile(repository, commit, path),
+    close: async () => {},
+  }));
+}
 
 function fixture() {
   const code = Object.create(ArtifactsCodeStore.prototype) as ArtifactsCodeStore;
@@ -22,6 +34,7 @@ function fixture() {
   };
   vi.spyOn(code, 'readTree').mockImplementation(async (_repository, tree) => trees[tree] as NonNullable<Awaited<ReturnType<ArtifactsCodeStore['readTree']>>>);
   vi.spyOn(code, 'readFile').mockImplementation(async (_repository, _commit, path) => files[path] === undefined ? null : new Blob([files[path]]));
+  readThroughStore(code);
   return { code, repository: 'project', ref: async () => 'refs/heads/main' };
 }
 
@@ -93,6 +106,7 @@ describe('committed project skills', () => {
     vi.spyOn(code, 'readTree').mockImplementation(async (_repository, tree) => trees[tree] ?? null);
     vi.spyOn(code, 'readBlob').mockImplementation(async (_repository, oid) => links[oid] === undefined ? null : new Blob([links[oid]]));
     vi.spyOn(code, 'readFile').mockImplementation(async (_repository, _commit, path) => files[path] === undefined ? null : new Blob([files[path]]));
+    readThroughStore(code);
     return createRuntimeInstructionLoader({ code, repositories: () => [{ folder: '.', repository: 'project', ref: async () => 'refs/heads/main' }] });
   }
 
@@ -132,6 +146,7 @@ describe('instructions each generation reads', () => {
       state.reads++;
       return path === 'AGENTS.md' ? new Blob([state.agents]) : null;
     });
+    readThroughStore(code);
     const changes: InstructionsState[] = [];
     let clock = 0;
     const loader = createRuntimeInstructionLoader({ code, repositories: () => [{ folder: '.', repository: 'workspace', ref: async () => 'refs/heads/main' }], onState: change => { changes.push(change); }, now: () => clock });
@@ -191,16 +206,17 @@ function oid(text: string): string {
   return digits;
 }
 
-/** Artifacts repositories by name, committed from file maps: trees and blobs are content-addressed, so a directory a
- * commit leaves alone keeps its oid. */
+/** Artifacts repositories by name, committed from file maps, behind a store whose binding serves them: trees and blobs
+ * are content-addressed, so a directory a commit leaves alone keeps its oid. `calls` counts the handles opened and
+ * disposed, the trees read and the most reads in flight at once. */
 function artifacts() {
-  const code: ArtifactsCodeStore = Object.create(ArtifactsCodeStore.prototype);
   const identity = { name: 'Fixture', email: 'fixture@example.invalid' };
   const trees = new Map<string, ArtifactsTreeEntry[]>();
   const blobs = new Map<string, string>();
   const commits = new Map<string, string>();
   const heads = new Map<string, string>();
   const failing = new Set<string>();
+  const calls = { opens: 0, disposes: 0, trees: 0, inFlight: 0, mostInFlight: 0 };
   function tree(files: Record<string, string>): string {
     const children = new Map<string, Record<string, string>>();
     const entries: ArtifactsTreeEntry[] = [];
@@ -227,19 +243,37 @@ function artifacts() {
     for (const part of path.split('/')) hash = hash === undefined ? undefined : trees.get(hash)?.find(entry => entry.name === part)?.hash;
     return hash === undefined ? null : blobs.get(hash) ?? null;
   }
+  // Each read settles on a later task, so the reads a walk starts together are in flight together.
+  const pause = () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    return promise;
+  };
+  async function read<T>(value: () => T): Promise<T> {
+    calls.inFlight++;
+    calls.mostInFlight = Math.max(calls.mostInFlight, calls.inFlight);
+    try { await pause(); return value(); } finally { calls.inFlight--; }
+  }
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected repository operation'); };
+  const repo: ArtifactsRepo = {
+    [Symbol.dispose]() { calls.disposes++; },
+    listTokens: unsupported, fork: unsupported, createToken: unsupported, info: unsupported, revokeToken: unsupported, log: unsupported,
+    readTree: hash => { calls.trees++; return read(() => trees.get(hash) ?? null); },
+    readCommit: hash => read(() => {
+      const treeHash = commits.get(hash);
+      return treeHash === undefined ? null : { hash, treeHash, message: '', author: identity, committer: identity, parents: [], authoredAt: 0, committedAt: 0 };
+    }),
+    readBlob: hash => read(() => { const text = blobs.get(hash); return text === undefined ? null : new Blob([text]); }),
+    readFile: query => read(() => { const text = blobAt(query.ref, query.path); return text === null ? null : new Blob([text]); }),
+  };
+  const binding: Artifacts = { list: unsupported, import: unsupported, create: unsupported, delete: unsupported, get: async () => { calls.opens++; await pause(); return repo; } };
+  const code = new ArtifactsCodeStore(binding);
   vi.spyOn(code, 'resolveRef').mockImplementation(async repository => {
     if (failing.has(repository)) throw new Error(`resolveRef ${repository} main: An internal error occurred.`);
     return heads.get(repository) ?? null;
   });
-  vi.spyOn(code, 'readCommit').mockImplementation(async (_repository, hash) => {
-    const treeHash = commits.get(hash);
-    return treeHash === undefined ? null : { hash, treeHash, message: '', author: identity, committer: identity, parents: [], authoredAt: 0, committedAt: 0 };
-  });
-  const readTree = vi.spyOn(code, 'readTree').mockImplementation(async (_repository, hash) => trees.get(hash) ?? null);
-  vi.spyOn(code, 'readFile').mockImplementation(async (_repository, hash, path) => { const text = blobAt(hash, path); return text === null ? null : new Blob([text]); });
-  vi.spyOn(code, 'readBlob').mockImplementation(async (_repository, hash) => { const text = blobs.get(hash); return text === undefined ? null : new Blob([text]); });
   const ref = async () => 'refs/heads/main';
-  return { code, commit, failing, readTree, ref };
+  return { code, commit, failing, calls, ref };
 }
 
 describe('every repository\'s instructions', () => {
@@ -282,11 +316,11 @@ describe('every repository\'s instructions', () => {
     expect(list).not.toContain('- menu/AGENTS.md');
     expect(list).not.toContain('node_modules');
     expect(list).not.toContain('deep');
-    const read = store.readTree.mock.calls.length;
+    const read = store.calls.trees;
     // One directory changes: its tree and the root's are new, and only they are read.
     store.commit('workspace', { ...files, 'd007/AGENTS.md': 'Rules 7, revised.' });
     await loader.loadInstructions();
-    expect(store.readTree.mock.calls.length - read).toBe(2);
+    expect(store.calls.trees - read).toBe(2);
   });
 
   it('lists skills from every repository, the second of one name as <folder>-<name>, and reads them in their repository', async () => {
@@ -346,6 +380,117 @@ describe('every repository\'s instructions', () => {
       expect(text).toContain(base ? 'Ledger trunk rules.' : 'Ledger workspace rules.');
       expect(text).not.toContain('no commit');
     }
+  });
+});
+
+/** A repository with AGENTS.md one to three directories down, one in `node_modules`, and `width` directories under
+ * `wide/`, each with a file of its own; `wide/d0005` and `wide/d1999` hold an AGENTS.md. */
+function nestedTree(width: number): Record<string, string> {
+  const files: Record<string, string> = { 'AGENTS.md': 'Root rules.', 'a/AGENTS.md': 'A.', 'a/b/AGENTS.md': 'B.', 'a/b/c/AGENTS.md': 'C.', 'z/AGENTS.md': 'Z.', 'node_modules/x/AGENTS.md': 'Vendored.', 'wide/d0005/AGENTS.md': 'Five.', 'wide/d1999/AGENTS.md': 'Late.' };
+  for (let index = 0; index < width; index++) files[`wide/d${String(index).padStart(4, '0')}/f.txt`] = `File ${index}.`;
+  return files;
+}
+const nestedListing = (text: string) => text.slice(text.indexOf('Before changes in these directories, MUST read:'));
+
+async function restart<T extends Rpc.DurableObjectBranded>(namespace: DurableObjectNamespace<T>, stub: DurableObjectStub<T>): Promise<DurableObjectStub<T>> {
+  await runInDurableObject(stub, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+  return namespace.get(stub.id);
+}
+
+describe('the nested AGENTS.md walk', () => {
+  it('lists AGENTS.md at every depth, breadth first in path order, and stops after the 2,000th directory', async () => {
+    const all = artifacts();
+    all.commit('workspace', nestedTree(10));
+    const repositories = () => [{ folder: 'menu', repository: 'workspace', ref: all.ref }];
+    expect(nestedListing(await createRuntimeInstructionLoader({ code: all.code, repositories }).loadInstructions())).toBe('Before changes in these directories, MUST read:\n- menu/a/AGENTS.md\n- menu/z/AGENTS.md\n- menu/a/b/AGENTS.md\n- menu/wide/d0005/AGENTS.md\n- menu/wide/d1999/AGENTS.md\n- menu/a/b/c/AGENTS.md');
+    // The root, a, wide and z, then a/b and wide/d0000 to wide/d1994: wide/d1999 and a/b/c are past the budget.
+    const budget = artifacts();
+    budget.commit('workspace', nestedTree(2100));
+    const loads: InstructionsLoad[] = [];
+    const text = await createRuntimeInstructionLoader({ code: budget.code, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: budget.ref }], onLoaded: load => { loads.push(load); } }).loadInstructions();
+    expect(nestedListing(text)).toBe('Before changes in these directories, MUST read:\n- menu/a/AGENTS.md\n- menu/z/AGENTS.md\n- menu/a/b/AGENTS.md\n- menu/wide/d0005/AGENTS.md\n(The search stopped after 2000 directories; more may exist.)');
+    expect(loads).toEqual([{ repositories: 1, directories: 2000, treeReads: 2000, saved: 0, ms: expect.any(Number) }]);
+  });
+
+  it('reads a repository through one handle for the whole load', async () => {
+    const store = artifacts();
+    store.commit('workspace', nestedTree(2100));
+    await createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: store.ref }] }).loadInstructions();
+    expect(store.calls).toMatchObject({ opens: 1, disposes: 1, trees: 2000 });
+  });
+
+  it('has a repository handle make 16 reads at once, never more', async () => {
+    const store = artifacts();
+    const head = store.commit('workspace', nestedTree(40));
+    const reader = store.code.pacedReader('workspace');
+    const wide = (await reader.readTree((await reader.readCommit(head))!.treeHash))!.find(entry => entry.name === 'wide')!;
+    const directories = (await reader.readTree(wide.hash))!;
+    await Promise.all(directories.map(entry => reader.readTree(entry.hash)));
+    await reader.close();
+    expect(directories).toHaveLength(41);
+    expect(store.calls.mostInFlight).toBe(16);
+  });
+
+  it('asks its handle for 16 directories of a level at once, never more', async () => {
+    const store = artifacts();
+    store.commit('workspace', nestedTree(2100));
+    const paced = store.code.pacedReader.bind(store.code);
+    const asked = { now: 0, most: 0 };
+    vi.spyOn(store.code, 'pacedReader').mockImplementation(repository => {
+      const reader = paced(repository);
+      return { ...reader, async readTree(oid) {
+        asked.most = Math.max(asked.most, ++asked.now);
+        try { return await reader.readTree(oid); } finally { asked.now--; }
+      } };
+    });
+    await createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: store.ref }] }).loadInstructions();
+    expect(asked.most).toBe(16);
+    expect(store.calls.mostInFlight).toBe(16);
+  });
+
+  it('keeps each repository\'s listing by its root tree: a cold loader at the same tree walks nothing, another tree is walked and replaces it', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:nested-listing`), async (_instance, state) => {
+      const store = artifacts();
+      const files = nestedTree(10);
+      store.commit('workspace', files);
+      const loads: InstructionsLoad[] = [];
+      const cold = () => createRuntimeInstructionLoader({ code: store.code, storage: state.storage, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: store.ref }], onLoaded: load => { loads.push(load); } });
+      const saved = () => state.storage.sql.exec<{ repository: string; tree: string }>('SELECT repository, tree FROM instruction_nested_listing').toArray();
+      const first = nestedListing(await cold().loadInstructions());
+      const row = saved();
+      // A new commit of the same files, read by a new loader as after a restart: the saved listing, only the skills
+      // walk's read of the root tree.
+      store.commit('workspace', files);
+      const reads = store.calls.trees;
+      expect(nestedListing(await cold().loadInstructions())).toBe(first);
+      expect(store.calls.trees - reads).toBe(1);
+      expect(loads.map(load => [load.directories, load.treeReads, load.saved])).toEqual([[17, 17, 0], [0, 1, 1]]);
+      store.commit('workspace', { ...files, 'q/AGENTS.md': 'Q.' });
+      expect(nestedListing(await cold().loadInstructions())).toContain('- menu/q/AGENTS.md');
+      expect(loads.at(-1)).toMatchObject({ directories: 18, saved: 0 });
+      const replaced = saved();
+      expect(replaced).toMatchObject([{ repository: 'workspace' }]);
+      expect(replaced[0]!.tree).not.toBe(row[0]!.tree);
+      expect(nestedListing(await cold().loadInstructions())).toContain('- menu/q/AGENTS.md');
+      expect(loads.at(-1)).toMatchObject({ directories: 0, saved: 1 });
+    });
+  });
+
+  it('starts a workspace object holding the tables from before the saved listing, keeps their rows and saves one', async () => {
+    const stub = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:older-listing`);
+    // As the previous release left it: no listing table, its own rows in place.
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name='instruction_nested_listing'").toArray()).toEqual([]);
+      state.storage.sql.exec("INSERT INTO portable_lfs_outbox(snapshot_id,inventory) VALUES('older','{}')");
+    });
+    await runInDurableObject(await restart(env.SPACE_AUTHORITY, stub), async (_instance, state) => {
+      const store = artifacts();
+      store.commit('workspace', nestedTree(10));
+      const text = await createRuntimeInstructionLoader({ code: store.code, storage: state.storage, repositories: () => [{ folder: 'menu', repository: 'workspace', ref: store.ref }] }).loadInstructions();
+      expect(text).toContain('- menu/a/b/c/AGENTS.md');
+      expect(state.storage.sql.exec('SELECT snapshot_id FROM portable_lfs_outbox').toArray()).toEqual([{ snapshot_id: 'older' }]);
+      expect(state.storage.sql.exec('SELECT repository FROM instruction_nested_listing').toArray()).toEqual([{ repository: 'workspace' }]);
+    });
   });
 });
 

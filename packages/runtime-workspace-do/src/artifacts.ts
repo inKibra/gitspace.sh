@@ -21,8 +21,8 @@ export async function disposeArtifactsRepository(repo: ArtifactsRepo): Promise<v
   await repo[Symbol.dispose]?.();
 }
 
-/** Reads of one repository: at most this many in flight across every walk of a merge or listing. */
-const REPOSITORY_READS = 16;
+/** Reads of one repository: at most this many in flight across every walk of a merge, listing or paced reader. */
+export const REPOSITORY_READS = 16;
 /** A merge of a large repository makes thousands of reads; under that load Artifacts fails some with "An internal
  * error occurred.", and one such failure otherwise failed the whole publication on every retry. Each read is tried
  * this many times, waiting 250 ms, 0.5 s, 1 s and 2 s between tries, before its error stands. */
@@ -33,7 +33,7 @@ const SEED_CREATE_ATTEMPTS = 5;
 /** Forks of a new workspace's repository tried while an interrupted fork still holds its name, deleting it before each
  * retry and waiting 0.5 s, 1 s, 2 s and 4 s: Artifacts refuses a name for about 2 s after deleting it. */
 const WORKSPACE_FORK_ATTEMPTS = 5;
-type RepositoryReads = Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'info' | 'createToken' | 'revokeToken'>;
+type RepositoryReads = Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'readFile' | 'info' | 'createToken' | 'revokeToken'>;
 /** One Artifacts read, tried up to READ_ATTEMPTS times; the error that stands names the call and the object, since the
  * provider's own message names neither. */
 async function attemptRead<T>(operation: string, oid: string, call: () => Promise<T>): Promise<T> {
@@ -79,6 +79,7 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
     },
     readBlob: oid => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid))),
     readCommit: oid => read('readCommit', oid, () => repo.readCommit(oid)),
+    readFile: query => read('readFile', `${query.ref}:${query.path}`, async () => loadedBlob(await repo.readFile(query))),
     info: () => repo.info(),
     createToken: (scope, ttl) => repo.createToken(scope, ttl),
     revokeToken: id => repo.revokeToken(id),
@@ -143,6 +144,16 @@ export interface ArtifactsRepositoryReader {
   readBlob(oid: string): Promise<Blob | null>;
   readCommit(oid: string): Promise<ArtifactsCommitMetadata | null>;
   log(commit: string, limit: number): Promise<ArtifactsCommitMetadata[]>;
+  close(): Promise<void>;
+}
+
+/** Object reads through one repository handle, opened by the first read, paced at `REPOSITORY_READS` and retried as a
+ * merge's are; each tree is read once. `close` releases the handle. */
+export interface ArtifactsPacedReader {
+  readTree(oid: string): Promise<ArtifactsTreeEntry[] | null>;
+  readBlob(oid: string): Promise<Blob | null>;
+  readCommit(oid: string): Promise<ArtifactsCommitMetadata | null>;
+  readFile(commit: string, path: string): Promise<Blob | null>;
   close(): Promise<void>;
 }
 
@@ -221,6 +232,26 @@ export class ArtifactsCodeStore {
       close: async () => {
         const handle = await opened?.catch(() => null);
         if (handle) await disposeArtifactsRepository(handle);
+      },
+    };
+  }
+
+  /** A walk's many object reads through one handle (`ArtifactsPacedReader`). */
+  pacedReader(repository: string): ArtifactsPacedReader {
+    let opened: Promise<{ repo: ArtifactsRepo; reads: RepositoryReads }> | null = null;
+    const reads = async () => (await (opened ??= this.open(repository).then(repo => ({ repo, reads: pacedRepository(repo) })))).reads;
+    return {
+      readTree: async oid => (await reads()).readTree(commitSchema.parse(oid)),
+      readBlob: async oid => (await reads()).readBlob(commitSchema.parse(oid)),
+      readCommit: async oid => (await reads()).readCommit(commitSchema.parse(oid)),
+      readFile: async (commit, path) => {
+        commitSchema.parse(commit);
+        validateSnapshotPath(path);
+        return (await reads()).readFile({ ref: commit, path });
+      },
+      close: async () => {
+        const handle = await opened?.catch(() => null);
+        if (handle) await disposeArtifactsRepository(handle.repo);
       },
     };
   }

@@ -145,10 +145,13 @@ export async function createAccountWorkspaceRuntime(
     }
     return branch;
   };
-  // Logged and told once per change of state: repeated failures while degraded only count up.
-  const instructionLoader = createRuntimeInstructionLoader({ code, repositories() {
+  // Logged and told once per change of state: repeated failures while degraded only count up. Each repository's nested
+  // AGENTS.md listing is kept in this object's storage across restarts.
+  const instructionLoader = createRuntimeInstructionLoader({ code, storage: ctx.storage, repositories() {
     const current = metadata();
     return instructionRepositories({ list: workspaceRepositories(current), workspaceId: identity.workspaceId, base: current.kind === 'base', workspaceRef: ref, baseBranch });
+  }, onLoaded(load) {
+    console.info(JSON.stringify({ event: 'instructions_loaded', workspaceId: identity.workspaceId, ...load }));
   }, onState(change) {
     console.warn(JSON.stringify({ event: change.state === 'degraded' ? 'instructions_degraded' : 'instructions_recovered', workspaceId: identity.workspaceId, ...change }));
     if (!change.notify || !runtime) return;
