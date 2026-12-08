@@ -92,3 +92,17 @@ it('beside the board, the sidebar toggle folds the board back to the list and �
   expect(onFold).toHaveBeenCalledTimes(1);
   expect(sidebarState()).toBe('collapsed');
 });
+
+it('renders handle menu, notes strip, and note bar on project agents just as on branch workspaces', async () => {
+  await act(() => root.render(<GitSpaceShell
+    {...verticalSliceFixture}
+    workspace={project}
+    projects={projects}
+    handle={<span data-test-project-handle="">Free · claim it</span>}
+    notes={<div data-test-project-notes="">Project notes</div>}
+    noteBar={<div data-test-project-note-bar="">Leave a note</div>}
+  />));
+  expect(container.querySelector('[data-test-project-handle]')?.textContent).toBe('Free · claim it');
+  expect(container.querySelector('[data-test-project-notes]')?.textContent).toBe('Project notes');
+  expect(container.querySelector('[data-test-project-note-bar]')?.textContent).toBe('Leave a note');
+});

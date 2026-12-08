@@ -1085,7 +1085,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
           <span className="max-w-48 truncate text-muted-foreground" title={workspace.projectName}>{workspace.projectName}</span>
           {workspace.kind === 'workspace' ? <><span className="text-muted-foreground">·</span><span className="max-w-80 truncate font-semibold text-foreground" title={workspace.name}>{workspace.name}</span></> : null}
           <StatusBadge color={workspaceStatusColor(selectedSummary)} label={recovering ? 'Recovering agent…' : workspaceStatusLabel(selectedSummary)} />
-          {workspace.kind === 'workspace' ? handleMenu : null}
+          {handleMenu}
           {history?.saved ? <SavedCopyIndicator loading={history.loading} /> : null}
           {workspace.kind === 'workspace' && projectGraph?.pullRequests ? pullRequests.length ? <PrChips pulls={pullRequests} full /> : <span className="text-caption text-muted-foreground">no PR</span> : null}
         </nav>
@@ -1114,7 +1114,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
       <div className="workspace-workbench" data-terminal-open={terminalOpen && !!terminals || undefined} style={{ '--inspector-width': `${inspectorWidth}px`, '--terminal-height': `${terminalHeight}px` } as CSSProperties}>
             <div className="workspace-content" data-inspector-full={inspectorOpen && inspectorFull && !!renderInspector || undefined}>
               <div className="conversation-stage">
-                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={workspace.kind === 'workspace' ? notes : undefined} noteBar={workspace.kind === 'workspace' ? noteBar : undefined} /></GhostMainTranscript.Provider>
+                <GhostMainTranscript.Provider value={true}><AgentCanvas key={workspace.id} workspace={workspace} mainAgent={mainAgent} sessionControls={sessionControls} controlsError={controlsError} onRetryControls={onRetryControls} onRetryAgent={onRetryAgent} onContinueAgent={onContinueAgent} turns={turns} transcript={transcript} history={history} transport={transport} onSend={onSend} draft={draft} artifactUpload={artifactUpload} sessionCommand={sessionCommand} pending={sendPending} error={sendError} providers={providers} skills={skills} access={access ? { card: access.card(openEnvironment), notice: access.notice } : undefined} notes={notes} noteBar={noteBar} /></GhostMainTranscript.Provider>
               </div>
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}

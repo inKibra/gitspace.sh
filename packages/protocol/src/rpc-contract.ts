@@ -3742,14 +3742,14 @@ export const inspectorRevokeGuideShareContract = gitspaceRpc.procedure()
 /** Finite tree snapshot in bounded chunks. Accept the snapshot only after clean stream completion. */
 export const inspectorRepositoryTreeContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean) }))
   .output(wire.array(RepositoryTreeEntryCodec))
   .errors(inspectorReadErrors)
   .subscription();
 
 export const inspectorRepositoryTreePageContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
   .output(wire.object({ items: wire.array(wire.array(RepositoryTreeEntryCodec)), nextCursor: wire.nullable(wire.string) }))
   .errors(inspectorReadErrors)
   .query();

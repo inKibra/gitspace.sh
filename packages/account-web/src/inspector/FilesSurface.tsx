@@ -1,7 +1,7 @@
 import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffOptions, type SelectedLineRange, type ThemeTypes } from '@pierre/diffs';
 import { FileTree, useFileTree } from '@pierre/trees/react';
 import type { GitStatusEntry } from '@pierre/trees';
-import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, useShape } from '@gitspace/ui';
+import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, ThinkingIndicator, useShape } from '@gitspace/ui';
 import type { RepositoryFileView, RepositoryMode, RepositoryTreeEntry, ReviewThreadView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { File02, FileCode02, MessageSquare01 } from '@untitledui/icons';
@@ -105,31 +105,60 @@ export function PierreViewer({ path, identities, patch, threads = [], onSelectTh
   </div>;
 }
 
-function RepositoryTree({ entries, changedOnly, onOpen }: { entries: readonly RepositoryTreeEntry[]; changedOnly: boolean; onOpen: (entry: RepositoryTreeEntry) => void }) {
-  const shown = useMemo(() => entries.filter((entry) => entry.kind === 'file' && (!changedOnly || entry.status !== 'clean')), [changedOnly, entries]);
-  const paths = useMemo(() => shown.map((entry) => entry.path), [shown]);
-  const status = useMemo<GitStatusEntry[]>(() => shown.filter((entry) => entry.status !== 'clean').map((entry) => ({ path: entry.path, status: entry.status === 'untracked' ? 'untracked' : entry.status === 'clean' ? 'modified' : entry.status } as GitStatusEntry)), [shown]);
-  const entriesRef = useRef(shown); entriesRef.current = shown;
+function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; changedOnly: boolean; onOpen: (entry: RepositoryTreeEntry) => void; onLoadDirectory?: (path: string) => void }) {
+  const shownFiles = useMemo(() => entries.filter((entry) => entry.kind !== 'directory' && (!changedOnly || entry.status !== 'clean')), [changedOnly, entries]);
+  const directoryPaths = useMemo(() => {
+    if (changedOnly) return [] as string[];
+    return entries.filter((entry) => entry.kind === 'directory').map((entry) => entry.path);
+  }, [changedOnly, entries]);
+  const paths = useMemo(() => {
+    const filePaths = shownFiles.map((entry) => entry.path);
+    if (changedOnly || directoryPaths.length === 0) return filePaths;
+    const parentsWithChildren = new Set<string>();
+    for (const p of [...filePaths, ...directoryPaths]) {
+      const parts = p.split('/');
+      for (let depth = 1; depth < parts.length; depth++) parentsWithChildren.add(parts.slice(0, depth).join('/'));
+    }
+    const leafDirs = directoryPaths.filter((dir) => !parentsWithChildren.has(dir)).map((dir) => `${dir}/`);
+    return [...filePaths, ...leafDirs];
+  }, [shownFiles, directoryPaths, changedOnly]);
+  const status = useMemo<GitStatusEntry[]>(() => shownFiles.filter((entry) => entry.status !== 'clean').map((entry) => ({ path: entry.path, status: entry.status === 'untracked' ? 'untracked' : entry.status === 'clean' ? 'modified' : entry.status } as GitStatusEntry)), [shownFiles]);
+  const entriesRef = useRef(shownFiles); entriesRef.current = shownFiles;
+  const dirsRef = useRef(directoryPaths); dirsRef.current = directoryPaths;
   const openRef = useRef(onOpen); openRef.current = onOpen;
-  const { model } = useFileTree({ paths, gitStatus: status, initialExpandedPaths: [...new Set(paths.map((path) => path.split('/')[0]!).filter(Boolean))], density: 'compact', onSelectionChange: (selected) => { const entry = entriesRef.current.find((candidate) => selected.includes(candidate.path)); if (entry) openRef.current(entry); } });
+  const loadDirRef = useRef(onLoadDirectory); loadDirRef.current = onLoadDirectory;
+  const { model } = useFileTree({ paths, gitStatus: status, initialExpandedPaths: onLoadDirectory ? [] : [...new Set(paths.map((path) => path.split('/')[0]!).filter(Boolean))], density: 'compact', onSelectionChange: (selected) => { const entry = entriesRef.current.find((candidate) => selected.includes(candidate.path)); if (entry) openRef.current(entry); } });
   const loadedPaths = useRef(paths);
   useEffect(() => { syncRepositoryTreePaths(model, loadedPaths.current, paths); loadedPaths.current = paths; }, [model, paths]);
   useEffect(() => { model.setGitStatus(status); }, [model, status]);
+  useEffect(() => {
+    if (!loadDirRef.current) return;
+    const checkExpanded = (): void => {
+      const load = loadDirRef.current;
+      if (!load) return;
+      for (const dir of dirsRef.current) {
+        const item = model.getItem(dir);
+        if (item && 'isExpanded' in item && item.isExpanded()) load(dir);
+      }
+    };
+    checkExpanded();
+    return model.subscribe(checkExpanded);
+  }, [model]);
   // FLUID-GAP: file tree — @pierre/trees renders the repository tree with its own theme.
   return <FileTree model={model} className="h-full" />;
 }
 
-export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: (entry: RepositoryTreeEntry) => void; onOpenHeldBack(path: string): void }) {
-  const changed = new Set([...entries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').map(entry => entry.path), ...heldBack.map(item => item.path)]).size;
+export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack, loading = false, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: (entry: RepositoryTreeEntry) => void; onOpenHeldBack(path: string): void; loading?: boolean; onLoadDirectory?: (path: string) => void }) {
+  const changed = new Set([...entries.filter((entry) => entry.kind !== 'directory' && entry.status !== 'clean').map(entry => entry.path), ...heldBack.map(item => item.path)]).size;
   const ordinaryEntries = entries.filter(entry => !heldBack.some(item => item.path === entry.path));
   return <div className="flex min-h-0 flex-1 flex-col">
     <header className="flex flex-col gap-2 px-4 pb-2 pt-4">
-      <div className="flex items-center justify-between gap-2"><strong className="text-body font-medium text-foreground">Repository</strong><span className="text-caption text-muted-foreground tabular-nums">{entries[0] ? `generation ${entries[0].generation}` : heldBack.length ? 'Saved LFS changes' : 'No checkout'}</span></div>
+      <div className="flex items-center justify-between gap-2"><strong className="text-body font-medium text-foreground">Repository</strong><span className="text-caption text-muted-foreground tabular-nums">{entries[0] ? `generation ${entries[0].generation}` : heldBack.length ? 'Saved LFS changes' : loading ? 'Loading…' : 'No checkout'}</span></div>
       <Select value={mode} onValueChange={(value) => onModeChange(value as RepositoryMode)} size="compact"><SelectTrigger aria-label="Repository comparison" />{selectOptions(repositoryModes.map(({ id, label }) => ({ value: id, label })))}</Select>
       <TabsSubtle size="compact" selectedIndex={changedOnly ? 1 : 0} onSelect={(index) => setChangedOnly(index === 1)} aria-label="Repository filter"><TabsSubtleItem index={0} label="All" /><TabsSubtleItem index={1} label={`Changed · ${changed}`} /></TabsSubtle>
       <p className="text-caption text-muted-foreground">Choose any file from All, or focus the tree to paths changed in this workspace.</p>
     </header>
     {heldBack.length ? <section className="flex flex-col gap-2 px-4 pb-3" aria-label="Machine-local LFS changes"><p className="text-caption text-muted-foreground">LFS changes leave this machine only after a commit</p><ul className="flex max-h-60 flex-col gap-1 overflow-auto">{heldBack.map(item => <li key={item.path} className="flex items-center justify-between gap-2"><Button variant="ghost" size="compact" className="min-w-0 justify-start" onClick={() => onOpenHeldBack(item.path)}><span className="truncate font-mono">{item.path}</span></Button><Badge color="amber">Only on this machine</Badge></li>)}</ul></section> : null}
-    <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">{ordinaryEntries.length ? <RepositoryTree entries={ordinaryEntries} changedOnly={changedOnly} onOpen={onOpen} /> : heldBack.length ? null : <EmptyState icon={ic(File02, 20)} title="Repository unavailable" description="The current workspace generation has no repository tree." />}</div>
+    <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">{ordinaryEntries.length ? <RepositoryTree entries={ordinaryEntries} changedOnly={changedOnly} onOpen={onOpen} onLoadDirectory={onLoadDirectory} /> : heldBack.length ? null : loading ? <div className="flex items-center justify-center gap-2 p-6 text-caption text-muted-foreground"><ThinkingIndicator /><span>Loading repository tree…</span></div> : <EmptyState icon={ic(File02, 20)} title="Repository unavailable" description="The current workspace generation has no repository tree." />}</div>
   </div>;
 }

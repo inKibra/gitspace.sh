@@ -290,6 +290,8 @@ export function LiveInspector({
     onSelectWorkspace={onSelectWorkspace}
     onSetRelations={onSetRelations}
     repositoryEntries={repositoryValue ?? []}
+    repositoryLoading={runtimeAvailable && repository.state === 'pending' && repositoryValue === undefined}
+    onLoadRepositoryDirectory={repository.loadDirectory}
     lfsHeldBack={runtimeLfsHeldBack(runtimeContext?.snapshot)}
     repositoryMode={repositoryMode}
     onRepositoryModeChange={setRepositoryMode}

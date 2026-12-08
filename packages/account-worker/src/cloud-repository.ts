@@ -5,7 +5,7 @@ import { projectRepositories, type CloudProjectSummary } from '@gitspace/protoco
 import { RuntimeIdentitySchema, type RuntimeGitCheckpoint, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
 import {
-  repositoryDiffViewSchema, repositoryFileViewSchema, repositoryStatusEntrySchema, repositoryTreeEntrySchema,
+  repositoryDiffViewSchema, repositoryFileViewSchema, repositoryStatusEntrySchema,
   type ChangeGuideState, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryStatus, type RepositoryStatusEntry, type RepositoryTreeEntry, type ReviewAnchorContext,
 } from '@gitspace/protocol/inspector-contract';
 import type { InspectorCloudContext } from './account-inspector-data.js';
@@ -434,9 +434,16 @@ export async function cloudPackageFolders(checkout: CloudCheckout, folders: read
 async function treeFiles(at: RepositoryCheckout, mode: RepositoryMode, selected: string | null): Promise<[string, FileEntry][]> {
   const { objects } = at;
   const compare = compared(at, mode);
-  const [before, current, index, head] = await Promise.all([
-    inventory(objects, compare.before, selected), inventory(objects, compare.after, selected), inventory(objects, at.index, selected), inventory(objects, at.head, selected),
-  ]);
+  const seen = new Map<string | null, Promise<Map<string, FileEntry>>>();
+  const scan = (root: string | null): Promise<Map<string, FileEntry>> => {
+    let pending = seen.get(root);
+    if (!pending) {
+      pending = inventory(objects, root, selected);
+      seen.set(root, pending);
+    }
+    return pending;
+  };
+  const [before, current, index, head] = await Promise.all([scan(compare.before), scan(compare.after), scan(at.index), scan(at.head)]);
   const entries = new Map([...before, ...current]);
   // As on a machine: environment and artifact mounts are never repository content, nor untracked build output.
   return [...entries].filter(([candidate]) => !candidate.startsWith('.gitspace/environments/') && !candidate.startsWith('.gitspace/artifacts/')
@@ -444,12 +451,102 @@ async function treeFiles(at: RepositoryCheckout, mode: RepositoryMode, selected:
     .map(([candidate, entry]) => [workspacePath(at.repo, candidate), entry]);
 }
 
-export async function cloudRepositoryTree(checkout: CloudCheckout, mode: RepositoryMode, path: string | null): Promise<RepositoryTreeEntry[]> {
+function excludedRepoEntry(repoPath: string, tracked: boolean): boolean {
+  if (repoPath === '.gitspace/environments' || repoPath.startsWith('.gitspace/environments/')) return true;
+  if (repoPath === '.gitspace/artifacts' || repoPath.startsWith('.gitspace/artifacts/')) return true;
+  if (!tracked && (repoPath === 'node_modules' || repoPath.startsWith('node_modules/') || repoPath === 'dist' || repoPath.startsWith('dist/'))) return true;
+  return false;
+}
+
+/** Immediate children of `selected` inside one repository checkout, reading only the single target tree per distinct snapshot. */
+async function shallowSelectionEntries(
+  selection: Selection, mode: RepositoryMode, rootPath: string | null,
+  identity: { spaceId: string; generation: number; mode: RepositoryMode },
+  changed: readonly Change[], statusByPath: ReadonlyMap<string, RepositoryStatus>,
+): Promise<RepositoryTreeEntry[]> {
+  const { at, selected } = selection;
+  // Mounted sub-repositories above `selected`: emit only the next path segment toward the mount root.
+  if (at.repo.path !== '.' && selected === null && (rootPath === null || at.repo.path.startsWith(`${rootPath}/`))) {
+    const relative = rootPath === null ? at.repo.path : at.repo.path.slice(rootPath.length + 1);
+    const segment = relative.split('/')[0]!;
+    const dirPath = rootPath === null ? segment : `${rootPath}/${segment}`;
+    const dirStatus = changed.find(change => change.path === dirPath || change.path.startsWith(`${dirPath}/`))?.status ?? 'clean';
+    return [{ ...identity, path: dirPath, name: segment, kind: 'directory', status: dirStatus, oldPath: null, blobId: null, size: null }];
+  }
+  const { objects } = at;
+  const compare = compared(at, mode);
+  const treeCache = new Map<string | null, Promise<readonly ArtifactsTreeEntry[]>>();
+  const readDir = (root: string | null): Promise<readonly ArtifactsTreeEntry[]> => {
+    let pending = treeCache.get(root);
+    if (!pending) {
+      pending = (async () => {
+        const node = await resolve(objects, root, selected);
+        return node && 'tree' in node ? objects.tree(node.tree) : [];
+      })();
+      treeCache.set(root, pending);
+    }
+    return pending;
+  };
+  const [beforeList, afterList, indexList, headList] = await Promise.all([readDir(compare.before), readDir(compare.after), readDir(at.index), readDir(at.head)]);
+  const beforeByName = new Map(beforeList.map(entry => [entry.name, entry]));
+  const afterByName = new Map(afterList.map(entry => [entry.name, entry]));
+  const trackedNames = new Set([...indexList.map(entry => entry.name), ...headList.map(entry => entry.name)]);
+  const names = new Set([...beforeByName.keys(), ...afterByName.keys()]);
+  const results: RepositoryTreeEntry[] = [];
+  for (const name of names) {
+    const entry = afterByName.get(name) ?? beforeByName.get(name)!;
+    if (entry.type === 'gitlink') continue;
+    const repoPath = selected === null ? name : `${selected}/${name}`;
+    if (excludedRepoEntry(repoPath, trackedNames.has(name))) continue;
+    const wsPath = workspacePath(at.repo, repoPath);
+    if (entry.type === 'tree') {
+      const dirStatus = changed.find(change => change.path.startsWith(`${wsPath}/`))?.status ?? 'clean';
+      results.push({ ...identity, path: wsPath, name, kind: 'directory', status: dirStatus, oldPath: null, blobId: null, size: null });
+    } else {
+      results.push({
+        ...identity, path: wsPath, name, kind: entry.mode === '120000' ? 'symlink' : 'file',
+        status: statusByPath.get(wsPath) ?? 'clean', oldPath: null, blobId: entry.hash, size: null,
+      });
+    }
+  }
+  return results;
+}
+
+export async function cloudRepositoryTree(checkout: CloudCheckout, mode: RepositoryMode, path: string | null, shallow = false): Promise<RepositoryTreeEntry[]> {
   const selected = selections(checkout, path);
+  const identity = { spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode };
+  if (shallow) {
+    const changed = await selectedChanges(selected, mode);
+    const statusByPath = new Map(changed.map(change => [change.path, change.status]));
+    const children = (await Promise.all(selected.map(item => shallowSelectionEntries(item, mode, path, identity, changed, statusByPath)))).flat();
+    const byKey = new Map<string, RepositoryTreeEntry>();
+    for (const entry of children) byKey.set(`${entry.kind}:${entry.path}`, entry);
+    // At the root, also include changed files (and their parent directories) so the Changed filter and badge work immediately.
+    if (path === null) {
+      for (const change of changed) {
+        const entry = change.after ?? change.before;
+        if (!entry) continue;
+        const parts = change.path.split('/');
+        for (let depth = 1; depth < parts.length; depth += 1) {
+          const dirPath = parts.slice(0, depth).join('/');
+          const dirKey = `directory:${dirPath}`;
+          const existing = byKey.get(dirKey);
+          if (!existing || existing.status === 'clean') {
+            byKey.set(dirKey, { ...identity, path: dirPath, name: parts[depth - 1]!, kind: 'directory', status: change.status, oldPath: null, blobId: null, size: null });
+          }
+        }
+        const kind = entry.mode === '120000' ? 'symlink' : 'file';
+        byKey.set(`${kind}:${change.path}`, {
+          ...identity, path: change.path, name: parts.at(-1)!, kind,
+          status: change.status, oldPath: null, blobId: entry.oid, size: null,
+        });
+      }
+    }
+    return [...byKey.values()].sort((left, right) => left.path.split('/').length - right.path.split('/').length || left.path.localeCompare(right.path) || (left.kind === 'directory' ? -1 : 1));
+  }
   const [changed, files] = await Promise.all([selectedChanges(selected, mode), Promise.all(selected.map(({ at, selected: repoPath }) => treeFiles(at, mode, repoPath)))]);
   const statusByPath = new Map(changed.map(change => [change.path, change.status]));
   const listed = files.flat().sort(([left], [right]) => left.split('/').length - right.split('/').length || left.localeCompare(right));
-  const identity = { spaceId: checkout.source.identity.spaceId, generation: checkout.generation, mode };
   const tree: RepositoryTreeEntry[] = [];
   const directoryStatuses = new Map<string, RepositoryStatus>();
   for (const [entryPath, entry] of listed) {
@@ -460,13 +557,13 @@ export async function cloudRepositoryTree(checkout: CloudCheckout, mode: Reposit
       const existing = directoryStatuses.get(directory);
       if (existing === undefined || existing === 'clean') directoryStatuses.set(directory, status);
     }
-    tree.push(repositoryTreeEntrySchema.parse({
-      ...identity, path: entryPath, name: parts.at(-1), kind: entry.mode === '120000' ? 'symlink' : 'file',
+    tree.push({
+      ...identity, path: entryPath, name: parts.at(-1)!, kind: entry.mode === '120000' ? 'symlink' : 'file',
       status, oldPath: null, blobId: entry.oid, size: null,
-    }));
+    });
   }
   for (const [directory, status] of directoryStatuses) {
-    tree.push(repositoryTreeEntrySchema.parse({ ...identity, path: directory, name: directory.split('/').at(-1), kind: 'directory', status, oldPath: null, blobId: null, size: null }));
+    tree.push({ ...identity, path: directory, name: directory.split('/').at(-1)!, kind: 'directory', status, oldPath: null, blobId: null, size: null });
   }
   return tree.sort((left, right) => left.path.split('/').length - right.path.split('/').length || left.path.localeCompare(right.path) || (left.kind === 'directory' ? -1 : 1));
 }

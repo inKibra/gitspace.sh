@@ -694,11 +694,11 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   };
   const repositoryTree = server.implement(inspectorRepositoryTreeContract).stream(async function* ({ input, errors, signal }) {
     try {
-      const entries = await withRepositoryCheckout(input, checkout => cloudRepositoryTree(checkout, input.mode, input.path));
+      const entries = await withRepositoryCheckout(input, checkout => cloudRepositoryTree(checkout, input.mode, input.path, input.shallow === true));
       if (!entries) { yield err(errors.InspectorState({ resource: 'runtime', message: LIVE_REPOSITORY_UNAVAILABLE })); return; }
-      // Sixteen entries per frame stay below the frame limit, as on a machine.
+      // Bounded chunks keep frame size well below the RPC limit while avoiding thousands of tiny frames on large repos.
       if (entries.length === 0 && !signal.aborted) yield ok([]);
-      for (let offset = 0; offset < entries.length && !signal.aborted; offset += 16) yield ok(entries.slice(offset, offset + 16));
+      for (let offset = 0; offset < entries.length && !signal.aborted; offset += 128) yield ok(entries.slice(offset, offset + 128));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) { yield err(errors.WorkspaceNotFound({ workspaceId: error.spaceId })); return; }
       if (error instanceof InspectorGenerationConflict) { yield err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual })); return; }
@@ -707,7 +707,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   });
   const repositoryTreePage = server.implement(inspectorRepositoryTreePageContract).handler(async ({ input, errors }) => {
     try {
-      const entries = await withRepositoryCheckout(input, checkout => cloudRepositoryTree(checkout, input.mode, input.path));
+      const entries = await withRepositoryCheckout(input, checkout => cloudRepositoryTree(checkout, input.mode, input.path, input.shallow === true));
       if (!entries) return err(errors.InspectorState({ resource: 'runtime', message: LIVE_REPOSITORY_UNAVAILABLE }));
       const frames = [];
       for (let offset = 0; offset < entries.length; offset += 16) frames.push(entries.slice(offset, offset + 16));
