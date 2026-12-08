@@ -728,12 +728,14 @@ export const PROCEDURE_POLICY = {
   'project.setBaseBranch': settings,
   'project.setRepository': settings,
   'project.updateBase': settings,
+  'project.resetBase': settings,
   'project.seed': settings,
   'project.seedOperation': visible,
   'project.remote.refresh': visible,
   'project.remote.branches': visible,
   'project.remote.checkInterval': visible,
   'project.remote.setCheckInterval': settings,
+  'project.remote.setFollowRewrites': settings,
   'project.delete': settings,
   'project.operation': visible,
   'project.operations.retry': settings,
@@ -962,6 +964,7 @@ export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): 
  * confirms in a browser (`/confirm/<id>`). */
 export const PROCEDURE_STEP_UP = {
   'project.setBaseBranch': 'project.base-branch.set',
+  'project.resetBase': 'project.base.reset',
   'project.archive': 'project.archive',
   'project.delete': 'project.delete',
   'secrets.rule.set': 'secret.rule.set',
@@ -986,6 +989,7 @@ export interface ProcedureStepUp {
 
 const StepUpProjectInput = z.object({ projectId: z.string().min(1) });
 const StepUpBaseBranchInput = StepUpProjectInput.extend({ baseBranch: z.string().min(1) });
+const StepUpBaseResetInput = StepUpProjectInput.extend({ to: z.enum(['origin', 'previous']), expected: z.string().min(1) });
 const StepUpSecretRuleInput = z.object({
   scope: z.enum(['team', 'project']), projectId: z.string().min(1).optional(), name: z.string().min(1),
   change: z.object({ kind: z.literal('rule') }).or(z.object({ kind: z.literal('shellForbidden'), forbidden: z.boolean() })),
@@ -1086,6 +1090,15 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     return {
       action: { purpose, targets: projectId === null ? ['team', name] : ['project', projectId, name] }, projectId,
       change: (project) => change.kind === 'rule' ? `Change the rule for ${subject(project)}` : `${change.forbidden ? 'Forbid' : 'Allow'} the cleared shell for ${subject(project)}`,
+    };
+  }
+  if (path === 'project.resetBase') {
+    const parsed = StepUpBaseResetInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { projectId, to, expected } = parsed.data;
+    return {
+      action: { purpose, targets: [projectId, to, expected] }, projectId,
+      change: (project) => to === 'origin' ? `Reset ${project}'s base branch from ${expected.slice(0, 7)} to origin's rewritten history` : `Restore ${project}'s base branch to the head its last reset replaced`,
     };
   }
   if (path === 'project.setBaseBranch') {

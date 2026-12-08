@@ -26,7 +26,7 @@ import { EmptyState, PHASE_LABEL, workspaceStatusColor, WorkspaceStatusDot, type
 import { blocks, stackOf } from '../sidebar/graph.js';
 import { MiniGraph } from '../sidebar/MiniGraph.js';
 import { ProjectGraphsContext } from '../sidebar/project-graph.js';
-import { StackChain, stackPosition, type ChainWorkspace } from '../sidebar/StackChain.js';
+import { baseResetPosition, StackChain, stackPosition, type ChainWorkspace } from '../sidebar/StackChain.js';
 import { pickRefusal } from '../sidebar/stack-rules.js';
 import { useRelationWriter, WorkspaceGraph, type SetWorkspaceRelations } from '../WorkspaceGraph.js';
 import { WorkspacePicker } from '../WorkspacePicker.js';
@@ -134,6 +134,7 @@ function WorkspaceOverview({ scope, workspaces, onSelectWorkspace, onSetRelation
   const baseBranch = scope.stack.position?.baseBranch ?? graphs[scope.projectId]?.baseBranch ?? 'the base branch';
   const parent = scope.relations.stackedOn ? byId[scope.relations.stackedOn] : undefined;
   const position = parent ? stackPosition(scope.stack.position, parent) : null;
+  const rewritten = parent ? null : baseResetPosition(scope.stack.position);
   const members = open.filter((workspace) => workspace.relations.stackedOn === scope.id);
   const waitedBy = blocks(chainItems, scope.id);
   const ahead = scope.stack.findings.filter((finding) => finding.code === 'ahead-of-parent');
@@ -176,6 +177,10 @@ function WorkspaceOverview({ scope, workspaces, onSelectWorkspace, onSetRelation
       <RelationList title="Stacked on" count={parent ? 1 : 0} empty={`Not stacked: it merges into ${baseBranch} on its own.`}>
         {parent ? [<WorkspaceRow key={parent.id} id={parent.id} workspace={parent} badge={<>{parent.closedAt ? <Badge variant="dot" size="compact" color="gray">archived</Badge> : null}{position?.short ? <Badge size="compact" color="gray">{position.short}</Badge> : null}</>} onOpen={onSelectWorkspace} onRemove={onSetRelations ? () => apply([[scope.id, { ...scope.relations, stackedOn: null }]]) : undefined} />] : []}
       </RelationList>
+      {rewritten ? <div role="note" aria-label="Base rewritten" className="flex flex-col gap-1 rounded-xl bg-surface-1 p-2.5 text-caption text-muted-foreground ring-1 ring-border">
+        <span className="flex items-center gap-2"><Badge size="compact" color="amber">{rewritten.short}</Badge><span>{rewritten.text}.</span></span>
+        {rewritten.command ? <span>optional: <code className="font-mono [overflow-wrap:anywhere]">{rewritten.command}</code></span> : null}
+      </div> : null}
       <RelationList title="Stacked on this" count={members.length} empty="Nothing is stacked on this workspace.">
         {members.map((member) => <WorkspaceRow key={member.id} id={member.id} workspace={member} onOpen={onSelectWorkspace} />)}
       </RelationList>

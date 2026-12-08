@@ -51,6 +51,8 @@ A stacked row shows `↳ on <parent>` with its position, for example `on slot-ho
 
 **Restack onto main** (named after your base branch) appears in the row menu once the parent has merged. It unstacks the member, so its position is measured against the base branch from then on. It never touches the branch; rebasing is a separate Git step the agent may take. `base rewritten` has no Restack: it is shown so the agent can decide whether to rebase.
 
+A workspace on the base branch itself (stacked on nothing) reads `base rewritten` too, after its project reset the base branch to an origin that rewrote it (see [When origin rewrites the base branch](/multi-repo#when-origin-rewrites-the-base-branch)), while its own branch still holds the commit it started from and the base branch no longer does. Its row's tooltip, its **Relations** view and `workspace_stack_status` give the command that moves its own commits onto the new base: `git rebase --onto <new head> <commit it started from>`. Restack can't do this either: it only changes what a workspace is measured against, and this one is measured against the base already.
+
 At the start of a turn, a workspace agent gets one **Base** line when what its branch builds on changed, for example how many commits behind it is and which files it changed also changed there, or the `git rebase --onto` command to restack after its parent merged.
 
 ## The sidebar and board

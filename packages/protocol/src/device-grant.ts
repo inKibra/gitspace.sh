@@ -471,6 +471,9 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'secret.shell.open',
   /** Switch a project's base branch; targets: the project id, the new branch. */
   'project.base-branch.set',
+  /** Reset a project's copy of its base branch to origin's rewritten history, or restore the head the last reset
+   * replaced; targets: the project id, `origin` or `previous`, the copy's head the person saw. */
+  'project.base.reset',
   /** Archive a project; target: its id. */
   'project.archive',
   /** Delete a project; target: its id. */

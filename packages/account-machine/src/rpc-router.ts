@@ -21,7 +21,7 @@ export type GitSpaceRpcRouterOptions = {
    * identity, or fast-forwarding the copy there, in the background, and reads that copy as it stands (null: this machine
    * holds no such copy); and reads the named branches of the origin with that identity, those the origin holds. */
   projects?: {
-    seed(projectId: string, then: 'updateBase' | null): Promise<ProjectCopyOperation>;
+    seed(projectId: string, then: 'updateBase' | null, reset: { expected: string } | null): Promise<ProjectCopyOperation>;
     seedOperation(projectId: string, operationId: string): Promise<ProjectCopyOperation | null>;
     originBranches(projectId: string, branches: readonly string[]): Promise<Array<{ branch: string; commit: string }>>;
   };
@@ -51,7 +51,7 @@ export function createGitSpaceRpcRouter(options: GitSpaceRpcRouterOptions) {
     // The account forwards a copy to the machine the person chose; no other machine reads the origin for it.
     if (input.machineId !== options.machineId) return err(errors.OperationFailed({ operation: 'copy project repository', message: `Copy for machine ${input.machineId} reached machine ${options.machineId}` }));
     try {
-      return ok(await options.projects.seed(input.projectId, input.then ?? null));
+      return ok(await options.projects.seed(input.projectId, input.then ?? null, input.reset ?? null));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'copy project repository', message: error instanceof Error ? error.message : 'Unable to copy the project repository' }));
     }

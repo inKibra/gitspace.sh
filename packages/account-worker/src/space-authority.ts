@@ -85,11 +85,14 @@ function setupStepOf(run: LifecycleRun, phase: z.infer<typeof SETUP_PHASE>) {
   return { phase, state, runId: run.id, error: state === 'failed' ? (run.failure?.message ?? `The ${phase} run ended ${run.status}`).slice(0, 2000) : null };
 }
 
-/** Whether a base checkout at `commit` already holds the project's `tip` (true) or fast-forwards to it (false). One with
- * commits the tip lacks is never moved there: those commits would leave its branch. */
-async function baseCheckoutHolds(code: ArtifactsCodeStore, repositories: readonly string[], commit: string, tip: string): Promise<boolean> {
+/** Whether a base checkout at `commit` already holds the project's `tip` (true) or moves to it (false): as a
+ * fast-forward, or, after a reset of the base branch, when `kept` (the head that reset replaced, kept under its ref)
+ * holds every commit of the checkout, so none is lost. One with commits nothing keeps is never moved there: those
+ * commits would leave its branch. */
+async function baseCheckoutHolds(code: ArtifactsCodeStore, repositories: readonly string[], commit: string, tip: string, kept: string | null): Promise<boolean> {
   const position = await forwardPosition(code, repositories, commit, tip);
   if (position.kind === 'diverged') {
+    if (kept !== null && (await forwardPosition(code, repositories, kept, commit)).kind === 'holds') return false;
     throw new Error(position.ahead === null
       ? `GitSpace cannot tell whether the base workspace holds commits that ${tip.slice(0, 7)} lacks, so it was not moved`
       : `The base workspace has ${position.ahead} ${position.ahead === 1 ? 'commit' : 'commits'} that ${tip.slice(0, 7)} lacks, so it was not moved; push them to origin first`);
@@ -568,7 +571,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * and cache publications wait for it rather than being refused. Every step is repeatable, so a failed change is
    * reported and running it again finishes it. Dirty state, agents and live caches are rejected first. The current
    * branch refreshes the checkout instead: after Update base moved the project's copy forward, a checkout behind it
-   * fast-forwards to it, one already holding it is left untouched, and one with commits the copy lacks never moves. */
+   * fast-forwards to it, one already holding it is left untouched, and one with commits the copy lacks never moves,
+   * unless the project's last reset of that branch kept them all (its replaced head holds the checkout). */
   async runtimeSetBaseBranch(raw: unknown, expectedRevision: number, branch: string): Promise<CloudProjectSummary> {
     const identity = RuntimeIdentitySchema.parse(raw);
     if (!isSupportedBranchName(branch)) throw new Error('Invalid base branch');
@@ -587,12 +591,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Commit IDs are content addresses: the checkout's repository and the project's together hold both graphs.
     const repositories = [repository, source];
     const refresh = project.baseBranch === branch;
+    const lastReset = project.rewrite?.lastReset;
+    const kept = refresh && lastReset && lastReset.branch === branch ? lastReset.from : null;
     const action = refresh ? 'moving it forward' : 'changing its branch';
     if (refresh) {
       // A base workspace with no committed checkout yet has nothing to move; its project repository may not exist yet.
       const committed = (await readCurrentCheckpoint(this.ctx.storage))?.headCommit;
       const tip = committed ? await code.resolveRef(source, `refs/heads/${branch}`) : null;
-      if (!committed || tip === null || await baseCheckoutHolds(code, repositories, committed, tip)) return accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(project);
+      if (!committed || tip === null || await baseCheckoutHolds(code, repositories, committed, tip, kept)) return accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(project);
     } else if (project.revision !== expectedRevision) throw new Error(`Project revision conflict: expected ${expectedRevision}, actual ${project.revision}`);
     // Cloud-only (the GitSpace project before any machine opens it) is as live as active: its base workspace is in the cloud.
     if (project.lifecycle !== 'active' && project.lifecycle !== 'cloud-only') throw new Error(`Project must be active to change its base branch; it is ${project.lifecycle}`);
@@ -624,13 +630,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         if (current.worktreeCommit === target.worktreeCommit) return;
         const currentHead = current.headCommit ? await code.readCommit(repository, current.headCommit) : null;
         if (!currentHead || current.indexTree !== currentHead.treeHash || current.worktreeTree !== currentHead.treeHash || current.conflicts?.length || current.lfs?.heldBack.length) throw new Error(`Base workspace has uncommitted changes; commit or discard them before ${action}`);
-        if (refresh && current.headCommit && await baseCheckoutHolds(code, repositories, current.headCommit, head)) throw new Error(`The base workspace moved past ${head.slice(0, 7)} during the update`);
+        if (refresh && current.headCommit && await baseCheckoutHolds(code, repositories, current.headCommit, head, kept)) throw new Error(`The base workspace moved past ${head.slice(0, 7)} during the update`);
       },
       prepare: async current => {
         previous = current;
         previousBranchTip = await code.resolveRef(repository, `refs/heads/${branch}`);
         // The workspace's branch never loses commits it holds beyond its checkout either.
-        if (refresh && previousBranchTip !== null && previousBranchTip !== current.headCommit && await baseCheckoutHolds(code, repositories, previousBranchTip, head)) throw new Error(`The base workspace's ${branch} already holds ${head.slice(0, 7)}`);
+        if (refresh && previousBranchTip !== null && previousBranchTip !== current.headCommit && await baseCheckoutHolds(code, repositories, previousBranchTip, head, kept)) throw new Error(`The base workspace's ${branch} already holds ${head.slice(0, 7)}`);
       },
       publish: async () => {
         if (!previous) throw new Error('Base branch change has no prepared checkout');

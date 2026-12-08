@@ -23,6 +23,18 @@ export function stackPosition(status: StackStatus | null, parent: Pick<ChainWork
   return { text: `up to date with ${parent.name}`, short: null, command: null };
 }
 
+/** A workspace on the base branch whose start left it when the base branch was reset to origin's rewritten history:
+ * "base rewritten", with the command that moves its own commits onto the new base; null for any other position.
+ * Restack does not apply: it only changes what a workspace is measured against and never moves commits. */
+export function baseResetPosition(status: StackStatus | null): StackPosition | null {
+  const reset = status?.parentId === null ? status.baseReset ?? null : null;
+  if (!status || !reset) return null;
+  return {
+    text: `${status.baseBranch} was reset to origin's rewritten history and the commit this started from (${reset.sourceCommit.slice(0, 7)}) left it; Restack can't move commits, a rebase does`,
+    short: 'base rewritten', command: `git rebase --onto ${reset.head} ${reset.sourceCommit}`,
+  };
+}
+
 /**
  * A workspace's whole stack as an ordered chain, bottom first and depth-first through forks: each link merges after
  * the one it is stacked on, with its git position against that parent. Renders nothing when the workspace is in no

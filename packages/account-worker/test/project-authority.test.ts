@@ -394,6 +394,37 @@ describe('ProjectAuthorityDO', () => {
     expect((await stub.setBaseBranch(active.revision, 'develop', 'b'.repeat(40))).remote).toBeNull();
   });
 
+  it('adds the base-rewrite record to a project and an account project list stored before it, keeping their data, and mirrors the newest', async () => {
+    const stub = projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:pre-rewrite`);
+    const project = await stub.bootstrap({ id: 'pre-rewrite', name: 'Pre-rewrite', repositoryReference: 'https://github.com/someone/pre.git', baseBranch: 'main', createdBy: 'user' });
+    const index = projectEnv.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.put(project);
+    await runInDurableObject(stub, async (_authority, state) => {
+      state.storage.sql.exec('ALTER TABLE project DROP COLUMN base_rewrite_json');
+      const restarted = new ProjectAuthorityDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      expect(restarted.getProject()).toMatchObject({ id: project.id, name: 'Pre-rewrite', baseBranch: 'main', revision: project.revision });
+      expect(restarted.getProject()?.rewrite).toBeUndefined();
+    });
+    await runInDurableObject(index, async (_index, state) => {
+      state.storage.sql.exec('ALTER TABLE user_projects DROP COLUMN base_rewrite_json');
+      const restarted = new UserProjectIndexDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      const listed = restarted.list().find(entry => entry.id === project.id);
+      expect(listed).toMatchObject({ id: project.id, name: 'Pre-rewrite', revision: project.revision });
+      expect(listed?.rewrite).toBeUndefined();
+    });
+
+    // The record starts once something is recorded, and the account's list takes it.
+    const followed = await stub.updateBaseRewrite({ follow: true });
+    expect(followed.rewrite).toEqual({ follow: true, diverged: null, lastReset: null, grant: null, version: 1 });
+    expect((await index.list()).find(entry => entry.id === project.id)?.rewrite).toEqual(followed.rewrite);
+    // A copy saved earlier, with an older record or none, never replaces it.
+    await index.put({ ...project, rewrite: { follow: false, diverged: null, lastReset: null, grant: null, version: 0 } });
+    await index.put(project);
+    expect((await index.list()).find(entry => entry.id === project.id)?.rewrite?.follow).toBe(true);
+  });
+
   it('stores a new workspace\'s repositories and reads one recorded before the list as its one repository at .', async () => {
     const stub = projectEnv.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:pre-repositories`);
     const project = await stub.bootstrap({ id: 'pre-repositories', name: 'Pre-repositories', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });

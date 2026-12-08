@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { normalizeRemoteRepositoryUrl, projectRepositories, type ProjectRepository } from '@gitspace/protocol';
+import { normalizeRemoteRepositoryUrl, projectRepositories, replacedBaseRef, type BaseRewrite, type ProjectRepository } from '@gitspace/protocol';
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsRefDivergedError, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { atomicJson } from './machine-update.js';
@@ -108,9 +108,18 @@ const SIZE_UNITS: Record<string, number> = { bytes: 1, KiB: 1024, MiB: 1024 ** 2
  * when it had none) and the origin's tip it holds now (`commit`, equal to `previous` when it was already current). */
 export type ProjectCopy = { baseBranch: string; previous: string | null; commit: string };
 
-/** How a copy ended: the copy `moved` from `previous` to `commit`, was `current` already, or `diverged` (it is at
- * `previous`, which `commit`, origin's tip, does not build on); or the origin has no branches (`empty`). */
-export type ProjectCopyOutcome = ProjectCopy & { state: 'moved' | 'current' | 'diverged' } | { state: 'empty'; baseBranch: string };
+/** What the commits of a copy that diverged count in the cache of the origin: new on origin, and the copy's that origin
+ * no longer has; null where the cache cannot count them (no merge base in it). */
+export type DivergedCounts = { added: number | null; replaced: number | null };
+
+/** A copy as the machine reports it to the account (`project.base.update`): one that moved or was current; one reset to
+ * an origin that rewrote it (`reset.kept` keeps `previous`); or one that diverged and was left (`diverged`). */
+export type ProjectCopyReport = ProjectCopy & { reset?: { kept: string }; diverged?: DivergedCounts };
+
+/** How a copy ended: the copy `moved` from `previous` to `commit`, was `current` already, was `reset` to `commit`, which
+ * does not build on `previous` (kept under `kept`), or `diverged` (it is at `previous`, which `commit`, origin's tip,
+ * does not build on); or the origin has no branches (`empty`). */
+export type ProjectCopyOutcome = ProjectCopy & { state: 'moved' | 'current' } | ProjectCopy & { state: 'reset'; kept: string } | ProjectCopy & { state: 'diverged'; counts: DivergedCounts } | { state: 'empty'; baseBranch: string };
 
 export interface SeedProjectRepositoryInput {
   projectId: string;
@@ -126,7 +135,10 @@ export interface SeedProjectRepositoryInput {
   verify: boolean;
   /** SSH environment for the account's shared git identity. */
   gitEnvironment: Record<string, string>;
-  projectRepository: Pick<ArtifactsGitRemote, 'readRef' | 'publishRef' | 'advanceRef' | 'clearStaging'>;
+  projectRepository: Pick<ArtifactsGitRemote, 'readRef' | 'publishRef' | 'advanceRef' | 'resetRef' | 'clearStaging'>;
+  /** Whether a copy at a commit origin's tip does not build on is reset to the tip, keeping its head: always when the
+   * project follows rewrites (`follow`), else only from `expected`, the copy's head a person confirmed the reset from. */
+  reset: { follow: boolean; expected: string | null };
   /** Receives each change to the copy while it runs. */
   report(change: Partial<ProjectCopyOperation>): void;
   /** Kills the git the copy runs. */
@@ -177,8 +189,10 @@ async function clearInterruptedGit(path: string): Promise<void> {
  * The cache starts over only when it cannot be continued (`cacheProblem`), or when it is shallow between the copy's
  * commit and the tip, so their ancestry cannot be read from it; `fresh` reports why.
  * A copy without the branch gets the tip alone; a copy at an ancestor of the tip is fast-forwarded, the push sending
- * only the commits after it; a copy at the tip is left as it is. A copy at any other commit is not moved (`diverged`):
- * GitSpace only fast-forwards it. An origin with no branches has nothing to copy (`empty`).
+ * only the commits after it; a copy at the tip is left as it is. A copy at any other commit, which origin rewrote, is
+ * reset to the tip when `reset` allows it, its head kept under `refs/gitspace/replaced/<branch>/<ms>` in the same push
+ * (`reset`); otherwise it is not moved (`diverged`, with what the cache counts). An origin with no branches has nothing
+ * to copy (`empty`).
  */
 export async function seedProjectRepository(input: SeedProjectRepositoryInput): Promise<ProjectCopyOutcome> {
   const { signal, report } = input;
@@ -234,14 +248,20 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
       },
     });
   };
-  /** Origin's tip in the cache, with the copy's commit, or null when the origin no longer holds that commit. */
+  /** Whether the copy is reset to a tip that does not build on it. */
+  const resets = previous !== null && (input.reset.follow || input.reset.expected === previous);
+  /** Origin's tip in the cache, with the copy's commit, or null when the origin no longer holds that commit and the copy
+   * is not to be reset (a reset takes the tip without it). */
   const fetchTip = async (): Promise<string | null> => {
     report({ phase: 'fetching' });
     if (previous !== null && !await gitSucceeds(['cat-file', '-e', `${previous}^{commit}`], cache)) {
       // The copy's commit alone, then the tip: a fetch into a repository holding the copy's commit brings only the
       // commits after it. It lands on a ref, since only commits refs reach are offered to the origin as held.
       try { await fromOrigin(['--depth', '1', '--', repositoryUrl, `+${previous}:refs/gitspace/previous`]); }
-      catch (error) { if (error instanceof OriginCommitMissingError) return null; throw error; }
+      catch (error) {
+        if (!(error instanceof OriginCommitMissingError)) throw error;
+        if (!resets) return null;
+      }
     }
     // A first copy publishes the tip alone, so an empty cache fetches only the tip.
     const empty = await runGit(['for-each-ref', '--count=1', '--format=%(refname)'], { cwd: cache, environment: {}, signal }) === '';
@@ -254,7 +274,16 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
     }
     return tip;
   };
-  const diverged = (commit: string): ProjectCopyOutcome => ({ state: 'diverged', baseBranch, previous, commit });
+  const diverged = async (commit: string): Promise<ProjectCopyOutcome> => ({ state: 'diverged', baseBranch, previous, commit, counts: await divergedCounts(cache, previous, commit, signal) });
+  /** A tip that does not build on the copy: reset to it when allowed, else left. */
+  const rewritten = async (from: string, commit: string): Promise<ProjectCopyOutcome> => {
+    if (!resets) return diverged(commit);
+    const kept = replacedBaseRef(baseBranch, Date.now());
+    report({ phase: 'publishing', commit, progress: `Resetting ${baseBranch} in ${binding.repository} to origin's rewritten ${commit.slice(0, 7)}, keeping ${from.slice(0, 7)} as ${kept}` });
+    try { await input.projectRepository.resetRef({ binding, repositoryPath: cache, ref, from, commit, kept, watch }); }
+    catch (error) { if (error instanceof ArtifactsRefDivergedError) return diverged(commit); throw error; }
+    return { state: 'reset', baseBranch, previous: from, commit, kept };
+  };
   let tip = await fetchTip();
   if (tip === null) return diverged(head);
   if (previous === tip) return { state: 'current', baseBranch, previous, commit: tip };
@@ -275,13 +304,13 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
     for (const boundary of existsSync(shallow) ? (await readFile(shallow, 'utf8')).split('\n').filter(Boolean) : []) {
       if (await gitSucceeds(['merge-base', '--is-ancestor', boundary, tip], cache)) { cut = true; break; }
     }
-    if (!cut) return diverged(tip);
+    if (!cut) return rewritten(previous, tip);
     report({ fresh: `the cache is shallow between the project's copy of ${baseBranch} (${previous.slice(0, 7)}) and origin's tip (${tip.slice(0, 7)})` });
     await createCache(cache, repositoryUrl);
     tip = await fetchTip();
     if (tip === null) return diverged(head);
     if (previous === tip) return { state: 'current', baseBranch, previous, commit: tip };
-    if (!await gitSucceeds(['merge-base', '--is-ancestor', previous, tip], cache)) return diverged(tip);
+    if (!await gitSucceeds(['merge-base', '--is-ancestor', previous, tip], cache)) return rewritten(previous, tip);
   }
   const objects = await runGit(['rev-list', '--objects', '--count', tip, '--not', previous], { cwd: cache, environment: {}, signal });
   report({ phase: 'publishing', commit: tip, progress: `Publishing ${baseBranch} into ${binding.repository}: ${previous.slice(0, 7)} → ${tip.slice(0, 7)}, ${objects} objects` });
@@ -290,9 +319,18 @@ export async function seedProjectRepository(input: SeedProjectRepositoryInput): 
   return { state: 'moved', baseBranch, previous, commit: tip };
 }
 
+/** `DivergedCounts` of the copy at `previous` and origin's `tip` in the cache: counted only where the cache holds a
+ * merge base of the two, so both histories down to it. */
+async function divergedCounts(cache: string, previous: string | null, tip: string, signal: AbortSignal): Promise<DivergedCounts> {
+  if (previous === null || !await gitSucceeds(['merge-base', previous, tip], cache)) return { added: null, replaced: null };
+  const count = async (from: string, not: string) => Number(await runGit(['rev-list', '--count', from, '--not', not], { cwd: cache, environment: {}, signal }));
+  return { added: await count(tip, previous), replaced: await count(previous, tip) };
+}
+
 export interface ProjectCopyOptions {
-  /** The project as the account holds it: its origin and base branch ('HEAD': the origin's default branch). */
-  project(projectId: string): Promise<{ repositoryReference: string | null; baseBranch: string; repositories?: readonly ProjectRepository[] } | null>;
+  /** The project as the account holds it: its origin and base branch ('HEAD': the origin's default branch), and its base
+   * branch against an origin that rewrites it (whether it follows rewrites, a confirmed reset a copy may make). */
+  project(projectId: string): Promise<{ repositoryReference: string | null; baseBranch: string; repositories?: readonly ProjectRepository[]; rewrite?: BaseRewrite } | null>;
   /** This machine's data directory. Origin caches (`originCachePath`) and each project's latest copy
    * (`origins/<projectId>.copy.json`) live under it. */
   root: string;
@@ -301,10 +339,10 @@ export interface ProjectCopyOptions {
   checkouts(projectId: string, repoId: string): readonly string[];
   /** How Git reaches an origin address with the account's shared git identity. */
   gitEnvironment(repositoryUrl: string): Record<string, string>;
-  projectRepository: Pick<ArtifactsGitRemote, 'readRef' | 'publishRef' | 'advanceRef' | 'clearStaging'>;
-  /** Asks the account for Update base with a copy that moved or was current (`project.base.update`); the queued
-   * operation's id. */
-  updateBase(projectId: string, copied: ProjectCopy): Promise<string>;
+  projectRepository: Pick<ArtifactsGitRemote, 'readRef' | 'publishRef' | 'advanceRef' | 'resetRef' | 'clearStaging'>;
+  /** Reports a copy to the account (`project.base.update`): Update base with a copy that moved, was reset or was
+   * current, which returns the queued operation's id; or a copy that diverged, which queues nothing (null). */
+  updateBase(projectId: string, copied: ProjectCopyReport): Promise<string | null>;
   /** How long a copy may go without progress before it fails, in ms: `STALL_MS` unless given. */
   stallMs?: number;
 }
@@ -326,7 +364,7 @@ const PHASES: Record<NonNullable<ProjectCopyOperation['phase']>, string> = {
 const ProjectCopyRecordSchema = z.object({
   operationId: z.string(),
   projectId: z.string(),
-  state: z.enum(['running', 'moved', 'current', 'diverged', 'failed']),
+  state: z.enum(['running', 'moved', 'current', 'reset', 'diverged', 'failed']),
   phase: z.enum(['reading-origin', 'checking-cache', 'filling-cache', 'fetching', 'publishing', 'updating-base']).nullable(),
   progress: z.string().nullable(),
   received: z.object({ objects: z.number(), bytes: z.number() }),
@@ -338,6 +376,7 @@ const ProjectCopyRecordSchema = z.object({
   error: z.string().nullable(),
   then: z.enum(['updateBase']).nullable(),
   updatedBase: z.object({ state: z.enum(['done', 'failed']), message: z.string() }).nullable(),
+  kept: z.string().nullable().optional(),
   startedAt: z.string(),
   updatedAt: z.string(),
 });
@@ -349,7 +388,8 @@ export function originCachePath(root: string, projectId: string, repoId?: string
   return repoId === undefined ? join(root, 'origins', `${projectId}.git`) : join(root, 'origins', projectId, `${repoId}.git`);
 }
 
-type RunningCopy = { view: ProjectCopyOperation; controller: AbortController; stopping: boolean; recorded: Promise<void>; done: Promise<void> };
+/** A running copy; `reset` is the confirmed reset it may make, from the copy's head a person saw. */
+type RunningCopy = { view: ProjectCopyOperation; reset: { expected: string } | null; controller: AbortController; stopping: boolean; recorded: Promise<void>; done: Promise<void> };
 
 /**
  * The machine's project copies (`project.seed`) of the project's first repository: a project's other repositories are
@@ -370,8 +410,11 @@ export class ProjectCopies {
     this.origins = join(options.root, 'origins');
   }
 
-  /** Starts copying the project, or returns its copy already running, which takes on `then`. */
-  async start(projectId: string, then: 'updateBase' | null = null): Promise<ProjectCopyOperation> {
+  /** Starts copying the project, or returns its copy already running, which takes on `then` and `reset`. `reset` is a
+   * reset a person confirmed (`project.resetBase`) from `expected`, the copy's head they saw: the copy resets to an
+   * origin that rewrote the branch only while the account still records that confirmation, or when the project follows
+   * rewrites. A copy resumed after the machine restarted resets only when the project follows rewrites. */
+  async start(projectId: string, then: 'updateBase' | null = null, reset: { expected: string } | null = null): Promise<ProjectCopyOperation> {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(projectId)) throw new Error(`Invalid project id ${projectId}`);
     let held = this.running.get(projectId);
     // A copy that ended clears what its git left before the next one starts.
@@ -380,13 +423,14 @@ export class ProjectCopies {
     held = this.running.get(projectId);
     if (held) {
       if (then !== null) held.view = { ...held.view, then };
+      if (reset !== null) held.reset = reset;
       return held.view;
     }
     const now = new Date().toISOString();
     const copy = this.launch({
       operationId: crypto.randomUUID(), projectId, state: 'running', phase: 'reading-origin', progress: null, received: { objects: 0, bytes: 0 },
-      fresh: null, filledFrom: null, baseBranch: null, previous: null, commit: null, error: null, then, updatedBase: null, startedAt: now, updatedAt: now,
-    }, previous === null || previous.state === 'failed' || previous.state === 'running');
+      fresh: null, filledFrom: null, baseBranch: null, previous: null, commit: null, error: null, then, updatedBase: null, kept: null, startedAt: now, updatedAt: now,
+    }, previous === null || previous.state === 'failed' || previous.state === 'running', reset);
     await copy.recorded;
     return copy.view;
   }
@@ -427,7 +471,7 @@ export class ProjectCopies {
       if (!entry.isFile() || !entry.name.endsWith('.copy.json')) continue;
       const record = await this.record(join(this.origins, entry.name));
       if (record?.state !== 'running' || this.running.has(record.projectId)) continue;
-      this.launch({ ...record, progress: 'Continuing after the machine restarted', updatedAt: new Date().toISOString() }, true);
+      this.launch({ ...record, progress: 'Continuing after the machine restarted', updatedAt: new Date().toISOString() }, true, null);
     }
   }
 
@@ -458,7 +502,7 @@ export class ProjectCopies {
     } catch { return null; }
   }
 
-  private launch(initial: ProjectCopyOperation, verify: boolean): RunningCopy {
+  private launch(initial: ProjectCopyOperation, verify: boolean, reset: { expected: string } | null): RunningCopy {
     const { projectId } = initial;
     const path = join(this.origins, `${projectId}.copy.json`);
     const cachePath = originCachePath(this.options.root, projectId);
@@ -479,7 +523,7 @@ export class ProjectCopies {
       lastProgress = Date.now();
       if (stepped || Date.now() - written >= RECORD_INTERVAL_MS) void record(copy.view);
     };
-    const copy: RunningCopy = { view: initial, controller, stopping: false, recorded: record(initial), done: Promise.resolve() };
+    const copy: RunningCopy = { view: initial, reset, controller, stopping: false, recorded: record(initial), done: Promise.resolve() };
     this.running.set(projectId, copy);
     const stallMs = this.options.stallMs ?? STALL_MS;
     copy.done = (async () => {
@@ -492,26 +536,35 @@ export class ProjectCopies {
       }, Math.max(50, Math.min(30_000, stallMs / 4)));
       const { promise: aborted, reject } = Promise.withResolvers<never>();
       controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-      const copying = this.copy(projectId, cachePath, verify, report, controller.signal);
+      const copying = this.copy(projectId, cachePath, verify, report, controller.signal, copy.reset);
       let ending: Partial<ProjectCopyOperation> | null = null;
       try {
         const outcome = await Promise.race([copying, aborted]);
         if (outcome.state === 'diverged') {
-          ending = { state: 'diverged', baseBranch: outcome.baseBranch, previous: outcome.previous, commit: outcome.commit, error: `The project's copy of ${outcome.baseBranch} is at ${outcome.previous?.slice(0, 7)}, which origin's ${outcome.baseBranch} (${outcome.commit.slice(0, 7)}) does not build on, so it was not moved: GitSpace only fast-forwards it.` };
+          const { baseBranch, previous, commit } = outcome;
+          // The account shows it on the project page, where a person can confirm a reset.
+          try { await Promise.race([this.options.updateBase(projectId, { baseBranch, previous, commit, diverged: outcome.counts }), aborted]); }
+          catch (error) {
+            if (copy.stopping) throw error;
+            console.warn(`[gitspace-project-copy] the diverged copy of ${projectId} was not reported: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          ending = { state: 'diverged', baseBranch, previous, commit, error: `The project's copy of ${baseBranch} is at ${previous?.slice(0, 7)}, which origin's ${baseBranch} (${commit.slice(0, 7)}) does not build on: origin rewrote it, so it was not moved. Reset ${baseBranch} to origin on the project page to follow it, keeping the replaced head.` };
         } else {
           const copied = { baseBranch: outcome.baseBranch, previous: outcome.previous, commit: outcome.commit };
+          const kept = outcome.state === 'reset' ? outcome.kept : null;
           let updatedBase: ProjectCopyOperation['updatedBase'] = null;
-          if (copy.view.then === 'updateBase') {
+          // A reset is always reported: the account records it, keeps it restorable and notices it.
+          if (copy.view.then === 'updateBase' || kept !== null) {
             report({ phase: 'updating-base', ...copied });
             try {
-              const operationId = await Promise.race([this.options.updateBase(projectId, copied), aborted]);
+              const operationId = await Promise.race([this.options.updateBase(projectId, kept === null ? copied : { ...copied, reset: { kept } }), aborted]);
               updatedBase = { state: 'done', message: `Update base is moving the base workspace (operation ${operationId})` };
             } catch (error) {
               if (copy.stopping) throw error;
               updatedBase = { state: 'failed', message: error instanceof Error ? error.message : String(error) };
             }
           }
-          ending = { state: outcome.state, ...copied, updatedBase };
+          ending = { state: outcome.state, ...copied, kept, updatedBase };
         }
       } catch (error) {
         // A stopped copy stays recorded as running.
@@ -540,15 +593,19 @@ export class ProjectCopies {
     return copy;
   }
 
-  private async copy(projectId: string, cachePath: string, verify: boolean, report: (change: Partial<ProjectCopyOperation>) => void, signal: AbortSignal): Promise<Exclude<ProjectCopyOutcome, { state: 'empty' }>> {
+  private async copy(projectId: string, cachePath: string, verify: boolean, report: (change: Partial<ProjectCopyOperation>) => void, signal: AbortSignal, reset: { expected: string } | null): Promise<Exclude<ProjectCopyOutcome, { state: 'empty' }>> {
     const project = await this.options.project(projectId);
     if (!project) throw new Error(`Project ${projectId} is not in this account`);
     if (project.repositoryReference === null) throw new Error('This project has no origin repository to copy');
     const repositoryUrl = normalizeRemoteRepositoryUrl(project.repositoryReference.trim());
+    // A confirmed reset holds only while the account still records it for this branch and head.
+    const grant = project.rewrite?.grant;
+    const confirmed = reset !== null && grant != null && grant.branch === project.baseBranch && grant.expected === reset.expected && Date.parse(grant.expiresAt) > Date.now();
     const outcome = await seedProjectRepository({
       projectId, repositoryUrl, baseBranch: project.baseBranch === 'HEAD' ? null : project.baseBranch, cachePath,
       checkouts: this.options.checkouts(projectId, projectRepositories(project)[0]!.id), verify, gitEnvironment: this.options.gitEnvironment(repositoryUrl),
       projectRepository: this.options.projectRepository, report, signal,
+      reset: { follow: project.rewrite?.follow ?? false, expected: confirmed ? reset.expected : null },
     });
     if (outcome.state === 'empty') throw new Error(`${project.repositoryReference} has no commits for GitSpace to copy yet: push a first commit to it, then copy again`);
     return outcome;

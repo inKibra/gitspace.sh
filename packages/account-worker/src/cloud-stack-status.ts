@@ -48,8 +48,17 @@ class CommitHistory {
  * back to the merge base and no further. An absent ancestor cannot prove separation or a count.
  */
 export async function compareCloudHistory(code: HistoryReader, left: Tip, right: Tip) {
+  return walkCloudHistory(code, [left], [right]);
+}
+
+/**
+ * `compareCloudHistory` from several tips on each side: `leftAhead` counts the commits some left tip reaches and no
+ * right tip does, `rightAhead` the reverse (null when an absent ancestor leaves them unknown), and `bases` are the
+ * commits where both sides meet. Every tip must be held.
+ */
+export async function walkCloudHistory(code: HistoryReader, lefts: readonly Tip[], rights: readonly Tip[]) {
   const history = new CommitHistory(code);
-  const repositories = [...new Set([...left.repositories, ...right.repositories])];
+  const repositories = [...new Set([...lefts, ...rights].flatMap(tip => tip.repositories))];
   const missing = new Set<string>();
   const flags = new Map<string, number>();
   const queue: Commit[] = [];
@@ -77,8 +86,8 @@ export async function compareCloudHistory(code: HistoryReader, left: Tip, right:
     queued.add(hash);
     if (!(next & STALE)) active++;
   };
-  await reach(left.head, LEFT, true);
-  await reach(right.head, RIGHT, true);
+  for (const left of lefts) await reach(left.head, LEFT, true);
+  for (const right of rights) await reach(right.head, RIGHT, true);
   for (let examined = 0; active > 0; examined++) {
     if (examined >= STACK_WALK_LIMIT) throw new StackHistoryUnavailable(`Stack history exceeds ${STACK_WALK_LIMIT} commits`);
     const commit = queue.shift();
@@ -96,11 +105,8 @@ export async function compareCloudHistory(code: HistoryReader, left: Tip, right:
     for (const parent of commit.parents) await reach(parent, flag);
   }
   const complete = [...missing].every(hash => (flags.get(hash) ?? 0) & STALE);
-  return {
-    complete,
-    bases,
-    leftAhead: complete ? [...flags].filter(([hash, flag]) => !missing.has(hash) && (flag & (LEFT | RIGHT)) === LEFT).length : null,
-  };
+  const only = (side: number) => complete ? [...flags].filter(([hash, flag]) => !missing.has(hash) && (flag & (LEFT | RIGHT)) === side).length : null;
+  return { complete, bases, leftAhead: only(LEFT), rightAhead: only(RIGHT) };
 }
 
 /** First-parent commits read per page, and at most, when looking for one tip on the other's first-parent chain. */
@@ -377,8 +383,9 @@ async function stackPosition(authority: DurableObjectStub<ProjectAuthorityDO>, c
   };
 }
 
-/** A stacked workspace's position against its `stackedOn` parent, from cloud checkpoints and Artifacts history. Null
- * when the workspace is not in the project. */
+/** A stacked workspace's position against its `stackedOn` parent, from cloud checkpoints and Artifacts history; for a
+ * workspace on the base branch itself, whether a reset of the base branch took its start away (`baseResetPosition`).
+ * Null when the workspace is not in the project. */
 export async function readCloudStackStatus(env: Env, userId: string, projectId: string, workspaceId: string): Promise<StackStatus | null> {
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces, relations, stored] = await Promise.all([authority.getProject(), authority.listWorkspaces(), authority.listWorkspaceRelations(), authority.stackComparisons()]);
@@ -388,26 +395,78 @@ export async function readCloudStackStatus(env: Env, userId: string, projectId: 
   const baseBranch = project.baseBranch;
   const stackedOn = relations[workspaceId]?.stackedOn ?? null;
   const parent = workspaces.find(entry => entry.id === stackedOn && entry.lifecycle !== 'deleting');
-  if (!parent) return { parentId: null, parentBranch: null, baseBranch, mergeBase: null, parentAhead: 0, parentMerged: 'unknown', baseRewritten: false, instruction: null };
+  if (!parent) {
+    const reset = baseResetCandidate(project, workspace)
+      ? await baseResetPosition(env, authority, new ArtifactsCodeStore(env.ARTIFACTS), project, workspace, (await readCommittedTips(env, userId, projectId, workspace)).get('')?.tip ?? null, stored[workspaceId])
+      : null;
+    return reset ?? { parentId: null, parentBranch: null, baseBranch, mergeBase: null, parentAhead: 0, parentMerged: 'unknown', baseRewritten: false, instruction: null };
+  }
   const [child, parentTips] = await Promise.all([readCommittedTips(env, userId, projectId, workspace), readCommittedTips(env, userId, projectId, parent)]);
   let base: Promise<RepositoryTips> | undefined;
   const readBase = () => base ??= readCloudBaseTips(env, userId, project);
   return stackPosition(authority, new ArtifactsCodeStore(env.ARTIFACTS), { workspaceId, list: workspaceRepositories(workspace), child, parent, parentTips, readBase, baseBranch, stored: stored[workspaceId] });
 }
 
+/** What a workspace on the base branch keeps about the base's last reset (`baseResetPosition`): whether it took the
+ * workspace's start away, null when cloud history could not tell. */
+const BaseResetReadingSchema = z.object({ baseReset: z.boolean().nullable() });
+
+/** Whether `workspace` may have lost its start to the base branch's last reset: a workspace with a start, created
+ * before that reset of the branch in use. Only such a workspace's history is read. */
+function baseResetCandidate(project: Pick<CloudProjectSummary, 'baseBranch' | 'rewrite'>, workspace: Pick<CloudWorkspaceDefinition, 'sourceCommit' | 'createdAt' | 'kind'>): boolean {
+  const reset = project.rewrite?.lastReset;
+  return !!reset && reset.branch === project.baseBranch && workspace.sourceCommit !== null && workspace.kind === 'worktree' && Date.parse(reset.at) > Date.parse(workspace.createdAt);
+}
+
 /**
- * Every open stacked workspace's position against its parent, for the project view: the base tips and each workspace's
- * committed heads read at most once (stored checkpoints only; no runtime opens and no machine is asked), and each
- * comparison reused while its commits are unchanged. A workspace whose position can't be read (cloud history too
- * shallow, an object failing) is left out, and the others are still returned.
+ * A workspace on the base branch (stacked on nothing) whose start, its `sourceCommit`, is no longer reachable from the
+ * project's copy of the base branch after a reset of that branch, while its own branch (`child`, its committed head)
+ * still holds that start: `git rebase --onto <new head> <sourceCommit>` moves its own commits onto the new base.
+ * Restack cannot do it: it changes only what a workspace is measured against and never moves commits, and this
+ * workspace is measured against the base already. Null when the start is still on the base, the branch no longer holds
+ * it (it was rebased), or cloud history cannot tell. The reading is kept per workspace beside the stack comparisons,
+ * keyed by the commits it read, so an unchanged one walks nothing.
  */
-export async function readCloudStackPositions(env: Env, userId: string, project: Pick<CloudProjectSummary, 'id' | 'baseBranch' | 'repositories'>, worktrees: readonly CloudWorkspaceDefinition[], relations: Readonly<Record<string, WorkspaceRelations>>): Promise<Map<string, StackStatus>> {
+async function baseResetPosition(env: Env, authority: DurableObjectStub<ProjectAuthorityDO>, code: HistoryReader, project: Pick<CloudProjectSummary, 'id' | 'baseBranch'>, workspace: Pick<CloudWorkspaceDefinition, 'id' | 'sourceCommit'>, child: Tip | null, stored: { source: string; resultJson: string } | undefined): Promise<StackStatus | null> {
+  const start = workspace.sourceCommit;
+  const base = await readProjectBranchTip(env, project.id, project.baseBranch);
+  if (base === null || child === null || start === null) return null;
+  const source = JSON.stringify(['base-reset', child.head, base.head, start]);
+  let rewritten = stored?.source === source ? BaseResetReadingSchema.safeParse(JSON.parse(stored.resultJson)).data?.baseReset : undefined;
+  if (rewritten === undefined) {
+    const repositories = [...new Set([...base.repositories, ...child.repositories])];
+    try {
+      rewritten = (await forwardPosition(code, repositories, base.head, start)).kind !== 'holds' && (await forwardPosition(code, repositories, child.head, start)).kind === 'holds';
+    } catch (error) {
+      if (!(error instanceof StackHistoryUnavailable)) throw error;
+      rewritten = null;
+    }
+    await authority.putStackComparison(workspace.id, source, JSON.stringify({ baseReset: rewritten }));
+  }
+  if (!rewritten) return null;
+  return {
+    parentId: null, parentBranch: null, baseBranch: project.baseBranch, mergeBase: null, parentAhead: 0, parentMerged: 'unknown', baseRewritten: true,
+    baseReset: { sourceCommit: start, head: base.head },
+    instruction: `${project.baseBranch} was reset to origin's rewritten history, and the commit this workspace started from (${start.slice(0, 7)}) is no longer on it. If you want your branch on the new ${project.baseBranch}: \`git rebase --onto ${base.head} ${start}\`. Restack cannot do this: it only changes what a workspace is measured against and never moves commits. Optional.`,
+  };
+}
+
+/**
+ * Every open stacked workspace's position against its parent, and every open workspace on the base branch whose start
+ * the base branch's last reset took away (`baseResetPosition`), for the project view: the base tips and each
+ * workspace's committed heads read at most once (stored checkpoints only; no runtime opens and no machine is asked),
+ * and each comparison reused while its commits are unchanged. A workspace whose position can't be read (cloud history
+ * too shallow, an object failing) is left out, and the others are still returned.
+ */
+export async function readCloudStackPositions(env: Env, userId: string, project: Pick<CloudProjectSummary, 'id' | 'baseBranch' | 'repositories' | 'rewrite'>, worktrees: readonly CloudWorkspaceDefinition[], relations: Readonly<Record<string, WorkspaceRelations>>): Promise<Map<string, StackStatus>> {
   const byId = new Map(worktrees.map(definition => [definition.id, definition]));
-  const stacked = worktrees.flatMap(definition => {
+  const open = worktrees.filter(definition => definition.lifecycle !== 'archived');
+  const stacked = open.flatMap(definition => {
     const parent = byId.get(relations[definition.id]?.stackedOn ?? '');
-    return definition.lifecycle !== 'archived' && parent ? [{ definition, parent }] : [];
+    return parent ? [{ definition, parent }] : [];
   });
-  if (!stacked.length) return new Map();
+  const onBase = open.filter(definition => !byId.has(relations[definition.id]?.stackedOn ?? '') && baseResetCandidate(project, definition));
+  if (!stacked.length && !onBase.length) return new Map();
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${project.id}`);
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   const heads = new Map<string, Promise<RepositoryTips>>();
@@ -419,15 +478,25 @@ export async function readCloudStackPositions(env: Env, userId: string, project:
   const stored = authority.stackComparisons();
   let base: Promise<RepositoryTips> | undefined;
   const readBase = () => base ??= readCloudBaseTips(env, userId, project);
-  const positions = await Promise.all(stacked.map(async ({ definition, parent }): Promise<[string, StackStatus] | null> => {
+  const read = async (definition: CloudWorkspaceDefinition, position: () => Promise<StackStatus | null>): Promise<[string, StackStatus] | null> => {
     try {
-      const [comparisons, child, parentTips] = await Promise.all([stored, tips(definition), tips(parent)]);
-      return [definition.id, await stackPosition(authority, code, { workspaceId: definition.id, list: workspaceRepositories(definition), child, parent, parentTips, readBase, baseBranch: project.baseBranch, stored: comparisons[definition.id] })];
+      const status = await position();
+      return status === null ? null : [definition.id, status];
     } catch (error) {
       console.error('Stack position was not read', { workspaceId: definition.id, error: error instanceof Error ? error.message : String(error) });
       return null;
     }
-  }));
+  };
+  const positions = await Promise.all([
+    ...stacked.map(({ definition, parent }) => read(definition, async () => {
+      const [comparisons, child, parentTips] = await Promise.all([stored, tips(definition), tips(parent)]);
+      return stackPosition(authority, code, { workspaceId: definition.id, list: workspaceRepositories(definition), child, parent, parentTips, readBase, baseBranch: project.baseBranch, stored: comparisons[definition.id] });
+    })),
+    ...onBase.map(definition => read(definition, async () => {
+      const [comparisons, child] = await Promise.all([stored, tips(definition)]);
+      return baseResetPosition(env, authority, code, project, definition, child.get('')?.tip ?? null, comparisons[definition.id]);
+    })),
+  ]);
   return new Map(positions.filter(entry => entry !== null));
 }
 

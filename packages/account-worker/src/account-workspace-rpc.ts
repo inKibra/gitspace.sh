@@ -1,6 +1,6 @@
 import type { CloudProjectSummary, CloudWorkspaceDefinition, GitSpaceRpcContext } from '@gitspace/protocol';
 import {
-  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, updateProjectBaseContract, deleteProjectContract,
+  archiveProjectContract, restoreProjectContract, setProjectBaseBranchContract, setProjectRepositoryContract, updateProjectBaseContract, resetProjectBaseContract, deleteProjectContract,
   createWorkspaceContract, retryCreateWorkspaceContract, archiveWorkspaceContract, restoreWorkspaceContract, deleteWorkspaceContract,
   projectOperationContract, retryProjectOperationContract, dismissProjectOperationContract,
 } from '@gitspace/protocol/rpc-contract';
@@ -10,7 +10,7 @@ import { projectOperationView as operationView, readCloudSpaceView } from './clo
 import {
   archiveCloudProject, archiveCloudWorkspace, CloudLifecycleTargetMissing, createCloudWorkspace, deleteCloudProject, deleteCloudWorkspace, dismissCloudOperation,
   readCloudOperation, restoreCloudProject, restoreCloudWorkspace, retryCloudOperation, retryCloudWorkspaceCreation, setCloudProjectBaseBranch, setCloudProjectRepository,
-  updateCloudProjectBase,
+  resetCloudProjectBase, updateCloudProjectBase,
 } from './cloud-workspace-lifecycle.js';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -112,6 +112,16 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
       return err(errors.OperationFailed({ operation: 'update project base', message: message(error) }));
     }
   });
+  const resetBase = server.implement(resetProjectBaseContract).handler(async ({ input, errors }) => {
+    try {
+      await inProject(input.projectId);
+      const reset = await resetCloudProjectBase(env, userId, input.projectId, input.to, input.expected);
+      return ok({ operation: reset.operation && operationView(reset.operation), machine: reset.machine });
+    } catch (error) {
+      if (error instanceof CloudLifecycleTargetMissing) return err(errors.ProjectNotFound({ projectId: input.projectId }));
+      return err(errors.OperationFailed({ operation: input.to === 'origin' ? 'reset the project base to origin' : 'restore the previous project base', message: message(error) }));
+    }
+  });
   const deleteProject = server.implement(deleteProjectContract).handler(async ({ input, errors }) => {
     try { await inProject(input.projectId); return ok(operationView(await deleteCloudProject(env, userId, input.projectId, input.expectedRevision))); }
     catch (error) {
@@ -145,7 +155,7 @@ export function workspaceLifecycleCloudProcedures(env: Env, userId: string, view
   });
   return {
     project: {
-      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, updateBase, delete: deleteProject,
+      archive: archiveProject, restore: restoreProject, setBaseBranch, setRepository, updateBase, resetBase, delete: deleteProject,
       operation, operations: { retry: retryOperation, dismiss: dismissOperation },
     },
     workspace: { create, retryCreate, archive: archiveWorkspace, restore: restoreWorkspace, delete: deleteWorkspace },

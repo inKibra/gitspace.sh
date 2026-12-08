@@ -118,6 +118,63 @@ export const remoteBranchStateSchema = z.object({
 });
 export type RemoteBranchState = z.infer<typeof remoteBranchStateSchema>;
 
+const commitIdSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u);
+const commitCountSchema = z.number().int().nonnegative().nullable();
+
+/** How a rewritten base branch compares with the project's copy of it. `added`: commits new on origin. `replaced`: the
+ * copy's commits origin no longer has. `onlyInGitSpace`: commits of the copy and of the base checkout that were never
+ * on origin as GitSpace last saw it (the origin head last recorded, else the copy, which only ever moves to an origin
+ * head). Null where the history GitSpace holds cannot count it. */
+export const baseRewriteCountsSchema = z.object({ added: commitCountSchema, replaced: commitCountSchema, onlyInGitSpace: commitCountSchema });
+export type BaseRewriteCounts = z.infer<typeof baseRewriteCountsSchema>;
+
+/** Origin's head of the base branch no longer builds on the project's copy (`copy`), as a push, Check origin, Update
+ * base or a machine copy found it (`source`). */
+export const baseDivergenceSchema = baseRewriteCountsSchema.extend({
+  branch: z.string().min(1).max(512),
+  copy: commitIdSchema,
+  origin: commitIdSchema,
+  source: z.enum(['push', 'check', 'update', 'machine']),
+  seenAt: z.string().datetime(),
+});
+export type BaseDivergence = z.infer<typeof baseDivergenceSchema>;
+
+/** A reset of the project's copy of the base branch from `from` to `to`; `kept` is the ref that keeps `from`
+ * (`refs/gitspace/replaced/<branch>/<epoch-ms>`). `kind`: a person confirmed it, the project follows rewrites, or it
+ * restored the head an earlier reset replaced. */
+export const baseResetSchema = baseRewriteCountsSchema.extend({
+  branch: z.string().min(1).max(512),
+  from: commitIdSchema,
+  to: commitIdSchema,
+  kept: z.string().min(1).max(1_024),
+  kind: z.enum(['confirmed', 'follow', 'restore']),
+  at: z.string().datetime(),
+});
+export type BaseReset = z.infer<typeof baseResetSchema>;
+
+/** A confirmed reset to origin that a machine copy makes, for an origin only a machine reads: allowed while the copy is
+ * still at `expected` and until `expiresAt`. */
+export const baseResetGrantSchema = z.object({ branch: z.string().min(1).max(512), expected: commitIdSchema, expiresAt: z.string().datetime() });
+export type BaseResetGrant = z.infer<typeof baseResetGrantSchema>;
+
+/** The project's base branch against an origin that rewrites it. `follow`: the project follows rewrites, so Check
+ * origin, Update base, a machine copy and a push reset the copy on their own. `version` grows with every change, so
+ * the account's project list keeps the newest. */
+export const baseRewriteSchema = z.object({
+  follow: z.boolean(),
+  diverged: baseDivergenceSchema.nullable(),
+  lastReset: baseResetSchema.nullable(),
+  grant: baseResetGrantSchema.nullable(),
+  version: z.number().int().nonnegative(),
+});
+export type BaseRewrite = z.infer<typeof baseRewriteSchema>;
+export const NO_BASE_REWRITE: BaseRewrite = { follow: false, diverged: null, lastReset: null, grant: null, version: 0 };
+
+/** Where a reset at `at` (epoch ms) keeps the head of `branch` it replaced. */
+export function replacedBaseRef(branch: string, at: number): string {
+  return `refs/gitspace/replaced/${branch}/${at}`;
+}
+
 /** One repository of a project. `id` is stable (`setRepository` may change the URL); the first is `'origin'`.
  * `url` null: no origin (a managed scratch repository). `path`: its folder in new workspaces, `'.'` for the only one.
  * `baseBranch` keeps the `'HEAD'` sentinel. */
@@ -146,6 +203,8 @@ export const cloudProjectSummarySchema = z.object({
   revision: z.number().int().positive(),
   /** The base branch on the origin; null until first checked. Stored rows from before tracking decode as null. */
   remote: remoteBranchStateSchema.nullable().default(null),
+  /** The base branch against an origin that rewrites it; absent while nothing was ever recorded (`NO_BASE_REWRITE`). */
+  rewrite: baseRewriteSchema.optional(),
   /** `projectRepositories` of this project. Copies saved before the field lack it. */
   repositories: z.array(projectRepositorySchema).optional(),
   archivedAt: z.string().datetime().nullable(),

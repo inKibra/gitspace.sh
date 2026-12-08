@@ -21,7 +21,7 @@ The sidebar belongs to the account, not to an agent session. Projects and Settin
 
 A browser enrolls by signing in with a passkey, from a one-time invitation created by an authorized browser, or with your recovery key. It generates a non-extractable Ed25519 key in IndexedDB and signs RPC requests with that key. `gitspace open` opens the account URL; it does not create an invitation.
 
-Passkeys are enrolled from a connected browser under **Settings › Passkeys and devices**. Besides signing in new browsers, a passkey confirms sensitive actions: enrolling or revoking passkeys, creating browser invitation links, opening or answering secure-input requests, approving scripts, and changing roles, secret rules or a project's base branch.
+Passkeys are enrolled from a connected browser under **Settings › Passkeys and devices**. Besides signing in new browsers, a passkey confirms sensitive actions: enrolling or revoking passkeys, creating browser invitation links, opening or answering secure-input requests, approving scripts, changing roles, secret rules or a project's base branch, and resetting or restoring a project's base branch after its origin rewrote it.
 
 Browser grants are revocable. Enrolling a new browser does not require sharing another browser's private key.
 

@@ -1,7 +1,9 @@
 import { accountObject } from './account-objects.js';
 import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { GitDiscoveryError, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
-import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError } from './origin-access.js';
+import { ArtifactsCodeStore, artifactsProjectRepository, GitDiscoveryError, projectCode, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
+import { readBaseDivergence } from './base-rewrite.js';
+import { queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
+import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 
 /**
  * Reads the origin's branches now, as a push webhook would report them: the project's base branch and every workspace
@@ -31,7 +33,9 @@ function projectBranchHeads(project: CloudProjectSummary, workspaces: CloudWorks
 }
 
 /** Check origin: the origin's branches, read now and recorded on the project. `branches` are the project's branches on
- * the origin as a machine read them for an origin only it reads (`project.remote.branches`); the cloud then reads none. */
+ * the origin as a machine read them for an origin only it reads (`project.remote.branches`); the cloud then reads none.
+ * Origin's head of the base branch is checked for a rewrite first (`checkBaseRewrite`), while the project still holds
+ * the origin head it recorded before. */
 export async function refreshProjectRemote(env: Env, userId: string, projectId: string, branches?: ReadonlyArray<{ branch: string; commit: string }>): Promise<void> {
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const [project, workspaces] = await Promise.all([authority.getProject(), authority.listWorkspaces()]);
@@ -39,5 +43,31 @@ export async function refreshProjectRemote(env: Env, userId: string, projectId: 
   const heads = branches === undefined
     ? await readOriginHeads(env, project, workspaces)
     : project.repositoryReference === null ? [] : projectBranchHeads(project, workspaces, new Map(branches.map(({ branch, commit }) => [`refs/heads/${branch}`, commit])));
+  const base = branches === undefined ? heads.find(({ branch }) => branch === project.baseBranch)?.head ?? null : null;
+  // The heads are recorded whatever the rewrite check finds; its failure is logged.
+  if (base !== null) await checkBaseRewrite(env, userId, project, base).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'base_rewrite_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
+  });
   if (heads.length > 0) await authority.recordRemoteHeads(heads);
+}
+
+/** Whether origin's head of the base branch, `origin`, rewrote it: a head the project's copy neither holds nor reaches
+ * by a fast-forward. Its commits are fetched into the project repository first when it lacks them; a head that cannot
+ * be fetched is left as behind. A rewrite is recorded for the project page, or, in a project that follows rewrites,
+ * queues Update base to reset the copy. */
+async function checkBaseRewrite(env: Env, userId: string, project: CloudProjectSummary, origin: string): Promise<void> {
+  const reference = project.repositoryReference;
+  if (reference === null) return;
+  const code = new ArtifactsCodeStore(env.ARTIFACTS);
+  const repository = artifactsProjectRepository(project.id);
+  const copy = await code.resolveRef(repository, `refs/heads/${project.baseBranch}`);
+  if (copy === null || copy === origin) return;
+  if (await code.readCommit(repository, origin) === null) {
+    const access = await originAccess(env, reference);
+    await code.fetchOriginBranch(projectCode(project.id), access.remote, project.baseBranch, originReadCredentials(access));
+  }
+  const divergence = await readBaseDivergence(env, userId, project, origin, 'check');
+  if (divergence === null) return;
+  if (project.rewrite?.follow) await queueBaseRewriteCheck(env, project.id, project.baseBranch, 'check');
+  else await accountObject(env.PROJECT_AUTHORITY, `${userId}:${project.id}`).updateBaseRewrite({ diverged: divergence });
 }

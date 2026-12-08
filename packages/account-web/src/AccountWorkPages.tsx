@@ -1,9 +1,9 @@
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { rpcClient } from './rpc-client.js';
-import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
+import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, Switch, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
 import { Archive, Fingerprint01, FolderPlus, Plus, RefreshCcw01, Trash01, XClose } from '@untitledui/icons';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { isGitSpaceSourceRepository, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
+import { isGitSpaceSourceRepository, type BaseRewriteCounts, type CloudProjectOperation, type OriginCheckInterval, type ProjectCopyOperation } from '@gitspace/protocol';
 import { AccountSidebarContext, type SidebarSpaceSummary } from './AppSidebar.js';
 import { CreateProjectDialog, CreateWorkspaceDialog, EmptyState, PageCanvas, PageHeader, PHASE_LABEL, PHASES, spaceHolderLabel, workspacePhaseLabel, workspaceStatusLabel, WorkspaceStatusDot, type GitSpaceShellProps, type ProjectLifecycleView, type SpaceHolderView, type WorkspaceView } from './GitSpaceShell.js';
 import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
@@ -12,7 +12,7 @@ import { glyph } from './glyph.js';
 import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
-import { checkProjectOrigin, copyProjectInAndAttach, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
+import { checkProjectOrigin, copyProjectInAndAttach, resetProjectBase, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
 import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
@@ -429,6 +429,7 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
         {index === 0 ? <>
           <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
           <ProjectOriginCheckRow project={project} />
+          <ProjectFollowRewritesRow project={project} />
         </> : null}
       </div>;
     })}
@@ -532,35 +533,120 @@ function ProjectOriginCheckRow({ project }: { project: ProjectLifecycleView }) {
     </div>} />;
 }
 
+/** Follow rewrites of the base branch: when on, Check origin, Update base, a machine copy and a push reset the project's
+ * copy to an origin that rewrote it, each keeping the replaced head; when off, the project page asks first. */
+function ProjectFollowRewritesRow({ project }: { project: ProjectLifecycleView }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (project.repositoryReference === null) return null;
+  const follow = chosen ?? project.rewrite?.follow ?? false;
+  const branch = project.baseBranch;
+  return <SettingRow label={`Follow rewrites of ${branch}`} hint={`For an origin that force-pushes ${branch}, such as a generated branch. When on, GitSpace resets the project's ${branch} to origin's rewritten history on its own; when off, the project page asks you to confirm each reset. Every reset keeps the replaced head, and Restore previous ${branch} puts it back.`}
+    value={<div className="flex flex-col gap-1">
+      <Switch aria-label={`Follow rewrites of ${branch}`} label={follow ? 'On' : 'Off'} checked={follow} disabled={pending || project.lifecycle !== 'active'} onToggle={() => {
+        setPending(true); setError(null);
+        void rpcClient.project.remote.setFollowRewrites({ projectId: project.id, follow: !follow }).then((result) => {
+          if (result.status === 'error') setError(rpcErrorMessage(result.error, `Follow rewrites of ${branch}`));
+          else setChosen(result.value.follow);
+        }).finally(() => setPending(false));
+      }} />
+      {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+    </div>} />;
+}
+
+/** A rewrite's three counts as one line; a count GitSpace could not read says so. */
+function rewriteCountsLine(counts: BaseRewriteCounts): string {
+  const count = (value: number | null, what: string) => `${value === null ? '?' : value.toLocaleString('en-US')} ${what}`;
+  return [count(counts.added, 'new on origin'), count(counts.replaced, 'replaced'), count(counts.onlyInGitSpace, 'only in GitSpace')].join(' · ');
+}
+
+/** A reset of the base branch, confirmed with the person's passkey (a `project.base.reset` step-up naming the project,
+ * `to` and `expected`, the copy's head they saw): to origin's rewritten history, or back to the head the last reset
+ * replaced. `facts` name what it changes, counts included. */
+function ResetBaseDialog({ project, to, expected, facts, onCopy, onClose }: {
+  project: ProjectLifecycleView; to: 'origin' | 'previous'; expected: string; facts: readonly ReactNode[]; onCopy(copy: ProjectCopyOperation): void; onClose(): void;
+}) {
+  const branch = project.baseBranch;
+  const change = useConfirmedChange(procedureStepUp('project.resetBase', { projectId: project.id, to, expected })?.action ?? null, async (proof) => {
+    try { await resetProjectBase(project.id, to, expected, proof, onCopy); }
+    catch (failure) { return refusalOf(failure, to === 'origin' ? `Reset ${branch} to origin` : `Restore previous ${branch}`); }
+    onClose();
+    return null;
+  });
+  return <FlowDialog id={to === 'origin' ? 'reset-base' : 'restore-base'} title={to === 'origin' ? `Reset ${branch} to origin?` : `Restore previous ${branch}?`} onClose={onClose}
+    footer={<>
+      <Button variant="secondary" disabled={change.busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" leadingIcon={glyph(Fingerprint01)} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>{to === 'origin' ? 'Reset with passkey' : 'Restore with passkey'}</Button>
+    </>}>
+    <Facts title="What happens" items={facts} />
+    <Hint>{to === 'origin' ? 'Resetting' : 'Restoring'} the base branch needs your passkey. If {branch} moved since this page read it, nothing changes and you are told where it is now.</Hint>
+    {change.prompt}
+    {change.error ? <FlowError>{change.error}</FlowError> : null}
+  </FlowDialog>;
+}
+
 /** The base branch against its origin: whether GitSpace's copy is behind, when the origin was last checked, Update base
  * and Check origin. Update base runs in the background and shows here until it ends; results arrive through the
- * project list like any other project change. */
+ * project list like any other project change. When origin rewrote the base branch, a banner names the three counts and
+ * offers Reset to origin; after a reset, its line names the kept ref and offers Restore previous. */
 function ProjectOrigin({ project, operations }: { project: ProjectLifecycleView; operations: readonly CloudProjectOperation[] }) {
   const [pending, setPending] = useState<'update' | 'check' | null>(null);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [copy, setCopy] = useState<ProjectCopyOperation | null>(null);
+  const [confirming, setConfirming] = useState<'origin' | 'previous' | null>(null);
   if (project.repositoryReference === null || project.lifecycle === 'deleting') return null;
   const remote = project.remote;
+  const branch = project.baseBranch;
+  const diverged = project.rewrite?.diverged?.branch === branch ? project.rewrite.diverged : null;
+  const lastReset = project.rewrite?.lastReset?.branch === branch ? project.rewrite.lastReset : null;
   const projectOperation = latestOperation(operations, null);
   const busy = projectOperation !== null && operationActive(projectOperation);
   const updating = latestOperation(operations, null, ['project.updateBase']);
   const run = async (action: 'update' | 'check') => {
     if (pendingRef.current) return;
     pendingRef.current = true; setPending(action); setError(null);
-    try { await (action === 'update' ? updateProjectBase(project.id, setCopy) : checkProjectOrigin(project.id)); }
+    try { await (action === 'update' ? updateProjectBase(project.id, setCopy) : checkProjectOrigin(project.id, project.rewrite?.follow ?? false)); }
     catch (failure) { setError(rpcErrorMessage(failure, action === 'update' ? 'Update base' : 'Check origin')); }
     finally { pendingRef.current = false; setPending(null); setCopy(null); }
   };
+  const restore = lastReset && !busy && project.lifecycle === 'active' ? <Button variant="ghost" size="compact" onClick={() => setConfirming('previous')}>Restore previous {branch}</Button> : null;
   return <div className="flex flex-col gap-2">
+    {diverged ? <div role="region" aria-label={`Origin rewrote ${branch}`} className="flex flex-col gap-2 rounded-md border border-border p-3 text-caption">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge size="compact" color="amber">Origin rewrote <span className="font-mono">{branch}</span></Badge>
+        <span className="text-muted-foreground">origin/{branch} at <span className="font-mono">{diverged.origin.slice(0, 7)}</span> no longer builds on the project’s <span className="font-mono">{diverged.copy.slice(0, 7)}</span></span>
+      </div>
+      <p data-rewrite-counts="">{rewriteCountsLine(diverged)}</p>
+      {busy || project.lifecycle !== 'active' ? null : <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" size="compact" onClick={() => setConfirming('origin')}>Reset {branch} to origin</Button>
+        {restore}
+      </div>}
+    </div> : null}
+    {lastReset && !diverged ? <div role="status" aria-label={`Last reset of ${branch}`} className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+      <span>{lastReset.kind === 'restore' ? 'Restored' : 'Reset'} {branch} <span className="font-mono">{lastReset.from.slice(0, 7)} → {lastReset.to.slice(0, 7)}</span> {new Date(lastReset.at).toLocaleString()}{lastReset.kind === 'restore' ? '' : ` · ${rewriteCountsLine(lastReset)}`} · kept as <span className="font-mono">{lastReset.kept}</span></span>
+      {restore}
+    </div> : null}
     <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
       {remote?.behind ? <Badge size="compact" color="amber">Behind origin</Badge> : null}
-      <span>{remote === null ? 'Origin not checked yet' : remote.head === null ? `origin/${project.baseBranch} does not exist · checked ${new Date(remote.checkedAt).toLocaleString()}` : `origin/${project.baseBranch} checked ${new Date(remote.checkedAt).toLocaleString()}`}</span>
-      {!busy && remote?.behind && project.lifecycle === 'active' ? <Button variant="secondary" size="compact" loading={pending === 'update'} disabled={pending !== null} onClick={() => void run('update')}>Update base</Button> : null}
+      <span>{remote === null ? 'Origin not checked yet' : remote.head === null ? `origin/${branch} does not exist · checked ${new Date(remote.checkedAt).toLocaleString()}` : `origin/${branch} checked ${new Date(remote.checkedAt).toLocaleString()}`}</span>
+      {!busy && remote?.behind && !diverged && project.lifecycle === 'active' ? <Button variant="secondary" size="compact" loading={pending === 'update'} disabled={pending !== null} onClick={() => void run('update')}>Update base</Button> : null}
       {busy ? null : <Button variant="ghost" size="compact" loading={pending === 'check'} disabled={pending !== null} onClick={() => void run('check')} leadingIcon={glyph(RefreshCcw01)}>Check origin</Button>}
       {error ? <p role="alert" className="w-full text-caption text-destructive">{error}</p> : null}
     </div>
     {copy?.state === 'running' ? <MachineCopyProgress copy={copy} /> : null}
     {updating && updating.state !== 'succeeded' ? <OperationProgress operation={updating} /> : null}
+    {confirming === 'origin' && diverged ? <ResetBaseDialog project={project} to="origin" expected={diverged.copy} onCopy={setCopy} onClose={() => setConfirming(null)} facts={[
+      `${rewriteCountsLine(diverged)}.`,
+      <span key="move">The project’s {branch} moves from <span className="font-mono">{diverged.copy.slice(0, 7)}</span> to origin’s <span className="font-mono">{diverged.origin.slice(0, 7)}</span>; the replaced head is kept under <span className="font-mono">refs/gitspace/replaced/{branch}/…</span>, and Restore previous {branch} puts it back.</span>,
+      diverged.onlyInGitSpace === null ? `GitSpace could not count the commits of ${branch} that were only ever in GitSpace; any stay under the kept ref.` : diverged.onlyInGitSpace === 0 ? `No commit of ${branch} was only in GitSpace.` : `${diverged.onlyInGitSpace.toLocaleString('en-US')} ${diverged.onlyInGitSpace === 1 ? 'commit was' : 'commits were'} only ever in GitSpace: they leave ${branch} and stay under the kept ref.`,
+      'A clean, idle base workspace moves to the new head; a busy or changed one is left for later. Workspaces keep their branches and show “base rewritten” with the command to move them.',
+    ]} /> : null}
+    {confirming === 'previous' && lastReset ? <ResetBaseDialog project={project} to="previous" expected={lastReset.to} onCopy={setCopy} onClose={() => setConfirming(null)} facts={[
+      <span key="move">The project’s {branch} moves back from <span className="font-mono">{lastReset.to.slice(0, 7)}</span> to <span className="font-mono">{lastReset.from.slice(0, 7)}</span>, the head the last reset kept as <span className="font-mono">{lastReset.kept}</span>.</span>,
+      `The head it replaces is kept under a new ref, so this can be undone the same way.`,
+      'A clean, idle base workspace moves with it; a busy or changed one is left for later.',
+    ]} /> : null}
   </div>;
 }

@@ -1,17 +1,18 @@
 import { accountObject } from './account-objects.js';
 import { z } from 'zod';
-import type { CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
+import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
+import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { RuntimeGitCheckpoint, RuntimeSnapshot, WorkspaceState } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName, projectCode, SourceRefMissingError, type ProjectCode } from '@gitspace/runtime-workspace-do';
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
+import { baseRewriteCounts, divergenceText, readBaseDivergence, resetNoticeText, resetProjectCopy } from './base-rewrite.js';
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
 import { originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 import type { ProjectAuthorityDO } from './project-authority.js';
-import { refreshProjectRemote } from './project-remote.js';
+import { readOriginHeads, refreshProjectRemote } from './project-remote.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 import { forgetTenantScope } from './tenant-store.js';
 import type { TurnActor } from './turn-starters.js';
@@ -642,38 +643,135 @@ export async function setCloudProjectRepository(env: Env, userId: string, projec
 }
 
 const CommitIdSchema = z.string().regex(/^[0-9a-f]{40}$/u);
-/** The project's copy of its base branch as a machine left it after reading the origin itself (`project.seed`). */
-const MachineCopySchema = z.object({ baseBranch: z.string(), previous: CommitIdSchema.nullable(), commit: CommitIdSchema });
-const UpdateBaseRequestSchema = z.object({ copied: MachineCopySchema.optional() });
+const CommitCountSchema = z.number().int().nonnegative().nullable();
+/** The project's copy of its base branch as a machine left it after reading the origin itself (`project.seed`). A copy
+ * the machine reset to an origin that rewrote it carries `reset`, the ref keeping `previous`; one it found diverged and
+ * left carries `diverged`, the counts it read in its cache of the origin. */
+const MachineCopySchema = z.object({
+  baseBranch: z.string(), previous: CommitIdSchema.nullable(), commit: CommitIdSchema,
+  reset: z.object({ kept: z.string().regex(/^refs\/gitspace\/replaced\/.+\/\d+$/u) }).optional(),
+  diverged: z.object({ added: CommitCountSchema, replaced: CommitCountSchema }).optional(),
+});
+export type MachineCopy = z.infer<typeof MachineCopySchema>;
+/** A reset a person confirmed (`project.resetBase`): to origin's head, or back to the head the last reset replaced, from
+ * `expected`, the copy's head they saw. */
+const BaseResetRequestSchema = z.object({ to: z.enum(['origin', 'previous']), expected: CommitIdSchema });
+const UpdateBaseRequestSchema = z.object({
+  copied: MachineCopySchema.optional(),
+  reset: BaseResetRequestSchema.optional(),
+  /** Queued by what found origin's head moved rather than by a person (a push that rewrote the base branch, Check
+   * origin): a copy that diverged is recorded, and reset only when the project follows rewrites; one that would
+   * fast-forward is left for Update base. */
+  detect: z.enum(['push', 'check']).optional(),
+});
+/** How long a confirmed reset to origin waits for the machine copy that makes it. */
+const MACHINE_RESET_GRANT_MS = 15 * 60_000;
 
 /** Queues Update base after checking the project has an origin branch to read. `copied` is the copy a machine already
  * brought to the origin's tip, for an origin only that machine reads: the operation then reads no origin. */
-export async function updateCloudProjectBase(env: Env, userId: string, projectId: string, copied?: z.infer<typeof MachineCopySchema>): Promise<CloudProjectOperation> {
+export async function updateCloudProjectBase(env: Env, userId: string, projectId: string, copied?: MachineCopy): Promise<CloudProjectOperation> {
   const authority = await requireProject(env, userId, projectId);
   const project = await requireActiveProject(authority, projectId);
   if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
   if (!isSupportedBranchName(project.baseBranch)) throw new Error(`Base branch ${project.baseBranch} cannot be read from the origin by name`);
+  const parsed = copied === undefined ? undefined : MachineCopySchema.parse(copied);
   return queueOperation(authority, {
     projectId, workspaceId: null, kind: 'project.updateBase',
-    steps: labelled([copied === undefined ? 'Fast-forward the project base branch from origin' : 'Check the base branch a machine copied from origin', 'Move the clean base checkout']),
+    steps: labelled([parsed === undefined ? 'Fast-forward the project base branch from origin' : parsed.reset ? 'Check the base branch a machine reset to origin' : 'Check the base branch a machine copied from origin', 'Move the clean base checkout']),
     summary: `${project.baseBranch} from origin`,
-    request: copied === undefined ? {} : { copied: MachineCopySchema.parse(copied) },
+    request: parsed === undefined ? {} : { copied: parsed },
   });
 }
 
-/** Update base: the project's copy of its base branch moves to the origin's head only as a fast-forward (a copy with
- * commits the origin lacks is refused), then the clean idle base checkout follows through the base-branch change's
- * same-branch refresh. A copy a machine already moved (`copied`) is only checked: the cloud reads no origin, and takes
- * the tip the machine read as the origin's head. A busy or dirty base workspace is left for later: the copy stays
- * updated, the operation fails saying so, and running Update base again moves it. One project notice reports the
- * outcome. */
+/** A machine copy that found origin's head no longer builds on the project's copy and left it: recorded on the project
+ * with the counts the machine read and the cloud's own count of what only GitSpace holds. Nothing is queued. */
+export async function recordMachineDivergence(env: Env, userId: string, projectId: string, copied: MachineCopy): Promise<void> {
+  const authority = await requireProject(env, userId, projectId);
+  const project = await requireActiveProject(authority, projectId);
+  const parsed = MachineCopySchema.parse(copied);
+  if (parsed.diverged === undefined || parsed.previous === null || parsed.baseBranch !== project.baseBranch) throw new Error(`The machine's copy of ${parsed.baseBranch} did not diverge from the project's ${project.baseBranch}`);
+  const counts = await baseRewriteCounts(env, userId, project, parsed.previous, parsed.commit);
+  await authority.updateBaseRewrite({ diverged: {
+    branch: project.baseBranch, copy: parsed.previous, origin: parsed.commit, source: 'machine', seenAt: new Date().toISOString(),
+    added: parsed.diverged.added, replaced: parsed.diverged.replaced, onlyInGitSpace: counts.onlyInGitSpace,
+  } });
+}
+
+/** Queues a reset of the project's copy of its base branch, confirmed with the person's passkey (`project.resetBase`):
+ * to origin's head, or back to the head the last reset replaced. `expected` is the copy's head the person saw; a copy
+ * that moved since is refused, naming its head. For an origin only a machine reads, nothing is queued: the confirmed
+ * reset is recorded on the project for that machine's copy to make (`machine`), until `MACHINE_RESET_GRANT_MS` passes. */
+export async function resetCloudProjectBase(env: Env, userId: string, projectId: string, to: 'origin' | 'previous', expected: string): Promise<{ operation: CloudProjectOperation | null; machine: { expected: string; expiresAt: string } | null }> {
+  const authority = await requireProject(env, userId, projectId);
+  const project = await requireActiveProject(authority, projectId);
+  const branch = project.baseBranch;
+  const request = BaseResetRequestSchema.parse({ to, expected });
+  const head = await new ArtifactsCodeStore(env.ARTIFACTS).resolveRef(artifactsProjectRepository(projectId), `refs/heads/${branch}`);
+  if (head !== request.expected) throw new Error(`The project's ${branch} is at ${head === null ? 'no commit' : head.slice(0, 7)} now, not the ${request.expected.slice(0, 7)} you saw, so it was not reset: look again before resetting.`);
+  if (to === 'previous') {
+    const last = project.rewrite?.lastReset;
+    if (!last || last.branch !== branch) throw new Error(`The project's ${branch} has no earlier reset to restore`);
+  } else {
+    if (project.repositoryReference === null) throw new Error(`Project ${project.name} has no origin to reset its base to`);
+    // An origin the account's GitHub App covers is the cloud's to read; any other is probed for credentials it lacks.
+    const access = await originAccess(env, project.repositoryReference);
+    const readable = access.kind === 'github-app' || await readOriginHeads(env, project, []).then(() => true, (error: unknown) => {
+      if (error instanceof OriginNeedsMachineError) return false;
+      throw error;
+    });
+    if (!readable) {
+      const grant = { branch, expected: request.expected, expiresAt: new Date(Date.now() + MACHINE_RESET_GRANT_MS).toISOString() };
+      await authority.updateBaseRewrite({ grant });
+      return { operation: null, machine: { expected: grant.expected, expiresAt: grant.expiresAt } };
+    }
+  }
+  const operation = await queueOperation(authority, {
+    projectId, workspaceId: null, kind: 'project.updateBase',
+    steps: labelled([to === 'origin' ? `Reset ${branch} to origin, keeping its head` : `Restore the ${branch} the last reset replaced, keeping its head`, 'Move the clean base checkout']),
+    summary: to === 'origin' ? `Reset ${branch} to origin` : `Restore previous ${branch}`,
+    request: { reset: request },
+  });
+  return { operation, machine: null };
+}
+
+/** Origin's head of the base branch moved in a way only reading it tells (a push that rewrote it): queues Update base
+ * to read it (`detect`), which records a divergence and resets only when the project follows rewrites. Nothing is
+ * queued while another project change runs; the push's head is recorded either way. */
+export async function queueBaseRewriteCheck(env: Env, projectId: string, branch: string, source: 'push' | 'check'): Promise<CloudProjectOperation | null> {
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.getProject();
+  if (!project || project.lifecycle !== 'active' || project.baseBranch !== branch || project.repositoryReference === null) return null;
+  return queueOperation(authority, {
+    projectId, workspaceId: null, kind: 'project.updateBase',
+    steps: labelled([`Read origin's rewritten ${branch}`, 'Move the clean base checkout']),
+    summary: `${branch}: origin rewrote it`,
+    request: { detect: source },
+  }).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'base_rewrite_check_not_queued', projectId, message: failureMessage(error) }));
+    return null;
+  });
+}
+
+/**
+ * Update base: the project's copy of its base branch moves to the origin's head as a fast-forward, then the clean idle
+ * base checkout follows through the base-branch change's same-branch refresh. A copy a machine already moved or reset
+ * (`copied`) is only checked: the cloud reads no origin, and takes the tip the machine read as the origin's head.
+ * Origin's head that does not build on the copy is a rewrite: with a reset the person confirmed from the copy's head
+ * (`reset`), or in a project that follows rewrites, the copy's head is kept under `refs/gitspace/replaced/<branch>/<ms>`
+ * and the copy reset to origin's; otherwise the divergence and its counts are recorded for the project page, and the
+ * update fails (a check `detect` queued ends there). A restore (`reset.to: 'previous'`) moves the copy back to the head
+ * the last reset replaced, keeping the head it replaces. A busy or dirty base workspace is left for later: the copy
+ * stays moved, the operation fails saying so, and running Update base again moves it. One project notice reports the
+ * outcome, a reset's with its counts and kept ref.
+ */
 async function runProjectUpdateBase({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const { projectId } = operation;
-  const { copied } = UpdateBaseRequestSchema.parse(request ?? {});
+  const { copied, reset, detect } = UpdateBaseRequestSchema.parse(request ?? {});
   const project = await requireActiveProject(authority, projectId);
   const reference = project.repositoryReference;
   if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
   const branch = project.baseBranch;
+  const rewrite = project.rewrite ?? NO_BASE_REWRITE;
   const identity = { projectId, workspaceId: projectId };
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`);
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
@@ -681,11 +779,28 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   const repository = artifactsProjectRepository(projectId);
   const ref = `refs/heads/${branch}`;
   const previous = await code.resolveRef(repository, ref);
+  if (reset !== undefined && previous !== reset.expected) throw new Error(`The project's ${branch} moved to ${previous === null ? 'no commit' : previous.slice(0, 7)} since you looked (${reset.expected.slice(0, 7)}), so it was not reset: look again before resetting.`);
   let head: string;
   let moved: boolean;
-  if (copied !== undefined) {
+  let done: BaseReset | null = null;
+  const resetTo = async (from: string, to: string, kind: BaseReset['kind'], counts: BaseRewriteCounts): Promise<BaseReset> => {
+    const kept = await resetProjectCopy(code, projectId, branch, from, to);
+    return { branch, from, to, kept, kind, at: new Date().toISOString(), ...counts };
+  };
+  if (reset?.to === 'previous') {
+    const last = rewrite.lastReset;
+    if (!last || last.branch !== branch || previous === null) throw new Error(`The project's ${branch} has no earlier reset to restore`);
+    done = await resetTo(previous, last.from, 'restore', { added: null, replaced: null, onlyInGitSpace: null });
+    head = last.from;
+    moved = true;
+  } else if (copied !== undefined) {
     if (copied.baseBranch !== branch) throw new Error(`The machine copied ${copied.baseBranch} from origin, but the project's base branch is ${branch}: update again.`);
     if (previous !== copied.commit) throw new Error(`The project's ${branch} is at ${previous === null ? 'no commit' : previous.slice(0, 7)}, not origin's ${copied.commit.slice(0, 7)} that the machine copied, so the base checkout was not moved: update again.`);
+    if (copied.reset !== undefined && copied.previous !== null) {
+      const grant = rewrite.grant;
+      const confirmed = grant !== null && grant.branch === branch && grant.expected === copied.previous;
+      done = { branch, from: copied.previous, to: copied.commit, kept: copied.reset.kept, kind: confirmed ? 'confirmed' : 'follow', at: new Date().toISOString(), ...await baseRewriteCounts(env, userId, project, copied.previous, copied.commit) };
+    }
     head = copied.commit;
     moved = copied.previous !== copied.commit;
   } else {
@@ -694,21 +809,45 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
       throw error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public' ? new OriginNeedsMachineError(reference) : error;
     });
     const position: ForwardPosition = previous === null ? { kind: 'forward' } : await forwardPosition(code, [repository], previous, head);
-    if (position.kind === 'diverged') {
-      throw new Error(position.ahead === null
-        ? `GitSpace cannot tell whether origin's ${branch} (${head.slice(0, 7)}) fast-forwards the project's copy: its cloud history is incomplete, so it was not moved.`
-        : `The project's ${branch} has ${position.ahead} ${position.ahead === 1 ? 'commit' : 'commits'} that origin's ${branch} (${head.slice(0, 7)}) lacks, so it was not moved: GitSpace only fast-forwards it. Push those commits to origin, then update again.`);
+    const follows = reset?.to === 'origin' || rewrite.follow;
+    if (position.kind === 'diverged' && position.ahead === null && !follows) {
+      throw new Error(`GitSpace cannot tell whether origin's ${branch} (${head.slice(0, 7)}) fast-forwards the project's copy: its cloud history is incomplete, so it was not moved.`);
     }
-    if (position.kind === 'forward') await code.copyCommit(repository, repository, ref, head, previous);
-    moved = position.kind === 'forward';
+    if (position.kind === 'diverged' && previous !== null) {
+      const counts = await baseRewriteCounts(env, userId, project, previous, head);
+      if (follows) {
+        done = await resetTo(previous, head, reset?.to === 'origin' ? 'confirmed' : 'follow', counts);
+      } else {
+        const divergence: BaseDivergence = { branch, copy: previous, origin: head, source: detect ?? 'update', seenAt: new Date().toISOString(), ...counts };
+        await authority.updateBaseRewrite({ diverged: divergence });
+        await authority.recordRemoteHeads([{ branch, head }]);
+        const found = `${divergenceText(divergence)} GitSpace did not move it: Reset ${branch} to origin on the project page follows origin, keeping the replaced head; or push the replaced commits to origin, then update again.`;
+        if (detect !== undefined) { await space.runtimeProjectNotice(identity, found); return; }
+        throw new Error(found);
+      }
+    } else if (detect !== undefined) {
+      // A check moves nothing that is not a rewrite: Update base fast-forwards it.
+      await authority.recordRemoteHeads([{ branch, head }]);
+      return;
+    } else if (position.kind === 'forward') {
+      await code.copyCommit(repository, repository, ref, head, previous);
+    }
+    moved = position.kind !== 'holds';
+  }
+  const origin = reset?.to === 'previous' ? project.remote?.head ?? null : head;
+  if (done !== null) {
+    // Recorded before the base checkout moves: the checkout's commits that the replaced head keeps may leave it. A
+    // restore leaves the copy diverged from origin's head again, counted as it now stands.
+    const diverged = reset?.to === 'previous' && origin !== null ? await readBaseDivergence(env, userId, project, origin, 'update') : null;
+    await authority.updateBaseRewrite({ lastReset: done, diverged, grant: null });
   }
   await advance();
   let left: string | null = null;
   try { await space.runtimeSetBaseBranch(identity, project.revision, branch); }
   catch (error) { left = failureMessage(error); }
   // The origin head was read just now: record it, which recomputes what is behind it against the moved copy.
-  await authority.recordRemoteHeads([{ branch, head }]);
-  const outcome = moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
+  if (origin !== null) await authority.recordRemoteHeads([{ branch, head: origin }]);
+  const outcome = done !== null ? resetNoticeText(done) : moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
   const text = left === null ? outcome : `${outcome} The base workspace was left for later: ${left}`;
   await space.runtimeProjectNotice(identity, text);
   if (left !== null) throw new Error(text);

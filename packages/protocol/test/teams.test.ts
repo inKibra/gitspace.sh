@@ -239,6 +239,9 @@ describe('procedure policy', () => {
       ['project.setBaseBranch', { ...project, baseBranch: 'develop' }, { purpose: 'project.base-branch.set', targets: ['crumb', 'develop'] }, 'crumb', 'Switch Crumb\'s base branch to develop'],
       ['project.archive', project, { purpose: 'project.archive', targets: ['crumb'] }, 'crumb', 'Archive project Crumb'],
       ['project.delete', project, { purpose: 'project.delete', targets: ['crumb'] }, 'crumb', 'Delete project Crumb and its workspaces'],
+      // A base reset names the direction and the copy's head the person saw, so a proof for another head confirms nothing.
+      ['project.resetBase', { projectId: 'crumb', to: 'origin', expected: 'a'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'origin', 'a'.repeat(40)] }, 'crumb', 'Reset Crumb\'s base branch from aaaaaaa to origin\'s rewritten history'],
+      ['project.resetBase', { projectId: 'crumb', to: 'previous', expected: 'b'.repeat(40) }, { purpose: 'project.base.reset', targets: ['crumb', 'previous', 'b'.repeat(40)] }, 'crumb', 'Restore Crumb\'s base branch to the head its last reset replaced'],
       ['secrets.rule.set', { scope: 'project', projectId: 'crumb', name: 'DEPLOY_KEY', change: { kind: 'rule', rule: {} } }, { purpose: 'secret.rule.set', targets: ['project', 'crumb', 'DEPLOY_KEY'] }, 'crumb', 'Change the rule for Crumb\'s secret DEPLOY_KEY'],
       ['secrets.rule.set', { scope: 'team', projectId: 'crumb', name: 'SHARED', change: { kind: 'shellForbidden', forbidden: true } }, { purpose: 'secret.rule.set', targets: ['team', 'SHARED'] }, null, 'Forbid the cleared shell for team secret SHARED'],
       // An ask's rule names `ask`, so a proof for a project secret of the same name confirms nothing.
@@ -264,7 +267,7 @@ describe('procedure policy', () => {
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
     expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.decline', { proposalId: 'p-1', reason: 'no' })).toBeNull();

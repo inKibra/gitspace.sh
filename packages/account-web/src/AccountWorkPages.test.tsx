@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
-import type { CloudProjectOperation } from '@gitspace/protocol';
+import type { BaseDivergence, BaseReset, CloudProjectOperation } from '@gitspace/protocol';
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { AccountWorkPages, type AccountWorkPagesProps } from './AccountWorkPages.js';
 import { verticalSliceFixture } from './App.js';
@@ -15,13 +15,15 @@ import { Toasts } from './toasts.js';
 const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
-  repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(),
+  repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(), resetBase: vi.fn(), proofs: new Array<string>(),
 }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: {
   github: { projectAccess: rpc.projectAccess, repositoryAccess: rpc.repositoryAccess, install: { start: rpc.installStart } },
   project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
   runtime: { attachment: { cache: { request: rpc.attach } } },
-} }));
+},
+// A call confirmed with the passkey carries its proof.
+stepUpRpcClient: (proof: string) => { rpc.proofs.push(proof); return { project: { resetBase: rpc.resetBase } }; } }));
 // Step-ups the dialogs ask for: each proof names its purpose.
 const stepUps = vi.hoisted(() => ({ requested: new Array<unknown>() }));
 vi.mock('./passkeys.js', () => ({
@@ -159,6 +161,44 @@ it('offers Update base only for a project behind its origin and reports the refu
   await act(async () => { update[0]!.click(); });
   expect(rpc.updateBase).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha' });
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toBe('Commit or discard the base workspace changes first'));
+});
+
+it('shows a base branch origin rewrote with its three counts, resets it only with the passkey, and offers Restore once it was reset', async () => {
+  const checkedAt = '2026-12-07T12:00:00.000Z';
+  const copy = '2'.repeat(40);
+  const origin = '4'.repeat(40);
+  const diverged: BaseDivergence = { branch: 'main', copy, origin, source: 'push', seenAt: checkedAt, added: 1654, replaced: 207, onlyInGitSpace: 3 };
+  const rewritten: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/inKibra/alpha.git', remote: { head: origin, checkedAt, behind: true },
+    rewrite: { follow: false, diverged, lastReset: null, grant: null, version: 1 } };
+  rpc.proofs = [];
+  rpc.resetBase.mockResolvedValueOnce({ status: 'ok', value: { operation: { id: 'reset-1' }, machine: null } });
+  await render({}, [rewritten]);
+  const banner = container.querySelector('[aria-label="Origin rewrote main"]');
+  expect(banner?.querySelector('[data-rewrite-counts]')?.textContent).toBe('1,654 new on origin · 207 replaced · 3 only in GitSpace');
+  // Update base would refuse a rewrite; Restore has nothing to restore yet.
+  const labels = () => [...container.querySelectorAll('button')].map((button) => button.textContent);
+  expect(labels()).not.toContain('Update base');
+  expect(labels()).not.toContain('Restore previous main');
+  await act(() => [...banner?.querySelectorAll('button') ?? []].find((button) => button.textContent === 'Reset main to origin')?.click());
+  // The confirm names the counts and asks for the passkey naming the project, the direction and the head seen.
+  expect(dialog('reset-base')?.textContent).toContain('1,654 new on origin · 207 replaced · 3 only in GitSpace');
+  expect(dialog('reset-base')?.textContent).toContain('3 commits were only ever in GitSpace');
+  expect(stepUps.requested).toEqual([{ purpose: 'project.base.reset', targets: ['alpha', 'origin', copy] }]);
+  expect(rpc.resetBase).not.toHaveBeenCalled();
+  await press('reset-base', 'Reset with passkey');
+  expect(rpc.proofs).toEqual(['project.base.reset:passkey']);
+  expect(rpc.resetBase).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', to: 'origin', expected: copy });
+  expect(dialog('reset-base')).toBeNull();
+
+  // Once reset, its line names the kept ref and offers Restore, confirmed with the passkey from the head it holds now.
+  const kept = 'refs/gitspace/replaced/main/1765108800000';
+  const lastReset: BaseReset = { branch: 'main', from: copy, to: origin, kept, kind: 'confirmed', at: checkedAt, added: 1654, replaced: 207, onlyInGitSpace: 3 };
+  await render({}, [{ ...rewritten, remote: { head: origin, checkedAt, behind: false }, rewrite: { follow: false, diverged: null, lastReset, grant: null, version: 2 } }]);
+  expect(container.querySelector('[aria-label="Origin rewrote main"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Last reset of main"]')?.textContent).toContain(kept);
+  await act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Restore previous main')?.click());
+  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'project.base.reset', targets: ['alpha', 'previous', origin] });
+  expect(dialog('restore-base')?.textContent).toContain(kept);
 });
 
 it('changes a project base branch from Settings at its current revision, the GitSpace project\'s like any other, and says what its repository means for releases', async () => {

@@ -14,7 +14,7 @@ import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol
 import { requireWorkspaceAccess } from './runtime-access.js';
 import { ensureProjectCodeRepository, ensureRuntimeCodeRepository } from './account-runtime-host.js';
 import { originAccess } from './origin-access.js';
-import { updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
+import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease } from './release-worker.js';
 import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
 
@@ -40,17 +40,23 @@ async function projectRepositoryCredentials(env: Env, userId: string, machine: s
   return code.credentials(target.repository, input.scope);
 }
 
+const CommitCountSchema = z.number().int().nonnegative().nullable();
 const MachineProjectBaseUpdateSchema = z.object({
   projectId: z.string().min(1),
-  copied: z.object({ baseBranch: z.string().min(1), previous: z.string().nullable(), commit: z.string() }),
+  copied: z.object({
+    baseBranch: z.string().min(1), previous: z.string().nullable(), commit: z.string(),
+    reset: z.object({ kept: z.string() }).optional(),
+    diverged: z.object({ added: CommitCountSchema, replaced: CommitCountSchema }).optional(),
+  }),
 });
 
-/** Update base for a project only its bridge machine reads, run by that machine once its copy of the base branch moved
- * or was current (`project.seed` with `then: 'updateBase'`), through the same `updateCloudProjectBase` as the browser's
- * `project.updateBase` with `copied`: fast-forward only, the cloud checking the project's copy is at `copied.commit`.
- * Only a machine with a ready checkout of the project's base workspace asks, as for the project repository's write
- * lease. Returns the queued operation's id. */
-export async function machineProjectBaseUpdate(env: Env, userId: string, machineId: string, payload: Record<string, unknown>): Promise<{ operationId: string }> {
+/** Update base for a project only its bridge machine reads, run by that machine once its copy of the base branch moved,
+ * was reset to an origin that rewrote it (`copied.reset`), or was current (`project.seed` with `then: 'updateBase'`),
+ * through the same `updateCloudProjectBase` as the browser's `project.updateBase` with `copied`: the cloud checks the
+ * project's copy is at `copied.commit`. A copy the machine found diverged and left (`copied.diverged`) is recorded on
+ * the project (`recordMachineDivergence`) and queues nothing. Only a machine attached to the project's base workspace
+ * asks, as for the project repository's write lease. Returns the queued operation's id, null when none was queued. */
+export async function machineProjectBaseUpdate(env: Env, userId: string, machineId: string, payload: Record<string, unknown>): Promise<{ operationId: string | null }> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Update base belongs to a different account');
   const input = MachineProjectBaseUpdateSchema.parse(payload);
   const machine = RuntimeMachineIdSchema.parse(machineId);
@@ -61,6 +67,10 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
   // checkout can't be required: a base whose copy is behind may be uncheckable until this update moves it (a branch
   // with stray gitlinks, 2026-11-28).
   if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new Error('Update base from a machine requires its attachment to the base workspace');
+  if (input.copied.diverged !== undefined) {
+    await recordMachineDivergence(env, userId, input.projectId, input.copied);
+    return { operationId: null };
+  }
   const operation = await updateCloudProjectBase(env, userId, input.projectId, input.copied);
   return { operationId: operation.id };
 }

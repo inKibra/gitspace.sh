@@ -613,6 +613,34 @@ describe('GitHub App', () => {
     expect((await authority(current.id).getProject())?.remote?.head).toBe(pushed);
   });
 
+  it('queues Update base to read a force-push to a project\'s base branch, and nothing for an ordinary push or another branch', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    const pantry = await project('Pantry', 'https://github.com/inkibra/pantry');
+    installationApi(key, 91, 'inKibra', { names: ['inKibra/pantry'] });
+    expect(outcome(await setupCallback(91, 'install', await installState())).get('github')).toBe('installed');
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${pantry.id}`);
+    const history = artifactsHistory();
+    const root = history.commit([], `project-${pantry.id}`);
+    history.ref(`project-${pantry.id}`, 'refs/heads/main', root);
+    const rewritten = history.commit([]);
+    const push = async (deliveryId: string, change: { ref: string; after: string; forced: boolean }) => {
+      const body = JSON.stringify({ installation: { id: 91 }, repository: { full_name: 'inKibra/pantry' }, deleted: false, ...change });
+      expect((await deliver('push', deliveryId, body, await signature(body))).status).toBe(202);
+      return (await github().state()).deliveries.find((delivery) => delivery.id === deliveryId)?.outcome;
+    };
+    const checks = async () => (await authority.visibleOperations()).filter((operation) => operation.kind === 'project.updateBase');
+
+    expect(await push('push-feature', { ref: 'refs/heads/feature', after: rewritten, forced: true })).toBe(`feature → ${rewritten.slice(0, 7)} for 1 project`);
+    expect(await push('push-plain', { ref: 'refs/heads/main', after: rewritten, forced: false })).toBe(`main → ${rewritten.slice(0, 7)} for 1 project`);
+    expect(await checks()).toEqual([]);
+    expect(await push('push-forced', { ref: 'refs/heads/main', after: rewritten, forced: true })).toBe(`main → ${rewritten.slice(0, 7)} for 1 project; rewrite checked in 1 project`);
+    const [queued] = await checks();
+    expect(queued).toMatchObject({ kind: 'project.updateBase', summary: 'main: origin rewrote it' });
+    expect(await authority.operationRequest(queued?.id ?? '')).toEqual({ detect: 'push' });
+  });
+
   it('checks a covered origin only with an installation token, recording tracked branches it lacks as absent', async () => {
     const key = await rsaKey('pkcs1');
     await createApp(key);

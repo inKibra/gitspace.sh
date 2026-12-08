@@ -1,6 +1,6 @@
 import { accountObject } from './account-objects.js';
 import { Result } from 'better-result';
-import { cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type ProjectRepository, type RemoteBranchState } from '@gitspace/protocol';
+import { baseRewriteSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema, DEVICE_SOCKET_PROTOCOL, GITSPACE_SOURCE_BRANCH, GITSPACE_SOURCE_PROJECT_ROLE, GITSPACE_SOURCE_REPOSITORY, hostedServicePointerSchema, hostedServiceUrlKind, isGitSpaceSourceRepository, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, ORIGIN_CHECK_INTERVAL_MS, originCheckIntervalSchema, projectRepositories, remoteBranchStateSchema, RPC_DEVICE_HEADER, socketProtocolProof, type BaseRewrite, type GitSpaceSourceProvenance, type HostedServicePointer, type OriginCheckInterval, type ProjectRepository, type RemoteBranchState } from '@gitspace/protocol';
 import { workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { OriginNeedsMachineError } from './origin-access.js';
 import { readOriginHeads } from './project-remote.js';
@@ -56,6 +56,9 @@ import type { EnvironmentImportRead } from './environment-import.js';
 
 const LfsRecheckSchema = z.object({ after: z.number(), cursor: z.string() });
 const RemoteHeadsSchema = z.array(z.object({ branch: z.string().min(1).max(512), head: remoteBranchStateSchema.shape.head })).max(1_000);
+/** A change to a project's `BaseRewrite`: the fields it sets. */
+const BaseRewritePatchSchema = baseRewriteSchema.omit({ version: true }).partial();
+export type BaseRewritePatch = z.input<typeof BaseRewritePatchSchema>;
 /** Origin-tracking columns on `project`, `workspaces` and `user_projects`; null until the branch is first checked. */
 const REMOTE_COLUMNS: Record<string, string> = { remote_head: 'TEXT', remote_checked_at: 'TEXT', remote_behind: 'INTEGER' };
 /** Lifecycles after which a workspace's (or a project's) machine checkouts are no longer needed. */
@@ -187,6 +190,8 @@ interface ProjectIndexRow extends Record<string, SqlStorageValue>, RemoteColumns
   source_json: string | null;
   /** A project of several repositories: its `ProjectRepository` list as JSON, recorded at creation; null for one. */
   repositories_json: string | null;
+  /** The base branch against an origin that rewrites it (`BaseRewrite`) as JSON; null until something was recorded. */
+  base_rewrite_json: string | null;
 }
 
 interface WorkspaceRow extends Record<string, SqlStorageValue>, RemoteColumns {
@@ -352,6 +357,7 @@ function projectSummary(row: ProjectIndexRow): CloudProjectSummary {
     source: row.source_json ? JSON.parse(row.source_json) as GitSpaceSourceProvenance : null,
     revision: row.revision,
     remote: remoteState(row),
+    ...row.base_rewrite_json ? { rewrite: baseRewriteSchema.parse(JSON.parse(row.base_rewrite_json)) } : {},
     repositories: stored?.map((entry, index) => index === 0 ? { ...entry, url: row.repository_reference, baseBranch: row.base_branch } : entry)
       ?? projectRepositories({ repositoryReference: row.repository_reference, baseBranch: row.base_branch }),
     archivedAt: row.archived_at,
@@ -570,7 +576,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         -- workspace is seeded once even when no one was given it.
         CREATE TABLE IF NOT EXISTS handle_seeds(workspace_id TEXT PRIMARY KEY,seeded_at INTEGER NOT NULL);
       `);
-      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT']) {
+      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT', 'base_rewrite_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE user_projects ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -1553,7 +1559,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     // An origin check does not revise the project, so of two summaries at one revision the later check wins.
     const laterRemote = 'excluded.revision>user_projects.revision OR excluded.remote_checked_at>=COALESCE(user_projects.remote_checked_at,\'\')';
     this.ctx.storage.sql.exec(
-      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,repositories_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO user_projects(project_id,name,lifecycle,repository_reference,base_branch,revision,archived_at,updated_at,role,source_json,remote_head,remote_checked_at,remote_behind,repositories_json,base_rewrite_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(project_id) DO UPDATE SET
          name=excluded.name,
          lifecycle=excluded.lifecycle,
@@ -1567,7 +1573,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
          repositories_json=COALESCE(excluded.repositories_json,user_projects.repositories_json),
          remote_head=CASE WHEN ${laterRemote} THEN excluded.remote_head ELSE user_projects.remote_head END,
          remote_checked_at=CASE WHEN ${laterRemote} THEN excluded.remote_checked_at ELSE user_projects.remote_checked_at END,
-         remote_behind=CASE WHEN ${laterRemote} THEN excluded.remote_behind ELSE user_projects.remote_behind END
+         remote_behind=CASE WHEN ${laterRemote} THEN excluded.remote_behind ELSE user_projects.remote_behind END,
+         base_rewrite_json=CASE WHEN COALESCE(json_extract(excluded.base_rewrite_json,'$.version'),-1)>=COALESCE(json_extract(user_projects.base_rewrite_json,'$.version'),-1) THEN excluded.base_rewrite_json ELSE user_projects.base_rewrite_json END
        WHERE excluded.revision >= user_projects.revision`,
       input.id,
       input.name,
@@ -1583,6 +1590,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       input.remote?.checkedAt ?? null,
       input.remote ? Number(input.remote.behind) : null,
       input.repositories && input.repositories.length > 1 ? JSON.stringify(input.repositories) : null,
+      // A summary without it (a copy saved before it existed) keeps the one recorded.
+      input.rewrite ? JSON.stringify(input.rewrite) : null,
     );
     const row = this.ctx.storage.sql.exec<ProjectIndexRow>(
       'SELECT * FROM user_projects WHERE project_id=?',
@@ -1868,7 +1877,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           `);
         });
       }
-      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT']) {
+      for (const column of ['role TEXT', 'source_json TEXT', 'repositories_json TEXT', 'base_rewrite_json TEXT']) {
         try { this.ctx.storage.sql.exec(`ALTER TABLE project ADD COLUMN ${column}`); }
         catch (error) { if (!(error instanceof Error) || !/duplicate column name/u.test(error.message)) throw error; }
       }
@@ -2157,6 +2166,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       }
       this.ctx.storage.sql.exec("UPDATE workspaces SET branch=?,source_ref=CASE WHEN source_kind='base' THEN ? ELSE source_ref END,source_commit=?,revision=revision+1,updated_at=? WHERE workspace_id=? AND kind='base'", baseBranch, baseBranch, sourceCommit, now, current.id);
       this.ctx.storage.sql.exec('UPDATE project SET base_branch=?,revision=revision+1,updated_at=?', baseBranch, now);
+      // What was found and done about the old base branch's rewrites drops with it.
+      if (current.baseBranch !== baseBranch && current.rewrite) this.writeBaseRewrite({});
       return this.requireProject();
     });
   }
@@ -2173,6 +2184,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('UPDATE project SET remote_head=NULL,remote_checked_at=NULL,remote_behind=NULL');
       this.ctx.storage.sql.exec('UPDATE workspaces SET remote_head=NULL,remote_checked_at=NULL,remote_behind=NULL');
       this.ctx.storage.sql.exec('UPDATE project SET repository_reference=?,revision=revision+1,updated_at=?', reference, new Date().toISOString());
+      // A divergence or confirmed reset read from the old origin says nothing about the new one.
+      if (current.rewrite?.diverged || current.rewrite?.grant) this.writeBaseRewrite({ diverged: null, grant: null });
       return this.requireProject();
     });
   }
@@ -2208,6 +2221,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         for (const { workspace, branch, head, behind } of states) {
           if (workspace === null) this.ctx.storage.sql.exec('UPDATE project SET remote_head=?,remote_checked_at=?,remote_behind=? WHERE base_branch=?', head, checkedAt, Number(behind), branch);
           else this.ctx.storage.sql.exec('UPDATE workspaces SET remote_head=?,remote_checked_at=?,remote_behind=? WHERE workspace_id=? AND branch=?', head, checkedAt, Number(behind), workspace.id, branch);
+          // The copy holds origin's head again: what diverged before is over.
+          if (workspace === null && head !== null && !behind && this.requireProject().rewrite?.diverged) this.writeBaseRewrite({ diverged: null });
         }
         return this.requireProject();
       });
@@ -2217,6 +2232,28 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     // A failed update fails its caller only; the next one still runs.
     this.remoteUpdates = update.catch(() => undefined);
     return update;
+  }
+
+  /** `patch` applied to the project's base branch against an origin that rewrites it, inside a commit. A divergence,
+   * reset or grant of a branch other than the base branch is dropped: it says nothing about the branch in use. The
+   * version advances, so the account's project list keeps the newest. */
+  private writeBaseRewrite(patch: BaseRewritePatch): CloudProjectSummary {
+    const project = this.requireProject();
+    const current = project.rewrite ?? NO_BASE_REWRITE;
+    const next = baseRewriteSchema.parse({ ...current, ...BaseRewritePatchSchema.parse(patch), version: current.version + 1 });
+    const ofBase = <T extends { branch: string }>(entry: T | null): T | null => entry?.branch === project.baseBranch ? entry : null;
+    const stored: BaseRewrite = { ...next, diverged: ofBase(next.diverged), lastReset: ofBase(next.lastReset), grant: ofBase(next.grant) };
+    this.ctx.storage.sql.exec('UPDATE project SET base_rewrite_json=?', JSON.stringify(stored));
+    return this.requireProject();
+  }
+
+  /** Records a change to the base branch against an origin that rewrites it (`BaseRewrite`): the follow setting, a
+   * divergence found, a reset made, or a confirmed reset a machine copy may make. Mirrored into the account's project
+   * list. */
+  async updateBaseRewrite(patch: BaseRewritePatch): Promise<CloudProjectSummary> {
+    const updated = this.commit('project', null, () => this.writeBaseRewrite(patch));
+    await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).put(updated);
+    return updated;
   }
 
   getProject(): CloudProjectSummary | null {

@@ -309,7 +309,7 @@ export async function startMachineRuntime() {
     environments,
     deployment: { launch: (input) => launcher.launch(input) },
     projects: {
-      seed: (projectId, then) => projectCopies.start(projectId, then),
+      seed: (projectId, then, reset) => projectCopies.start(projectId, then, reset),
       seedOperation: (projectId, operationId) => projectCopies.read(projectId, operationId),
       originBranches: (projectId, branches) => readProjectOriginBranches(projectCopy, projectId, branches),
     },

@@ -718,12 +718,15 @@ export class CloudFileStore {
     }
     return filter === 'lfs';
   }
-  /** Records `checkpoint` as a snapshot of the repository `key` (`repositoryKey`) names. */
+  /** Records `checkpoint` as a snapshot of the repository `key` (`repositoryKey`) names. A snapshot recorded before is
+   * the same one only with the same repository and checkpoint; reached again from another `predecessor` (a base checkout
+   * moved back to a head it held, as restoring a reset base branch does), it keeps the predecessor it was first recorded
+   * with: that is the history it holds, and taking the new one would loop the walks along predecessors. */
   private recordCommit(checkpoint: Checkpoint, predecessor: string | null, key: string): void {
     const encoded = canonicalJson(checkpoint);
     const prior = this.storage.sql.exec<{ predecessor: string | null; checkpoint: string; repo: string }>('SELECT predecessor,checkpoint,repo FROM runtime_code_commits WHERE commit_id=?', checkpoint.worktreeCommit).toArray()[0];
     if (prior) {
-      if (prior.repo !== key || prior.predecessor !== predecessor || checkpointIdentity(RuntimeGitCheckpointSchema.parse(JSON.parse(prior.checkpoint))) !== checkpointIdentity(checkpoint)) throw new Error('Immutable checkpoint publication changed');
+      if (prior.repo !== key || checkpointIdentity(RuntimeGitCheckpointSchema.parse(JSON.parse(prior.checkpoint))) !== checkpointIdentity(checkpoint)) throw new Error('Immutable checkpoint publication changed');
       return;
     }
     this.storage.sql.exec('INSERT INTO runtime_code_commits(commit_id,predecessor,checkpoint,recorded_at,repo) VALUES(?,?,?,?,?)', checkpoint.worktreeCommit, predecessor, encoded, Date.now(), key);

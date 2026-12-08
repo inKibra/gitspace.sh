@@ -45,7 +45,7 @@ import { ProjectAgentVolume, StripVolume } from './chatter/ChatterVolume.js';
 import { blocks, lit, relation, stackRoot, type Lit, type Relation } from './sidebar/graph.js';
 import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackFold, StackMarker, StackPile, UPSTREAM_TONE } from './sidebar/parts.js';
 import type { ProjectGraph } from './sidebar/project-graph.js';
-import { stackPosition } from './sidebar/StackChain.js';
+import { baseResetPosition, stackPosition } from './sidebar/StackChain.js';
 import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
 import { FilterBar } from './sidebar/FilterBar.js';
@@ -638,7 +638,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     const summary = item.summary;
     const choosing = target(item, archivedRow);
     const parentWorkspace = item.stackedOn ? workspaces.find((workspace) => workspace.id === item.stackedOn) : undefined;
-    const position = parentWorkspace ? stackPosition(item.position, parentWorkspace) : null;
+    const position = parentWorkspace ? stackPosition(item.position, parentWorkspace) : baseResetPosition(item.position);
     const head = !archivedRow && !(item.stackedOn && byId.has(item.stackedOn)) && items.some((other) => other.stackedOn === item.id);
     const released = summary?.holder.kind === 'released' && !summary.closedAt;
     const startRename = onRename && !summary?.creation ? () => setRenaming(item.id) : undefined;
@@ -663,6 +663,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     const title = choosing?.role === 'refused' ? choosing.why : [
       `${item.branch} · ${summary ? summaryLabel(summary) : 'Status unknown'}${released ? ' · released' : ''}`,
       parentWorkspace ? `on ${parentWorkspace.name}${position?.short ? ` · ${position.short}` : ''}` : null,
+      !parentWorkspace && position ? `${position.short}: ${position.text}. To move it: ${position.command}` : null,
     ].filter(Boolean).join(' · ');
     const kin = relation(focus, item.id);
     return <WorkspaceRow key={item.id} item={item} kin={kin === 'unrelated' && !fades ? 'none' : kin} selected={selectedId === item.id} inset={stacked ? INSET.stacked : INSET.first} guides={archivedRow ? [] : stacked ? STACK_GUIDES : FIRST_GUIDES} dimmed={dimmed} title={title} target={choosing}

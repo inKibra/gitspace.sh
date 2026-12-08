@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareCloudHistory, forwardPosition } from '../src/cloud-stack-status.js';
+import { compareCloudHistory, forwardPosition, walkCloudHistory } from '../src/cloud-stack-status.js';
 
 function history(entries: { hash: string; parents: string[]; committedAt: number }[]) {
   const commits = new Map(entries.map(entry => [entry.hash, {
@@ -32,8 +32,8 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'parent', parents: ['base'], committedAt: 2 },
       { hash: 'child', parents: ['base'], committedAt: 3 },
     ]);
-    expect(await compareCloudHistory(code, tip('parent'), tip('child'))).toEqual({ complete: true, bases: ['base'], leftAhead: 1 });
-    expect(await compareCloudHistory(code, tip('base'), tip('parent'))).toEqual({ complete: true, bases: ['base'], leftAhead: 0 });
+    expect(await compareCloudHistory(code, tip('parent'), tip('child'))).toEqual({ complete: true, bases: ['base'], leftAhead: 1, rightAhead: 1 });
+    expect(await compareCloudHistory(code, tip('base'), tip('parent'))).toEqual({ complete: true, bases: ['base'], leftAhead: 0, rightAhead: 1 });
   });
 
   it('does not turn a shared missing ancestor into a merge base or prove histories unrelated', async () => {
@@ -41,7 +41,7 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'left', parents: ['absent'], committedAt: 2 },
       { hash: 'right', parents: ['absent'], committedAt: 3 },
     ]);
-    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: false, bases: [], leftAhead: null });
+    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: false, bases: [], leftAhead: null, rightAhead: null });
     await expect(compareCloudHistory(code, tip('absent'), tip('right'))).rejects.toThrow('missing');
   });
 
@@ -63,7 +63,21 @@ describe('cloud history comparisons at shallow boundaries', () => {
       { hash: 'left', parents: [], committedAt: 1 },
       { hash: 'right', parents: [], committedAt: 2 },
     ]);
-    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: true, bases: [], leftAhead: 1 });
+    expect(await compareCloudHistory(code, tip('left'), tip('right'))).toEqual({ complete: true, bases: [], leftAhead: 1, rightAhead: 1 });
+  });
+
+  it('counts what some tip of one side reaches and no tip of the other does, as a rewritten base branch is counted', async () => {
+    // The copy at `copy` and a base checkout one commit past it; origin was last seen at `seen` and rewrote to `origin`.
+    const code = history([
+      { hash: 'root', parents: [], committedAt: 1 },
+      { hash: 'seen', parents: ['root'], committedAt: 2 },
+      { hash: 'copy', parents: ['seen'], committedAt: 3 },
+      { hash: 'checkout', parents: ['copy'], committedAt: 4 },
+      { hash: 'new', parents: ['root'], committedAt: 5 },
+      { hash: 'origin', parents: ['new'], committedAt: 6 },
+    ]);
+    expect(await walkCloudHistory(code, [tip('copy')], [tip('origin')])).toMatchObject({ complete: true, leftAhead: 2, rightAhead: 2 });
+    expect(await walkCloudHistory(code, [tip('copy'), tip('checkout')], [tip('origin'), tip('seen')])).toMatchObject({ complete: true, leftAhead: 2, rightAhead: 2 });
   });
 
   it('proves a busy branch moved forward when more merged commits than the full walk reads lie between its tips', async () => {

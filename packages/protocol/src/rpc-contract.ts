@@ -193,6 +193,17 @@ export const ProjectViewCodec = wire.object({
   baseBranch: wire.string,
   connected: wire.boolean,
 });
+const RewriteCountsWire = { added: wire.nullable(wire.number), replaced: wire.nullable(wire.number), onlyInGitSpace: wire.nullable(wire.number) };
+/** The base branch against an origin that rewrites it (`baseRewriteSchema`): whether the project follows rewrites, the
+ * divergence last found (null once the copy holds origin's head again), the last reset with the ref keeping the head it
+ * replaced, and a confirmed reset a machine copy may still make. */
+const BaseRewriteCodec = wire.object({
+  follow: wire.boolean,
+  diverged: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, copy: wire.string, origin: wire.string, source: wire.enum(['push', 'check', 'update', 'machine']), seenAt: wire.string })),
+  lastReset: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, from: wire.string, to: wire.string, kept: wire.string, kind: wire.enum(['confirmed', 'follow', 'restore']), at: wire.string })),
+  grant: wire.nullable(wire.object({ branch: wire.string, expected: wire.string, expiresAt: wire.string })),
+  version: wire.number,
+});
 export const ProjectLifecycleViewCodec = wire.object({
   id: wire.string,
   name: wire.string,
@@ -204,6 +215,8 @@ export const ProjectLifecycleViewCodec = wire.object({
   revision: wire.number,
   /** The base branch on the origin (`head` null: absent there); null until first checked. */
   remote: wire.nullable(wire.object({ head: wire.nullable(wire.string), checkedAt: wire.string, behind: wire.boolean })),
+  /** The base branch against an origin that rewrites it; absent while nothing was recorded, and from older servers. */
+  rewrite: wire.optional(BaseRewriteCodec),
   /** The project's repositories (`projectRepositories`); absent from older servers. */
   repositories: wire.optional(wire.array(wire.object({ id: wire.string, url: wire.nullable(wire.string), path: wire.string, baseBranch: wire.string }))),
   archivedAt: wire.nullable(wire.date),
@@ -278,8 +291,13 @@ export const StackStatusCodec = wire.object({
   mergeBase: wire.nullable(wire.string),
   parentAhead: wire.number,
   parentMerged: wire.enum(['merged', 'not-merged', 'unknown']),
-  /** The parent's history no longer holds the commits this branch was built on (it was rewritten). */
+  /** The parent's history no longer holds the commits this branch was built on (it was rewritten); for a workspace on
+   * the base branch itself, the base branch was reset (`baseReset`). */
   baseRewritten: wire.boolean,
+  /** A workspace on the base branch whose start (`sourceCommit`) left it when the base branch was reset to origin's
+   * rewritten history, while its own branch still holds that commit: `git rebase --onto <head> <sourceCommit>` moves its
+   * commits onto the base's new `head`. Absent or null otherwise. */
+  baseReset: wire.optional(wire.nullable(wire.object({ sourceCommit: wire.string, head: wire.string }))),
   /** Information for the workspace's agent: what the parent has that this branch lacks and the optional command; null
    * while this branch holds everything its parent has. A note about a repository other than the first names its mount. */
   instruction: wire.nullable(wire.string),
@@ -289,7 +307,8 @@ export const StackStatusCodec = wire.object({
 export type StackStatus = InputOf<typeof StackStatusCodec>;
 /** A workspace's relations as the project view reads them: its open waits-on and the open workspaces waiting on it
  * (planning labels, which never block anything), what is wrong with its relations, and, when stacked, its branch's
- * position against its parent (null when stacked on nothing or when cloud history can't tell). */
+ * position against its parent, or, on the base branch, the reset that took its start away (null when neither applies
+ * or when cloud history can't tell). */
 export const WorkspaceStackCodec = wire.object({
   waitsOn: wire.array(wire.string),
   blocks: wire.array(wire.string),
@@ -837,6 +856,15 @@ export const setProjectOriginCheckContract = gitspaceRpc
   .output(wire.object({ interval: OriginCheckIntervalWireCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Follow rewrites of the base branch: when on, Check origin, Update base, a machine copy and a push to the origin reset
+ * the project's copy of its base branch to an origin that rewrote it, each reset keeping the head it replaced under
+ * `refs/gitspace/replaced/<branch>/<epoch-ms>`. Off by default. Returns the setting now in force. */
+export const setProjectFollowRewritesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, follow: wire.boolean }))
+  .output(wire.object({ follow: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** One branch on a project's origin and the commit it names, as a machine read it (`project.remote.branches`). */
 const OriginBranchCodec = wire.object({ branch: wire.string, commit: wire.string });
 
@@ -869,15 +897,18 @@ const ProjectCopyCodec = wire.object({ baseBranch: wire.string, previous: wire.n
 /**
  * A machine's copy of a project's base branch (`project.seed`), running in the background on that machine.
  * `state`: `running`; `moved` (the copy moved from `previous`, null on a first copy, to `commit`); `current` (it was
- * already at the origin's tip, `previous` equal to `commit`); `diverged` (the copy is at `previous`, which origin's tip
- * `commit` does not build on, so it was not moved); `failed` (`error` says why, ending with git's own words when git
+ * already at the origin's tip, `previous` equal to `commit`); `reset` (the copy at `previous`, which origin's tip
+ * `commit` does not build on, was reset to `commit`, a confirmed reset or a project following rewrites; `kept` names the
+ * ref keeping `previous`); `diverged` (the copy is at `previous`, which origin's tip `commit` does not build on, so it
+ * was not moved); `failed` (`error` says why, ending with git's own words when git
  * failed). `phase` is the step a running copy is on: `reading-origin`, `checking-cache` (the machine's cache of the
  * origin), `filling-cache` (from a checkout of the project on that machine), `fetching` (from the origin), `publishing`
  * (into GitSpace) or `updating-base`; null once it ended. `progress` is git's latest progress line; `received` counts
  * what the origin sent. `fresh` says why the machine's cache of the origin started over (null when it continued it or
  * had none yet); `filledFrom` names the checkout it filled an empty cache from. `then` is what the machine does after a
- * copy that moved or was current: `updateBase` asks the account for Update base with that copy (`project.updateBase`
- * with `copied`) itself, so the update finishes with no page or session left waiting; `updatedBase` is how that went
+ * copy that moved, was reset or was current: `updateBase` asks the account for Update base with that copy
+ * (`project.updateBase` with `copied`) itself, so the update finishes with no page or session left waiting; a copy that
+ * diverged is reported to the account, which shows it on the project page. `updatedBase` is how that went
  * (`done`: queued, its operation named in `message`; `failed`: `message` says why), null until then. While it runs,
  * `previous` is what the project's copy held when read (null until read, and when it holds no such branch) and `commit`
  * the origin's tip once fetched; `progress` names the step it is on, publishing's included. Times are ISO 8601.
@@ -885,7 +916,7 @@ const ProjectCopyCodec = wire.object({ baseBranch: wire.string, previous: wire.n
 const ProjectCopyOperationCodec = wire.object({
   operationId: wire.string,
   projectId: wire.string,
-  state: wire.enum(['running', 'moved', 'current', 'diverged', 'failed']),
+  state: wire.enum(['running', 'moved', 'current', 'reset', 'diverged', 'failed']),
   phase: wire.nullable(wire.enum(['reading-origin', 'checking-cache', 'filling-cache', 'fetching', 'publishing', 'updating-base'])),
   progress: wire.nullable(wire.string),
   received: wire.object({ objects: wire.number, bytes: wire.number }),
@@ -897,6 +928,8 @@ const ProjectCopyOperationCodec = wire.object({
   error: wire.nullable(wire.string),
   then: wire.nullable(wire.enum(['updateBase'])),
   updatedBase: wire.nullable(wire.object({ state: wire.enum(['done', 'failed']), message: wire.string })),
+  /** The ref keeping the head a reset replaced; null otherwise. Absent from older machines. */
+  kept: wire.optional(wire.nullable(wire.string)),
   startedAt: wire.string,
   updatedAt: wire.string,
 });
@@ -912,18 +945,34 @@ export const updateProjectBaseContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Reset the project's copy of its base branch, which origin rewrote, to origin's head (`to: 'origin'`), or restore the
+ * head the last reset replaced (`to: 'previous'`). Confirmed with the person's passkey. `expected` is the copy's head
+ * the person saw: a copy that moved since is refused, naming its head now. Every reset first keeps the head it replaces
+ * under `refs/gitspace/replaced/<branch>/<epoch-ms>`, and a clean idle base checkout follows; a project notice names the
+ * counts and the kept ref. Returns the queued operation; for an origin only a machine reads, `operation` is null and
+ * `machine` is the confirmed reset that machine's copy makes (`project.seed` with `then: 'updateBase'` and
+ * `reset: { expected }`) until `expiresAt`. */
+export const resetProjectBaseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, to: wire.enum(['origin', 'previous']), expected: wire.string }))
+  .output(wire.object({ operation: wire.nullable(ProjectOperationViewCodec), machine: wire.nullable(wire.object({ expected: wire.string, expiresAt: wire.string })) }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 /** Start copying the project's base branch from its origin into the project's repository through the named machine,
- * with that machine's git identity (the account SSH key), or fast-forwarding the copy already there to the origin's tip
- * (a copy at any other commit is refused). Returns at once with the copy, which runs on that machine until it ends;
+ * with that machine's git identity (the account SSH key), or fast-forwarding the copy already there to the origin's tip.
+ * A copy at any other commit is reset to the origin's tip when the project follows rewrites, or with `reset` when a
+ * confirmed reset (`project.resetBase`) still allows it from `reset.expected`, the copy's head; otherwise it is refused
+ * and reported to the account as diverged. Returns at once with the copy, which runs on that machine until it ends;
  * one already running for the project is returned instead of starting another (it takes on `then`). With
- * `then: 'updateBase'` the machine runs Update base itself once the copy moved or was current. `project.seedOperation`
- * follows it.
+ * `then: 'updateBase'` the machine runs Update base itself once the copy moved, was reset or was current.
+ * `project.seedOperation` follows it.
  * The account forwards it to that machine only; the cloud lets any of the account's machines write the project's
  * repository while it waits, empty, for a copy (its import was refused), and otherwise only a machine attached to the
  * project's base workspace. */
 export const projectSeedContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, machineId: wire.string, then: wire.optional(wire.enum(['updateBase'])) }))
+  .input(wire.object({ projectId: wire.string, machineId: wire.string, then: wire.optional(wire.enum(['updateBase'])), reset: wire.optional(wire.object({ expected: wire.string })) }))
   .output(ProjectCopyOperationCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4308,9 +4357,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     setBaseBranch: setProjectBaseBranchContract,
     setRepository: setProjectRepositoryContract,
     updateBase: updateProjectBaseContract,
+    resetBase: resetProjectBaseContract,
     seed: projectSeedContract,
     seedOperation: projectSeedOperationContract,
-    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract },
+    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract },
     delete: deleteProjectContract,
     operation: projectOperationContract,
     operations: { retry: retryProjectOperationContract, dismiss: dismissProjectOperationContract },

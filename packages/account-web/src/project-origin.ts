@@ -1,7 +1,7 @@
 import type { ProjectCopyOperation } from '@gitspace/protocol';
 import { RuntimeIdentitySchema, RuntimeMachineIdSchema } from '@gitspace/protocol-runtime';
 import { rememberGitHubInstall } from './GitHubAccess.js';
-import { rpcClient } from './rpc-client.js';
+import { rpcClient, stepUpRpcClient } from './rpc-client.js';
 
 /** Starts installing the account's GitHub App for a project's repository: resolves to the App's install page with the
  * repository's owner chosen, and remembers in this browser what the install is for. */
@@ -52,11 +52,12 @@ async function originReader(projectId: string, action: string): Promise<{ machin
  * Copies a project's base branch in through `machineId` with that machine's git identity, or fast-forwards the copy
  * there (`project.seed`): the machine runs the copy in the background, joining one it already runs for the project, and
  * this reads it (`project.seedOperation`) until it ends, handing each read to `progress`. The copy goes on with the page
- * closed, and with `then: 'updateBase'` so does the Update base the machine runs after it. Resolves to the copy once it
- * moved or was already current; rejects with the reason it did not.
+ * closed, and with `then: 'updateBase'` so does the Update base the machine runs after it. `reset` carries a reset the
+ * person confirmed (`project.resetBase`) from the copy's head they saw. Resolves to the copy once it moved, was reset or
+ * was already current; rejects with the reason it did not.
  */
-export async function copyProjectThroughMachine(projectId: string, machineId: string, progress: (copy: ProjectCopyOperation) => void = () => {}, then?: 'updateBase'): Promise<ProjectCopyOperation> {
-  const started = await rpcClient.project.seed({ projectId, machineId, ...then ? { then } : {} });
+export async function copyProjectThroughMachine(projectId: string, machineId: string, progress: (copy: ProjectCopyOperation) => void = () => {}, then?: 'updateBase', reset?: { expected: string }): Promise<ProjectCopyOperation> {
+  const started = await rpcClient.project.seed({ projectId, machineId, ...then ? { then } : {}, ...reset ? { reset } : {} });
   if (started.status === 'error') throw started.error;
   let copy = started.value;
   let answered = Date.now();
@@ -70,7 +71,7 @@ export async function copyProjectThroughMachine(projectId: string, machineId: st
     else if (Date.now() - answered > COPY_UNREACHABLE_MS) throw read.error;
   }
   progress(copy);
-  if (copy.state === 'moved' || copy.state === 'current') return copy;
+  if (copy.state === 'moved' || copy.state === 'current' || copy.state === 'reset') return copy;
   throw new Error(copy.error ?? `The copy ended ${copy.state}`);
 }
 
@@ -90,8 +91,10 @@ export async function updateProjectBase(projectId: string, progress?: (copy: Pro
 }
 
 /** Check origin. For an origin its bridge reads, that machine reads the project's branches there (`project.remote.branches`
- * with the `branches` `github.projectAccess` names) and the cloud records them without reading the origin itself. */
-export async function checkProjectOrigin(projectId: string): Promise<void> {
+ * with the `branches` `github.projectAccess` names) and the cloud records them without reading the origin itself; it
+ * cannot tell a rewrite from new commits, so in a project that follows rewrites (`follow`) a base found behind is then
+ * updated through that machine, which resets a rewrite on its own. */
+export async function checkProjectOrigin(projectId: string, follow = false): Promise<void> {
   const reader = await originReader(projectId, 'Check origin');
   if (reader === null) {
     const checked = await rpcClient.project.remote.refresh({ projectId });
@@ -102,4 +105,25 @@ export async function checkProjectOrigin(projectId: string): Promise<void> {
   if (branches.status === 'error') throw branches.error;
   const checked = await rpcClient.project.remote.refresh({ projectId, branches: branches.value });
   if (checked.status === 'error') throw checked.error;
+  if (!follow) return;
+  const listed = await rpcClient.project.list({ lifecycle: 'active' });
+  if (listed.status === 'error') throw listed.error;
+  if (listed.value.find((project) => project.id === projectId)?.remote?.behind) await updateProjectBase(projectId);
+}
+
+/**
+ * Resets the project's copy of its base branch, which origin rewrote, to origin's head (`to: 'origin'`), or restores the
+ * head the last reset replaced (`to: 'previous'`), from `expected`, the copy's head the person saw; `proof` is their
+ * `project.base.reset` step-up. The cloud queues the reset, or, for an origin its bridge reads, records the confirmation
+ * and that machine makes the reset in its copy (`copyProjectThroughMachine`, whose reads go to `progress`).
+ */
+export async function resetProjectBase(projectId: string, to: 'origin' | 'previous', expected: string, proof: string | null, progress?: (copy: ProjectCopyOperation) => void): Promise<void> {
+  const reset = await (proof === null ? rpcClient : stepUpRpcClient(proof)).project.resetBase({ projectId, to, expected });
+  if (reset.status === 'error') throw reset.error;
+  if (reset.value.machine === null) return;
+  const reader = await originReader(projectId, 'Reset');
+  if (reader === null) throw new Error('GitSpace reads this origin itself now: reset it again.');
+  const copy = await copyProjectThroughMachine(projectId, reader.machineId, progress, 'updateBase', { expected: reset.value.machine.expected });
+  if (copy.state !== 'reset') throw new Error(copy.state === 'current' ? 'The project already holds origin\'s head.' : 'The machine moved the copy forward: origin no longer rewrites it.');
+  if (copy.updatedBase?.state !== 'done') throw new Error(copy.updatedBase?.message ?? 'The machine reset the base branch but did not ask for Update base');
 }

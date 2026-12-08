@@ -60,6 +60,7 @@ test('starts a project copy on the machine it was sent to and answers at once, t
         async clearStaging() { return 0; },
         async publishRef(input) { await publishing.promise; published.push({ repository: input.binding.repository, ref: input.ref, commit: input.commit }); },
         async advanceRef() { throw new Error('An empty project repository is never advanced'); },
+        async resetRef() { throw new Error('An empty project repository is never reset'); },
       },
       updateBase: async () => { throw new Error('Only copies are asked for here'); },
     });

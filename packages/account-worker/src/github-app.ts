@@ -18,6 +18,7 @@ import { personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
+import { queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
 import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
 import { acrossRelease } from './release-worker.js';
@@ -97,6 +98,8 @@ const DeliveryPayloadSchema = z.object({
   ref: z.string().max(1_024).optional(),
   after: z.string().max(100).optional(),
   deleted: z.boolean().optional(),
+  /** `push`: whether the push rewrote the ref (a force-push). */
+  forced: z.boolean().optional(),
   sender: z.object({ login: z.string().min(1).max(100) }).optional(),
 });
 /** An `installation.created` delivery: who installed the App where, and on which repositories. */
@@ -1121,7 +1124,9 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** A push to a branch moves that branch's origin head in every project whose first repository it is (several may
-   * share one): remote state is kept for the first repository only. A push to any other ref is only recorded. */
+   * share one): remote state is kept for the first repository only. A force-push to a project's base branch also
+   * queues Update base to read it (`queueBaseRewriteCheck`), which records the rewrite, or resets the project's copy
+   * when the project follows rewrites. A push to any other ref is only recorded. */
   private async recordPush(payload: DeliveryPayload): Promise<string> {
     const branch = payload.ref?.startsWith('refs/heads/') ? payload.ref.slice('refs/heads/'.length) : '';
     const repository = payload.repository?.full_name.toLowerCase();
@@ -1134,7 +1139,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
       accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${project.id}`).recordRemoteHeads([{ branch, head }])));
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const moved = `${branch} → ${head === null ? 'deleted' : head.slice(0, 7)} for ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
-    return failures.length === 0 ? moved : `${moved}; ${failures.length} failed: ${failures[0]}`;
+    const queued = payload.forced && head !== null ? await Promise.allSettled(projects.map((project) => queueBaseRewriteCheck(this.env, project.id, branch, 'push'))) : [];
+    const checks = queued.filter((result) => result.status === 'fulfilled' && result.value !== null).length;
+    const recorded = checks === 0 ? moved : `${moved}; rewrite checked in ${checks} ${checks === 1 ? 'project' : 'projects'}`;
+    return failures.length === 0 ? recorded : `${recorded}; ${failures.length} failed: ${failures[0]}`;
   }
 
   /** Reads the installation and its repositories from GitHub and stores them. `claim` records a new installation;

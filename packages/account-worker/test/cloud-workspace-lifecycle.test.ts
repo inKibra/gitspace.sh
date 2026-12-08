@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Result } from 'better-result';
 import { tenantRootPrivateKey } from './setup.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
-import { changeAgentWorkspace } from '../src/cloud-workspace-lifecycle.js';
+import { changeAgentWorkspace, queueBaseRewriteCheck, updateCloudProjectBase } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { WORKER_VERSION } from '../src/storage-quarantine.js';
@@ -1375,7 +1375,7 @@ describe('cloud workspace lifecycle with no machines', () => {
       return commit('3');
     });
     const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
-    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'failed', error: expect.stringContaining("The project's main has 1 commit that origin's main (3333333) lacks") });
+    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'failed', error: expect.stringContaining("Origin rewrote main: its head 3333333 does not build on the project's 1111111 (1 new on origin, 1 replaced, 0 only in GitSpace). GitSpace did not move it") });
     expect(artifacts.refs.get(`project-${project.id} refs/heads/main`)).toBe(commit('1'));
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('1') });
     expect(notices).not.toHaveBeenCalled();
@@ -1430,5 +1430,107 @@ describe('cloud workspace lifecycle with no machines', () => {
       state.storage.sql.exec("UPDATE operations SET updated_at=? WHERE state='succeeded'", new Date(Date.now() - 60 * 60_000).toISOString());
     });
     expect(await updateBases()).toEqual([]);
+  });
+
+  /** Origin rewrote main: the project's copy is at 2 (on 1), origin's main at 4 (3 on 1). */
+  const REWRITTEN = { [commit('1')]: [], [commit('2')]: [commit('1')], [commit('3')]: [commit('1')], [commit('4')]: [commit('3')], [commit('5')]: [commit('1')] };
+
+  /** A covered project whose copy of main and clean base checkout are at 2, with origin's head last recorded at 1 and
+   * origin now at `origin.head` (4): 2 new on origin, 1 replaced, and 1 (2) only in GitSpace as GitSpace last saw origin. */
+  async function rewrittenProject(name: string) {
+    const fixture = await cloudProject(name, 'https://github.com/acme/app.git');
+    const { userId, project, artifacts, authority } = fixture;
+    artifacts.refs.set(`project-${project.id} refs/heads/main`, commit('2'));
+    const identity = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: project.id });
+    const space = env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('2') });
+    coveredRepositories();
+    cloudHistory(REWRITTEN);
+    await authority.recordRemoteHeads([{ branch: 'main', head: commit('1') }]);
+    const origin = { head: commit('4') };
+    vi.spyOn(ArtifactsCodeStore.prototype, 'fetchOriginBranch').mockImplementation(async ({ repository }, _url, branch) => {
+      artifacts.refs.set(`${repository} refs/gitspace/origin/heads/${branch}`, origin.head);
+      return origin.head;
+    });
+    const notices = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    const main = () => artifacts.refs.get(`project-${project.id} refs/heads/main`);
+    /** The refs keeping replaced heads, without the repository, and the commit each keeps. */
+    const kept = () => [...artifacts.refs].flatMap(([key, value]): Array<[string, string]> => key.startsWith(`project-${project.id} refs/gitspace/replaced/main/`) ? [[key.slice(`project-${project.id} `.length), value]] : []);
+    return { ...fixture, identity, space, origin, notices, main, kept };
+  }
+
+  it('records a rewrite of the base branch with its counts, refuses a reset from a head it no longer holds, resets a confirmed one keeping the replaced head, and restores it', async () => {
+    const { client, project, authority, index, run, settle, ready, space, identity, notices, main, kept } = await rewrittenProject('Rewritten base');
+    const feature = await ready(client.workspace.create({ projectId: project.id, name: 'Feature', branch: 'feature', sourceKind: 'base', sourceRef: '' }));
+    // Update base finds the rewrite, records it with its counts for the project page and moves nothing.
+    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'failed', error: expect.stringContaining("Origin rewrote main: its head 4444444 does not build on the project's 2222222 (2 new on origin, 1 replaced, 1 only in GitSpace).") });
+    const diverged = { branch: 'main', copy: commit('2'), origin: commit('4'), source: 'update', added: 2, replaced: 1, onlyInGitSpace: 1 };
+    expect((await authority.getProject())?.rewrite?.diverged).toMatchObject(diverged);
+    expect((await index.list()).find(entry => entry.id === project.id)?.rewrite?.diverged).toMatchObject(diverged);
+    expect(main()).toBe(commit('2'));
+
+    // A reset from a head other than the copy's is refused, naming the head it holds.
+    expect(await client.project.resetBase({ projectId: project.id, to: 'origin', expected: commit('3') })).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining("The project's main is at 2222222 now, not the 3333333 you saw") } } });
+    expect(kept()).toEqual([]);
+
+    // Confirmed from the head it holds: the replaced head is kept first, then main and the clean base checkout move.
+    const reset = await client.project.resetBase({ projectId: project.id, to: 'origin', expected: commit('2') });
+    if (reset.status === 'error') throw reset.error;
+    expect(reset.value.machine).toBeNull();
+    expect(await settle(reset.value.operation?.id ?? '')).toMatchObject({ state: 'succeeded' });
+    const [first] = kept();
+    expect(kept()).toEqual([[expect.stringMatching(/^refs\/gitspace\/replaced\/main\/\d+$/u), commit('2')]]);
+    expect(main()).toBe(commit('4'));
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ branch: 'main', headCommit: commit('4'), worktreeCommit: commit('4') });
+    expect(notices.mock.calls.at(-1)?.[1]).toBe(`Reset main to origin's rewritten history (main 2222222 → 4444444): 2 new on origin, 1 replaced, 0 only in GitSpace. The replaced head is kept as ${first?.[0]}; Restore previous main on the project page puts it back.`);
+    expect((await authority.getProject())?.rewrite).toMatchObject({ diverged: null, grant: null, lastReset: { branch: 'main', from: commit('2'), to: commit('4'), kept: first?.[0], kind: 'confirmed', added: 2, replaced: 1, onlyInGitSpace: 0 } });
+
+    // The workspace started from 2, which main no longer reaches: it reads "base rewritten", with the command that moves it.
+    expect(await client.workspace.stackStatus({ workspaceId: feature.workspace.id })).toMatchObject({ status: 'ok', value: {
+      parentId: null, baseRewritten: true, baseReset: { sourceCommit: commit('2'), head: commit('4') }, instruction: expect.stringContaining(`\`git rebase --onto ${commit('4')} ${commit('2')}\``),
+    } });
+
+    // Restore puts 2 back, keeping 4 under a new ref; the base checkout follows and the rewrite shows again.
+    const restored = await client.project.resetBase({ projectId: project.id, to: 'previous', expected: commit('4') });
+    if (restored.status === 'error') throw restored.error;
+    expect(await settle(restored.value.operation?.id ?? '')).toMatchObject({ state: 'succeeded' });
+    expect(main()).toBe(commit('2'));
+    expect(kept().map(([, value]) => value).sort()).toEqual([commit('2'), commit('4')]);
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('2') });
+    expect((await authority.getProject())?.rewrite).toMatchObject({ lastReset: { kind: 'restore', from: commit('4'), to: commit('2') }, diverged: { copy: commit('2'), origin: commit('4') } });
+    expect(notices.mock.calls.at(-1)?.[1]).toContain('Restored the main an earlier reset replaced (main 4444444 → 2222222)');
+    expect(await client.workspace.stackStatus({ workspaceId: feature.workspace.id })).toMatchObject({ status: 'ok', value: { baseRewritten: false } });
+  });
+
+  it('resets on its own once the project follows rewrites: on Update base and on the check a force-push queues', async () => {
+    const { client, project, authority, run, settle, origin, notices, main, kept } = await rewrittenProject('Followed base');
+    expect(await client.project.remote.setFollowRewrites({ projectId: project.id, follow: true })).toMatchObject({ status: 'ok', value: { follow: true } });
+    expect(await run(client.project.updateBase({ projectId: project.id }))).toMatchObject({ state: 'succeeded' });
+    expect(main()).toBe(commit('4'));
+    expect(kept().map(([, value]) => value)).toEqual([commit('2')]);
+    expect((await authority.getProject())?.rewrite?.lastReset).toMatchObject({ kind: 'follow', from: commit('2'), to: commit('4') });
+    expect(notices.mock.calls.at(-1)?.[1]).toContain("Followed origin's rewrite of main (main 2222222 → 4444444), as this project follows rewrites: 2 new on origin, 1 replaced, 1 only in GitSpace.");
+    // Origin force-pushes main again; the check the push queues resets the copy as well.
+    origin.head = commit('5');
+    const queued = await queueBaseRewriteCheck(env, project.id, 'main', 'push');
+    expect(await settle(queued?.id ?? '')).toMatchObject({ state: 'succeeded' });
+    expect(main()).toBe(commit('5'));
+    expect(kept().map(([, value]) => value).sort()).toEqual([commit('2'), commit('4')]);
+    expect((await authority.getProject())?.rewrite?.lastReset).toMatchObject({ kind: 'follow', from: commit('4'), to: commit('5') });
+  });
+
+  it('accepts a reset a machine made for an origin only it reads: the confirmation is spent and the base checkout follows', async () => {
+    const { userId, project, artifacts, authority, settle, space, identity, notices, main } = await rewrittenProject('Machine-reset base');
+    await authority.updateBaseRewrite({ grant: { branch: 'main', expected: commit('2'), expiresAt: new Date(Date.now() + 60_000).toISOString() } });
+    // The machine kept 2 and reset main to origin's 4 in one push.
+    const keptRef = 'refs/gitspace/replaced/main/1700000000000';
+    artifacts.refs.set(`project-${project.id} ${keptRef}`, commit('2'));
+    artifacts.refs.set(`project-${project.id} refs/heads/main`, commit('4'));
+    const operation = await updateCloudProjectBase(env, userId, project.id, { baseBranch: 'main', previous: commit('2'), commit: commit('4'), reset: { kept: keptRef } });
+    expect(await settle(operation.id)).toMatchObject({ state: 'succeeded' });
+    expect(main()).toBe(commit('4'));
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('4') });
+    expect((await authority.getProject())?.rewrite).toMatchObject({ grant: null, lastReset: { kind: 'confirmed', from: commit('2'), to: commit('4'), kept: keptRef } });
+    expect(notices.mock.calls.at(-1)?.[1]).toContain(`The replaced head is kept as ${keptRef}`);
   });
 });

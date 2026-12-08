@@ -172,11 +172,12 @@ type PushLease = Pick<RepositoryLease, 'remote' | 'environment'>;
 
 /** One push to Artifacts: `refspec` from the checkout at `repositoryPath`, with the publication's shallow boundaries
  * (`shallow`) as git environment. `update` says whether the push may move a ref the remote holds: only forward
- * (`fast-forward`), to anything (`force`), or only while it still names `from`. `lease` runs one git invocation against
- * the remote with a write lease current for it, renewing a lease the remote refuses and running it once more; `watch`
- * (its own when given to `lease`) follows it. */
+ * (`fast-forward`), to anything (`force`), or only while it still names `from`. `also` are refspecs creating refs that
+ * go in the same push, naming commits the remote holds. `lease` runs one git invocation against the remote with a write
+ * lease current for it, renewing a lease the remote refuses and running it once more; `watch` (its own when given to
+ * `lease`) follows it. */
 type ArtifactsPush = {
-  repositoryPath: string; refspec: string; update: 'fast-forward' | 'force' | { from: string }; shallow: Record<string, string>; watch: ArtifactsWatch;
+  repositoryPath: string; refspec: string; also?: readonly string[]; update: 'fast-forward' | 'force' | { from: string }; shallow: Record<string, string>; watch: ArtifactsWatch;
   lease<T>(run: (lease: PushLease) => Promise<T>, watch?: ArtifactsWatch): Promise<T>;
 };
 
@@ -206,7 +207,7 @@ async function pushPack(input: ArtifactsPush): Promise<void> {
   const ref = input.refspec.slice(input.refspec.lastIndexOf(':') + 1);
   const update = input.update === 'fast-forward' ? [] : input.update === 'force' ? ['--force'] : [`--force-with-lease=${ref}:${input.update.from}`];
   input.watch.progress?.(`Pushing ${input.refspec} to GitSpace in one push`);
-  try { await input.lease(lease => git(input.repositoryPath, [...PUSH, ...input.watch.progress ? ['--progress'] : [], ...update, lease.remote, input.refspec], { ...lease.environment, ...input.shallow, GIT_LFS_SKIP_PUSH: '1' }, input.watch)); }
+  try { await input.lease(lease => git(input.repositoryPath, [...PUSH, ...input.watch.progress ? ['--progress'] : [], ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, ...input.shallow, GIT_LFS_SKIP_PUSH: '1' }, input.watch)); }
   catch (error) {
     if (!(error instanceof ArtifactsGitError) || artifactsPushRefusal(error.message) !== 'pack') throw error;
     // The push's own boundaries: the one publication set, or the checkout's.
@@ -218,7 +219,7 @@ async function pushPack(input: ArtifactsPush): Promise<void> {
     try {
       await writeFile(join(directory, 'shallow'), [...new Set([...own, ...remote].filter(Boolean))].map(commit => `${commit}\n`).join(''));
       input.watch.progress?.(`GitSpace refused the pack for ${input.refspec} (${error.message.split('\n').map(line => line.trim()).filter(Boolean).at(-1)?.slice(0, 200)}); pushing it again as whole objects`);
-      await input.lease(lease => git(input.repositoryPath, [...WHOLE_OBJECTS, ...PUSH, ...input.watch.progress ? ['--progress'] : [], '--no-thin', ...update, lease.remote, input.refspec], { ...lease.environment, GIT_SHALLOW_FILE: join(directory, 'shallow'), GIT_LFS_SKIP_PUSH: '1' }, input.watch));
+      await input.lease(lease => git(input.repositoryPath, [...WHOLE_OBJECTS, ...PUSH, ...input.watch.progress ? ['--progress'] : [], '--no-thin', ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, GIT_SHALLOW_FILE: join(directory, 'shallow'), GIT_LFS_SKIP_PUSH: '1' }, input.watch));
     } finally { await rm(directory, { recursive: true, force: true }); }
   }
 }
@@ -261,7 +262,7 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
       try {
         for (const [tip] of step.filter(([oid]) => !parents.has(oid!))) {
           const ref = `${staging}/${refs.length}`;
-          await pushPack({ ...input, refspec: `${tip}:${ref}`, update: 'force' });
+          await pushPack({ ...input, refspec: `${tip}:${ref}`, also: [], update: 'force' });
           refs.push(ref);
         }
         sent += step.length;
@@ -323,7 +324,7 @@ async function pushBlobsInParts(input: ArtifactsPush, [commit, ...parents]: stri
     const staged = await git(repository, ['commit-tree', tree.trim(), '-m', 'GitSpace staging'], { ...input.shallow, ...author });
     const ref = `${staging}/${refs.length}`;
     try {
-      await pushPack({ ...input, refspec: `${staged}:${ref}`, update: 'force' });
+      await pushPack({ ...input, refspec: `${staged}:${ref}`, also: [], update: 'force' });
       refs.push(ref);
     } catch (error) {
       if (!(error instanceof ArtifactsGitError) || artifactsPushRefusal(error.message) !== 'too-large' || part.length === 1) throw error;
@@ -457,6 +458,41 @@ export class ArtifactsGitRemote {
       if (exitCode !== 0) throw new ArtifactsRefDivergedError(input.ref, input.from, input.commit);
       await checkCurrentLayers(input.repositoryPath, input.commit, input.from, shallow, watch);
       await this.transfer(input.binding, pushToArtifacts({ repositoryPath: input.repositoryPath, refspec: `${input.commit}:${input.ref}`, update: { from: input.from }, shallow, watch, lease: this.pushLease(input.binding, watch) }));
+    });
+  }
+
+  /** Resets a ref of the kinds `publishRef` publishes from `from`, the commit the remote holds it at, to `commit`, which
+   * need not descend from it, and in the same push keeps `from` under `kept` (`refs/gitspace/replaced/<branch>/<ms>`).
+   * The push sends `commit`'s commits the remote lacks down to their merge base with `from`, its shallow boundary, or
+   * down to the checkout's own boundaries when the checkout holds no merge base. The ref moves only while it still names
+   * `from`: a remote ref at any other commit is refused before any write. `from` missing from the checkout is fetched
+   * from the remote first, so the push can name it. `watch` hears each step. */
+  async resetRef(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; ref: string; from: string; commit: string; kept: string; watch?: ArtifactsWatch }): Promise<void> {
+    const watch = input.watch ?? {};
+    if (!/^[0-9a-f]{40}$/u.test(input.commit) || !/^[0-9a-f]{40}$/u.test(input.from)) throw new ArtifactsGitError('ref', 'Invalid ref commit');
+    await this.checkPublishedRef(input.repositoryPath, input.ref);
+    if (!/^refs\/gitspace\/replaced\/.+\/\d+$/u.test(input.kept)) throw new ArtifactsGitError('ref', `Unsupported ref ${input.kept}`);
+    await git(input.repositoryPath, ['check-ref-format', input.kept]);
+    await git(input.repositoryPath, ['cat-file', '-e', `${input.commit}^{commit}`]);
+    const current = (await this.remoteRefs(input, input.ref, watch)).get(input.ref) ?? null;
+    if (current !== input.from) throw new ArtifactsRefDivergedError(input.ref, current ?? 'no commit', input.from);
+    if (!await git(input.repositoryPath, ['cat-file', '-e', `${input.from}^{commit}`]).then(() => true, () => false)) {
+      watch.progress?.(`Reading ${input.from.slice(0, 7)} from ${input.binding.repository}, to keep it`);
+      const read = await this.auth(input.binding, 'read', watch);
+      await this.transfer(input.binding, git(input.repositoryPath, ['fetch', '--depth', '1', '--no-tags', '--no-write-fetch-head', read.remote, `+${input.from}:refs/gitspace/replaced-from`], read.environment, { signal: watch.signal }));
+    }
+    // The checkout's own boundaries stay boundaries: their parents are not here to read.
+    const ownFile = await git(input.repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']);
+    const own = existsSync(ownFile) ? (await readFile(ownFile, 'utf8')).split('\n').filter(Boolean) : [];
+    watch.progress?.(`Finding where ${input.commit.slice(0, 7)} and ${input.from.slice(0, 7)} meet`);
+    const met = await git(input.repositoryPath, ['merge-base', input.from, input.commit], {}, { signal: watch.signal }).catch(() => '');
+    const base = /^[0-9a-f]{40}$/u.test(met) ? met : null;
+    await withShallowBoundary(base, own, async shallow => {
+      await checkCurrentLayers(input.repositoryPath, input.commit, base, shallow, watch);
+      await this.transfer(input.binding, pushToArtifacts({
+        repositoryPath: input.repositoryPath, refspec: `${input.commit}:${input.ref}`, also: [`${input.from}:${input.kept}`],
+        update: { from: input.from }, shallow, watch, lease: this.pushLease(input.binding, watch),
+      }));
     });
   }
 

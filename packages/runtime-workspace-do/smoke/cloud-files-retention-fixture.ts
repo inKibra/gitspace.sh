@@ -95,6 +95,16 @@ export class CloudFilesRetentionProof extends DurableObject {
     store = open();
     await store.commitMachine(version(6001), await current(), 'machine-a');
     assert.equal((await store.commitMachine(withLfs(7002, 'm', 'a'), version(7000, 'l').worktreeCommit, 'machine-m', undefined, 'lib')).worktreeCommit, version(7002).worktreeCommit);
+
+    // A snapshot published again from a later one (a base checkout moved back, as restoring a reset base branch does)
+    // is accepted and keeps the predecessor it was first recorded with, so walks along predecessors don't loop.
+    await store.commitMachine(version(8001), await current(), 'machine-a');
+    const first = await current();
+    await store.commitMachine(version(8002), first, 'machine-a');
+    await store.commitMachine(version(8001), version(8002).worktreeCommit, 'machine-e');
+    assert.equal(await current(), first);
+    assert.equal(store.snapshotDistance(version(6001).worktreeCommit, first, 10), 1);
+    assert.equal(store.snapshotDistance(version(8002).worktreeCommit, first, 10), null);
     return Response.json({ passed: true });
   }
 }

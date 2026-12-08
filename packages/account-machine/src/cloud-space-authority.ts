@@ -1,5 +1,6 @@
 import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
+import type { ProjectCopyReport } from './project-lifecycle.js';
 import { collectBytes, streamBytes, WorkspaceDomainError, WorkspaceFailureSchema } from '@gitspace/protocol-workspace';
 import {
   createServerClock,
@@ -459,9 +460,10 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
     return this.call('project.get', { projectId });
   }
 
-  /** Update base with the copy of the base branch this machine brought to the origin's tip (`project.base.update`);
-   * the queued operation's id. */
-  updateProjectBase(projectId: string, copied: { baseBranch: string; previous: string | null; commit: string }): Promise<{ operationId: string }> {
+  /** Reports this machine's copy of the base branch to the account (`project.base.update`): Update base with a copy
+   * that moved, was reset (`reset.kept` keeps the replaced head) or was current, returning the queued operation's id; or
+   * a copy that diverged and was left (`diverged`), which is recorded and queues nothing (null). */
+  updateProjectBase(projectId: string, copied: ProjectCopyReport): Promise<{ operationId: string | null }> {
     return this.call('project.base.update', { projectId, copied });
   }
 

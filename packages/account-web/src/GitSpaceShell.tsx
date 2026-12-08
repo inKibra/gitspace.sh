@@ -5,7 +5,7 @@ import type { AgentSessionRenderState, SessionHistoryPage, SessionHistoryPageReq
 import type { RuntimeMessageDecision, SessionControlView as RuntimeSessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import type { CommentAnchor, IncludedNote, SentAnswer } from '@gitspace/protocol-runtime/comments';
 import type { WorkspaceStatusColor, WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
-import type { RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
+import type { BaseRewrite, RemoteBranchState, WorkspaceLifecycle } from '@gitspace/protocol/project-authority';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import {
   Badge,
@@ -119,6 +119,8 @@ export interface ProjectLifecycleView {
   revision: number;
   /** The base branch on the origin; null until first checked. */
   remote: RemoteBranchState | null;
+  /** The base branch against an origin that rewrites it; absent while nothing was recorded, and from older servers. */
+  rewrite?: BaseRewrite;
   /** The project's repositories; absent from older servers. */
   repositories?: ReadonlyArray<{ id: string; url: string | null; path: string; baseBranch: string }>;
   archivedAt: Date | null;

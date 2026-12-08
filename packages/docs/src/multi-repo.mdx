@@ -63,6 +63,28 @@ The project's GitHub link and its default automations follow its first repositor
 
 For a project with one repository you can change its **Repository** (for a fork or moved repository) and its **Base branch** (with your passkey). See [Workspace lifecycle](/workspace-lifecycle#create-a-workspace).
 
+### Update base
+
+When the project's copy of its base branch is behind origin, the **Origin** row shows **Behind origin** and **Update base**. Update base moves the project's copy forward to origin's head, and a clean, idle base workspace with it; a base workspace with changes or a running agent is left for later, with a notice. **Check origin** reads origin now.
+
+### When origin rewrites the base branch
+
+Some origins force-push their base branch, for example a generated branch rebuilt from scratch. Update base never rewrites the project's copy on its own, so the **Origin** row shows a banner instead: **Origin rewrote `main`**, with three counts:
+
+- **new on origin**: commits origin's head has that the project's copy doesn't;
+- **replaced**: commits of the project's copy that origin no longer has;
+- **only in GitSpace**: commits of the project's copy and of the base workspace that were never on origin as GitSpace last saw it. These are the ones a reset would leave behind. A count GitSpace can't read shows `?`.
+
+GitSpace finds a rewrite when a GitHub push to the base branch is a force-push, when you press Check origin, when Update base runs, and when a machine copying a private origin finds it.
+
+**Reset `main` to origin** opens a confirmation that names the counts and needs your passkey. The reset first keeps the replaced head under `refs/gitspace/replaced/main/<time>`, then moves the project's copy to origin's head; a clean, idle base workspace follows. If the copy moved since you looked, nothing changes and you are told where it is now. Every reset posts a project notice with the counts and the kept ref. For an origin only a machine reads, the confirmation lasts 15 minutes and that machine makes the reset when it copies the origin.
+
+After a reset, the **Origin** row names the kept ref and offers **Restore previous `main`**, which also needs your passkey. Restore moves the project's copy back to the head the last reset kept, and keeps the head it replaces the same way, so you can undo it too.
+
+Workspaces keep their branches. One that started from a commit the reset took away reads **base rewritten**, with the `git rebase --onto` command that moves it; see [Stacks](/stacks#where-each-member-stands).
+
+**Follow rewrites of `main`**, under the Origin rows, makes GitSpace reset on its own instead of asking: a force-push, Check origin, Update base and a machine's copy each reset the copy, keeping the replaced head and posting the notice as above. It is off by default; Leads, Owners and Admins can turn it on. For an origin only a machine reads, Check origin can't tell a rewrite from new commits, so with this on it runs Update base through that machine whenever the base is behind.
+
 ## GitHub access
 
 The **Reached** row shows how GitSpace reaches a repository:

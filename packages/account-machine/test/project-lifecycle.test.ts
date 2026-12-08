@@ -2,9 +2,10 @@ import { afterEach, expect, it } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { NO_BASE_REWRITE } from '@gitspace/protocol';
 import type { ProjectCopyOperation } from '@gitspace/protocol/rpc-contract';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
-import { originCachePath, ProjectCopies, type ProjectCopyOptions } from '../src/project-lifecycle.js';
+import { originCachePath, ProjectCopies, type ProjectCopyOptions, type ProjectCopyReport } from '../src/project-lifecycle.js';
 import { atomicJson } from '../src/machine-update.js';
 
 const ORIGIN_URL = 'https://github.com/acme-labs/widgets.git';
@@ -117,7 +118,7 @@ it('refuses a copy at a commit outside its origin\'s history, naming both commit
   git(f.origin, 'branch', 'kept', copiedAt);
   git(f.origin, 'reset', '-q', '--hard', first);
   const rewritten = f.commit('rewritten');
-  const refusal = `The project's copy of main is at ${copiedAt.slice(0, 7)}, which origin's main (${rewritten.slice(0, 7)}) does not build on, so it was not moved: GitSpace only fast-forwards it.`;
+  const refusal = `The project's copy of main is at ${copiedAt.slice(0, 7)}, which origin's main (${rewritten.slice(0, 7)}) does not build on: origin rewrote it, so it was not moved. Reset main to origin on the project page to follow it, keeping the replaced head.`;
   expect(await f.copy()).toMatchObject({ state: 'diverged', previous: copiedAt, commit: rewritten, error: refusal });
   expect(f.copied()).toBe(`refs/heads/main ${copiedAt}`);
   // Once the origin no longer holds the copied commit at all, the copy is refused the same way.
@@ -300,6 +301,7 @@ it('reports what it publishes, from and to, while it publishes', async () => {
     clearStaging: input => repository.clearStaging(input),
     publishRef: input => repository.publishRef(input),
     advanceRef: async input => { reached.resolve(); await publishing.promise; return repository.advanceRef(input); },
+    resetRef: input => repository.resetRef(input),
   } });
   const started = await copies.start('widgets');
   await reached.promise;
@@ -328,7 +330,7 @@ it('fails a copy whose publication goes quiet, saying what it was waiting on', a
   const failed = await f.copy({
     // The watchdog measures real time against a publication that never answers; a fake clock would not reach it.
     stallMs: 1500,
-    projectRepository: { readRef: async () => null, clearStaging: async () => 0, advanceRef: async () => {}, publishRef: async input => {
+    projectRepository: { readRef: async () => null, clearStaging: async () => 0, advanceRef: async () => {}, resetRef: async () => {}, publishRef: async input => {
       input.watch?.progress?.('Requesting a write lease on project-widgets from the account');
       await Promise.withResolvers<void>().promise;
     } },
@@ -346,7 +348,7 @@ it('fails a copy whose lease request the account never answers', async () => {
 it('records a publication that throws as failed with its reason, and keeps the copies that ended readable', async () => {
   const f = fixture();
   f.commit('first');
-  const refused = await f.copy({ projectRepository: { readRef: async () => null, clearStaging: async () => 0, advanceRef: async () => {}, publishRef: async () => { throw new Error('Artifacts refused the push'); } } });
+  const refused = await f.copy({ projectRepository: { readRef: async () => null, clearStaging: async () => 0, advanceRef: async () => {}, resetRef: async () => {}, publishRef: async () => { throw new Error('Artifacts refused the push'); } } });
   expect(refused).toMatchObject({ state: 'failed', phase: null, error: 'Artifacts refused the push' });
   const moved = await f.copy();
   const current = await f.copy();
@@ -369,7 +371,7 @@ it('publishes nothing once the watchdog stopped a copy, even when its lease requ
     // The watchdog measures real time against a lease request that does not answer; a fake clock would not reach it.
     stallMs: 1500,
     projectRepository: {
-      readRef: input => repository.readRef(input), clearStaging: async () => 0, advanceRef: input => repository.advanceRef(input),
+      readRef: input => repository.readRef(input), clearStaging: async () => 0, advanceRef: input => repository.advanceRef(input), resetRef: input => repository.resetRef(input),
       publishRef: input => repository.publishRef(input).finally(() => published.resolve()),
     },
   });
@@ -406,4 +408,76 @@ it('copies the project\'s first repository, filling its cache from checkouts of 
   ] };
   expect(await f.copy({ project: async () => project, checkouts: (_projectId, repoId) => { asked.push(repoId); return []; } })).toMatchObject({ state: 'moved', commit: tip });
   expect(asked).toEqual(['api']);
+});
+
+it('resets a ref to a commit outside its history under the lease, keeping the replaced head in the same push, and refuses a ref that moved', async () => {
+  const f = fixture();
+  const first = f.commit('first');
+  const copiedAt = f.commit('second');
+  await f.copy();
+  // The origin's main is rewritten from `first`; `copiedAt` stays in its object store.
+  git(f.origin, 'reset', '-q', '--hard', first);
+  const rewritten = f.commit('rewritten');
+  const binding = { projectId: 'widgets', repository: 'project-widgets' };
+  const kept = 'refs/gitspace/replaced/main/1700000000000';
+  await f.remote().resetRef({ binding, repositoryPath: f.origin, ref: 'refs/heads/main', from: copiedAt, commit: rewritten, kept });
+  expect(f.copied()).toBe(`${kept} ${copiedAt}\nrefs/heads/main ${rewritten}`);
+  // The new tip's own commits arrived, down to where it meets the replaced head.
+  expect(git(f.artifacts, 'rev-list', rewritten).split('\n')).toEqual([rewritten, first]);
+  // Reset again from the head it no longer holds: refused before any write.
+  const again = f.commit('again');
+  await expect(f.remote().resetRef({ binding, repositoryPath: f.origin, ref: 'refs/heads/main', from: copiedAt, commit: again, kept: 'refs/gitspace/replaced/main/1700000000001' })).rejects.toThrow(`Remote ref refs/heads/main is at ${rewritten}, not ${copiedAt}`);
+  expect(f.copied()).toBe(`${kept} ${copiedAt}\nrefs/heads/main ${rewritten}`);
+});
+
+it('resets a copy origin rewrote when the project follows rewrites, keeping the replaced head, and reports the reset', async () => {
+  const f = fixture();
+  const first = f.commit('first');
+  const copiedAt = f.commit('second');
+  await f.copy();
+  git(f.origin, 'reset', '-q', '--hard', first);
+  const rewritten = f.commit('rewritten');
+  const reported: ProjectCopyReport[] = [];
+  const following = { ...f.project, rewrite: { ...NO_BASE_REWRITE, follow: true } };
+  // Started without `then`: a reset is reported all the same.
+  const reset = await f.copy({ project: async () => following, updateBase: async (_projectId, copied) => { reported.push(copied); return 'update-1'; } });
+  const kept = reset.kept ?? '';
+  expect(kept).toMatch(/^refs\/gitspace\/replaced\/main\/\d+$/u);
+  expect(reset).toMatchObject({ state: 'reset', previous: copiedAt, commit: rewritten, updatedBase: { state: 'done' } });
+  expect(f.copied()).toBe(`${kept} ${copiedAt}\nrefs/heads/main ${rewritten}`);
+  expect(reported).toEqual([{ baseBranch: 'main', previous: copiedAt, commit: rewritten, reset: { kept } }]);
+});
+
+it('resets a copy origin rewrote only with a confirmation the account still records for its head, and reports one it leaves with its counts', async () => {
+  const f = fixture();
+  // A cache filled from a checkout holds the whole history, so it counts both sides.
+  f.checkouts.push(f.origin);
+  const first = f.commit('first');
+  const copiedAt = f.commit('second');
+  await f.copy();
+  git(f.origin, 'reset', '-q', '--hard', first);
+  f.commit('rewritten');
+  const rewritten = f.commit('rewritten again');
+  const reported: ProjectCopyReport[] = [];
+  const copies = (rewrite: typeof NO_BASE_REWRITE) => f.machineCopies({
+    project: async () => ({ ...f.project, baseBranch: 'main', rewrite }),
+    updateBase: async (_projectId, copied) => { reported.push(copied); return copied.diverged ? null : 'update-2'; },
+  });
+  const run = async (rewrite: typeof NO_BASE_REWRITE) => {
+    const machine = copies(rewrite);
+    return finished(machine, (await machine.start('widgets', 'updateBase', { expected: copiedAt })).operationId);
+  };
+  const grant = { branch: 'main', expected: copiedAt, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  // Asked to reset, but the account records no confirmation, one for another head, or one that lapsed.
+  for (const unconfirmed of [null, { ...grant, expected: first }, { ...grant, expiresAt: new Date(Date.now() - 1).toISOString() }]) {
+    expect(await run({ ...NO_BASE_REWRITE, grant: unconfirmed })).toMatchObject({ state: 'diverged', previous: copiedAt, commit: rewritten });
+  }
+  expect(f.copied()).toBe(`refs/heads/main ${copiedAt}`);
+  expect(reported).toEqual(Array.from({ length: 3 }, () => ({ baseBranch: 'main', previous: copiedAt, commit: rewritten, diverged: { added: 2, replaced: 1 } })));
+  reported.splice(0);
+  const confirmed = await run({ ...NO_BASE_REWRITE, grant });
+  expect(confirmed).toMatchObject({ state: 'reset', previous: copiedAt, commit: rewritten, updatedBase: { state: 'done', message: 'Update base is moving the base workspace (operation update-2)' } });
+  const kept = confirmed.kept ?? '';
+  expect(f.copied()).toBe(`${kept} ${copiedAt}\nrefs/heads/main ${rewritten}`);
+  expect(reported).toEqual([{ baseBranch: 'main', previous: copiedAt, commit: rewritten, reset: { kept } }]);
 });
