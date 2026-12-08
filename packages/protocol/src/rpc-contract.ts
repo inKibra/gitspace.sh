@@ -81,7 +81,7 @@ import {
   WorkflowViewCodec,
   GoalRecordViewCodec,
 } from './inspector-contract.js';
-import { SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
+import { SkillListScopeCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
 import { CreditsViewSchema } from './credits.js';
 import {
@@ -3442,16 +3442,18 @@ const inspectorMutationErrors = {
   InspectorConflict: rpcErrors.inspectorConflict,
 };
 
+/** The team's skill list or the caller's own (`scope`). Anyone reads the team's and Owners and Admins change it; a
+ * person's own is theirs alone (`procedurePolicyFor`). */
 export const listSkillsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({}))
+  .input(wire.object({ scope: SkillListScopeCodec }))
   .output(wire.array(SkillViewCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
 export const updateSkillContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ update: SkillUpdateCodec }))
+  .input(wire.object({ scope: SkillListScopeCodec, update: SkillUpdateCodec }))
   .output(SkillViewCodec)
   .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();

@@ -177,6 +177,9 @@ test('an incident on a personal object is named after the principal it belongs t
     incident(env.USER_SKILLS.idFromName(member).toString(), 'UserSkillsDO'),
     incident(env.USER_MCP_CONNECTIONS.idFromName(member).toString(), 'UserMcpConnectionsDO'),
     incident(env.USER_SETTINGS.idFromName('principal-elsewhere').toString(), 'UserSettingsDO'),
+    // The team's skills, then the first Owner's own.
+    incident(env.USER_SKILLS.idFromName(env.ACCOUNT_ID).toString(), 'UserSkillsDO'),
+    incident(env.USER_SKILLS.idFromName(`${env.ACCOUNT_ID}:first-owner`).toString(), 'UserSkillsDO'),
   ]);
-  expect(named.map(item => item.name)).toEqual([env.ACCOUNT_ID, member, member, null]);
+  expect(named.map(item => item.name)).toEqual([env.ACCOUNT_ID, member, member, null, env.ACCOUNT_ID, `${env.ACCOUNT_ID}:first-owner`]);
 });

@@ -1,4 +1,4 @@
-import { accountObject, accountPrincipalIds } from './account-objects.js';
+import { accountObject, accountPrincipalIds, personalSkillsName } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -202,6 +202,8 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
   const names = new Map<string, string>();
   for (const principalId of principalIds) {
     for (const namespace of [env.USER_SETTINGS, env.USER_MCP_CONNECTIONS, env.USER_SKILLS]) names.set(namespace.idFromName(principalId).toString(), principalId);
+    const ownSkills = personalSkillsName(env.ACCOUNT_ID, principalId);
+    names.set(env.USER_SKILLS.idFromName(ownSkills).toString(), ownSkills);
   }
   for (const projectId of new Set(locations.map(location => location.projectId))) {
     const name = `${env.ACCOUNT_ID}:${projectId}`;

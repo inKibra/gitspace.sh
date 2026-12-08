@@ -1,4 +1,4 @@
-import type { SkillScope, SkillView } from '@gitspace/protocol/skills-contract';
+import type { SkillListScope, SkillScope, SkillView } from '@gitspace/protocol/skills-contract';
 import {
   Badge,
   Button,
@@ -22,6 +22,9 @@ import {
   SelectItem,
   SelectTrigger,
   Switch,
+  TabsSubtle,
+  TabsSubtleItem,
+  TabsSubtlePanel,
 } from '@gitspace/ui';
 import { BookOpen01, SearchMd, Stars01 } from '@untitledui/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -33,10 +36,13 @@ import { useToasts } from './toasts.js';
 
 export interface SkillsPageProps {
   projects: readonly { id: string; name: string }[];
-  skills: readonly SkillView[];
+  /** The team's skill list and the viewer's own. */
+  skills: Readonly<Record<SkillListScope, readonly SkillView[]>>;
+  /** Why the viewer can't change the team's skills (`account.connections`), or null when they can. */
+  teamRefusal: string | null;
   loading?: boolean;
   error?: string | null;
-  update(skill: SkillView, changes: { enabled: boolean; scope: SkillScope; exceptions: string[]; assignments: SkillView['assignments'] }): Promise<SkillView>;
+  update(list: SkillListScope, skill: SkillView, changes: { enabled: boolean; scope: SkillScope; exceptions: string[]; assignments: SkillView['assignments'] }): Promise<SkillView>;
 }
 
 const SCOPE_LABEL: Record<SkillScope, string> = { project: 'Project agent', workspaces: 'Workspace agents', all: 'All agents' };
@@ -45,8 +51,12 @@ const SkillGlyph = glyph(Stars01);
 
 export function SkillsPage(props: SkillsPageProps) {
   const [query, setQuery] = useState('');
-  const [records, setRecords] = useState<SkillView[]>([...props.skills]);
-  useEffect(() => setRecords([...props.skills]), [props.skills]);
+  // Team | Yours, as on Machines: Owners and Admins open on the team's skills, everyone else on their own.
+  const [whose, setWhose] = useState<SkillListScope>(props.teamRefusal === null ? 'team' : 'personal');
+  const [lists, setLists] = useState<Record<SkillListScope, SkillView[]>>({ team: [...props.skills.team], personal: [...props.skills.personal] });
+  useEffect(() => setLists({ team: [...props.skills.team], personal: [...props.skills.personal] }), [props.skills]);
+  const records = lists[whose];
+  const editable = whose === 'personal' || props.teamRefusal === null;
   const savingRef = useRef(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -59,8 +69,8 @@ export function SkillsPage(props: SkillsPageProps) {
     setSaving(skill.id);
     setActionError(null);
     try {
-      const updated = await props.update(skill, { enabled: changes.enabled ?? skill.enabled, scope: changes.scope ?? skill.scope, exceptions: changes.exceptions ?? skill.exceptions, assignments: changes.assignments ?? skill.assignments });
-      setRecords((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
+      const updated = await props.update(whose, skill, { enabled: changes.enabled ?? skill.enabled, scope: changes.scope ?? skill.scope, exceptions: changes.exceptions ?? skill.exceptions, assignments: changes.assignments ?? skill.assignments });
+      setLists((current) => ({ ...current, [whose]: current[whose].map((candidate) => candidate.id === updated.id ? updated : candidate) }));
     } catch (error) {
       setActionError(rpcErrorMessage(error, 'Update skill'));
     } finally {
@@ -78,11 +88,24 @@ export function SkillsPage(props: SkillsPageProps) {
       description="Manage your account skill library and choose which project and workspace agents discover each skill."
     />
 
+    <div className="flex flex-col gap-2 pb-4">
+      <TabsSubtle selectedIndex={whose === 'personal' ? 1 : 0} idPrefix="skill-scope" onSelect={(index) => { setWhose(index === 1 ? 'personal' : 'team'); setExpanded(null); }}>
+        <TabsSubtleItem index={0} label="Team" />
+        <TabsSubtleItem index={1} label="Yours" />
+      </TabsSubtle>
+      <p data-skills-owner={whose} className="text-body text-muted-foreground">{whose === 'personal'
+        ? 'Your own skills: on in turns you start and in workspaces you hold, as well as the team’s. Turn one on here to use it where the team’s is off.'
+        : props.teamRefusal === null
+          ? 'The team’s skills: on in every workspace where their projects turn them on, for every turn, automations included.'
+          : `${props.teamRefusal}: Owners and Admins turn the team’s skills on and off. Under Yours, turn one on for turns you start and workspaces you hold.`}</p>
+    </div>
+
     <div className="flex items-center gap-3 pb-4">
       <InputGroup className="w-full max-w-sm"><InputField index={0} label="Filter skills" labelHidden icon={SearchGlyph} placeholder="Search skills" value={query} onChange={setQuery} /></InputGroup>
       <span className="ml-auto text-caption tabular-nums text-muted-foreground">{visible.length} of {records.length}</span>
     </div>
 
+    <TabsSubtlePanel index={whose === 'personal' ? 1 : 0} selectedIndex={whose === 'personal' ? 1 : 0} idPrefix="skill-scope" className="flex flex-col gap-3">
     {props.loading
       ? <EmptyState title="Loading skills…" />
       : visible.length
@@ -95,14 +118,16 @@ export function SkillsPage(props: SkillsPageProps) {
               <span className="text-caption tabular-nums text-muted-foreground">revision {skill.revision}{skill.exceptions.length ? ` · ${skill.exceptions.length} project exceptions` : ''}</span>
             </CardHeader>
             <CardFooter className="gap-2">
+              <Badge color={whose === 'team' ? 'gray' : 'blue'}>{whose === 'team' ? 'Team' : 'Yours'}</Badge>
               <Badge variant="dot" color="gray">{skill.source === 'gitspace' ? 'GitSpace' : 'User'}</Badge>
               <Badge color={skill.assignments.length ? 'blue' : 'gray'}>{SCOPE_LABEL[skill.scope]}{skill.assignments.length ? ` · ${skill.assignments.length} custom` : ''}</Badge>
-              <Button variant="ghost" onClick={() => setExpanded(skill.id)}>Manage access</Button>
-              <Switch checked={skill.enabled} label={skill.enabled ? 'Enabled' : 'Disabled'} disabled={saving !== null} onToggle={() => void save(skill, { enabled: !skill.enabled })} />
+              <Button variant="ghost" onClick={() => setExpanded(skill.id)}>{editable ? 'Manage access' : 'View access'}</Button>
+              <Switch checked={skill.enabled} label={skill.enabled ? 'Enabled' : 'Disabled'} disabled={!editable || saving !== null} onToggle={() => void save(skill, { enabled: !skill.enabled })} />
             </CardFooter>
           </Card>)}
         </CardGroup>
         : <EmptyState icon={<BookOpen01 width={22} height={22} strokeWidth={1.5} />} title="No matching skills" description="Change the filter to see the installed catalog." />}
+    </TabsSubtlePanel>
 
     <p className="mt-6 text-caption text-muted-foreground">Assignments control discovery, not authorization. Tools and project secrets keep their own capability checks.</p>
 
@@ -112,14 +137,14 @@ export function SkillsPage(props: SkillsPageProps) {
           <DialogTitle>{expandedSkill.name}</DialogTitle>
           <DialogDescription>Default scope: {SCOPE_LABEL[expandedSkill.scope]}. Override which agents in each project discover this skill.</DialogDescription>
         </DialogHeader>
-        <Select value={expandedSkill.scope} disabled={saving !== null} onValueChange={(scope) => void save(expandedSkill, { scope: scope as SkillScope })}><SelectTrigger aria-label="Default skill scope" /><SelectContent>{(['project', 'workspaces', 'all'] as const).map((scope, index) => <SelectItem key={scope} value={scope} index={index}>{SCOPE_LABEL[scope]}</SelectItem>)}</SelectContent></Select>
-        {!expandedSkill.enabled ? <p className="text-caption text-muted-foreground">Disabled account-wide. Assignments are preserved and take effect when this skill is enabled.</p> : null}
+        <Select value={expandedSkill.scope} disabled={!editable || saving !== null} onValueChange={(scope) => void save(expandedSkill, { scope: scope as SkillScope })}><SelectTrigger aria-label="Default skill scope" /><SelectContent>{(['project', 'workspaces', 'all'] as const).map((scope, index) => <SelectItem key={scope} value={scope} index={index}>{SCOPE_LABEL[scope]}</SelectItem>)}</SelectContent></Select>
+        {!expandedSkill.enabled ? <p className="text-caption text-muted-foreground">{whose === 'team' ? 'Disabled account-wide.' : 'Off in your own skills, where the team’s still applies.'} Assignments are preserved and take effect when this skill is enabled.</p> : null}
         <ProjectAssignmentMatrix
           projects={props.projects}
           assignments={[...expandedSkill.assignments.filter((assignment) => !expandedSkill.exceptions.includes(assignment.projectId)), ...expandedSkill.exceptions.map((projectId) => ({ projectId, projectSpaceEnabled: false, workspacesEnabled: false }))]}
           defaultProjectSpaceEnabled={expandedSkill.scope === 'project' || expandedSkill.scope === 'all'}
           defaultWorkspacesEnabled={expandedSkill.scope === 'workspaces' || expandedSkill.scope === 'all'}
-          disabled={saving !== null}
+          disabled={!editable || saving !== null}
           onReset={(projectId) => void save(expandedSkill, { assignments: expandedSkill.assignments.filter((assignment) => assignment.projectId !== projectId), exceptions: expandedSkill.exceptions.filter((id) => id !== projectId) })}
           onChange={(assignment) => void save(expandedSkill, { assignments: [...expandedSkill.assignments.filter((candidate) => candidate.projectId !== assignment.projectId), assignment], exceptions: expandedSkill.exceptions.filter((id) => id !== assignment.projectId) })}
         />

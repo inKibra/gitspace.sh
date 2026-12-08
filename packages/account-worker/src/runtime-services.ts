@@ -28,6 +28,8 @@ import { createCloudRuntimeMcp, type McpHost } from './runtime-mcp.js';
 import { RuntimeMcpHostCallSchema, RuntimeMcpHostResultSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { dispatchRuntimeMcp } from './account-runtime-host.js';
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
+import { skillsOnIn } from '@gitspace/protocol/skills-contract';
+import { personalSkills, teamSkills } from './user-skills.js';
 import { UI_BLOCK_BRIEF } from '@gitspace/protocol/gitspace-ui';
 import { parseResourceUri, resourceMediaType, selectResourceText } from '@gitspace/protocol/resource-uri';
 import { searchHistory, type RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
@@ -317,20 +319,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const person = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()).find(candidate => candidate.principalId === principalId);
     return person?.displayName ?? person?.email ?? '';
   }
-  /** The skills on in this workspace for a conversation: its actor's own (TEAMS-DESIGN §7), then the team's (the account
-   * id's); a skill on for both is the actor's. A system turn has the team's only. */
+  /** The skills on in this workspace for a conversation (TEAMS-DESIGN §7): the own of the people it uses personal
+   * resources of (`personalPrincipals`: its actor, then the other holders), then the team's; a skill on in two is the
+   * first's. A system turn (an automation's, the team's Slack bot's) has the team's only. */
   async function enabledSkills(conversationId: string) {
-    const actor = await actingFor(ctx.storage, conversationId);
-    const lists = await Promise.all([...new Set([...actor.system ? [] : [actor.principalId], env.ACCOUNT_ID])].map(principalId => principalObject(env.USER_SKILLS, principalId).list()));
-    const base = identity.workspaceId === baseWorkspaceId;
-    const enabled = lists.map(skills => skills.filter(skill => {
-      if (!skill.enabled || skill.exceptions.includes(identity.projectId)) return false;
-      const assignment = skill.assignments.find(item => item.projectId === identity.projectId);
-      return assignment ? (base ? assignment.projectSpaceEnabled : assignment.workspacesEnabled) : skill.scope === 'all' || skill.scope === (base ? 'project' : 'workspaces');
-    }));
-    const byId = new Map<string, (typeof enabled)[number][number]>();
-    for (const skill of enabled.flat()) if (!byId.has(skill.id)) byId.set(skill.id, skill);
-    return [...byId.values()];
+    const principals = await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId));
+    const lists = await Promise.all([...principals.map(principalId => personalSkills(env, env.ACCOUNT_ID, principalId).list()), teamSkills(env, env.ACCOUNT_ID).list()]);
+    return skillsOnIn(lists.flat(), identity.projectId, identity.workspaceId === baseWorkspaceId);
   }
   // These are request envelopes, not a second lifecycle/job authority(). The executor and
   // existing project ledgers remain the owners of effect outcomes and claim tokens.

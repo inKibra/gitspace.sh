@@ -23,6 +23,7 @@ import { parse, stringify } from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
+import { teamSkills } from '../src/user-skills.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { HttpResponse, http } from 'msw';
 import { network } from './network.js';
@@ -685,12 +686,12 @@ describe('account cloud RPC without machines', () => {
 
   it('lists and updates bundled account skills with no selected project', async () => {
     const fixture = await account();
-    const response = await SELF.fetch(fixture.request(single('skills.list')));
+    const response = await SELF.fetch(fixture.request(single('skills.list', { scope: 'team' })));
     const list = parse(await response.text()) as { status: string; value: Array<{ id: string; revision: number }> };
     expect(list.status).toBe('ok');
     const skill = list.value.find(entry => entry.id === 'space-goal')!;
     expect(skill).toBeDefined();
-    const updated = await SELF.fetch(fixture.request(single('skills.update', { update: { id: skill.id, expectedRevision: skill.revision, enabled: false, scope: 'all', exceptions: [], assignments: [] } })));
+    const updated = await SELF.fetch(fixture.request(single('skills.update', { scope: 'team', update: { id: skill.id, expectedRevision: skill.revision, enabled: false, scope: 'all', exceptions: [], assignments: [] } })));
     expect(parse(await updated.text())).toMatchObject({ status: 'ok', value: { id: skill.id, enabled: false, revision: skill.revision + 1 } });
     const reader = await account(['rpc.read']);
     expect((await SELF.fetch(reader.request(single('secrets.account.put', { name: 'TOKEN', value: 'denied' })))).status).toBe(403);
@@ -2233,16 +2234,35 @@ describe('the account policy by account role', () => {
     expect(parse((await call(member, 'machine.profiles.list')).text).value.profiles).not.toContainEqual(expect.objectContaining({ id: created.id }));
   });
 
-  it('keeps a Member\'s skills their own: a change of theirs leaves the Owner\'s as they were', async () => {
+  /** `fixture`'s view of `id` in the `scope` list. */
+  const skillIn = async (fixture: { request: (envelope: unknown) => Request }, scope: 'team' | 'personal', id: string) => z.object({ status: z.literal('ok'), value: z.array(z.object({ id: z.string(), enabled: z.boolean(), scope: z.enum(['project', 'workspaces', 'all']), revision: z.number() })) })
+    .parse(parse((await call(fixture, 'skills.list', { scope })).text)).value.find((entry) => entry.id === id)!;
+
+  it('keeps a Member\'s skills their own: a change of theirs leaves the Owner\'s own and the team\'s as they were', async () => {
     const owner = await account();
     const member = await person('member');
-    const skill = async (fixture: { request: (envelope: unknown) => Request }) => z.object({ status: z.literal('ok'), value: z.array(z.object({ id: z.string(), enabled: z.boolean(), revision: z.number() })) })
-      .parse(parse((await call(fixture, 'skills.list')).text)).value.find((entry) => entry.id === 'workspace-services')!;
-    const before = await skill(owner);
-    const mine = await skill(member);
-    expect(parse((await call(member, 'skills.update', { update: { id: mine.id, expectedRevision: mine.revision, enabled: !mine.enabled, scope: 'all', exceptions: [], assignments: [] } })).text)).toMatchObject({ status: 'ok' });
-    expect(await skill(member)).toEqual({ id: mine.id, enabled: !mine.enabled, revision: mine.revision + 1 });
-    expect(await skill(owner)).toEqual(before);
+    const ownersOwn = await skillIn(owner, 'personal', 'workspace-services');
+    const team = await skillIn(owner, 'team', 'workspace-services');
+    const mine = await skillIn(member, 'personal', 'workspace-services');
+    expect(parse((await call(member, 'skills.update', { scope: 'personal', update: { id: mine.id, expectedRevision: mine.revision, enabled: !mine.enabled, scope: 'all', exceptions: [], assignments: [] } })).text)).toMatchObject({ status: 'ok' });
+    expect(await skillIn(member, 'personal', 'workspace-services')).toEqual({ id: mine.id, enabled: !mine.enabled, scope: 'all', revision: mine.revision + 1 });
+    expect(await skillIn(owner, 'personal', 'workspace-services')).toEqual(ownersOwn);
+    expect(await skillIn(owner, 'team', 'workspace-services')).toEqual(team);
+  });
+
+  it('lets an Admin change the team\'s skills, which everyone lists and every workspace reads, and refuses a Member', async () => {
+    const admin = await person('admin');
+    const member = await person('member');
+    const before = await skillIn(member, 'team', 'space-chain');
+    const change = { id: before.id, expectedRevision: before.revision, enabled: !before.enabled, scope: before.scope, exceptions: [], assignments: [] };
+    expect(await call(member, 'skills.update', { scope: 'team', update: change })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await skillIn(member, 'team', 'space-chain')).toEqual(before);
+    expect(parse((await call(admin, 'skills.update', { scope: 'team', update: change })).text)).toMatchObject({ status: 'ok' });
+    const after = { ...before, enabled: !before.enabled, revision: before.revision + 1 };
+    expect(await skillIn(member, 'team', 'space-chain')).toEqual(after);
+    // The list every workspace's agents read (`runtime-services.ts` `enabledSkills`), the Admin's own untouched.
+    expect((await teamSkills(env, env.ACCOUNT_ID).list()).find((skill) => skill.id === 'space-chain')).toMatchObject({ enabled: after.enabled, revision: after.revision });
+    expect((await skillIn(admin, 'personal', 'space-chain')).revision).toBe(1);
   });
 
   it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and a team subscription is refused once two people are active', async () => {

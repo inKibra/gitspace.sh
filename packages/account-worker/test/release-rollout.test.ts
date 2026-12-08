@@ -43,8 +43,11 @@ describe('objects left on older code by a release', () => {
     `AccountAuditDO ${account}`, `AccountStateDO ${account}`, 'AccountStateDO account', `CredentialVaultDO ${account}`, `FleetCatalogDO ${account}`, `GitHubAppDO ${account}`,
     `ProjectAuthorityDO ${account}:${project.id}`, `ProjectAutomationsDO ${account}:${project.id}`, `ProjectChatterDO ${account}:${project.id}`, `ProjectSecretsDO ${account}`,
     `SpaceAuthorityDO ${account}:${workspace.id}`, `UserProjectIndexDO ${account}`, `UserRelayDO ${env.RELAY_NAME}`, `UserStorageDO ${account}`,
+    // The team's skills.
+    `UserSkillsDO ${account}`,
   ];
-  const principalObjects = (principalId: string) => [`UserMcpConnectionsDO ${principalId}`, `UserSettingsDO ${principalId}`, `UserSkillsDO ${principalId}`];
+  // A person's own skills; the first Owner's are `${account}:first-owner`.
+  const principalObjects = (principalId: string) => [`UserMcpConnectionsDO ${principalId}`, `UserSettingsDO ${principalId}`, `UserSkillsDO ${principalId === account ? `${account}:first-owner` : principalId}`];
 
   it('a live release reaches the account\'s objects, the owner\'s, each project\'s and each workspace\'s, and the release object last', async () => {
     await browser();

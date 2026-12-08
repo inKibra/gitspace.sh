@@ -1,4 +1,5 @@
-import { DEFAULT_GITSPACE_SKILLS, skillUpdateSchema, skillViewSchema, type SkillUpdate, type SkillView } from '@gitspace/protocol/skills-contract';
+import { DEFAULT_GITSPACE_SKILLS, skillUpdateSchema, skillViewSchema, type SkillListScope, type SkillUpdate, type SkillView } from '@gitspace/protocol/skills-contract';
+import { accountObject, personalSkillsName, principalObject } from './account-objects.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 interface SkillOverrideRow extends Record<string, SqlStorageValue> {
@@ -17,6 +18,8 @@ export class SkillRevisionConflict extends Error {
   }
 }
 
+/** One skill list's changes to the GitSpace skills: the team's (the account id's object) or one person's own
+ * (`personalSkillsName`). A skill no change names is the team's as GitSpace ships it, and off in a person's own. */
 export class UserSkillsDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -36,7 +39,8 @@ export class UserSkillsDO extends BudgetedDurableObject {
     }
   }
 
-  list(): SkillView[] {
+  /** The skills of this list, which is `scope`'s: the caller names it, as `teamSkills` and `personalSkills` do. */
+  list(scope: SkillListScope): SkillView[] {
     const overrides = new Map(this.ctx.storage.sql.exec<SkillOverrideRow>('SELECT skill_id, revision, enabled, scope, exceptions_json, assignments_json FROM user_skill_overrides').toArray().map((row) => [row.skill_id, row]));
     return DEFAULT_GITSPACE_SKILLS.map((skill) => {
       const override = overrides.get(skill.id);
@@ -47,7 +51,7 @@ export class UserSkillsDO extends BudgetedDurableObject {
         exceptions: JSON.parse(override.exceptions_json),
         assignments: JSON.parse(override.assignments_json ?? '[]'),
         revision: override.revision,
-      } : { ...skill, revision: 1 });
+      } : { ...skill, enabled: scope === 'team' && skill.enabled, revision: 1 });
     });
   }
 
@@ -68,4 +72,24 @@ export class UserSkillsDO extends BudgetedDurableObject {
     );
     return { ...defaults, enabled: input.enabled, scope: input.scope, exceptions: [...new Set(input.exceptions)].sort(), assignments, revision };
   }
+}
+
+/** A skill list: `list` reads it, `update` changes one skill of it at the revision it was read. */
+export interface SkillList {
+  list(): Promise<SkillView[]>;
+  update(input: SkillUpdate): Promise<SkillView>;
+}
+
+function skillList(stub: DurableObjectStub<UserSkillsDO>, scope: SkillListScope): SkillList {
+  return { list: () => stub.list(scope), update: (input) => stub.update(input) };
+}
+
+/** The team's skills, on in every workspace of the account: the account id's object. */
+export function teamSkills(env: Env, accountId: string): SkillList {
+  return skillList(accountObject(env.USER_SKILLS, accountId), 'team');
+}
+
+/** `principalId`'s own skills, on only while they act or hold a workspace (TEAMS-DESIGN §7). */
+export function personalSkills(env: Env, accountId: string, principalId: string): SkillList {
+  return skillList(principalObject(env.USER_SKILLS, personalSkillsName(accountId, principalId)), 'personal');
 }

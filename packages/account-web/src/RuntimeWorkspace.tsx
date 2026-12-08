@@ -119,8 +119,10 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   const profileId = inference?.state?.assignments.find(item => item.projectId === projectId)?.profileId ?? '';
   const providers = useResultQuery(rpcClient.providers.list, { profileId }, { enabled: !!profileId && !missing });
   const providerValues = useRetainedQueryValue(providers, profileId);
-  const skills = useResultQuery(rpcClient.skills.list, {}, { enabled: !missing });
-  const skillValues = useRetainedQueryValue(skills, 'skills');
+  // The viewer's own skills, then the team's: the composer offers each skill on here once, the viewer's first.
+  const personalSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.list, { scope: 'personal' }, { enabled: !missing }), 'personal-skills');
+  const teamSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.list, { scope: 'team' }, { enabled: !missing }), 'team-skills');
+  const skillValues = useMemo(() => personalSkills === undefined && teamSkills === undefined ? undefined : [...personalSkills ?? [], ...teamSkills ?? []], [personalSkills, teamSkills]);
   const identity = useMemo(() => RuntimeIdentitySchema.parse({ projectId, workspaceId }), [projectId, workspaceId]);
   // The main conversation's transcript does not wait for the snapshot that names it: a session command without a
   // conversation reads the runtime's main one. Once a snapshot (saved or live) names it, pages name it too.

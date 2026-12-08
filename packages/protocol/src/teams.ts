@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
+import { skillListScopeSchema, type SkillListScope } from './skills-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import type { StepUpAction, StepUpPurpose } from './device-grant.js';
 export type { AuditGroup } from './audit.js';
@@ -416,6 +417,14 @@ export const SCRIPT_SCOPE_POLICY = {
   personal,
 } as const satisfies Readonly<Record<'team' | 'project' | 'personal', ProcedurePolicy>>;
 
+/** Who reads and changes a skill list, by its scope (TEAMS-DESIGN §7): the team's is read by anyone and changed by
+ * Owners and Admins (`account.connections`); a person's own by that person, the handler reading only theirs. The
+ * `skills.*` procedures take their policy from here by their input's `scope`. */
+export const SKILL_SCOPE_POLICY = {
+  team: { list: view, update: { account: 'account.connections' } },
+  personal: { list: personal, update: personal },
+} as const satisfies Readonly<Record<SkillListScope, { list: ProcedurePolicy; update: ProcedurePolicy }>>;
+
 /** Every public procedure has one policy; adding a contract requires a decision here. Machines, automations and the
  * project agent reach a workspace object directly, never through this policy, so the handle does not bind them. */
 export const PROCEDURE_POLICY = {
@@ -666,6 +675,7 @@ export const PROCEDURE_POLICY = {
   'chatter.setProjectMute': visible,
   'chatter.hearings': visible,
   'chatter.digestPreview': visible,
+  // The caller's own skills, or the team's by the input's `scope` (`procedurePolicyFor`, `SKILL_SCOPE_POLICY`).
   'skills.list': personal,
   'skills.update': personal,
   'inspector.view': visible,
@@ -889,6 +899,7 @@ const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z
 const MachineInput = z.object({ machineId: z.string() });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
 const ScriptScopeInput = z.object({ scope: z.enum(['team', 'project', 'personal']) });
+const SkillScopeInput = z.object({ scope: skillListScopeSchema });
 /** The script procedures whose policy is their input scope's (`SCRIPT_SCOPE_POLICY`). */
 const SCRIPT_SCOPE_PROCEDURES: Readonly<Record<string, true>> = {
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.revoke': true, 'scripts.edit': true,
@@ -918,8 +929,9 @@ export function ownedMachineOf(path: string, input: unknown): string | null {
 
 /** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
  * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. A
- * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`). A call on the caller's own machine
- * (`ownMachine`: the machine `ownedMachineOf` names is theirs) needs no account action. */
+ * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`), and a skill list is read and changed
+ * by its scope's policy (`SKILL_SCOPE_POLICY`). A call on the caller's own machine (`ownMachine`: the machine
+ * `ownedMachineOf` names is theirs) needs no account action. */
 export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, ownMachine = false): ProcedurePolicy {
   if (path === 'secrets.rule.get' || path === 'secrets.rule.set') {
     const parsed = SecretRuleInput.safeParse(input);
@@ -928,6 +940,10 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
     return parsed.data.change?.kind === 'shellForbidden' ? SECRET_RULE_POLICY.shellForbidden : SECRET_RULE_POLICY[parsed.data.scope].set;
   }
   if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
+  if (path === 'skills.list' || path === 'skills.update') {
+    const parsed = SkillScopeInput.safeParse(input);
+    if (parsed.success) return SKILL_SCOPE_POLICY[parsed.data.scope][path === 'skills.list' ? 'list' : 'update'];
+  }
   if (Object.hasOwn(SCRIPT_SCOPE_PROCEDURES, path)) {
     const parsed = ScriptScopeInput.safeParse(input);
     if (parsed.success) return SCRIPT_SCOPE_POLICY[parsed.data.scope];

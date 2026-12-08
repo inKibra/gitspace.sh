@@ -1,6 +1,6 @@
 import { accountObject, principalObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
-import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpConnectionScope, type McpTransport, type ProjectMcpGrant } from '@gitspace/protocol';
+import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpConnectionScope, type McpTransport, type ProjectMcpGrant, type SkillListScope } from '@gitspace/protocol';
 import {
   listProjectSecretsContract,
   putProjectSecretContract,
@@ -75,7 +75,7 @@ import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
-import { SkillRevisionConflict } from './user-skills.js';
+import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
 import { automationFailureMessage } from './project-automations.js';
@@ -110,7 +110,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const secrets = accountObject(env.PROJECT_SECRETS, userId);
-  const skills = principalObject(env.USER_SKILLS, principalId);
+  /** The team's skills, or the caller's own; who may read and change each is `SKILL_SCOPE_POLICY`'s. */
+  const skills = (scope: SkillListScope) => scope === 'team' ? teamSkills(env, userId) : personalSkills(env, userId, principalId);
   const connections = principalObject(env.USER_MCP_CONNECTIONS, principalId);
   const teamConnections = accountObject(env.USER_MCP_CONNECTIONS, userId);
   /** Where a connection of `scope` lives: the caller's own under their principal, the team's under the account. The
@@ -426,9 +427,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'deleteValue', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  const listSkills = server.implement(listSkillsContract).handler(async ({ errors }) => {
+  const listSkills = server.implement(listSkillsContract).handler(async ({ input, errors }) => {
     try {
-      return ok(await skills.list());
+      return ok(await skills(input.scope).list());
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'listSkills', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -436,7 +437,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   const updateSkill = server.implement(updateSkillContract).handler(async ({ input, errors }) => {
     try {
       const update = skillUpdateSchema.parse(input.update);
-      return ok(await skills.update(update));
+      return ok(await skills(input.scope).update(update));
     } catch (error) {
       if (error instanceof SkillRevisionConflict) return err(errors.SkillConflict({ skillId: error.skillId, expected: error.expected, actual: error.actual }));
       return err(errors.OperationFailed({ operation: 'updateSkill', message: error instanceof Error ? error.message : String(error) }));

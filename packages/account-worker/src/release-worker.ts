@@ -1,4 +1,4 @@
-import { accountObject, accountPrincipalIds } from './account-objects.js';
+import { accountObject, accountPrincipalIds, personalSkillsName } from './account-objects.js';
 import type { ReleaseRecord } from '@gitspace/protocol/deployment';
 import { accountHost, InstallManagedReleases, type WorkerSwap } from './host.js';
 import type { BudgetedDurableObject } from './storage-quarantine.js';
@@ -29,8 +29,8 @@ export async function restartObjectsForRelease(env: Env, userId: string, sha: st
   const objects: ReleaseObject[] = [
     [env.RELAY, env.RELAY_NAME], [env.CREDENTIALS, userId], [env.USER_STORAGE, userId], [env.FLEET_CATALOG, userId],
     [env.PROJECT_SECRETS, userId], [env.USER_PROJECTS, userId], [env.GITHUB_APP, userId], [env.AUDIT_LOG, userId],
-    [env.ACCOUNT_STATE, 'account'], [env.ACCOUNT_STATE, userId],
-    ...principalIds.flatMap((principalId): ReleaseObject[] => [[env.USER_SETTINGS, principalId], [env.USER_SKILLS, principalId], [env.USER_MCP_CONNECTIONS, principalId]]),
+    [env.ACCOUNT_STATE, 'account'], [env.ACCOUNT_STATE, userId], [env.USER_SKILLS, userId],
+    ...principalIds.flatMap((principalId): ReleaseObject[] => [[env.USER_SETTINGS, principalId], [env.USER_SKILLS, personalSkillsName(userId, principalId)], [env.USER_MCP_CONNECTIONS, principalId]]),
     ...projects.flatMap((project): ReleaseObject[] => [
       [env.PROJECT_AUTHORITY, `${userId}:${project.id}`], [env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`], [env.PROJECT_CHATTER, `${userId}:${project.id}`],
     ]),

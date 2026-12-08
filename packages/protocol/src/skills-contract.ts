@@ -35,6 +35,28 @@ export type SkillUpdate = z.infer<typeof skillUpdateSchema>;
 
 export const SkillViewCodec = wire.serializable((value): value is SkillView => skillViewSchema.safeParse(value).success, { id: 'gitspace/skill-view/v1', jsonSchema: skillViewSchema });
 export const SkillUpdateCodec = wire.serializable((value): value is SkillUpdate => skillUpdateSchema.safeParse(value).success, { id: 'gitspace/skill-update/v1', jsonSchema: skillUpdateSchema });
+
+/** Whose skill list (TEAMS-DESIGN §7): the team's, whose GitSpace skills are on until turned off, or the caller's own,
+ * whose are off until turned on. Not `SkillScope`, which is which agents a skill is on for. */
+export const SKILL_LIST_SCOPES = ['team', 'personal'] as const;
+export const skillListScopeSchema = z.enum(SKILL_LIST_SCOPES);
+export type SkillListScope = z.infer<typeof skillListScopeSchema>;
+export const SkillListScopeCodec = wire.enum(SKILL_LIST_SCOPES);
+
+/** The skills on for an agent of `projectId`, the project agent (`base`) or a workspace's: each skill on there, by its
+ * project's assignment or else its scope, unless the project is an exception. `skills` lists preferred first, so of a
+ * skill on in two lists (a person's own and the team's) the earlier one is kept. */
+export function skillsOnIn(skills: readonly SkillView[], projectId: string, base: boolean): SkillView[] {
+  const byId = new Map<string, SkillView>();
+  for (const skill of skills) {
+    if (byId.has(skill.id) || !skill.enabled || skill.exceptions.includes(projectId)) continue;
+    const assignment = skill.assignments.find((item) => item.projectId === projectId);
+    const on = assignment ? (base ? assignment.projectSpaceEnabled : assignment.workspacesEnabled) : skill.scope === 'all' || skill.scope === (base ? 'project' : 'workspaces');
+    if (on) byId.set(skill.id, skill);
+  }
+  return [...byId.values()];
+}
+
 export const DEFAULT_GITSPACE_SKILLS: readonly Omit<SkillView, 'revision'>[] = [
   { id: 'space-goal', name: 'space-goal', description: 'Goal intent, requirements, evidence, and decisions.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },
   { id: 'space-chain', name: 'space-chain', description: 'Related spaces and their position in a goal chain.', source: 'gitspace', scope: 'project', enabled: true, exceptions: [], assignments: [] },

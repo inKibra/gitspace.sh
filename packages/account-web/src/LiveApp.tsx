@@ -1610,9 +1610,18 @@ function AccountConfiguration({ view, providers }: { view: ConfigurationView; pr
 }
 
 function AccountSkills({ projects }: { projects: readonly ConfigurationProject[] }) {
-  const skills = useResultQuery(rpcClient.skills.list, {});
-  const read = useRetainedRead(skills, 'skills');
-  return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void skills.refetch()} disabled={read.initialLoading || read.refreshing}>Refresh skills</Button></div><SkillsPage projects={projects} skills={read.value ?? []} loading={read.initialLoading} error={read.error ? rpcErrorMessage(read.error, 'skills.list') : null} update={(skill, changes) => configurationResult(rpcClient.skills.update({ update: { id: skill.id, expectedRevision: skill.revision, ...changes } }))} /></>;
+  const team = useResultQuery(rpcClient.skills.list, { scope: 'team' });
+  const personal = useResultQuery(rpcClient.skills.list, { scope: 'personal' });
+  const viewer = useViewer();
+  const teamRead = useRetainedRead(team, 'team-skills');
+  const personalRead = useRetainedRead(personal, 'personal-skills');
+  const skills = useMemo(() => ({ team: teamRead.value ?? [], personal: personalRead.value ?? [] }), [teamRead.value, personalRead.value]);
+  const failed = teamRead.error ?? personalRead.error;
+  const refreshing = teamRead.initialLoading || teamRead.refreshing || personalRead.initialLoading || personalRead.refreshing;
+  return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void Promise.all([team.refetch(), personal.refetch()])} disabled={refreshing}>Refresh skills</Button></div><SkillsPage
+    projects={projects} skills={skills} teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
+    loading={teamRead.initialLoading || personalRead.initialLoading} error={failed ? rpcErrorMessage(failed, 'skills.list') : null}
+    update={(scope, skill, changes) => configurationResult(rpcClient.skills.update({ scope, update: { id: skill.id, expectedRevision: skill.revision, ...changes } }))} /></>;
 }
 
 function AccountPlugins({ projects, providers }: { projects: readonly ConfigurationProject[]; providers: ReactNode }) {

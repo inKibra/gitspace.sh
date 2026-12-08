@@ -65,7 +65,8 @@ export async function workspaceHolders(env: Env, workspaceId: string): Promise<s
 /** Whose personal skills, default machines and plugin connections a conversation acting as `actor` in `workspaceId`
  * uses (TEAMS-DESIGN §7), first preferred: the actor, then the workspace's other handle holders, oldest hold first.
  * None for the system, which uses team resources only. The team's are the account id's, which are also the Owner's,
- * except plugin connections: the account's store marks each one the team's or the first Owner's own (`scope`). */
+ * except plugin connections, where the account's store marks each one the team's or the first Owner's own (`scope`),
+ * and skills, where the first Owner's own are a separate object (`personalSkillsName`). */
 export async function personalPrincipals(env: Env, workspaceId: string, actor: ActingPerson): Promise<string[]> {
   if (actor.system) return [];
   return [...new Set([actor.principalId, ...await workspaceHolders(env, workspaceId)])];

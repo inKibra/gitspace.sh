@@ -1,4 +1,5 @@
 import type { SkillView } from '@gitspace/protocol';
+import { skillsOnIn } from '@gitspace/protocol/skills-contract';
 import { SERVICE_OFF, parseServiceSelector } from '@gitspace/protocol/inference';
 import { automationEventCount, parseAutomationMessage, type AutomationMessage } from '@gitspace/protocol/automations-contract';
 import { captureMention, captureMentionIds, parseBrowserShareLink, withoutCaptureSummaries, type RuntimeBrowserCaptureView, type RuntimeBrowserConnectedTab, type RuntimeBrowserSharePreview } from '@gitspace/protocol-runtime';
@@ -363,14 +364,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       .finally(() => setDismissing(null));
   };
 
-  const availableSkills = skills.filter((skill) => {
-    if (!skill.enabled || skill.exceptions.includes(workspace.projectId)) return false;
-    const assignment = skill.assignments.find((candidate) => candidate.projectId === workspace.projectId);
-    if (assignment) return workspace.kind === 'project' ? assignment.projectSpaceEnabled : assignment.workspacesEnabled;
-    return workspace.kind === 'project'
-      ? skill.scope === 'project' || skill.scope === 'all'
-      : skill.scope === 'workspaces' || skill.scope === 'all';
-  });
+  const availableSkills = skillsOnIn(skills, workspace.projectId, workspace.kind === 'project');
   const commands: SlashCommand[] = message.startsWith('/skill:')
     ? availableSkills.map((skill) => ({
         name: `/skill:${skill.name}`,

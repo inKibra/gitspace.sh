@@ -210,6 +210,10 @@ resources a turn uses.
 - **Connections:** any MCP sign-in method works at either level: OAuth with automatic client registration, an OAuth
   client metadata document, a client id and secret registered in advance (Slack's MCP server needs this), or static
   headers and API tokens. When both levels connect the same service, the person's connection wins while they hold.
+- **Skills:** the team's list (Settings › Skills, Team) is read by anyone and changed by Owners and Admins; it is on in
+  every workspace where a project turns a skill on, automations' turns included. A person's own list (Yours) starts
+  with every skill off; a skill they turn on is on in turns they start and in workspaces they hold, even where the
+  team's is off. A bot's turn uses the bot's own list as a person's does.
 - **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
   manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
   added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:
@@ -426,7 +430,8 @@ Each step ships on its own and is proven on a live account, with old and new cod
    - **Two helpers** replace direct lookups: per-principal objects (`USER_SETTINGS`, `USER_MCP_CONNECTIONS`, later
      `USER_SKILLS`, personal secrets and scripts) by principal, team objects (`USER_PROJECTS`, `USER_STORAGE`, project
      secrets, the rest) by account. For the owner both resolve to today's names, so old and new code share every object
-     during a deploy.
+     during a deploy. Skills are the exception: the account id's skills object is the team's list, as it behaved before
+     teams, and the first Owner's own list is a separate object, `<account id>:first-owner`, which starts empty.
    - **New attribution records principals**; readers accept old device-id values and fall back when a name can't be
      resolved.
    - **Risk:** `UserSettings.profile.handle` doubles as the account's hostname handle (`routeAccountRpc` refuses any

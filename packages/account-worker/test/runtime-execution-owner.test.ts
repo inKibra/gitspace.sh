@@ -29,6 +29,9 @@ import { workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
 import { actAs } from './principals.js';
+import { inferenceKey } from '../src/acting-person.js';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
+import { personalSkills, teamSkills } from '../src/user-skills.js';
 
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 afterEach(() => { vi.restoreAllMocks(); });
@@ -197,7 +200,7 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
   for (const id of [workspaceId, projectId]) {
     await runInDurableObject(env.SPACE_AUTHORITY.getByName(`ui-skill:${crypto.randomUUID()}`), async (instance, ctx) => {
       const { runtime, root, addenda: instructions } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: id }));
-      const skills = env.USER_SKILLS.getByName(env.ACCOUNT_ID);
+      const skills = teamSkills(env, env.ACCOUNT_ID);
       const child = String(await runtime.harness.commit(async tx => (await tx.createConversation({ ownership: { kind: 'ownerless' } })).id, BACKGROUND_CONTEXT));
       try {
         for (const conversation of [String(root.id), child]) {
@@ -221,6 +224,47 @@ test('every agent carries the gitspace-ui brief and lists the skill, never the w
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }
+});
+
+test('a person\'s own skill is on only in turns they start and while they hold the workspace; an automation\'s turn has the team\'s only', async () => {
+  const projectId = `own-skill-${crypto.randomUUID()}`, workspaceId = `own-skill-space-${crypto.randomUUID()}`;
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  await authority.bootstrap({ id: projectId, name: 'Bakery', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+  await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Menu', branch: 'menu', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.putWorkspaceLocation(workspaceId, projectId);
+  const member = `p-member-${crypto.randomUUID()}`, other = `p-other-${crypto.randomUUID()}`;
+  // The team turns space-review off; the Member turns it on in their own.
+  const team = teamSkills(env, env.ACCOUNT_ID);
+  const before = (await team.list()).find(skill => skill.id === 'space-review');
+  if (!before) throw new Error('space-review is not a team skill');
+  const off = await team.update({ id: before.id, expectedRevision: before.revision, enabled: false, scope: before.scope, exceptions: before.exceptions, assignments: before.assignments });
+  const own = personalSkills(env, env.ACCOUNT_ID, member);
+  const mine = (await own.list()).find(skill => skill.id === 'space-review');
+  if (!mine) throw new Error('space-review is not a personal skill');
+  expect(mine.enabled).toBe(false);
+  await own.update({ id: mine.id, expectedRevision: mine.revision, enabled: true, scope: 'all', exceptions: [], assignments: [] });
+  try {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-skill:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, addenda } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId }));
+      const conversation = String(root.id);
+      /** The skills the conversation's agent is told of while `as` runs its turn. */
+      const told = async (as: string) => {
+        await ctx.storage.put(inferenceKey('active', conversation), { actor: { principalId: as, via: null, deviceId: null, turnId: `turn-${as}` } });
+        const text = await addenda(conversation, BACKGROUND_CONTEXT);
+        return { review: text.includes('skill://space-review'), team: text.includes('skill://gitspace-ui') };
+      };
+      try {
+        expect(await told(member)).toEqual({ review: true, team: true });
+        expect(await told(other)).toEqual({ review: false, team: true });
+        expect(await told(SYSTEM_ACTOR)).toEqual({ review: false, team: true });
+        // A stub made here: one made outside this object's call can't be used inside it.
+        await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).claimHandle({ workspaceId, principalId: member, via: 'claim' });
+        expect(await told(other)).toEqual({ review: true, team: true });
+        expect(await told(SYSTEM_ACTOR)).toEqual({ review: false, team: true });
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  } finally { await team.update({ id: before.id, expectedRevision: off.revision, enabled: before.enabled, scope: before.scope, exceptions: before.exceptions, assignments: before.assignments }); }
 });
 
 test('an agent whose repository instructions cannot be read still gets its project instructions, the block brief and skills', async () => {
