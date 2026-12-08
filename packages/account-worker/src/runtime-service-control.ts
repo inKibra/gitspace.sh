@@ -15,8 +15,9 @@ export async function runtimeServiceControl(runtime: ServiceRuntime, input: Runt
     if (!conversation) throw new Error('Main workspace conversation is unavailable');
     const checkpoint = await runtime.cloudFiles.initializeSnapshot();
     const id = crypto.randomUUID();
-    const args = command.op === 'list' ? { op: command.op } : { op: command.op, name: command.name, source: command.source };
-    const result = await runtime.attachments.execute(RuntimeToolDispatchSchema.parse({ version: 1, projectId: input.projectId, workspaceId: input.workspaceId, ...target(attachment), conversationId: conversation.id, conversationKind: 'main', taskId: `services:${id}`, requestId: id, attemptId: id, tool: 'service', args, snapshot: checkpoint, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: command.op === 'list' || command.op === 'logs' ? 'safe' : 'unsafe' }), AbortSignal.timeout(60_000));
+    const args = command.op === 'list' || command.op === 'startAll' || command.op === 'stopAll' ? { op: command.op } : { op: command.op, name: command.name, source: command.source };
+    const timeoutMs = command.op === 'startAll' || command.op === 'stopAll' ? 180_000 : 60_000;
+    const result = await runtime.attachments.execute(RuntimeToolDispatchSchema.parse({ version: 1, projectId: input.projectId, workspaceId: input.workspaceId, ...target(attachment), conversationId: conversation.id, conversationKind: 'main', taskId: `services:${id}`, requestId: id, attemptId: id, tool: 'service', args, snapshot: checkpoint, deadlineAt: new Date(Date.now() + timeoutMs).toISOString(), replay: command.op === 'list' || command.op === 'logs' ? 'safe' : 'unsafe' }), AbortSignal.timeout(timeoutMs));
     if (result.status !== 'completed') throw new Error(result.status === 'failed' ? result.error.message : 'Service operation interrupted');
     const text = result.content.find(item => item.type === 'text');
     if (!text || text.type !== 'text') throw new Error('Service response is missing');
@@ -35,5 +36,7 @@ export async function runtimeServiceControl(runtime: ServiceRuntime, input: Runt
   const attachment = caches.find(item => item.machineId === command.machineId && item.attachmentId === command.attachmentId && item.generation === command.generation);
   if (!attachment) throw new Error('Service attachment changed or is unavailable');
   const value = await execute(attachment, command);
-  return command.op === 'logs' ? { op: 'logs', target: target(attachment), log: RuntimeServiceLogSchema.parse(value) } : { op: command.op, target: target(attachment), service: RuntimeServiceSchema.parse(value) };
+  if (command.op === 'logs') return { op: 'logs', target: target(attachment), log: RuntimeServiceLogSchema.parse(value) };
+  if (command.op === 'startAll' || command.op === 'stopAll') return { op: command.op, target: target(attachment), services: RuntimeServiceSchema.array().parse(value) };
+  return { op: command.op, target: target(attachment), service: RuntimeServiceSchema.parse(value) };
 }

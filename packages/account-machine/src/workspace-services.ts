@@ -28,6 +28,7 @@ const ALLOWED_SERVICE_FIELDS: Readonly<Record<string, true>> = {
   env: true,
   ports: true,
   ingress: true,
+  dependsOn: true,
 };
 export interface WorkspaceServiceDefinition {
   name: string;
@@ -38,6 +39,12 @@ export interface WorkspaceServiceDefinition {
   ports: WorkspaceServicePortDefinition[];
   /** Routes open to signed callers, per `http` port; empty when undeclared. */
   ingress: ServiceIngressGroup[];
+  /** Declared sibling services that must be listening before this service starts. */
+  dependsOn?: string[];
+}
+export interface AllocatedServicePorts {
+  service: string;
+  ports: ReadonlyArray<WorkspaceServicePortDefinition & { port: number }>;
 }
 /** A declared `http` port's workspace URL; `name` is its URL's service part. */
 export interface WorkspaceServiceUrl {
@@ -169,12 +176,55 @@ function parseService(value: unknown): WorkspaceServiceDefinition {
   });
   if (new Set(ports.map((port) => port.name)).size !== ports.length) throw new Error(`Service ${record.name} repeats a port name`);
   const ingress = record.ingress === undefined ? [] : resolveServiceIngress({ name: record.name, ports }, record.ingress);
-  return { name: record.name, command: record.command, args: record.args === undefined ? [] : validateStringArray(record.args, `Service ${record.name} args`), cwd, env: envRecord, ports, ingress };
+  const rawDependsOn = record.dependsOn === undefined ? [] : validateStringArray(record.dependsOn, `Service ${record.name} dependsOn`);
+  const dependsOn = [...new Set(rawDependsOn)];
+  for (const dep of dependsOn) {
+    if (!SERVICE_NAME.test(dep)) throw new Error(`Service ${record.name} dependsOn invalid service name ${dep}`);
+    if (dep === record.name) throw new Error(`Service ${record.name} cannot depend on itself`);
+  }
+  return { name: record.name, command: record.command, args: record.args === undefined ? [] : validateStringArray(record.args, `Service ${record.name} args`), cwd, env: envRecord, ports, ingress, dependsOn };
 }
 /** A checkout's `.gitspace/services.json`, or null when it has none. `rootFiles` is where root files are read
  * (`WorkspaceCheckouts.rootFiles`): the first repository's root. */
 export async function readServicesJson(rootFiles: string): Promise<string | null> {
   return readFile(join(rootFiles, '.gitspace', 'services.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+}
+/** Groups declared services into dependency waves: every service in a wave has all of its `dependsOn` in earlier waves,
+ * so services within one wave can start in parallel. When `targetName` is given, only `targetName` and its transitive
+ * dependencies are included (with `targetName` alone in the final wave when needed). Throws on unknown dependencies or cycles. */
+export function serviceStartBatches(definitions: readonly WorkspaceServiceDefinition[], targetName?: string): WorkspaceServiceDefinition[][] {
+  const byName = new Map(definitions.map((service) => [service.name, service]));
+  for (const service of definitions) {
+    for (const dep of service.dependsOn ?? []) {
+      if (!byName.has(dep)) throw new Error(`Service ${service.name} dependsOn unknown service ${dep}`);
+    }
+  }
+  let subset: WorkspaceServiceDefinition[];
+  if (targetName !== undefined) {
+    if (!byName.has(targetName)) throw new Error(`Service ${targetName} is not configured`);
+    const needed = new Set<string>();
+    const stack = [targetName];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (needed.has(current)) continue;
+      needed.add(current);
+      for (const dep of byName.get(current)!.dependsOn ?? []) stack.push(dep);
+    }
+    subset = definitions.filter((service) => needed.has(service.name));
+  } else {
+    subset = [...definitions];
+  }
+  const placed = new Set<string>();
+  let remaining = subset;
+  const waves: WorkspaceServiceDefinition[][] = [];
+  while (remaining.length > 0) {
+    const wave = remaining.filter((service) => (service.dependsOn ?? []).every((dep) => placed.has(dep)));
+    if (wave.length === 0) throw new Error(`.gitspace/services.json has a dependsOn cycle involving ${remaining.map((service) => service.name).join(', ')}`);
+    waves.push(wave);
+    for (const service of wave) placed.add(service.name);
+    remaining = remaining.filter((service) => !placed.has(service.name));
+  }
+  return waves;
 }
 /** The declared services of a `.gitspace/services.json` (none when absent). */
 export function parseServiceDefinitions(source: string | null): WorkspaceServiceDefinition[] {
@@ -183,14 +233,51 @@ export function parseServiceDefinitions(source: string | null): WorkspaceService
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !('services' in parsed) || !Array.isArray(parsed.services)) throw new Error('.gitspace/services.json must contain a services array');
   const services = parsed.services.map(parseService);
   if (new Set(services.map((service) => service.name)).size !== services.length) throw new Error('.gitspace/services.json repeats a service name');
+  serviceStartBatches(services);
   return services;
+}
+function envKey(name: string): string {
+  return name.toUpperCase().replace(/[^A-Z0-9]/gu, '_');
 }
 /** `GITSPACE_SERVICE_URL_<NAME>` per workspace URL (`web-admin` → `WEB_ADMIN`) and `GITSPACE_SERVICE_URLS_JSON`, name → URL. */
 export function serviceUrlEnvironment(urls: readonly WorkspaceServiceUrl[]): Record<string, string> {
   const byName = Object.fromEntries(urls.map(url => [url.name, `https://${url.hostname}`]));
-  return { ...Object.fromEntries(Object.entries(byName).map(([name, url]) => [`GITSPACE_SERVICE_URL_${name.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}`, url])), GITSPACE_SERVICE_URLS_JSON: JSON.stringify(byName) };
+  return { ...Object.fromEntries(Object.entries(byName).map(([name, url]) => [`GITSPACE_SERVICE_URL_${envKey(name)}`, url])), GITSPACE_SERVICE_URLS_JSON: JSON.stringify(byName) };
 }
-
+/** Local loopback port and URL variables for every declared service in the workspace:
+ * `GITSPACE_LOCAL_PORT_<NAME>` (all ports), `GITSPACE_LOCAL_URL_<NAME>` (`http://127.0.0.1:<port>` for `http` ports),
+ * `GITSPACE_LOCAL_PORTS_JSON` and `GITSPACE_LOCAL_URLS_JSON`. Port names follow the same rule as workspace URLs: the
+ * first port of a service uses the service name, later ports use `<service>-<port>`. */
+export function serviceLocalPortEnvironment(allocated: readonly AllocatedServicePorts[]): Record<string, string> {
+  const portsByName: Record<string, number> = {};
+  const urlsByName: Record<string, string> = {};
+  const env: Record<string, string> = {};
+  for (const item of allocated) {
+    const names = item.ports.map((port) => port.name);
+    for (const port of item.ports) {
+      const keyName = portService(item.service, names, port.name);
+      const suffix = envKey(keyName);
+      portsByName[keyName] = port.port;
+      env[`GITSPACE_LOCAL_PORT_${suffix}`] = String(port.port);
+      if (port.protocol === 'http') {
+        const url = `http://127.0.0.1:${port.port}`;
+        urlsByName[keyName] = url;
+        env[`GITSPACE_LOCAL_URL_${suffix}`] = url;
+      }
+    }
+  }
+  env.GITSPACE_LOCAL_PORTS_JSON = JSON.stringify(portsByName);
+  env.GITSPACE_LOCAL_URLS_JSON = JSON.stringify(urlsByName);
+  return env;
+}
+/** Expands `${PORT}` and `${GITSPACE_...}` placeholders inside declared service `env` values; unknown placeholders stay literal. */
+function expandServiceEnv(values: Readonly<Record<string, string>>, lookup: Readonly<Record<string, string>>): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(values)) {
+    result[key] = value.replace(/\$\{(PORT|GITSPACE_[A-Z0-9_]+)\}/gu, (match, name: string) => lookup[name] ?? match);
+  }
+  return result;
+}
 export class WorkspaceServiceManager {
   private readonly routes = new Map<string, ActiveServiceRoute>();
   private leaseTimer: Timer | null = null;
@@ -228,18 +315,31 @@ export class WorkspaceServiceManager {
    * (`commandEnvironment`), its own `env`, then its ports and the workspace URLs: of the services the project's
    * current revision names in its Signed callers, or with no revision of every declared service (`definitions`), named
    * from the declared port order either way. A service starts with this alone (`inheritEnv: false`). */
-  async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>): Promise<Record<string, string>> {
+  async serviceEnvironment(roots: CheckoutRoots, projectId: string, workspaceId: string, definitions: readonly WorkspaceServiceDefinition[], definition: WorkspaceServiceDefinition, ports: ReadonlyArray<{ name: string; port: number }>, allAllocated?: readonly AllocatedServicePorts[]): Promise<Record<string, string>> {
     const [base, signedCallers] = await Promise.all([this.commandEnvironment(roots, projectId, workspaceId), this.checkouts.signedCallers(projectId)]);
-    const env: Record<string, string> = {
-      ...base, ...definition.env,
-      GITSPACE_SERVICE_NAME: definition.name, GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
+    const localAllocated: readonly AllocatedServicePorts[] = allAllocated ?? [{
+      service: definition.name,
+      ports: ports.map((port) => ({ ...port, protocol: definition.ports.find((declared) => declared.name === port.name)?.protocol ?? 'http' })),
+    }];
+    const gitspaceVars: Record<string, string> = {
+      GITSPACE_SERVICE_NAME: definition.name,
+      GITSPACE_PORTS_JSON: JSON.stringify(Object.fromEntries(ports.map(port => [port.name, port.port]))),
       ...serviceUrlEnvironment(this.workspaceUrls(workspaceId, signedCallers === null ? definitions : signedCallerServices(signedCallers, definitions))),
+      ...serviceLocalPortEnvironment(localAllocated),
     };
-    if (ports[0]) env.PORT = String(ports[0].port);
-    for (const port of ports) env[`GITSPACE_PORT_${port.name.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}`] = String(port.port);
-    return env;
+    if (ports[0]) gitspaceVars.PORT = String(ports[0].port);
+    for (const port of ports) gitspaceVars[`GITSPACE_PORT_${envKey(port.name)}`] = String(port.port);
+    const expandedOwn = expandServiceEnv(definition.env, { ...base, ...gitspaceVars });
+    return { ...base, ...expandedOwn, ...gitspaceVars };
   }
   allocateDefinitionPorts(spaceId: string, definition: WorkspaceServiceDefinition) { return this.allocatedPorts(spaceId, definition, true); }
+  /** Allocates ports for every declared service in the workspace in one serialized write so sibling local ports are
+   * deterministic regardless of start order. */
+  allocateAllDefinitionPorts(spaceId: string, definitions: readonly WorkspaceServiceDefinition[]): Promise<AllocatedServicePorts[]> {
+    const operation = this.allocationWrites.then(() => this.allocateBatchPorts(spaceId, definitions));
+    this.allocationWrites = operation.catch(() => undefined);
+    return operation;
+  }
   /** The ports this machine already allocated for a declared service; none are allocated. */
   definitionPorts(spaceId: string, definition: WorkspaceServiceDefinition) { return this.allocatedPorts(spaceId, definition, false); }
 
@@ -350,8 +450,9 @@ export class WorkspaceServiceManager {
     if (!definition) throw new Error(`Service ${serviceName} is not configured`);
     const cwd = resolve(space.rootPath, definition.cwd);
     if (!inside(space.rootPath, cwd)) throw new Error(`Service ${serviceName} cwd escapes the workspace`);
-    const ports = await this.allocatedPorts(spaceId, definition, true);
-    const env = await this.serviceEnvironment({ workspace: space.rootPath, firstRepository: space.rootFiles }, space.projectId, spaceId, definitions, definition, ports);
+    const allAllocated = await this.allocateAllDefinitionPorts(spaceId, definitions);
+    const ports = allAllocated.find((item) => item.service === definition.name)?.ports ?? [];
+    const env = await this.serviceEnvironment({ workspace: space.rootPath, firstRepository: space.rootFiles }, space.projectId, spaceId, definitions, definition, ports, allAllocated);
     await this.terminals.startService(spaceId, definition.name, definition.command, definition.args, cwd, env);
     const started = (await this.list(spaceId)).find((service) => service.id === definition.name);
     if (!started) throw new Error(`Service ${serviceName} is not configured`);
@@ -466,33 +567,44 @@ export class WorkspaceServiceManager {
   }
 
   private async allocatePorts(spaceId: string, definition: WorkspaceServiceDefinition, allocate: boolean): Promise<Array<WorkspaceServicePortDefinition & { port: number }>> {
+    const [entry] = await this.allocateBatchPorts(spaceId, [definition], allocate);
+    return entry ? [...entry.ports] : [];
+  }
+
+  private async allocateBatchPorts(spaceId: string, definitions: readonly WorkspaceServiceDefinition[], allocate = true): Promise<AllocatedServicePorts[]> {
     const state = await this.readAllocations();
     const reserved = new Set(Object.values(state.allocations));
-    const result: Array<WorkspaceServicePortDefinition & { port: number }> = [];
-    for (const port of definition.ports) {
-      const key = serviceKey(this.machineId, spaceId, definition.name, port.name);
-      let value = state.allocations[key];
-      if (value === undefined && allocate) {
-        const range = MAX_SERVICE_PORT - MIN_SERVICE_PORT + 1;
-        const seed = hashString(key) % range;
-        for (let offset = 0; offset < range; offset += 1) {
-          const candidate = MIN_SERVICE_PORT + ((seed + offset) % range);
-          if (reserved.has(candidate)) continue;
-          try {
-            const listener = Bun.listen({ hostname: '127.0.0.1', port: candidate, socket: { data() {} } });
-            listener.stop(true);
-            value = candidate;
-            break;
-          } catch { /* Port is in use. */ }
+    let changed = false;
+    const results: AllocatedServicePorts[] = [];
+    for (const definition of definitions) {
+      const ports: Array<WorkspaceServicePortDefinition & { port: number }> = [];
+      for (const port of definition.ports) {
+        const key = serviceKey(this.machineId, spaceId, definition.name, port.name);
+        let value = state.allocations[key];
+        if (value === undefined && allocate) {
+          const range = MAX_SERVICE_PORT - MIN_SERVICE_PORT + 1;
+          const seed = hashString(key) % range;
+          for (let offset = 0; offset < range; offset += 1) {
+            const candidate = MIN_SERVICE_PORT + ((seed + offset) % range);
+            if (reserved.has(candidate)) continue;
+            try {
+              const listener = Bun.listen({ hostname: '127.0.0.1', port: candidate, socket: { data() {} } });
+              listener.stop(true);
+              value = candidate;
+              break;
+            } catch { /* Port is in use. */ }
+          }
+          if (value === undefined) throw new Error(`No local port is available for ${definition.name}:${port.name}`);
+          state.allocations[key] = value;
+          reserved.add(value);
+          changed = true;
         }
-        if (value === undefined) throw new Error(`No local port is available for ${definition.name}:${port.name}`);
-        state.allocations[key] = value;
-        reserved.add(value);
+        if (value !== undefined) ports.push({ ...port, port: value });
       }
-      if (value !== undefined) result.push({ ...port, port: value });
+      results.push({ service: definition.name, ports });
     }
-    if (allocate) await this.writeAllocations(state);
-    return result;
+    if (allocate && changed) await this.writeAllocations(state);
+    return results;
   }
 
   private async readAllocations(): Promise<ServiceAllocationState> {

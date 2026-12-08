@@ -61,3 +61,38 @@ test('declared services resolve their command through bundle terminal.path and r
     await manager.dispose(); await rm(root, { recursive: true, force: true });
   }
 });
+
+test('startAll and stopAll respect dependsOn, inject sibling local URLs, and start(target) boots missing dependencies first', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cache-service-deps-'));
+  const manager = new WorkspaceServiceManager(noCheckouts, { list: async () => [], startService: async () => { throw new Error('Workspace terminal is not allowed'); }, stop: async () => { throw new Error('Workspace terminal is not allowed'); } }, BETA, root, 'gssh.dev', 'test', new HostedRoutesFake([{ id: BETA, label: 'beta' }]).authority(BETA));
+  try {
+    const checkout = join(root, 'checkout');
+    await mkdir(join(checkout, '.gitspace'), { recursive: true });
+    // `api` fetches `cfg` over loopback at startup: it only becomes ready if `cfg` is already listening on its injected local URL.
+    const cfgScript = 'Bun.serve({hostname:"127.0.0.1",port:Number(process.env.PORT),fetch:()=>new Response("cfg-ok")})';
+    const apiScript = 'const r=await fetch(process.env.CFG_URL); if(!r.ok||await r.text()!=="cfg-ok") process.exit(1); Bun.serve({hostname:"127.0.0.1",port:Number(process.env.PORT),fetch:()=>new Response("api-ok")})';
+    await writeFile(join(checkout, '.gitspace/services.json'), JSON.stringify({
+      services: [
+        { name: 'api', command: process.execPath, args: ['-e', apiScript], dependsOn: ['cfg'], env: { CFG_URL: '${GITSPACE_LOCAL_URL_CFG}' }, ports: [{ name: 'http' }] },
+        { name: 'cfg', command: process.execPath, args: ['-e', cfgScript], ports: [{ name: 'http' }] },
+      ],
+    }));
+    const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project', workspaceId: 'workspace', attachmentId: 'cache-deps', machineId: BETA, generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: ['read', 'service'], updatedAt: new Date().toISOString() });
+    const local = { attachment, rootPath: checkout, executionSecret: 'secret', prerequisitesComplete: true };
+    // startAll starts cfg first, waits for it to be ready, then starts api which fetches cfg over 127.0.0.1.
+    const all = RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, local, { op: 'startAll' }));
+    expect(all.map((s) => [s.name, s.state])).toEqual([['api', 'ready'], ['cfg', 'ready']]);
+    // stopAll stops both in reverse dependency order and releases routes.
+    const stopped = RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, local, { op: 'stopAll' }));
+    expect(stopped.map((s) => [s.name, s.state])).toEqual([['api', 'exited'], ['cfg', 'exited']]);
+    // Starting api alone automatically starts its stopped dependency cfg first.
+    const api = RuntimeServiceSchema.parse(await cacheServiceOperation(manager, local, { op: 'start', name: 'api' }));
+    expect(api.state).toBe('ready');
+    const listed = RuntimeServiceSchema.array().parse(await cacheServiceOperation(manager, local, { op: 'list' }));
+    expect(listed.map((s) => [s.name, s.state])).toEqual([['api', 'ready'], ['cfg', 'ready']]);
+    await cacheServiceOperation(manager, local, { op: 'stopAll' });
+  } finally {
+    await manager.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -121,3 +121,22 @@ for (const source of RuntimeServiceSchema.shape.source.options) {
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 }
+
+it('dispatches startAll and stopAll to the chosen machine for declared services', async () => {
+  const machine = RuntimeServiceMachineSchema.parse({
+    machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2, available: true, error: null,
+    services: [
+      { name: 'cfg', source: 'declared', terminalName: 'cfg', state: 'stopped', url: null, machineUrl: null, ports: [] },
+      { name: 'api', source: 'declared', terminalName: 'api', state: 'ready', url: null, machineUrl: null, ports: [] },
+    ],
+  });
+  await renderInventory(machine);
+  expect(button('Start all').disabled).toBe(false);
+  expect(button('Stop all').disabled).toBe(false);
+  rpc.services.mockResolvedValueOnce({ status: 'ok', value: { op: 'startAll', target: machine, services: machine.services } });
+  await act(async () => button('Start all').click());
+  expect(rpc.services).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', command: { op: 'startAll', machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2 } });
+  rpc.services.mockResolvedValueOnce({ status: 'ok', value: { op: 'stopAll', target: machine, services: machine.services } });
+  await act(async () => button('Stop all').click());
+  expect(rpc.services).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', command: { op: 'stopAll', machineId: 'alpha', attachmentId: 'attachment-alpha', generation: 2 } });
+});
