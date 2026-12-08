@@ -111,6 +111,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private placementIndexing: Promise<void> = Promise.resolve();
   /** Workspaces asked, in the background, to write their assignments of a machine here, by `machine:workspace`. */
   private readonly assignmentRequests = new Map<string, Promise<void>>();
+  /** Monotonic round-robin cursor for equal-load automatic machine placement (`placementLoad`). */
+  private placementCursor = 0;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
@@ -761,6 +763,17 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.indexMachineWorkspaces();
     return this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string }>('SELECT project_id,workspace_id FROM machine_workspaces WHERE machine_id=? ORDER BY workspace_id', machineId).toArray()
       .map(row => ({ projectId: row.project_id, workspaceId: row.workspace_id }));
+  }
+
+  /** Active workspace count per machine (`machine_workspaces`), plus a monotonic round-robin cursor that advances on
+   * each read so equal-count machines take turns across concurrent or repeated automatic placements. */
+  async placementLoad(): Promise<{ counts: Record<string, number>; cursor: number }> {
+    await this.indexMachineWorkspaces();
+    const counts: Record<string, number> = {};
+    for (const row of this.ctx.storage.sql.exec<{ machine_id: string; count: number }>('SELECT machine_id, COUNT(*) AS count FROM machine_workspaces GROUP BY machine_id').toArray()) {
+      counts[row.machine_id] = Number(row.count);
+    }
+    return { counts, cursor: this.placementCursor++ };
   }
 
   /** A workspace's assignments of each machine it holds attachments of (`MachineWorkspaceAssignments`); `null` when it

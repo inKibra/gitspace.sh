@@ -57,11 +57,29 @@ export function createDispatchSelector(options: { storage: DurableObjectStorage;
   return { load, save, find, cache };
 }
 
+/** Machine attachment counts and round-robin cursor for breaking ties among equal-preference pool machines. */
+export interface PlacementLoad {
+  counts: Readonly<Record<string, number>>;
+  cursor?: number;
+}
+
 /** Machines in the order a new attachment tries them: those ready for more of the project's machine profiles first
- * (`ready`: each profile's ready machines, `readyMachines`), then by `preference` (lower first). With no machine ready
- * the order is `preference`'s alone. */
-export function placementOrder<T extends { id: string }>(machines: readonly T[], preference: (machineId: string) => number, ready: Readonly<Record<string, readonly string[]>>): T[] {
+ * (`ready`: each profile's ready machines, `readyMachines`), then by `preference` (lower first), then (when `load` is
+ * given) fewest active attachments first, with equal counts rotated by `load.cursor` over sorted machine ids. */
+export function placementOrder<T extends { id: string }>(machines: readonly T[], preference: (machineId: string) => number, ready: Readonly<Record<string, readonly string[]>>, load?: PlacementLoad): T[] {
   const readyFor = new Map<string, number>();
   for (const machineId of Object.values(ready).flat()) readyFor.set(machineId, (readyFor.get(machineId) ?? 0) + 1);
-  return [...machines].sort((left, right) => (readyFor.get(right.id) ?? 0) - (readyFor.get(left.id) ?? 0) || preference(left.id) - preference(right.id));
+  let rotation: Map<string, number> | null = null;
+  if (load && machines.length > 1) {
+    const ids = [...new Set(machines.map((machine) => machine.id))].sort();
+    const n = ids.length;
+    const offset = (((load.cursor ?? 0) % n) + n) % n;
+    rotation = new Map(ids.map((id, index) => [id, (index - offset + n) % n]));
+  }
+  return [...machines].sort((left, right) =>
+    (readyFor.get(right.id) ?? 0) - (readyFor.get(left.id) ?? 0)
+    || preference(left.id) - preference(right.id)
+    || (load ? (load.counts[left.id] ?? 0) - (load.counts[right.id] ?? 0) : 0)
+    || (rotation ? (rotation.get(left.id) ?? 0) - (rotation.get(right.id) ?? 0) : 0),
+  );
 }

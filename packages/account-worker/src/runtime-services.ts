@@ -427,8 +427,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
       const profiles = (await acrossRelease(() => authority().currentEnvironment()))?.snapshot.profiles ?? [];
-      const ready = profiles.length ? await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).readyMachines(profiles) : {};
-      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready);
+      const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+      const [ready, load] = await Promise.all([
+        profiles.length ? catalog.readyMachines(profiles) : Promise.resolve({}),
+        catalog.placementLoad(),
+      ]);
+      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready, load);
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
         if (needs.length && fleet.some(machine => machine.state === 'online')) {

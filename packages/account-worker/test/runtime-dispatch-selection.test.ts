@@ -76,4 +76,35 @@ describe('placement by machine profile', () => {
     expect(placementOrder(machines, preference, { web: [], ios: [] }).map((machine) => machine.id)).toEqual(['default', 'ready-web', 'ready-both']);
     expect(placementOrder(machines, preference, {}).map((machine) => machine.id)).toEqual(['default', 'ready-web', 'ready-both']);
   });
+
+  it('breaks ties across equal-preference pool machines by fewest active workspaces, then round-robin cursor', () => {
+    const machines = [{ id: 'team-1' }, { id: 'team-2' }, { id: 'team-3' }];
+    const auto = () => 0;
+    expect(placementOrder(machines, auto, {}, { counts: { 'team-1': 3, 'team-2': 1, 'team-3': 2 }, cursor: 0 }).map((m) => m.id)).toEqual(['team-2', 'team-3', 'team-1']);
+    // Equal counts rotate cleanly across calls so concurrent opens don't pile onto team-1.
+    expect(placementOrder(machines, auto, {}, { counts: { 'team-1': 1, 'team-2': 1, 'team-3': 1 }, cursor: 0 }).map((m) => m.id)).toEqual(['team-1', 'team-2', 'team-3']);
+    expect(placementOrder(machines, auto, {}, { counts: { 'team-1': 1, 'team-2': 1, 'team-3': 1 }, cursor: 1 }).map((m) => m.id)).toEqual(['team-2', 'team-3', 'team-1']);
+    expect(placementOrder(machines, auto, {}, { counts: { 'team-1': 1, 'team-2': 1, 'team-3': 1 }, cursor: 2 }).map((m) => m.id)).toEqual(['team-3', 'team-1', 'team-2']);
+    // Explicit default machine preference still beats load balancing.
+    const preferFirst = (id: string) => id === 'team-1' ? 0 : 1;
+    expect(placementOrder(machines, preferFirst, {}, { counts: { 'team-1': 5, 'team-2': 0, 'team-3': 0 }, cursor: 1 }).map((m) => m.id)).toEqual(['team-1', 'team-2', 'team-3']);
+  });
+
+  it('FleetCatalog.placementLoad counts active machine_workspaces and advances the round-robin cursor', async () => {
+    const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+    for (const id of ['pool-a', 'pool-b']) {
+      await catalog.putMachine({ id, label: id, state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    }
+    await catalog.attachMachineWorkspace('pool-a', { projectId: 'project-a', workspaceId: 'ws-1' });
+    await catalog.attachMachineWorkspace('pool-a', { projectId: 'project-a', workspaceId: 'ws-2' });
+    await catalog.attachMachineWorkspace('pool-b', { projectId: 'project-a', workspaceId: 'ws-3' });
+    const first = await catalog.placementLoad();
+    const second = await catalog.placementLoad();
+    expect(first.counts['pool-a']).toBe(2);
+    expect(first.counts['pool-b']).toBe(1);
+    expect(second.cursor).toBe(first.cursor + 1);
+    await catalog.detachMachineWorkspace('pool-a', 'ws-1');
+    const third = await catalog.placementLoad();
+    expect(third.counts['pool-a']).toBe(1);
+  });
 });
