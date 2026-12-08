@@ -297,7 +297,7 @@ export class MachineRelayConnector {
         const headers = new Headers(pending.headers);
         headers.delete('upgrade'); headers.delete('connection');
         headers.set('x-gitspace-websocket-probe', '1');
-        const admitted = await fetch(new URL(pending.path, this.options.localOrigin), { headers, signal: controller.signal });
+        const admitted = await fetch(new URL(pending.path, this.options.localOrigin), { headers, redirect: 'manual', signal: controller.signal });
         if (!admitted.ok) throw new Error('Service WebSocket authorization rejected');
         const raw: unknown = await admitted.json();
         if (!raw || typeof raw !== 'object' || !('url' in raw) || typeof raw.url !== 'string') throw new Error('Invalid service WebSocket target');
@@ -332,6 +332,7 @@ export class MachineRelayConnector {
         method: pending.method,
         headers: pending.headers,
         body,
+        redirect: 'manual',
         signal: controller.signal,
         decompress: false,
         timeout: false,

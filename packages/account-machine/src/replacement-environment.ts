@@ -279,9 +279,11 @@ class MachineHost implements MachineReplacementHost {
         const procedures = source.searchParams.get('p');
         const path = procedures === null ? source.pathname : `${source.pathname}?p=${procedures.slice(0, 512)}`;
         try {
+          // `redirect: 'manual'`: hosted services issue 3xx redirects (e.g. OAuth/OIDC callbacks) for the caller's
+          // browser to follow with its own cookies; the machine proxy must pass them through untouched.
           // `decompress: false`: Bun otherwise decodes the body and keeps its Content-Encoding, so the next reader fails to
           // decode it. `timeout: false`: Bun otherwise gives up after 300 s, and a long command's reply comes when it ends.
-          const response = await fetch(new Request(target, request), { decompress: false, timeout: false });
+          const response = await fetch(new Request(target, request), { redirect: 'manual', decompress: false, timeout: false });
           const durationMs = Math.round(performance.now() - started);
           if (response.status >= 500 || durationMs > HOST_PROXY_SLOW_MS) {
             console.warn(JSON.stringify({ event: 'host_proxy', at, method: request.method, path, status: response.status, durationMs }));
@@ -564,7 +566,7 @@ class FrontendHost implements FrontendReplacementHost {
           return new Response('Complete machine update is not committed', { status: 503 });
         }
         if (url.pathname === '/rpc' || url.pathname === '/health') {
-          return fetch(new Request(new URL(`${url.pathname}${url.search}`, `http://127.0.0.1:${options.rpcPort}`), request), { decompress: false });
+          return fetch(new Request(new URL(`${url.pathname}${url.search}`, `http://127.0.0.1:${options.rpcPort}`), request), { redirect: 'manual', decompress: false });
         }
         if (url.pathname === '/__environment/health') {
           return Response.json({ status: this.generationPath ? 'ok' : 'starting', generationPath: this.generationPath });

@@ -364,3 +364,31 @@ describe('MachineRelayConnector live notices', () => {
     expect(unwatched).toEqual([notice]);
   });
 });
+
+describe('MachineRelayConnector tunnel forwarding', () => {
+  it('forwards 3xx redirects without following Location on the machine', async () => {
+    const probe = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {
+      status: 302,
+      headers: { location: 'https://service.example/auth/callback?code=abc&state=xyz' },
+    }));
+    connector = new MachineRelayConnector({
+      relayUrl: 'https://relay.test', machineId: 'machine-test', machineGrant, signingPrivateKey: privateKey, localOrigin: 'http://127.0.0.1:8081',
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    connector.start();
+    const socket = Socket.instances[0]!;
+    socket.open();
+    const requestId = crypto.randomUUID();
+    socket.receive({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.request.start', requestId, method: 'GET', path: '/sso/callback/oidc?code=abc', headers: [['host', 'service.example']] });
+    socket.receive({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.request.end', requestId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(probe).toHaveBeenCalledWith(new URL('/sso/callback/oidc?code=abc', 'http://127.0.0.1:8081'), expect.objectContaining({ redirect: 'manual' }));
+    const start = socket.sent.filter((sent) => sent !== RELAY_PING_MESSAGE).map((sent) => JSON.parse(sent)).find((message) => message.type === 'tunnel.response.start');
+    expect(start).toMatchObject({
+      requestId,
+      status: 302,
+      headers: expect.arrayContaining([['location', 'https://service.example/auth/callback?code=abc&state=xyz']]),
+    });
+  });
+});

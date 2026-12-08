@@ -707,4 +707,32 @@ describe('replacement environment host routes', () => {
       expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await response.arrayBuffer())))).toBe(page);
     }
   });
+
+  it('passes 3xx redirects from the active generation through without following them', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-generation-redirect-'));
+    roots.push(root);
+    const environment = new ReplacementEnvironment({
+      id: 'test-generation-redirect', root, repositoryRoot: root, rpcPort: 0, webPort: 0,
+      machineId: 'machine-a', controlToken: 'control-token',
+    });
+    environments.push(environment);
+    const candidate = join(root, 'candidates', 'machine-redirect');
+    await mkdir(candidate, { recursive: true });
+    await writeFile(join(candidate, 'machine.js'), `
+      const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (request) => {
+        if (new URL(request.url).pathname === '/sso/callback/oidc') {
+          return new Response(null, { status: 302, headers: { location: 'https://service.invalid/auth/callback?code=123' } });
+        }
+        return new Response('ok');
+      } });
+      console.log('GitSpace RPC ready at http://127.0.0.1:' + server.port + '/rpc');
+    `);
+    await nativeFixture(candidate);
+    const hash = await hashArtifactPath(candidate);
+    await environment.deploy({ artifacts: [{ entrypoint: 'machine-daemon', path: candidate, hash, dependsOn: [] }], releaseSha: 'redirect-1', revision: 'redirect-1', dirty: false });
+
+    const response = await fetch(`http://127.0.0.1:${environment.options.rpcPort}/sso/callback/oidc?code=123`, { redirect: 'manual' });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://service.invalid/auth/callback?code=123');
+  });
 });
