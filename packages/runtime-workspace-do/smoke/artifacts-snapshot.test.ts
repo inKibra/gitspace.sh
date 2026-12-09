@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type GitHttpAuth, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, projectCode } from '../src/artifacts.js';
 import { planSnapshotMerge } from '../src/artifacts-merge.js';
-import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema } from '@gitspace/protocol-workspace';
+import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema, streamBytes } from '@gitspace/protocol-workspace';
 
 const text = new TextEncoder();
 const author = { name: 'Fixture', email: 'fixture@example.invalid', timestamp: 1, timezoneOffset: 0 };
@@ -1799,4 +1799,210 @@ test('a blob over the largest read limit comes back unread, so its size refuses 
   // A blob within the limit is still loaded inside the retried read.
   expect(await (await code.readFile('fixture', 'c'.repeat(40), 'small.txt'))?.text()).toBe('small file\n');
   expect(small.reads).toBe(1);
+});
+
+test('streamBytes fails a silent stream after idleTimeoutMs and unblocks immediately on abort even when reader.cancel hangs', async () => {
+  const neverCancels = () => new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(text.encode('first')); },
+    cancel() { return new Promise<void>(() => {}); },
+  });
+  const seen: string[] = [];
+  await expect((async () => {
+    for await (const chunk of streamBytes(neverCancels(), undefined, { idleTimeoutMs: 40 })) seen.push(new TextDecoder().decode(chunk));
+  })()).rejects.toThrow(/Byte stream idle for \d+ s without data/u);
+  expect(seen).toEqual(['first']);
+
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error('cancelled externally')), 25);
+  const onAbort: string[] = [];
+  const started = Date.now();
+  await expect((async () => {
+    for await (const chunk of streamBytes(neverCancels(), controller.signal, { idleTimeoutMs: 60_000 })) onAbort.push(new TextDecoder().decode(chunk));
+  })()).rejects.toThrow('cancelled externally');
+  expect(onAbort).toEqual(['first']);
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test('transferCommit aborts promptly on a stalled upload-pack stream even when reader.cancel never resolves', async () => {
+  const commit = 'a'.repeat(40);
+  const pkt = (value: string) => `${(value.length + 4).toString(16).padStart(4, '0')}${value}`;
+  const v2Discovery = `${pkt('# service=git-upload-pack\n')}0000${pkt('version 2\n')}${pkt('fetch=shallow\n')}0000`;
+  const receiveDiscovery = `${pkt('# service=git-receive-pack\n')}0000${pkt(`${'0'.repeat(40)} capabilities^{}\0report-status\n`)}0000`;
+  const request: ArtifactsFetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/info/refs')) {
+      const body = url.searchParams.get('service') === 'git-upload-pack' ? v2Discovery : receiveDiscovery;
+      return new Response(body);
+    }
+    if (url.pathname.endsWith('/git-upload-pack')) {
+      // Sends v2 packfile header + partial pack chunk, then stalls forever with a hung cancel().
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(text.encode(pkt('packfile\n')));
+          const payload = new Uint8Array([1, 0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0]);
+          const frame = new Uint8Array(4 + payload.length);
+          frame.set(text.encode((payload.length + 4).toString(16).padStart(4, '0')), 0);
+          frame.set(payload, 4);
+          controller.enqueue(frame);
+        },
+        cancel() { return new Promise<void>(() => {}); },
+      });
+      return new Response(stream);
+    }
+    if (url.pathname.endsWith('/git-receive-pack')) {
+      // Drain body as a real server would; stalls waiting for the next pack chunk.
+      const body = init?.body as ReadableStream<Uint8Array>;
+      const reader = body.getReader();
+      while (!(await reader.read()).done) { /* consume */ }
+      return new Response(`${pkt('unpack ok\n')}${pkt(`ok refs/pull/3/head\n`)}0000`);
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const started = Date.now();
+  await expect(transferCommit({
+    source: { remote: 'https://source.invalid/repo.git', auth: null },
+    destination: { remote: 'https://dest.invalid/repo.git', auth: { kind: 'bearer', token: 'tok' } },
+    ref: 'refs/pull/3/head',
+    previous: null,
+    commit,
+    negotiation: { haves: [], boundaries: [], disjoint: false },
+    held: async () => false,
+    idleTimeoutMs: 60,
+    totalTimeoutMs: 5_000,
+  }, request)).rejects.toThrow(/(?:stalled|idle)/iu);
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test('transferCommit aborts promptly on a stalled receive-pack response even when fetch ignores AbortSignal', async () => {
+  const commit = 'b'.repeat(40);
+  const pkt = (value: string) => `${(value.length + 4).toString(16).padStart(4, '0')}${value}`;
+  const v2Discovery = `${pkt('# service=git-upload-pack\n')}0000${pkt('version 2\n')}${pkt('fetch=shallow\n')}0000`;
+  const receiveDiscovery = `${pkt('# service=git-receive-pack\n')}0000${pkt(`${'0'.repeat(40)} capabilities^{}\0report-status\n`)}0000`;
+  const request: ArtifactsFetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/info/refs')) {
+      return new Response(url.searchParams.get('service') === 'git-upload-pack' ? v2Discovery : receiveDiscovery);
+    }
+    if (url.pathname.endsWith('/git-upload-pack')) {
+      const payload = new Uint8Array([1, 0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0]);
+      const frame = new Uint8Array(4 + payload.length);
+      frame.set(text.encode((payload.length + 4).toString(16).padStart(4, '0')), 0);
+      frame.set(payload, 4);
+      return new Response(new Blob([pkt('packfile\n'), frame, '0000']));
+    }
+    if (url.pathname.endsWith('/git-receive-pack')) {
+      // Deliberately ignores init.signal and never resolves.
+      return new Promise<Response>(() => {});
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const started = Date.now();
+  await expect(transferCommit({
+    source: { remote: 'https://source.invalid/repo.git', auth: null },
+    destination: { remote: 'https://dest.invalid/repo.git', auth: { kind: 'bearer', token: 'tok' } },
+    ref: 'refs/pull/3/head',
+    previous: null,
+    commit,
+    negotiation: { haves: [], boundaries: [], disjoint: false },
+    held: async () => false,
+    idleTimeoutMs: 60,
+    totalTimeoutMs: 5_000,
+  }, request)).rejects.toThrow(/stalled/iu);
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test('transferCommit completes a healthy multi-chunk stream whose total time exceeds idleTimeoutMs and caps retries at totalTimeoutMs', async () => {
+  const commit = 'c'.repeat(40);
+  const pkt = (value: string) => `${(value.length + 4).toString(16).padStart(4, '0')}${value}`;
+  const v2Discovery = `${pkt('# service=git-upload-pack\n')}0000${pkt('version 2\n')}${pkt('fetch=shallow\n')}0000`;
+  const receiveDiscovery = `${pkt('# service=git-receive-pack\n')}0000${pkt(`${'0'.repeat(40)} capabilities^{}\0report-status\n`)}0000`;
+  const sidebandFrame = (data: Uint8Array) => {
+    const payload = new Uint8Array(1 + data.length);
+    payload[0] = 1;
+    payload.set(data, 1);
+    const frame = new Uint8Array(4 + payload.length);
+    frame.set(text.encode((payload.length + 4).toString(16).padStart(4, '0')), 0);
+    frame.set(payload, 4);
+    return frame;
+  };
+  // 1. Healthy stream: 4 chunks spaced 35 ms apart (140 ms > idleTimeoutMs 80 ms) must succeed.
+  const healthyRequest: ArtifactsFetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/info/refs')) {
+      return new Response(url.searchParams.get('service') === 'git-upload-pack' ? v2Discovery : receiveDiscovery);
+    }
+    if (url.pathname.endsWith('/git-upload-pack')) {
+      const chunks = [
+        new Uint8Array([0x50, 0x41, 0x43, 0x4b]),
+        new Uint8Array([0, 0, 0, 2]),
+        new Uint8Array([0, 0, 0, 0]),
+        new Uint8Array(20),
+      ];
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(text.encode(pkt('packfile\n')));
+          for (const part of chunks) {
+            await new Promise(resolve => setTimeout(resolve, 35));
+            controller.enqueue(sidebandFrame(part));
+          }
+          controller.enqueue(text.encode('0000'));
+          controller.close();
+        },
+      });
+      return new Response(stream);
+    }
+    if (url.pathname.endsWith('/git-receive-pack')) {
+      const body = init?.body as ReadableStream<Uint8Array>;
+      const reader = body.getReader();
+      while (!(await reader.read()).done) { /* consume */ }
+      return new Response(`${pkt('unpack ok\n')}${pkt(`ok refs/pull/3/head\n`)}0000`);
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  await transferCommit({
+    source: { remote: 'https://source.invalid/repo.git', auth: null },
+    destination: { remote: 'https://dest.invalid/repo.git', auth: { kind: 'bearer', token: 'tok' } },
+    ref: 'refs/pull/3/head',
+    previous: null,
+    commit,
+    negotiation: { haves: [], boundaries: [], disjoint: false },
+    held: async () => false,
+    idleTimeoutMs: 80,
+    totalTimeoutMs: 2_000,
+  }, healthyRequest);
+
+  // 2. Shared totalTimeoutMs caps repeated too-large depth retries instead of resetting per attempt.
+  let attempts = 0;
+  const slowTooLargeRequest: ArtifactsFetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/info/refs')) {
+      return new Response(url.searchParams.get('service') === 'git-upload-pack' ? v2Discovery : receiveDiscovery);
+    }
+    if (url.pathname.endsWith('/git-upload-pack')) {
+      attempts += 1;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return new Response(new Blob([pkt('packfile\n'), sidebandFrame(new Uint8Array([0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0])), '0000']));
+    }
+    if (url.pathname.endsWith('/git-receive-pack')) {
+      const body = init?.body as ReadableStream<Uint8Array>;
+      const reader = body.getReader();
+      while (!(await reader.read()).done) { /* consume */ }
+      return new Response('push is 87.4 MiB, limit is 64.0 MiB', { status: 413 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const started = Date.now();
+  await expect(transferCommit({
+    source: { remote: 'https://source.invalid/repo.git', auth: null },
+    destination: { remote: 'https://dest.invalid/repo.git', auth: { kind: 'bearer', token: 'tok' } },
+    ref: 'refs/pull/3/head',
+    previous: null,
+    commit,
+    negotiation: { haves: [], boundaries: [], disjoint: true },
+    held: async () => false,
+    idleTimeoutMs: 500,
+    totalTimeoutMs: 90,
+  }, slowTooLargeRequest)).rejects.toThrow();
+  expect(attempts).toBeLessThan(4);
+  expect(Date.now() - started).toBeLessThan(1_000);
 });
