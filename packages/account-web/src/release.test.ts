@@ -7,6 +7,7 @@ function splitReleaseStatus(): DeploymentStatusView {
   const record = deploymentStatusFixture.releases[0]!;
   return {
     ...deploymentStatusFixture,
+    defaultRelease: null,
     desired: { worker: null, frontend: null, machine: 'machine-release', updatedAt: record.createdAt },
     current: { worker: { sha: null, version: 'channel' }, machines: { home: { sha: 'machine-release', generation: 'generation-a' } } },
     releases: [
@@ -74,5 +75,31 @@ describe('independent target convergence', () => {
     expect(converging(status)).toBe(false);
     expect(machineConvergence(status)).toEqual({ applied: 1, total: 1 });
     expect(machineRollup(status.releases[0]!).status).toBe('pending');
+  });
+
+  it('compares against defaultRelease when desired targets follow the default (null)', () => {
+    const record = deploymentStatusFixture.releases[0]!;
+    const sha = record.sha;
+    let status: DeploymentStatusView = {
+      ...deploymentStatusFixture,
+      defaultRelease: sha,
+      desired: { worker: null, frontend: null, machine: null, updatedAt: record.createdAt },
+      current: {
+        worker: { sha, version: sha },
+        machines: {
+          m1: { sha, generation: 'g1' },
+          m2: { sha, generation: 'g2' },
+          m3: { sha, generation: 'g3' },
+        },
+      },
+      releases: [{ ...record, status: { worker: 'applied', frontend: 'applied', machines: { m1: 'applied', m2: 'applied', m3: 'applied' } } }],
+      launch: null,
+    };
+    expect(converging(status)).toBe(false);
+    expect(machineConvergence(status)).toEqual({ applied: 3, total: 3 });
+
+    status = { ...status, current: { ...status.current, machines: { ...status.current.machines, m3: { sha: 'older-sha', generation: 'g3' } } } };
+    expect(converging(status)).toBe(true);
+    expect(machineConvergence(status)).toEqual({ applied: 2, total: 3 });
   });
 });
