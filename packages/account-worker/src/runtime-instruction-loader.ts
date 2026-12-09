@@ -1,4 +1,4 @@
-import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, type ArtifactsRepositoryReader } from '@gitspace/runtime-workspace-do';
 import { parse as parseYaml } from 'yaml';
 import { readRuntimeRules } from './runtime-instructions.js';
 import { artifactsRepositoryOf, locate, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -57,6 +57,8 @@ const ROOT_FILE_BYTES = 256 * 1024;
 const NESTED_LIMIT = 200;
 /** The most directories one repository's nested AGENTS.md walk visits. */
 const NESTED_TREE_BUDGET = 2_000;
+/** Concurrent tree reads per BFS level during the nested AGENTS.md walk; matches ArtifactsCodeStore's REPOSITORY_READS. */
+const NESTED_TREE_CONCURRENCY = 16;
 /** Directory entries kept by tree oid; the memo is emptied when it grows past this. */
 const TREE_MEMO_LIMIT = 50_000;
 const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules']);
@@ -108,10 +110,11 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
   const skillsByCommit = new Map<string, Promise<Skill[]>>();
   async function snapshot(source: InstructionRepository) { const ref = await source.ref(); return ref ? options.code.resolveRef(source.repository, ref) : null; }
   async function file(source: InstructionRepository, commit: string, path: string) { const blob = await options.code.readFile(source.repository, commit, path); if (!blob) return null; if (blob.size > ROOT_FILE_BYTES) throw new Error(`Instruction exceeds 256 KiB: ${path}`); return blob.text(); }
-  function tree(source: InstructionRepository, oid: string): Promise<TreeEntry[]> {
+  function tree(source: InstructionRepository, oid: string, reader?: Pick<ArtifactsRepositoryReader, 'readTree'>): Promise<TreeEntry[]> {
     const memo = trees.get(oid);
     if (memo) return memo;
-    const entries = options.code.readTree(source.repository, oid).then(read => { if (!read) throw new Error('Instruction tree unavailable'); return read; });
+    const read = reader ? reader.readTree(oid) : options.code.readTree(source.repository, oid);
+    const entries = read.then(result => { if (!result) throw new Error('Instruction tree unavailable'); return result; });
     if (trees.size >= TREE_MEMO_LIMIT) trees.clear();
     trees.set(oid, entries);
     void entries.catch(() => { if (trees.get(oid) === entries) trees.delete(oid); });
@@ -216,30 +219,51 @@ export function createRuntimeInstructionLoader(options: { code: ArtifactsCodeSto
    * `NESTED_TREE_BUDGET` directories. */
   async function nested(source: InstructionRepository, commit: string): Promise<string> {
     const found: string[] = [];
-    let queue = [{ hash: await rootTree(source, commit), path: '' }];
-    let visited = 0;
-    let stopped = false;
-    while (queue.length && !stopped) {
-      const next: typeof queue = [];
-      for (const directory of queue) {
+    const reader = options.code.reader(source.repository);
+    try {
+      let queue = [{ hash: await rootTree(source, commit), path: '' }];
+      let visited = 0;
+      let stopped = false;
+      while (queue.length && !stopped) {
         if (visited === NESTED_TREE_BUDGET) { stopped = true; break; }
-        visited++;
-        for (const entry of await tree(source, directory.hash)) {
-          const path = directory.path ? `${directory.path}/${entry.name}` : entry.name;
-          if (entry.type === 'tree' && !SKIPPED_DIRECTORIES.has(entry.name)) next.push({ hash: entry.hash, path });
-          else if (directory.path && entry.name === 'AGENTS.md' && entry.type !== 'tree') found.push(path);
+        const budget = NESTED_TREE_BUDGET - visited;
+        const level = queue.length > budget ? (stopped = true, queue.slice(0, budget)) : queue;
+        visited += level.length;
+        const results: TreeEntry[][] = new Array(level.length);
+        let cursor = 0;
+        let failed = false;
+        let firstError: unknown;
+        await Promise.allSettled(Array.from({ length: Math.min(NESTED_TREE_CONCURRENCY, level.length) }, async () => {
+          while (!failed && cursor < level.length) {
+            const index = cursor++;
+            try { results[index] = await tree(source, level[index]!.hash, reader); }
+            catch (error) { if (!failed) { failed = true; firstError = error; } }
+          }
+        }));
+        if (failed) throw firstError;
+        const next: typeof queue = [];
+        for (const [index, entries] of results.entries()) {
+          const directory = level[index]!;
+          for (const entry of entries) {
+            const path = directory.path ? `${directory.path}/${entry.name}` : entry.name;
+            if (entry.type === 'tree' && !SKIPPED_DIRECTORIES.has(entry.name)) next.push({ hash: entry.hash, path });
+            else if (directory.path && entry.name === 'AGENTS.md' && entry.type !== 'tree') found.push(path);
+          }
         }
+        queue = next.sort((a, b) => a.path.localeCompare(b.path));
       }
-      queue = next.sort((a, b) => a.path.localeCompare(b.path));
+      if (!found.length) return stopped ? `(No AGENTS.md below the root in the first ${NESTED_TREE_BUDGET} directories searched; the search stopped there.)` : '';
+      const depth = (path: string) => path.split('/').length;
+      found.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
+      const lines = ['Before changes in these directories, MUST read:', ...found.slice(0, NESTED_LIMIT).map(path => `- ${inFolder(source.folder, path)}`)];
+      if (found.length > NESTED_LIMIT) lines.push(`(${found.length - NESTED_LIMIT} more not listed)`);
+      if (stopped) lines.push(`(The search stopped after ${NESTED_TREE_BUDGET} directories; more may exist.)`);
+      return lines.join('\n');
+    } finally {
+      await reader.close();
     }
-    if (!found.length) return stopped ? `(No AGENTS.md below the root in the first ${NESTED_TREE_BUDGET} directories searched; the search stopped there.)` : '';
-    const depth = (path: string) => path.split('/').length;
-    found.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
-    const lines = ['Before changes in these directories, MUST read:', ...found.slice(0, NESTED_LIMIT).map(path => `- ${inFolder(source.folder, path)}`)];
-    if (found.length > NESTED_LIMIT) lines.push(`(${found.length - NESTED_LIMIT} more not listed)`);
-    if (stopped) lines.push(`(The search stopped after ${NESTED_TREE_BUDGET} directories; more may exist.)`);
-    return lines.join('\n');
   }
+
   async function block(source: InstructionRepository, commit: string): Promise<string> {
     const [root, list] = await Promise.all([rootText(source, commit), nested(source, commit)]);
     return [`Applies to files under ${source.folder}/ (commit ${commit}):`, root || 'No AGENTS.md, .agents/instructions.md or .omp/instructions.md at its root.', list].filter(Boolean).join('\n\n');

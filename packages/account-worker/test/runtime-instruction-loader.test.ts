@@ -3,6 +3,18 @@ import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { createRuntimeInstructionLoader, instructionRepositories, rootFileAddendum, type InstructionsState } from '../src/runtime-instruction-loader.js';
 import { createRuntimeRuleServices, readRuntimeRules } from '../src/runtime-instructions.js';
 
+function attachReader(code: ArtifactsCodeStore) {
+  const close = vi.fn(async () => {});
+  const reader = vi.spyOn(code, 'reader').mockImplementation(repository => ({
+    readTree: oid => code.readTree(repository, oid),
+    readBlob: oid => code.readBlob(repository, oid),
+    readCommit: oid => code.readCommit(repository, oid),
+    log: (commit, limit) => code.log(repository, commit, limit),
+    close,
+  }));
+  return { reader, close };
+}
+
 function fixture() {
   const code = Object.create(ArtifactsCodeStore.prototype) as ArtifactsCodeStore;
   const files: Record<string, string> = {
@@ -22,6 +34,7 @@ function fixture() {
   };
   vi.spyOn(code, 'readTree').mockImplementation(async (_repository, tree) => trees[tree] as NonNullable<Awaited<ReturnType<ArtifactsCodeStore['readTree']>>>);
   vi.spyOn(code, 'readFile').mockImplementation(async (_repository, _commit, path) => files[path] === undefined ? null : new Blob([files[path]]));
+  attachReader(code);
   return { code, repository: 'project', ref: async () => 'refs/heads/main' };
 }
 
@@ -93,6 +106,7 @@ describe('committed project skills', () => {
     vi.spyOn(code, 'readTree').mockImplementation(async (_repository, tree) => trees[tree] ?? null);
     vi.spyOn(code, 'readBlob').mockImplementation(async (_repository, oid) => links[oid] === undefined ? null : new Blob([links[oid]]));
     vi.spyOn(code, 'readFile').mockImplementation(async (_repository, _commit, path) => files[path] === undefined ? null : new Blob([files[path]]));
+    attachReader(code);
     return createRuntimeInstructionLoader({ code, repositories: () => [{ folder: '.', repository: 'project', ref: async () => 'refs/heads/main' }] });
   }
 
@@ -132,6 +146,7 @@ describe('instructions each generation reads', () => {
       state.reads++;
       return path === 'AGENTS.md' ? new Blob([state.agents]) : null;
     });
+    attachReader(code);
     const changes: InstructionsState[] = [];
     let clock = 0;
     const loader = createRuntimeInstructionLoader({ code, repositories: () => [{ folder: '.', repository: 'workspace', ref: async () => 'refs/heads/main' }], onState: change => { changes.push(change); }, now: () => clock });
@@ -238,8 +253,9 @@ function artifacts() {
   const readTree = vi.spyOn(code, 'readTree').mockImplementation(async (_repository, hash) => trees.get(hash) ?? null);
   vi.spyOn(code, 'readFile').mockImplementation(async (_repository, hash, path) => { const text = blobAt(hash, path); return text === null ? null : new Blob([text]); });
   vi.spyOn(code, 'readBlob').mockImplementation(async (_repository, hash) => { const text = blobs.get(hash); return text === undefined ? null : new Blob([text]); });
+  const { reader, close } = attachReader(code);
   const ref = async () => 'refs/heads/main';
-  return { code, commit, failing, readTree, ref };
+  return { code, commit, failing, readTree, reader, close, ref };
 }
 
 describe('every repository\'s instructions', () => {
@@ -346,6 +362,31 @@ describe('every repository\'s instructions', () => {
       expect(text).toContain(base ? 'Ledger trunk rules.' : 'Ledger workspace rules.');
       expect(text).not.toContain('no commit');
     }
+  });
+
+  it('walks nested directories concurrently through one repository reader handle and closes it', async () => {
+    const store = artifacts();
+    const files: Record<string, string> = { 'AGENTS.md': 'Root rules.' };
+    for (let index = 0; index < 32; index++) files[`pkg-${String(index).padStart(2, '0')}/AGENTS.md`] = `Rules ${index}.`;
+    store.commit('workspace', files);
+    let active = 0;
+    let peak = 0;
+    const baseReadTree = store.readTree.getMockImplementation()!;
+    store.readTree.mockImplementation(async (repository, hash) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      try { return await baseReadTree(repository, hash); }
+      finally { active--; }
+    });
+    const loader = createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: '.', repository: 'workspace', ref: store.ref }] });
+    const text = await loader.loadInstructions();
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(16);
+    expect(store.reader).toHaveBeenCalledTimes(1);
+    expect(store.close).toHaveBeenCalledTimes(1);
+    expect(text).toContain('- pkg-00/AGENTS.md');
+    expect(text).toContain('- pkg-31/AGENTS.md');
   });
 
   it('drains in-flight nested reads before closing the reader when a tree read fails', async () => {

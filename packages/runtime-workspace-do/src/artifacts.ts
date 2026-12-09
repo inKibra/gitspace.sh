@@ -211,16 +211,26 @@ export class ArtifactsCodeStore {
   /** A request's many object reads share one handle instead of opening one per object. */
   reader(repository: string): ArtifactsRepositoryReader {
     const name = repositorySchema.parse(repository);
-    let opened: Promise<ArtifactsRepo> | null = null;
-    const repo = () => opened ??= this.binding.get(name);
+    let opened: Promise<{ handle: ArtifactsRepo; paced: RepositoryReads }> | null = null;
+    const open = () => {
+      if (!opened) {
+        opened = this.open(name).then(handle => ({ handle, paced: pacedRepository(handle) }));
+        void opened.catch(() => { opened = null; });
+      }
+      return opened;
+    };
     return {
-      readTree: async oid => (await repo()).readTree(commitSchema.parse(oid)),
-      readBlob: async oid => (await repo()).readBlob(commitSchema.parse(oid)),
-      readCommit: async oid => (await repo()).readCommit(commitSchema.parse(oid)),
-      log: async (commit, limit) => (await repo()).log({ ref: commitSchema.parse(commit), limit }),
+      readTree: async oid => { const ref = commitSchema.parse(oid); return (await open()).paced.readTree(ref); },
+      readBlob: async (oid, maxBytes) => { const ref = commitSchema.parse(oid); return (await open()).paced.readBlob(ref, maxBytes); },
+      readCommit: async oid => { const ref = commitSchema.parse(oid); return (await open()).paced.readCommit(ref); },
+      log: async (commit, limit) => {
+        const ref = commitSchema.parse(commit);
+        const { handle } = await open();
+        return attemptRead('log', ref, () => handle.log({ ref, limit }));
+      },
       close: async () => {
-        const handle = await opened?.catch(() => null);
-        if (handle) await disposeArtifactsRepository(handle);
+        const entry = await opened?.catch(() => null);
+        if (entry) await disposeArtifactsRepository(entry.handle);
       },
     };
   }
