@@ -271,18 +271,55 @@ export function attemptEventStream(run: (signal: AbortSignal) => AsyncIterable<A
   });
 }
 
-/** The events of `attemptEventStream`'s stream; aborting `signal` cancels it, and with it the attempt. */
-export async function* attemptEvents(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<AttemptEvent> {
+/** Maximum silence between stream chunks before treating a remote inference stream as dead (5 minutes). */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/** The events of `attemptEventStream`'s stream; aborting `signal` cancels it, and with it the attempt.
+ * Guards against dead/half-open remote streams with an idle timeout and never blocks teardown on a hung `reader.cancel()`. */
+export async function* attemptEvents(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+  options?: { idleTimeoutMs?: number },
+): AsyncGenerator<AttemptEvent> {
+  const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  const aborted = Promise.withResolvers<{ kind: 'aborted' }>();
+  const cancel = () => {
+    void reader.cancel(signal?.reason).catch(() => undefined);
+    aborted.resolve({ kind: 'aborted' });
+  };
+  if (signal?.aborted) {
+    cancel();
+    return;
+  }
   signal?.addEventListener('abort', cancel, { once: true });
   let finished = false;
   let partial: AssistantMessage | undefined;
   try {
     let buffer = '';
     for (;;) {
-      const { done, value } = await reader.read();
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+        if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
+          idleTimer = setTimeout(() => {
+            void reader.cancel(new Error('stream idle timeout')).catch(() => undefined);
+            reject(new Error(`Model stream idle for ${Math.max(1, Math.round(idleTimeoutMs / 1000))} s without an event`));
+          }, idleTimeoutMs);
+        }
+      });
+      let outcome: { kind: 'read'; result: ReadableStreamReadResult<Uint8Array> } | { kind: 'aborted' };
+      try {
+        outcome = await Promise.race([
+          reader.read().then(result => ({ kind: 'read' as const, result })),
+          aborted.promise,
+          timedOut,
+        ]);
+      } finally {
+        clearTimeout(idleTimer);
+      }
+      if (outcome.kind === 'aborted') break;
+      const { done, value } = outcome.result;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
@@ -297,6 +334,6 @@ export async function* attemptEvents(stream: ReadableStream<Uint8Array>, signal?
     finished = true;
   } finally {
     signal?.removeEventListener('abort', cancel);
-    if (!finished) await reader.cancel().catch(() => undefined);
+    if (!finished) void reader.cancel(signal?.reason).catch(() => undefined);
   }
 }

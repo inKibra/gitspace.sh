@@ -319,3 +319,27 @@ test('a wait for messages ends once a message waits for the busy conversation, a
     expect(await plain).toEqual({ kind: 'timeout' });
   } finally { await f.harness.close(context); }
 });
+
+test('Stop resolves after stopGraceMs instead of deadlocking when target.abort never settles', async () => {
+  const f = await fixture();
+  try {
+    const reported: unknown[] = [];
+    const hungAbort = vi.spyOn(f.root, 'abort').mockImplementation(() => new Promise<void>(() => {}));
+    const origConv = f.harness.conversation.bind(f.harness);
+    vi.spyOn(f.harness, 'conversation').mockImplementation(async (id, ctx) => String(id) === String(f.root.id) ? f.root : origConv(id, ctx));
+    const lifecycle = createConversationLifecycle({
+      harness: f.harness,
+      storage: f.storage,
+      admitInference: async () => ({ provider: 'test', modelId: model.id }),
+      configureModel: async () => {},
+      report: error => { reported.push(error); },
+      stopGraceMs: 40,
+    });
+    const started = Date.now();
+    await lifecycle.stop(String(f.root.id));
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(hungAbort).toHaveBeenCalledTimes(1);
+    expect((await f.harness.snapshot(ConversationLifecycleDoc, f.root.id, context))?.stopped).toBe(true);
+    expect(reported.map(String).join('\n')).toContain('Stop grace period (40 ms) exceeded');
+  } finally { await f.harness.close(context); }
+}, 5000);

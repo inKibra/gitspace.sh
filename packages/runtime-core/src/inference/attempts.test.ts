@@ -319,3 +319,27 @@ it('refuses a GitSpace request when nothing is offered, or when its runner has n
   expect(stranded.errorMessage).toContain('GitSpace models have no gateway here');
   expect(sent).toEqual([]);
 });
+
+it('fails a silent remote stream after idleTimeoutMs and unblocks immediately on abort even if reader.cancel hangs', async () => {
+  const neverCancels = () => new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: 'start', partial: { role: 'assistant', content: [], api: chat.api, provider: providerId, model: chat.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...cost, total: 0 } }, stopReason: 'stop', timestamp: 0 } })}\n`));
+    },
+    cancel() { return new Promise<void>(() => {}); },
+  });
+  // 1. Silent stream hits idle watchdog and throws even though cancel() never resolves.
+  const seen: unknown[] = [];
+  await expect((async () => {
+    for await (const event of attemptEvents(neverCancels(), undefined, { idleTimeoutMs: 40 })) seen.push(event);
+  })()).rejects.toThrow(/Model stream idle for \d+ s without an event/u);
+  expect(seen).toHaveLength(1);
+
+  // 2. Aborting signal exits promptly even when both read() and cancel() hang forever.
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error('Stop clicked')), 25);
+  const onAbort: unknown[] = [];
+  const started = Date.now();
+  for await (const event of attemptEvents(neverCancels(), controller.signal, { idleTimeoutMs: 60_000 })) onAbort.push(event);
+  expect(onAbort).toHaveLength(1);
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
