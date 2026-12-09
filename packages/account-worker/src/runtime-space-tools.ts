@@ -31,7 +31,7 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
   const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId]));
   const key = `${input.tool}.${method}`;
   if (key === 'space_workflow.waiveGate' || key === 'space_guide.approve' || key === 'space_rubric.judge') {
-    throw new Error('This decision requires authenticated account administration; agents cannot claim human approval');
+    throw new Error('This decision requires authenticated team administration; agents cannot claim human approval');
   }
   const reviewContext = rawContext === undefined ? undefined : reviewAnchorContextSchema.parse(rawContext);
   const actorId = `conversation:${input.conversationId}`;

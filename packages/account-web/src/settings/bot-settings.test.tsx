@@ -173,7 +173,7 @@ it('lists a bot’s sign-ins on its Sign-ins page and makes a client secret with
   expect(document.body.querySelector<HTMLInputElement>('input[placeholder="release-ci"]')?.value).toBe('release-bot-ci');
   await click(button('Next'));
   // Only Crumb, where Release bot is an Engineer; never the whole account.
-  expect(document.body.textContent).toContain('Release bot’s account role (Member) can\'t grant the whole account: pick projects. Only projects Release bot is in; in each, the client acts with its project role there.');
+  expect(document.body.textContent).toContain('Release bot’s team role (Member) can\'t grant the whole team: pick projects. Only projects Release bot is in; in each, the client acts with its project role there.');
   await click(button('Next'));
   expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'bot.client-secret', targets: ['b-release', expect.any(String)] });
   rpc.mcpAccess.mockResolvedValueOnce(status([connected, signIn('ci', 'release-bot-ci', 'client-secret')], { token: 'gscs_shown-once', connectionId: 'ci' }));

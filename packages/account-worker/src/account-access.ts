@@ -8,10 +8,10 @@ export type ActiveAccount = AccountRecord & { authorization: Extract<AccountAuth
 
 /** Tenant ownership is immutable; platform control also fences existing subscriptions. */
 export function accountStatus(env: Env, view: DeviceAuthorityView, userId: string): CredentialVaultResult<ActiveAccount> {
-  if (userId !== env.ACCOUNT_ID) return { status: 'error', error: { code: 'ACCOUNT_UNAVAILABLE', message: 'Account does not own this tenant' } };
+  if (userId !== env.ACCOUNT_ID) return { status: 'error', error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This team does not own this tenant' } };
   const { authorization, record } = view.account;
-  if (authorization.status === 'blocked') return { status: 'error', error: { code: 'ACCOUNT_UNAVAILABLE', message: 'Account is blocked by the platform' } };
-  if (authorization.status === 'unavailable' || !record) return { status: 'error', error: { code: 'ACCOUNT_AUTHORITY_UNAVAILABLE', message: 'Account authorization authority is unavailable' } };
+  if (authorization.status === 'blocked') return { status: 'error', error: { code: 'ACCOUNT_UNAVAILABLE', message: 'This team is blocked by the platform' } };
+  if (authorization.status === 'unavailable' || !record) return { status: 'error', error: { code: 'ACCOUNT_AUTHORITY_UNAVAILABLE', message: 'The team’s authorization authority is unavailable' } };
   return { status: 'ok', value: { ...record, authorization } };
 }
 

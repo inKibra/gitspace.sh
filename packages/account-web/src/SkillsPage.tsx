@@ -121,7 +121,7 @@ export function SkillsPage(props: SkillsPageProps) {
               <Badge variant="dot" color="gray">{skill.source === 'gitspace' ? 'GitSpace' : 'User'}</Badge>
               <Badge color={skill.assignments.length ? 'blue' : 'gray'}>{SCOPE_LABEL[skill.scope]}{skill.assignments.length ? ` · ${skill.assignments.length} custom` : ''}</Badge>
               <Button variant="ghost" onClick={() => setExpanded(skill.id)}>{editable ? 'Manage access' : 'View access'}</Button>
-              <Switch checked={skill.enabled} label={skill.enabled ? 'Enabled' : 'Disabled'} disabled={!editable || saving !== null} onToggle={() => void save(skill, { enabled: !skill.enabled })} />
+              {editable ? <Switch checked={skill.enabled} label={skill.enabled ? 'Enabled' : 'Disabled'} disabled={saving !== null} onToggle={() => void save(skill, { enabled: !skill.enabled })} /> : <Badge color={skill.enabled ? 'green' : 'gray'}>{skill.enabled ? 'On' : 'Off'}</Badge>}
             </CardFooter>
           </Card>)}
         </CardGroup>
@@ -136,8 +136,8 @@ export function SkillsPage(props: SkillsPageProps) {
           <DialogTitle>{expandedSkill.name}</DialogTitle>
           <DialogDescription>Default scope: {SCOPE_LABEL[expandedSkill.scope]}. Override which agents in each project discover this skill.</DialogDescription>
         </DialogHeader>
-        <Select value={expandedSkill.scope} disabled={!editable || saving !== null} onValueChange={(scope) => void save(expandedSkill, { scope: scope as SkillScope })}><SelectTrigger aria-label="Default skill scope" /><SelectContent>{(['project', 'workspaces', 'all'] as const).map((scope, index) => <SelectItem key={scope} value={scope} index={index}>{SCOPE_LABEL[scope]}</SelectItem>)}</SelectContent></Select>
-        {!expandedSkill.enabled ? <p className="text-caption text-muted-foreground">{whose === 'team' ? 'Disabled account-wide.' : 'Off in your own skills, where the team’s still applies.'} Assignments are preserved and take effect when this skill is enabled.</p> : null}
+        {editable ? <Select value={expandedSkill.scope} disabled={saving !== null} onValueChange={(scope) => void save(expandedSkill, { scope: scope as SkillScope })}><SelectTrigger aria-label="Default skill scope" /><SelectContent>{(['project', 'workspaces', 'all'] as const).map((scope, index) => <SelectItem key={scope} value={scope} index={index}>{SCOPE_LABEL[scope]}</SelectItem>)}</SelectContent></Select> : null}
+        {!expandedSkill.enabled ? <p className="text-caption text-muted-foreground">{whose === 'team' ? 'Disabled team-wide.' : 'Off in your own skills, where the team’s still applies.'} Assignments are preserved and take effect when this skill is enabled.</p> : null}
         <ProjectAssignmentMatrix
           projects={props.projects}
           assignments={[...expandedSkill.assignments.filter((assignment) => !expandedSkill.exceptions.includes(assignment.projectId)), ...expandedSkill.exceptions.map((projectId) => ({ projectId, projectSpaceEnabled: false, workspacesEnabled: false }))]}
@@ -147,7 +147,7 @@ export function SkillsPage(props: SkillsPageProps) {
           onReset={(projectId) => void save(expandedSkill, { assignments: expandedSkill.assignments.filter((assignment) => assignment.projectId !== projectId), exceptions: expandedSkill.exceptions.filter((id) => id !== projectId) })}
           onChange={(assignment) => void save(expandedSkill, { assignments: [...expandedSkill.assignments.filter((candidate) => candidate.projectId !== assignment.projectId), assignment], exceptions: expandedSkill.exceptions.filter((id) => id !== assignment.projectId) })}
         />
-        {!props.projects.length ? <p className="text-caption text-muted-foreground">Create a project to override inherited defaults. The account library is available without one.</p> : null}
+        {!props.projects.length ? <p className="text-caption text-muted-foreground">Create a project to override inherited defaults. The team’s library is available without one.</p> : null}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
         <DialogFooter><Button variant="secondary" onClick={() => setExpanded(null)}>Done</Button></DialogFooter>
       </DialogContent> : null}

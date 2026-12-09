@@ -203,7 +203,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                 <section aria-label="Projects" className="flex flex-col gap-3">
                   <h2 className="text-body font-semibold">Projects</h2>
                   <RadioGroup value={wholeAccount ? 'account' : 'projects'} onValueChange={value => { if (!busy && (value !== 'account' || !ceiling?.wholeAccount)) setWholeAccount(value === 'account'); }} aria-label="Projects">
-                    <RadioItem index={0} value="account" label="Whole account" aria-disabled={Boolean(ceiling?.wholeAccount)} className={ceiling?.wholeAccount ? 'opacity-50' : undefined} />
+                    <RadioItem index={0} value="account" label="Whole team" aria-disabled={Boolean(ceiling?.wholeAccount)} className={ceiling?.wholeAccount ? 'opacity-50' : undefined} />
                     <RadioItem index={1} value="projects" label="Only the projects I choose" />
                   </RadioGroup>
                   {ceiling?.wholeAccount ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]" data-whole-account-refusal>{ceiling.wholeAccount}</p> : null}

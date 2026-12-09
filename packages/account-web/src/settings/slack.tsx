@@ -15,7 +15,7 @@ import {
 import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
 import { useConfirmedChange } from './team-flows.js';
-import { Act, ChipPicker, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
+import { ChipPicker, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 const STEPS = ['Open in Slack', 'Paste credentials', 'Install', 'Done'] as const;
 
@@ -88,9 +88,9 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
       <Row index={0} title={<span className="flex flex-wrap items-center gap-2">GitSpace for Slack<Pill tone={installation ? 'blue' : 'gray'}>{installation ? 'Installed' : state?.app ? 'Not installed' : 'Not set up'}</Pill></span>} description={status}>
-        {installation
-          ? <Act reason={refusal} variant="secondary" size="compact" onClick={() => setDisconnecting(true)}>Disconnect</Act>
-          : <Act reason={refusal} variant="primary" size="compact" disabled={state === null} onClick={() => setSetup('open')}>{state?.app ? 'Install' : 'Set up'}</Act>}
+        {refusal ? null : installation
+          ? <Button variant="secondary" size="compact" onClick={() => setDisconnecting(true)}>Disconnect</Button>
+          : <Button variant="primary" size="compact" disabled={state === null} onClick={() => setSetup('open')}>{state?.app ? 'Install' : 'Set up'}</Button>}
       </Row>
     </Rows>
     {state?.app ? <div className="flex flex-col gap-2 pt-2" data-slack-assistant-view="">
@@ -100,7 +100,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
             ? updatesView ? 'On in the manifest. It starts once the app is updated below; until then direct messages are answered as before.'
               : 'People can open GitSpace in Slack’s assistant panel. A new thread offers three starter questions; opened beside a channel that posts one project, it is about that project. It shows “is thinking…” while GitSpace answers, and takes the name of what it is about as its title.'
             : 'Off. Turning it on adds Slack’s assistant panel to the manifest, so the app needs an update and a reinstall; until then, and while it is off, direct messages to @GitSpace are answered as normal messages.'}>
-          <Switch label="Agents & AI Apps" checked={assistantView} disabled={refusal !== null} onToggle={toggleView} />
+          {refusal ? null : <Switch label="Agents & AI Apps" checked={assistantView} onToggle={toggleView} />}
         </Row>
       </Rows>
       {viewProblem ? <FlowError>{viewProblem}</FlowError> : null}
@@ -111,8 +111,10 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           description={updatesAssistant
             ? `This install lacks ${update.scopes.join(', ')}. Until it is updated, @GitSpace answers mentions only, in fixed sentences, without reading Slack messages, and does not answer direct messages.`
             : `This install lacks ${update.scopes.join(', ')}. Until it is updated, Slack’s Agents & AI Apps surface stays off; mentions and direct messages are answered as now.`}>
-          <Act reason={refusal} variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Act>
-          <Act reason={refusal} variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Act>
+          {refusal ? null : <>
+            <Button variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Button>
+            <Button variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Button>
+          </>}
         </Row>
       </Rows>
       <Facts title="What the new manifest changes" items={[
@@ -120,7 +122,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           `Adds the scopes ${SLACK_ASSISTANT_SCOPES.filter((scope) => update.scopes.includes(scope)).join(', ')}: reading the conversation @GitSpace is asked in, and seeing group DMs`,
           `Subscribes to ${SLACK_ASSISTANT_EVENTS.join(', ')}: direct messages to @GitSpace, and group DM messages (answered only when they mention it)`,
           'Turns on the Messages tab in App Home, so people can message @GitSpace',
-          'Sends button clicks to this account (Interactivity)',
+          'Sends button clicks to this team (Interactivity)',
         ] : [],
         ...updatesView ? [
           `Adds the scope ${SLACK_ASSISTANT_VIEW_SCOPES.join(', ')}: setting an assistant thread’s starter questions, status and title`,
@@ -142,17 +144,19 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     {installation ? <>
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
         <Note>Channels receive the kinds of posts picked for their projects. Run <code>/invite @GitSpace</code> in a channel before adding it.</Note>
-        <Act reason={refusal} variant="secondary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAdding('new')}>Add channel</Act>
+        {refusal ? null : <Button variant="secondary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAdding('new')}>Add channel</Button>}
       </div>
       <Rows label="Slack channels">{state?.channels.length ? state.channels.map((channel, index) => <Row key={channel.channelId} index={index}
         title={<span data-slack-channel={channel.name}>#{channel.name}</span>}
         description={`${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
         extra={<span className="mt-1 flex flex-wrap gap-1">{channel.kinds.map((kind) => <Pill key={kind}>{SLACK_POST_LABEL[kind]}</Pill>)}</span>}>
-        <Act reason={refusal} variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Act>
-        <Act reason={refusal} variant="ghost" size="compact" onClick={() => void rpcClient.slack.channels.remove({ channelId: channel.channelId }).then((result) => {
-          if (result.status === 'error') setProblem(refusalOf(result.error, 'Remove the channel'));
-          else setState(result.value);
-        })}>Remove</Act>
+        {refusal ? null : <>
+          <Button variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Button>
+          <Button variant="ghost" size="compact" onClick={() => void rpcClient.slack.channels.remove({ channelId: channel.channelId }).then((result) => {
+            if (result.status === 'error') setProblem(refusalOf(result.error, 'Remove the channel'));
+            else setState(result.value);
+          })}>Remove</Button>
+        </>}
       </Row>) : <Row title="No channels yet" description="Add a channel to start posting to it." />}</Rows>
     </> : null}
     {setup && state ? <SlackSetupFlow state={state} done={setup === 'done'} onChanged={setState} onClose={() => setSetup(null)} /> : null}
@@ -192,14 +196,14 @@ function SlackSetupFlow({ state, done, onChanged, onClose }: { state: SlackState
       : step === 0 ? <>
         <Facts title="Slack creates the app from GitSpace’s manifest" items={[
           'A bot named GitSpace that can post, see the channels it is in, hear when it is mentioned or sent a direct message, read the conversation it is asked in, and read the name and email of whoever asks it',
-          'Its OAuth redirect comes back to this account',
+          'Its OAuth redirect comes back to this team',
           'It belongs to your Slack workspace; GitSpace keeps no shared Slack app',
         ]} />
         <div><Button variant="secondary" asChild><a href={state.manifestUrl} target="_blank" rel="noreferrer" data-slack-manifest="">Open in Slack<LinkExternal01 width={14} height={14} /></a></Button></div>
         <Hint>Pick your Slack workspace, review the manifest and create the app. Then come back here.</Hint>
       </>
         : step === 1 ? <>
-          <Hint>In Slack, open the app’s Basic Information and copy its App Credentials. GitSpace encrypts them in the account vault and never shows them again.</Hint>
+          <Hint>In Slack, open the app’s Basic Information and copy its App Credentials. GitSpace encrypts them in the team’s vault and never shows them again.</Hint>
           <Field label="Client ID" value={clientId} onChange={(value) => { setClientId(value); save.setError(null); }} placeholder="1234567890.1234567890" />
           <InputGroup className="w-full"><InputField index={0} label="Client secret" type="password" autoComplete="off" value={clientSecret} onChange={(value) => { setClientSecret(value); save.setError(null); }} /></InputGroup>
           <InputGroup className="w-full"><InputField index={0} label="Signing secret" type="password" autoComplete="off" value={signingSecret} onChange={(value) => { setSigningSecret(value); save.setError(null); }} /></InputGroup>

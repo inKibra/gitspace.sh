@@ -54,9 +54,9 @@ describe('account roles', () => {
   });
 
   it('names the level and the role when refusing', () => {
-    expect(whyAccount('member', 'account.inference')).toBe("Your account role (Member) can't edit inference profiles");
-    expect(whyAccount('admin', 'account.owners', 'Sam')).toBe("Sam’s account role (Admin) can't change Owners");
-    expect(whyAccount(null, 'account.view')).toBe('Not a user of this account');
+    expect(whyAccount('member', 'account.inference')).toBe("Your team role (Member) can't edit inference profiles");
+    expect(whyAccount('admin', 'account.owners', 'Sam')).toBe("Sam’s team role (Admin) can't change Owners");
+    expect(whyAccount(null, 'account.view')).toBe('Not on this team');
   });
 
   it('parses stored role values', () => {
@@ -102,8 +102,8 @@ describe('project roles', () => {
   it('a secret rule is set by its scope’s policy, and only Owners and Admins forbid shells', () => {
     expect(whyAccount('admin', SECRET_RULE_POLICY.team.set.account)).toBeNull();
     expect(whyAccount('owner', SECRET_RULE_POLICY.shellForbidden.account)).toBeNull();
-    expect(whyAccount('member', SECRET_RULE_POLICY.team.set.account)).toBe("Your account role (Member) can't manage team secrets");
-    expect(whyAccount('member', SECRET_RULE_POLICY.shellForbidden.account)).toBe("Your account role (Member) can't manage team secrets");
+    expect(whyAccount('member', SECRET_RULE_POLICY.team.set.account)).toBe("Your team role (Member) can't manage team secrets");
+    expect(whyAccount('member', SECRET_RULE_POLICY.shellForbidden.account)).toBe("Your team role (Member) can't manage team secrets");
     expect(whyProject(DEFAULT_PROJECT_ROLES.lead, 'Crumb', SECRET_RULE_POLICY.project.set.project)).toBeNull();
     expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', SECRET_RULE_POLICY.project.set.project)).not.toBeNull();
     expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', SECRET_RULE_POLICY.project.get.project)).toBeNull();
@@ -218,7 +218,7 @@ describe('procedure policy', () => {
   });
 
   it('gates account and project procedures by role', () => {
-    expect(whyAccount('member', PROCEDURE_POLICY['inference.create'].account)).toBe("Your account role (Member) can't edit inference profiles");
+    expect(whyAccount('member', PROCEDURE_POLICY['inference.create'].account)).toBe("Your team role (Member) can't edit inference profiles");
     expect(whyAccount('admin', PROCEDURE_POLICY['deployment.launch'].account)).not.toBeNull();
     expect(whyAccount('member', PROCEDURE_POLICY['machines'].account)).toBeNull();
     expect(whyProject(DEFAULT_PROJECT_ROLES.viewer, 'Crumb', PROCEDURE_POLICY['runtime.submit'].project)).toBe("Your project role in Crumb (Viewer) can't claim workspaces");

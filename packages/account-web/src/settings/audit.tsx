@@ -126,7 +126,7 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
   const shown = [
     filters.actor === 'all' ? null : filters.actor === ANY_PERSON ? 'any person' : filters.actor === SYSTEM_ACTOR ? 'GitSpace automation' : person.get(filters.actor)?.displayName ?? filters.actor,
     filters.kind === 'all' ? null : KIND_LABEL[filters.kind],
-    filters.project === 'all' ? null : filters.project === ACCOUNT_WIDE ? 'account-wide' : projectName(filters.project),
+    filters.project === 'all' ? null : filters.project === ACCOUNT_WIDE ? 'team-wide' : projectName(filters.project),
     filters.range === 'all' ? null : RANGES.find((entry) => entry.id === filters.range)?.label ?? null,
     filters.text.trim() ? `“${filters.text.trim()}”` : null,
   ].filter((entry) => entry !== null);
@@ -141,7 +141,7 @@ export function AuditLog({ viewerId, projects }: { viewerId: string; projects: S
       </SelectContent></Select>
       <Select value={filters.project} onValueChange={(project) => set({ project })}><SelectTrigger aria-label="Project" /><SelectContent>
         <SelectItem value="all" index={0}>Any project</SelectItem>
-        <SelectItem value={ACCOUNT_WIDE} index={1}>Account-wide (no project)</SelectItem>
+        <SelectItem value={ACCOUNT_WIDE} index={1}>Team-wide (no project)</SelectItem>
         {projects.map((entry, index) => <SelectItem key={entry.id} value={entry.id} index={index + 2}>{entry.name}</SelectItem>)}
       </SelectContent></Select>
       <Select value={filters.range} onValueChange={(range) => set({ range })}><SelectTrigger aria-label="Date range" /><SelectContent>

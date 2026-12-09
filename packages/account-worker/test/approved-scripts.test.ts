@@ -108,7 +108,7 @@ it('lets each scope be decided only by its deciders: a holder for themselves, a 
   await index().claimHandle({ workspaceId: place.workspaceId, principalId: holder.principalId, via: 'claim' });
 
   const forTeam = await submit(place, { scope: 'team' });
-  expect(await approve(lead, await approval(forTeam.scriptId, 1, 'team', place.projectId))).toContain('Your account role (Member) can\'t manage team secrets');
+  expect(await approve(lead, await approval(forTeam.scriptId, 1, 'team', place.projectId))).toContain('Your team role (Member) can\'t manage team secrets');
   expect(ApprovedScriptViewSchema.parse(parse(await approve(admin, await approval(forTeam.scriptId, 1, 'team', place.projectId))).value)).toMatchObject({ scope: 'team', versions: [{ n: 1, state: 'approved', decidedBy: admin.principalId }] });
 
   const forProject = await submit(place, { scope: 'project' });

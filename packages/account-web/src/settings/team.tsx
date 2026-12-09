@@ -27,13 +27,15 @@ const TAB_LABEL: Readonly<Record<Tab, string>> = { people: 'People', invites: 'I
 /** Sent on `window` when an invitation is made from the page header, so the page reads its invitations again. */
 const INVITES_CHANGED_EVENT = 'gitspace:team-invites-changed';
 
-/** Invite people, in the page header: Owners and Admins; the link is signed by this browser (`devices`' current one). */
+/** Invite people, in the page header: Owners and Admins only, hidden from everyone else; the link is signed by this
+ * browser (`devices`' current one). */
 export function InvitePeopleAction({ devices, projects }: Pick<SettingsPageProps, 'devices' | 'projects'>) {
   const viewer = useViewer();
   const [open, setOpen] = useState(false);
+  if (viewer === null || whyAccount(viewer.accountRole, 'account.team') !== null) return null;
   return <>
-    <Act reason={viewer ? whyAccount(viewer.accountRole, 'account.team') : 'Loading who you are…'} variant="primary" leadingIcon={glyph(UserPlus01)} onClick={() => setOpen(true)}>Invite people</Act>
-    {open && viewer ? <InviteFlow viewer={viewer} view={devices?.find((device) => device.current)} projects={projects} onClose={() => setOpen(false)}
+    <Button variant="primary" leadingIcon={glyph(UserPlus01)} onClick={() => setOpen(true)}>Invite people</Button>
+    {open ? <InviteFlow viewer={viewer} view={devices?.find((device) => device.current)} projects={projects} onClose={() => setOpen(false)}
       onSent={() => window.dispatchEvent(new Event(INVITES_CHANGED_EVENT))} /> : null}
   </>;
 }
@@ -106,8 +108,8 @@ function PeopleTab({ people, everyone, viewerId, role, onChanged }: { people: re
   const [removing, setRemoving] = useState<PersonView | null>(null);
   const manage = whyAccount(role, 'account.team');
   const activeOwners = people.filter((person) => person.status === 'active' && person.accountRole === 'owner').length;
-  return <Section title="People" scope="Team" readOnly={manage ? `${manage}: only Owners and Admins change account roles and remove people` : null}
-    description="Everyone with a login to this account. The account role decides account pages; the project role decides what they may do in each project.">
+  return <Section title="People" scope="Team" readOnly={manage ? `${manage}: only Owners and Admins change team roles and remove people` : null}
+    description="Everyone with a login to this team. The team role decides team pages; the project role decides what they may do in each project.">
     <Rows label="People">{people.map((person, index) => {
       const name = personName(person);
       const current = person.accountRole;
@@ -120,11 +122,13 @@ function PeopleTab({ people, everyone, viewerId, role, onChanged }: { people: re
       return <Row key={person.principalId} index={index}
         title={<span data-person-row={person.principalId} className="flex flex-wrap items-center gap-2"><Initials name={name} />{name}{person.principalId === viewerId ? <Pill tone="blue">You</Pill> : null}<Pill>{accountRoleName(current)}</Pill>{person.status === 'invited' ? <Pill tone="amber">Invited</Pill> : null}</span>}
         description={`${person.email ?? 'No email'} · ${passkeys} · ${used}`}>
-        <Select value={current} disabled={selectReason !== null} onValueChange={(value) => { if (isAccountRole(value) && value !== current) setChanging({ person, to: value }); }}>
-          <Tooltip content={selectReason ?? 'Account role'}><span data-refused={selectReason ?? undefined}><SelectTrigger aria-label={`Account role for ${name}`} /></span></Tooltip>
-          <SelectContent>{ACCOUNT_ROLES.map((entry, position) => <SelectItem key={entry} value={entry} index={position} disabled={whyChangeAccountRole({ actor: role, current, next: entry }) !== null}>{accountRoleName(entry)}</SelectItem>)}</SelectContent>
-        </Select>
-        <Act reason={removeReason} variant="tertiary" size="icon-compact" aria-label={`Remove ${name}`} onClick={() => setRemoving(person)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Act>
+        {manage ? null : <>
+          <Select value={current} disabled={selectReason !== null} onValueChange={(value) => { if (isAccountRole(value) && value !== current) setChanging({ person, to: value }); }}>
+            <Tooltip content={selectReason ?? 'Team role'}><span data-refused={selectReason ?? undefined}><SelectTrigger aria-label={`Team role for ${name}`} /></span></Tooltip>
+            <SelectContent>{ACCOUNT_ROLES.map((entry, position) => <SelectItem key={entry} value={entry} index={position} disabled={whyChangeAccountRole({ actor: role, current, next: entry }) !== null}>{accountRoleName(entry)}</SelectItem>)}</SelectContent>
+          </Select>
+          <Act reason={removeReason} variant="tertiary" size="icon-compact" aria-label={`Remove ${name}`} onClick={() => setRemoving(person)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Act>
+        </>}
       </Row>;
     })}</Rows>
     {changing ? <RoleChangeDialog person={changing.person} to={changing.to} people={everyone} viewerId={viewerId} onClose={() => setChanging(null)} onChanged={onChanged} /> : null}
@@ -186,16 +190,16 @@ function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }
       <Rows label="Allowed email domains">
         <Row title="Domains" description={domains.length
           ? <span className="flex flex-wrap items-center gap-1.5 pt-1">{domains.map(({ domain }) => <span key={domain} data-domain={domain} className="inline-flex h-6 items-center gap-1 rounded-full bg-surface-2 pl-2.5 pr-1 font-mono text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)]">@{domain}
-            <Tooltip content={manage ?? `Stop allowing ${domain}`}><button type="button" aria-label={`Remove ${domain}`} disabled={manage !== null} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover disabled:opacity-50"
-              onClick={() => setRemoving(domain)}><XClose width={12} height={12} /></button></Tooltip>
+            {manage ? null : <Tooltip content={`Stop allowing ${domain}`}><button type="button" aria-label={`Remove ${domain}`} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover"
+              onClick={() => setRemoving(domain)}><XClose width={12} height={12} /></button></Tooltip>}
           </span>)}</span>
           : 'No domain is allowed yet, so no one can be invited. An Owner or Admin adds one here.'}>
-          <Act reason={manage} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain</Act>
+          {manage ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain</Button>}
         </Row>
       </Rows>
     </Section>
     <Section title="Pending invites" scope="Team" readOnly={manage ? `${manage}: Owners and Admins see and send invitations` : null}
-      description="An invite names the account role and a project role in each project. Its link works once, for 7 days; accepting creates a new user with their own passkey. Resend makes a new link and stops the old one.">
+      description="An invite names the team role and a project role in each project. Its link works once, for 7 days; accepting creates a new user with their own passkey. Resend makes a new link and stops the old one.">
       <Rows label="Pending invites">{open.length ? open.map((invite, index) => {
         // An Owner invitation, its resend and its revocation need an Owner.
         const reason = whyAccount(role, invite.accountRole === 'owner' ? 'account.owners' : 'account.team');
@@ -204,8 +208,10 @@ function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }
         return <Row key={invite.inviteId} index={index}
           title={<span data-invite-row={invite.inviteId} className="flex flex-wrap items-center gap-2">{invite.email}<Pill>{accountRoleName(invite.accountRole)}</Pill>{invite.status === 'expired' ? <Pill tone="amber">Expired</Pill> : <Pill tone="blue">Pending</Pill>}</span>}
           description={`${invite.accountRole === 'owner' ? 'Lead in every project' : places.join(' · ') || 'No projects'} · ${expires}`}>
-          <Act reason={reason} variant="secondary" size="compact" leadingIcon={glyph(RefreshCw01)} onClick={() => setActing({ invite, action: 'resend' })}>Resend</Act>
-          <Act reason={reason} variant="tertiary" size="compact" onClick={() => setActing({ invite, action: 'revoke' })}>Revoke</Act>
+          {manage ? null : <>
+            <Act reason={reason} variant="secondary" size="compact" leadingIcon={glyph(RefreshCw01)} onClick={() => setActing({ invite, action: 'resend' })}>Resend</Act>
+            <Act reason={reason} variant="tertiary" size="compact" onClick={() => setActing({ invite, action: 'revoke' })}>Revoke</Act>
+          </>}
         </Row>;
       }) : <Row title={<span className="inline-flex items-center gap-2"><Mail01 width={16} height={16} strokeWidth={1.5} />No pending invites</span>}
         description={manage ? 'Owners and Admins see the invitations here.' : 'Invite people from the button at the top of this page.'} />}</Rows>
@@ -244,10 +250,10 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
     else onChanged();
   };
   return <>
-    <Section title="Account roles" scope="Team" readOnly="Account roles are fixed"
-      description="Decide only the account pages. Nothing inside a project: there, everyone acts with their project role. Owners are the one exception, Lead in every project.">
-      <MatrixFrame label="Account roles" head={<>
-        <th className={HEAD}>Account permission</th>
+    <Section title="Team roles" scope="Team" readOnly="Team roles are fixed"
+      description="Decide only the team pages. Nothing inside a project: there, everyone acts with their project role. Owners are the one exception, Lead in every project.">
+      <MatrixFrame label="Team roles" head={<>
+        <th className={HEAD}>Team permission</th>
         {ACCOUNT_ROLES.map((entry) => {
           const count = people.filter((person) => person.accountRole === entry).length;
           return <th key={entry} className="px-2 py-2 text-center align-bottom"><span className="flex flex-col items-center gap-1">
@@ -263,7 +269,7 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
     </Section>
     <Section title="Project roles" scope="Team" readOnly={edit}
       description="Given per project membership; they decide everything inside the project. Lead is fixed with every permission, including Manage members, so a project’s Leads run its membership. The rest are yours to edit, and changes apply at once to everyone holding the role in any project."
-      actions={<Act reason={edit} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>New role</Act>}>
+      actions={edit ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>New role</Button>}>
       {error ? <FlowError>{error}</FlowError> : null}
       <MatrixFrame label="Project roles" head={<>
         <th className={HEAD}>Project permission</th>
@@ -271,7 +277,7 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
           <span className="text-body font-semibold text-foreground">{entry.name}</span>
           {entry.fixed ? <Badge size="compact" color="gray">Fixed · all</Badge> : entry.custom ? <Badge size="compact" color="violet">Custom</Badge> : <Badge size="compact" color="blue">Default</Badge>}
           <span className="text-caption tabular-nums text-muted-foreground">{entry.holders} {entry.holders === 1 ? 'member' : 'members'}</span>
-          {entry.custom ? <Button variant="ghost" size="compact" aria-label={`Delete ${entry.name}`} disabled={edit !== null} onClick={() => setDeleting(entry)}>Delete</Button> : null}
+          {entry.custom && edit === null ? <Button variant="ghost" size="compact" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}>Delete</Button> : null}
         </span></Tooltip></th>)}
       </>}>
         {PROJECT_PERMISSIONS.flatMap((group) => [
@@ -280,10 +286,11 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
             {roles.map((entry) => {
               const on = entry.allowed.includes(row.action);
               const reason = entry.fixed ? 'Lead is fixed: it has every permission' : edit;
-              return <td key={entry.roleId} className="px-2 py-1.5 text-center"><Tooltip content={reason ?? `${on ? 'Remove from' : 'Allow for'} ${entry.name}`}>
-                <button type="button" aria-pressed={on} aria-label={`${entry.name}: ${row.label}`} disabled={reason !== null}
-                  className={`inline-flex size-7 items-center justify-center rounded-md ${on ? 'bg-active text-foreground' : ''} ${reason ? 'cursor-default' : 'hover:bg-hover'}`}
-                  onClick={() => void toggle(entry, row.action)}><Mark on={on} /></button></Tooltip></td>;
+              return <td key={entry.roleId} className="px-2 py-1.5 text-center">{reason === null ? <Tooltip content={`${on ? 'Remove from' : 'Allow for'} ${entry.name}`}>
+                <button type="button" aria-pressed={on} aria-label={`${entry.name}: ${row.label}`}
+                  className={`inline-flex size-7 items-center justify-center rounded-md hover:bg-hover ${on ? 'bg-active text-foreground' : ''}`}
+                  onClick={() => void toggle(entry, row.action)}><Mark on={on} /></button></Tooltip>
+                : <span aria-label={`${entry.name}: ${row.label}`} data-allowed={on} className={`inline-flex size-7 items-center justify-center rounded-md ${on ? 'bg-active text-foreground' : ''}`}><Mark on={on} /></span>}</td>;
             })}
           </tr>),
         ])}

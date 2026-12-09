@@ -634,7 +634,7 @@ describe('automations on GitHub events', () => {
     const runsNow = (await runs()).filter(run => run.automationName === 'Review feedback to its workspace');
     expect(runsNow.filter(run => run.subject?.number === 14 && run.state === 'queued')).toEqual([expect.objectContaining({ workspaceId: searchId })]);
     expect(runsNow).toEqual(expect.arrayContaining([
-      expect.objectContaining({ subject: expect.objectContaining({ number: 14 }), state: 'skipped', outcome: 'Skipped: posted by this account\'s GitHub App, which agents post as' }),
+      expect.objectContaining({ subject: expect.objectContaining({ number: 14 }), state: 'skipped', outcome: 'Skipped: posted by this team\'s GitHub App, which agents post as' }),
       expect.objectContaining({ subject: expect.objectContaining({ number: 7 }), state: 'skipped', outcome: expect.stringContaining('on an issue') }),
     ]));
     await work();

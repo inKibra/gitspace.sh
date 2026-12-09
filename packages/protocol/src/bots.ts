@@ -77,7 +77,7 @@ export function sponsorRefusal(candidate: SponsorCandidate): string | null {
 
 /** Why a bot can't have account role `role`, or null: a bot's account role is Member, fixed. */
 export function botAccountRoleRefusal(role: AccountRole): string | null {
-  return role === 'member' ? null : 'A bot’s account role is Member, never more';
+  return role === 'member' ? null : 'A bot’s team role is Member, never more';
 }
 
 /** Whoever gives a bot project roles: their account role and their project role there (Lead for an Owner). */

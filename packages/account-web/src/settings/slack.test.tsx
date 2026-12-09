@@ -180,6 +180,6 @@ it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope
   root = createRoot(container);
   rpc.setAssistantView.mockReset();
   await render('Your account role (Member) can\'t manage team plugins and skills');
-  await click(toggle());
+  expect(toggle()).toBeNull();
   expect(rpc.setAssistantView).not.toHaveBeenCalled();
 });

@@ -46,7 +46,7 @@ function useNow(held: HeldActions, keys: readonly string[]): number {
 function names(sources: InboxSources) {
   const projects = new Map((sources.directory?.projects ?? []).map(project => [project.id, project]));
   const workspaces = new Map((sources.directory?.workspaces ?? []).map(workspace => [workspace.id, workspace.name]));
-  return { project: (id: string | null) => id === null ? 'Account' : projects.get(id)?.name ?? id, branch: (id: string) => projects.get(id)?.baseBranch ?? 'the base branch', workspace: (id: string) => workspaces.get(id) ?? id };
+  return { project: (id: string | null) => id === null ? 'Team' : projects.get(id)?.name ?? id, branch: (id: string) => projects.get(id)?.baseBranch ?? 'the base branch', workspace: (id: string) => workspaces.get(id) ?? id };
 }
 
 export function waitedFor(since: string | null, now: number): string | null {
@@ -251,7 +251,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={AlertCircle} tone={tone} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{bot.name} is blocked</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · bots</span> · its sponsor {bot.formerSponsor.name} {bot.reason === 'left' ? 'left the team' : 'lost Admin'} · {bot.stage === 'expired' ? `its sign-ins expired ${expires}` : `its sign-ins are refused and expire ${expires}`}</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · bots</span> · its sponsor {bot.formerSponsor.name} {bot.reason === 'left' ? 'left the team' : 'lost Admin'} · {bot.stage === 'expired' ? `its sign-ins expired ${expires}` : `its sign-ins are refused and expire ${expires}`}</span>
         </div>
       </div>
       {viewer ? <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -268,7 +268,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={AlertCircle} tone={badgeColors.amber} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{count === 1 ? 'An API client is' : `${count} API clients are`} revoked {revokes}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · API clients</span> · {apiClients.clients.map((client) => `${client.label} (${client.holder.name})`).join(', ')} · GitSpace no longer makes API clients; make a bot for each</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · API clients</span> · {apiClients.clients.map((client) => `${client.label} (${client.holder.name})`).join(', ')} · GitSpace no longer makes API clients; make a bot for each</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -283,7 +283,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={Server01} tone={badgeColors.blue} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{proposal.profileId === null ? `New machine profile ${proposal.name}` : `New version of ${proposal.name}`}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · machine profile proposal</span> · {proposal.by.name} proposed it{proposal.base === null ? '' : ` against version ${proposal.base}`}{proposal.note ? ` · ${proposal.note}` : ''}</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · machine profile proposal</span> · {proposal.by.name} proposed it{proposal.base === null ? '' : ` against version ${proposal.base}`}{proposal.note ? ` · ${proposal.note}` : ''}</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -298,7 +298,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={Server01} tone={badgeColors.blue} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Approve {ask.name} on {ask.machine}?</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · your machine</span> · a workspace needs version {ask.n} of the {ask.name} profile on {ask.machine}; its checks and setup run there only once you approve this version</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · your machine</span> · a workspace needs version {ask.n} of the {ask.name} profile on {ask.machine}; its checks and setup run there only once you approve this version</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -366,7 +366,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={AlertCircle} tone={badgeColors.amber} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Update GitSpace’s Slack app</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · Slack</span> · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks {slackUpdate.scopes.join(', ')}</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · Slack</span> · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks {slackUpdate.scopes.join(', ')}</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -382,7 +382,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={Zap} tone={badgeColors.amber} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-[13.5px] font-medium text-foreground">Connect a model provider</span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · inference</span> · neither the Default inference profile nor your own accounts have a provider signed in, so agents on the Default profile can’t run until one is connected</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · inference</span> · neither the Default inference profile nor your own accounts have a provider signed in, so agents on the Default profile can’t run until one is connected</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
@@ -399,13 +399,13 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <KindMark icon={Server01} tone={badgeColors.red} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Machine {item.label} is {item.state === 'error' ? 'failing' : 'offline'}</span></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Account · machines</span>{item.error ? ` · ${item.error}` : ''}{waiting.length ? ` · ${waiting.join(', ')} ${waiting.length === 1 ? 'runs on it and waits' : 'run on it and wait'}.` : ''}</span>
+          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · machines</span>{item.error ? ` · ${item.error}` : ''}{waiting.length ? ` · ${waiting.join(', ')} ${waiting.length === 1 ? 'runs on it and waits' : 'run on it and wait'}.` : ''}</span>
         </div>
       </div>
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="ghost" size="compact" onClick={() => held.hold(item.key, { label: 'Dismissed · stays in Settings → Machines', about: item.label, run: async () => setMachineDismissed(item.machineId, true) })}>Dismiss</Button>
         {first ? <Button variant="secondary" size="compact" onClick={() => onOpen(first.projectId, first.workspaceId)}>Move workspace</Button> : null}
-        <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: `Starting ${item.label}`, about: 'Account', run: () => startMachine(item.machineId) })}>Start machine</Button>
+        <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: `Starting ${item.label}`, about: 'Team', run: () => startMachine(item.machineId) })}>Start machine</Button>
       </div>
     </Held></ColumnCard>;
   }
@@ -417,7 +417,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       <KindMark icon={PauseCircle} tone={badgeColors.red} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{paused ? 'Paused' : 'Storage alert'}: {label}</span><Waited since={incident.at} now={now} agent={false} /></span>
-        <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{projectId !== null ? `${name.project(projectId)} · watchdog` : 'Account · watchdog'}</span>{count > 1 ? ` · ${count} alerts, newest` : ''} · {incident.reason}</span>
+        <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{projectId !== null ? `${name.project(projectId)} · watchdog` : 'Team · watchdog'}</span>{count > 1 ? ` · ${count} alerts, newest` : ''} · {incident.reason}</span>
         <span className="truncate font-mono text-[11px] text-muted-foreground">{incident.className} · {incident.objectId.slice(0, 12)}…</span>
       </div>
     </div>

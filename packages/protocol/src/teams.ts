@@ -89,9 +89,9 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
 ];
 
 /** The account matrix's rows: account pages, and the one thing an account role does in every project, its Instructions. */
-export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Account', description: 'Account pages, and every project’s Instructions. Anything else someone may do inside a project comes from their project role there.', rows: [
-  { action: 'account.view', label: 'See account pages (read only) and their own sections', phrase: 'see account pages' },
-  { action: 'account.team', label: 'Invite and remove users, set account roles, allowed email domains, create projects', phrase: 'manage the team' },
+export const ACCOUNT_PERMISSIONS: PermissionGroup<AccountAction> = { title: 'Team', description: 'Team pages, and every project’s Instructions. Anything else someone may do inside a project comes from their project role there.', rows: [
+  { action: 'account.view', label: 'See team pages (read only) and their own sections', phrase: 'see team pages' },
+  { action: 'account.team', label: 'Invite and remove users, set team roles, allowed email domains, create projects', phrase: 'manage the team' },
   { action: 'account.bots', label: 'Create bots, reassign and suspend bots', phrase: 'manage bots' },
   { action: 'account.roles', label: 'Edit project roles', phrase: 'edit project roles' },
   { action: 'account.inference', label: 'Edit inference profiles and providers', phrase: 'edit inference profiles' },
@@ -158,8 +158,8 @@ function phraseOf(action: AccountAction | ProjectAction): string {
 /** Null when `role` may do `action`, else "Your account role (Member) can't edit inference profiles". A null role is
  * not a user of this account. `subject` names someone other than the viewer. */
 export function whyAccount(role: AccountRole | null, action: AccountAction, subject?: string): string | null {
-  if (role === null) return 'Not a user of this account';
-  return ACCOUNT_ROLE_ACTIONS[role].has(action) ? null : `${subject === undefined ? 'Your' : `${subject}’s`} account role (${ROLE_NAMES[role]}) can't ${phraseOf(action)}`;
+  if (role === null) return 'Not on this team';
+  return ACCOUNT_ROLE_ACTIONS[role].has(action) ? null : `${subject === undefined ? 'Your' : `${subject}’s`} team role (${ROLE_NAMES[role]}) can't ${phraseOf(action)}`;
 }
 
 /** Null when `role` may do `action` in `project`, else "Your project role in Crumb (Designer) can't move into Code".

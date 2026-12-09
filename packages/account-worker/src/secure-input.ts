@@ -136,7 +136,7 @@ export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; 
 
 /** Why a request takes no answer, as the page shows it. */
 const REFUSED: Record<'unknown' | 'expired' | 'used' | 'closed', { status: number; code: string; message: string }> = {
-  unknown: { status: 404, code: 'SECURE_INPUT_UNKNOWN', message: 'This account has no such secure-input request' },
+  unknown: { status: 404, code: 'SECURE_INPUT_UNKNOWN', message: 'This team has no such secure-input request' },
   expired: { status: 410, code: 'SECURE_INPUT_EXPIRED', message: 'This request expired; the agent can ask again' },
   used: { status: 410, code: 'SECURE_INPUT_USED', message: 'This request was already answered' },
   closed: { status: 410, code: 'SECURE_INPUT_CLOSED', message: 'This request is no longer open: it was declined, or its conversation moved on' },

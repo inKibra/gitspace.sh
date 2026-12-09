@@ -753,7 +753,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.inferenceChanges = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
     const vaultKey = () => {
       const config = this.config();
-      if (!config) throw new Error('This account has no credential vault');
+      if (!config) throw new Error('This team has no credential vault');
       return credentialProtocolBase64.decode(config.vault_key);
     };
     this.slack = new SlackApp({
@@ -1231,7 +1231,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   private async migrateInference(): Promise<InferenceState> {
     const config = this.config();
-    if (!config) throw new Error('Account credential vault is unavailable');
+    if (!config) throw new Error('The team’s credential vault is unavailable');
     const settings = accountObject(this.env.USER_SETTINGS, config.user_id);
     const prepared = await settings.prepareInferenceMigration();
     const projects = await accountObject(this.env.USER_PROJECTS, config.user_id).list();
@@ -1360,7 +1360,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   private async requireInferenceProject(projectId: string): Promise<void> {
     const config = this.config();
-    if (!config) throw new Error('Account credential vault is unavailable');
+    if (!config) throw new Error('The team’s credential vault is unavailable');
     const authority = await requireConfigurationProject(this.env, config.user_id, projectId);
     const project = await authority.getProject();
     if (!project || project.id !== projectId || project.lifecycle === 'deleting') throw new Error('Project is unavailable');
@@ -1474,13 +1474,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** The bot `principalId` as `personRows` reads it. */
   private botView(principalId: string): CredentialVaultResult<PersonView> {
     const [bot] = this.personRows(principalId);
-    return bot ? { status: 'ok', value: bot } : publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this account');
+    return bot ? { status: 'ok', value: bot } : publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this team');
   }
 
   /** Why `sponsorId` can't sponsor a bot (`sponsorRefusal`), or null; someone removed or unknown is not on the account. */
   private sponsorCandidateRefusal(sponsorId: string): string | null {
     const row = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null }>('SELECT principal_id, kind, display_name, created_at, account_role, status, email FROM principals WHERE principal_id = ?', sponsorId).toArray()[0];
-    if (!row || row.status === 'removed') return 'The sponsor isn’t on this account';
+    if (!row || row.status === 'removed') return 'The sponsor isn’t on this team';
     return sponsorRefusal({
       name: row.display_name ?? row.email ?? row.principal_id, kind: z.enum(['person', 'bot', 'system']).parse(row.kind),
       accountRole: isAccountRole(row.account_role) ? row.account_role : 'owner', status: row.status === 'invited' ? 'invited' : 'active',
@@ -1528,7 +1528,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const forbidden = whyAccount(this.activeRole(actor), 'account.bots');
     if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
     const row = this.ctx.storage.sql.exec<{ display_name: string | null; handle: string | null; sponsor_principal: string | null }>("SELECT display_name, handle, sponsor_principal FROM principals WHERE principal_id = ? AND kind = 'bot' AND status = 'active'", principalId).toArray()[0];
-    if (!row) return publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this account');
+    if (!row) return publicError('PRINCIPAL_NOT_FOUND', 'No such bot is on this team');
     return { status: 'ok', value: { name: row.display_name ?? '', handle: row.handle ?? '', sponsor: row.sponsor_principal } };
   }
 
@@ -1587,7 +1587,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const changed = this.changePrincipal(input.principalId, input.accountRole, input.actor, input.handBotsTo ?? {});
     if (changed.status === 'error') return changed;
     const [person] = this.personRows(input.principalId);
-    return person ? { status: 'ok', value: person } : publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
+    return person ? { status: 'ok', value: person } : publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
   }
 
   /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
@@ -1619,9 +1619,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     let blocked = 0;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
       const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
-      if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this account');
+      if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
       const actorRole = this.activeRole(actor.principalId);
-      if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not a user of this account');
+      if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not on this team');
       const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
       const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
       if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
@@ -1943,9 +1943,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Why `actor` can't revoke what `principalId` connected (`whyRevokeCredential`), with both read here; null when they may. */
   credentialRevokeRefusal(actor: string, principalId: string): string | null {
     const actorRole = this.activeRole(actor);
-    if (!actorRole) return 'Not a user of this account';
+    if (!actorRole) return 'Not on this team';
     const targetRole = this.activeRole(principalId);
-    if (!targetRole) return 'No such person is on this account';
+    if (!targetRole) return 'No such person is on this team';
     return whyRevokeCredential({ actor: actorRole, target: targetRole, own: actor === principalId });
   }
 
@@ -2747,7 +2747,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       : input.operation === 'regrant' ? mcpAccessRegrantRequestSchema.safeParse(raw) : mcpAccessConnectionRequestSchema.safeParse(raw);
     const config = this.config();
     if (!parsed.success || !config || parsed.data.userId !== config.user_id || config.user_id !== this.env.ACCOUNT_ID || config.root_public_key !== this.env.AUTH_PUBLIC_KEY) {
-      return publicError('INVALID_MCP_ACCESS', 'MCP setup belongs to another account or is invalid');
+      return publicError('INVALID_MCP_ACCESS', 'MCP setup belongs to another team or is invalid');
     }
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
@@ -2961,7 +2961,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (!config || input.body.byteLength > REQUEST_MAX_BYTES) return publicError('INVALID_BROWSER_INVITATION', 'Browser invitation request is invalid');
     const body = JSON.parse(new TextDecoder().decode(input.body));
     const parsed = input.operation === 'create' ? browserInvitationCreateSchema.parse(body) : browserInvitationReferenceSchema.parse(body);
-    if (parsed.userId !== config.user_id) return publicError('INVALID_BROWSER_INVITATION', 'Browser invitation belongs to another account');
+    if (parsed.userId !== config.user_id) return publicError('INVALID_BROWSER_INVITATION', 'Browser invitation belongs to another team');
     const authorized = this.authorizeBrowserRequest({ ...input, capabilities: ['devices.manage'] });
     if (authorized.status === 'error') return authorized;
     if (!this.deviceGrant(authorized.value.deviceId)?.invite.invite.canDelegate) return publicError('RPC_FORBIDDEN', 'Browser may not delegate access');
@@ -3004,7 +3004,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const invite = signed.invite;
     if (signed.issuer.kind !== 'device' || signed.issuer.deviceId !== deviceId
       || invite.userId !== config.user_id || invite.kind !== 'browser' || invite.scope.kind !== 'user') {
-      return publicError('INVALID_DEVICE_INVITE', 'Browser invitation must belong to this account and issuing browser');
+      return publicError('INVALID_DEVICE_INVITE', 'Browser invitation must belong to this team and issuing browser');
     }
     const parent = verifyDeviceGrantRecord(issuer, credentialProtocolBase64.decode(config.root_public_key), now, (id) => this.deviceGrant(id), 1);
     if (!parent || !verifyDeviceInvite(signed, parent.signingPublicKey)
@@ -3043,7 +3043,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const config = this.config();
     if (!config || input.body.byteLength > REQUEST_MAX_BYTES) return publicError('INVALID_PAIRING', 'Pairing request is invalid');
     const body = JSON.parse(new TextDecoder().decode(input.body)) as Record<string, unknown>;
-    if (body.userId !== config.user_id) return publicError('INVALID_PAIRING', 'Pairing belongs to another account');
+    if (body.userId !== config.user_id) return publicError('INVALID_PAIRING', 'Pairing belongs to another team');
     const browserOperation = ['create', 'inspect', 'approve', 'cancel'].includes(input.operation);
     let browserDeviceId: string | undefined;
     let browserPrincipal: string | undefined;
@@ -3148,7 +3148,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const authorized = this.verifier().authorizeRelayGrant(signed, 'space.control', Date.now());
     if (authorized.status === 'error') return { status: 'error', error: authorized.error };
     const handle = (await accountObject(this.env.ACCOUNT_STATE, 'account').get(config.user_id))?.handle;
-    if (!handle) return publicError('ACCOUNT_UNPROVISIONED', 'Account tenant is not provisioned');
+    if (!handle) return publicError('ACCOUNT_UNPROVISIONED', 'This team is not provisioned');
     const relayUrl = relayUrlOf(domainsFromSettings(this.env), handle);
     if (row.state === 'approved') await accountObject(this.env.FLEET_CATALOG, config.user_id).putMachine({
       id: machine.machineId, label: machine.label, state: 'offline', rpcEndpoint: `${relayUrl}/tunnel/${encodeURIComponent(machine.machineId)}/rpc`,
@@ -3398,7 +3398,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Saves a value typed on the secure-input page as the account owner's login for `origin` and `kind`, audited. */
   async saveSiteCredential(input: { origin: string; kind: string; value: string; deviceId: string; principalId: string; requestId: string; projectId: string; workspaceId: string; confirmedWith: string | null }): Promise<string> {
     const config = this.config();
-    if (!config) throw new Error('This account has no credential vault');
+    if (!config) throw new Error('This team has no credential vault');
     const id = await acrossRelease(() => accountObject(this.env.PROJECT_SECRETS, config.user_id).saveSiteLogin({ owner: config.user_id, origin: input.origin, kind: input.kind, value: input.value }));
     this.auditSiteCredential({ event: 'saved', origin: input.origin, requestId: input.requestId, credentialId: id, deviceId: input.deviceId, principalId: input.principalId, projectId: input.projectId, workspaceId: input.workspaceId, confirmedWith: input.confirmedWith, detail: null });
     return id;
@@ -3458,7 +3458,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   async putMcpOAuth(connectionId: string, json: string): Promise<void> {
     const config = this.config();
-    if (!config) throw new Error('This account has no credential vault');
+    if (!config) throw new Error('This team has no credential vault');
     const revision = (this.mcpOAuthRow(connectionId)?.revision ?? 0) + 1;
     const sealed = await sealVaultText(json, credentialProtocolBase64.decode(config.vault_key), `mcp-oauth:${connectionId}\n${revision}`);
     this.ctx.storage.sql.exec(`
@@ -3575,13 +3575,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * the cookie that carries it. The vault keeps nothing. The sealing context binds the cookie to this App. */
   async sealGitHubReader(clientId: string, code: string, redirectUri: string): Promise<{ sealed: string; expiresAt: number }> {
     const config = this.config();
-    if (!config) throw new Error('This account has no credential vault');
+    if (!config) throw new Error('This team has no credential vault');
     const answer = await this.githubUserGrant({ client_id: clientId, code, redirect_uri: redirectUri }, 'GitHub did not accept this sign-in. Open the shared link again.');
     const user = await githubRequest('/user', { token: answer.access_token, schema: z.object({ login: z.string().min(1) }) });
     const expiresAt = Date.now() + Math.min(answer.expires_in ?? GITHUB_READER_SECONDS, GITHUB_READER_SECONDS) * 1000;
     const session = JSON.stringify({ token: answer.access_token, login: user.login, expiresAt });
     const appId = this.githubAppRow()?.app_id;
-    if (appId === undefined) throw new Error('This account has no GitHub App');
+    if (appId === undefined) throw new Error('This team has no GitHub App');
     return { sealed: await sealVaultText(session, credentialProtocolBase64.decode(config.vault_key), `github-reader:${appId}`), expiresAt };
   }
 
@@ -3652,7 +3652,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Seals a person's token (and refresh token) under its next revision; returns when the token expires, or null. */
   private async storeGitHubPersonToken(principalId: string, kind: GitHubPersonTokenKind, login: string, grant: z.infer<typeof githubUserGrantSchema>): Promise<number | null> {
     const config = this.config();
-    if (!config) throw new Error('This account has no credential vault');
+    if (!config) throw new Error('This team has no credential vault');
     const now = Date.now();
     const revision = (this.githubPersonRows(principalId).find(row => row.kind === kind)?.revision ?? 0) + 1;
     const secret = { token: grant.access_token, refreshToken: grant.refresh_token ?? null } satisfies z.infer<typeof githubPersonSecretSchema>;
@@ -3701,7 +3701,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private async openGitHubApp(): Promise<GitHubAppSecrets> {
     const config = this.config();
     const row = this.githubAppRow();
-    if (!config || !row) throw new Error('This account has no GitHub App');
+    if (!config || !row) throw new Error('This team has no GitHub App');
     const vaultKey = credentialProtocolBase64.decode(config.vault_key);
     const [privateKey, webhookSecret, clientSecret] = await Promise.all([
       openVaultText(row.sealed_private_key, vaultKey, githubSecretContext(row.app_id, 'private-key', row.revision)),
@@ -4780,7 +4780,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private async scopeWrapKey(version: number): Promise<CryptoKey> {
     const config = this.config();
     const label = SCOPE_KEY_ROOT_LABELS[version];
-    if (!config || !label) throw new Error('Account credential vault is unavailable');
+    if (!config || !label) throw new Error('The team’s credential vault is unavailable');
     const root = await crypto.subtle.importKey('raw', ownedBuffer(credentialProtocolBase64.decode(config.vault_key)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const material = await crypto.subtle.sign('HMAC', root, new TextEncoder().encode(label));
     return crypto.subtle.importKey('raw', material, 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -4790,7 +4790,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * it is deleted with the migration. */
   async legacyArtifactKey(userId: string): Promise<Uint8Array> {
     const config = this.config();
-    if (!config || config.user_id !== userId) throw new Error('Account credential vault is unavailable');
+    if (!config || config.user_id !== userId) throw new Error('The team’s credential vault is unavailable');
     const key = await crypto.subtle.importKey('raw', ownedBuffer(credentialProtocolBase64.decode(config.vault_key)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`gitspace/artifact-encryption/v1\n${userId}`)));
   }
@@ -4840,7 +4840,7 @@ function projectSecrets(env: Env, userId: string) {
 
 async function requireConfigurationProject(env: Env, userId: string, projectId: string) {
   const projects = accountObject(env.USER_PROJECTS, userId);
-  if (!(await projects.list()).some(project => project.id === projectId)) throw new Error('Project does not belong to this account');
+  if (!(await projects.list()).some(project => project.id === projectId)) throw new Error('Project does not belong to this team');
   return accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
 }
 
@@ -4963,7 +4963,7 @@ export async function discardTenantLaunch(env: Env, userId: string, launchId: st
  * it as the canonical head; status serves the kept head. */
 export async function checkCanonicalHead(env: Env, userId: string): Promise<DeploymentStatus> {
   const listed = (await accountObject(env.USER_PROJECTS, userId).list()).find(project => project.role === GITSPACE_SOURCE_PROJECT_ROLE);
-  if (!listed) throw new Error('This account has no GitSpace project');
+  if (!listed) throw new Error('This team has no GitSpace project');
   await refreshProjectRemote(env, userId, listed.id);
   const project = await accountObject(env.PROJECT_AUTHORITY, `${userId}:${listed.id}`).getProject();
   if (!project?.repositoryReference) throw new Error('The GitSpace project has no repository');
@@ -5051,7 +5051,7 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
   const handle = accountHandleForHostname(env, new URL(request.url).hostname);
   if (!handle) return null;
   const account = await accountObject(env.ACCOUNT_STATE, 'account').getByHandle(handle);
-  if (!account) return new Response('Account not found', { status: 404 });
+  if (!account) return new Response('Team not found', { status: 404 });
   const denied = accountAccessResponse(await activeAccount(env, account.userId));
   if (denied) return denied;
   const ownerId = account.userId;
@@ -5606,7 +5606,7 @@ export function controlFleetMachine(env: Env, userId: string, machineId: string,
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<{ machineId: string; removed: true }>;
 export function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume' | 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition | { machineId: string; removed: true }>;
 export async function controlFleetMachine(env: Env, userId: string, machineId: string, action: 'sleep' | 'resume' | 'destroy', discardConfirmation?: MachineDiscardConfirmation): Promise<FleetMachineDefinition | { machineId: string; removed: true }> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another team');
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   if (cloudImageOperationActive(await catalog.cloudImage(machineId))) throw new Error('Recover or cancel this machine’s cloud image operation before changing its lifecycle');
   let existing: FleetMachineDefinition | null = await catalog.getMachine(machineId);
@@ -5706,7 +5706,7 @@ async function forceDestroyCloudMachine(env: Env, userId: string, catalog: Durab
   }
 }
 export async function provisionManagedSandbox(env: Env, userId: string, controlUrl: string, imageSelection?: CloudImageSelection): Promise<FleetMachineDefinition> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Machine belongs to another team');
   await accountObject(env.USER_STORAGE, userId).requireReady(userId);
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   await catalog.assertCloudMachineCapacity();
@@ -5716,7 +5716,7 @@ export async function provisionManagedSandbox(env: Env, userId: string, controlU
   if (!rootPublicKey) throw new Error('Vault is not configured');
   const machineId = `sandbox-${crypto.randomUUID().slice(0, 8)}`;
   const handle = (await accountObject(env.ACCOUNT_STATE, 'account').get(userId))?.handle;
-  if (!handle) throw new Error('Account tenant is not provisioned');
+  if (!handle) throw new Error('This team is not provisioned');
   const signingPrivateKey = crypto.getRandomValues(new Uint8Array(32));
   const exchangePrivateKey = crypto.getRandomValues(new Uint8Array(32));
   const device = {

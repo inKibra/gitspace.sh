@@ -88,7 +88,7 @@ export function GitSpaceCreditsCard({ provider, credits, now }: { provider: Prov
       <CardMedia icon={GitSpaceMark} />
       <CardHeader>
         <CardTitle>{enabled ? 'GitSpace credits' : 'Use GitSpace’s models'}{enabled && offered ? <Badge size="compact" color="green">In use</Badge> : null}</CardTitle>
-        <CardDescription>{!offered ? provider.credits?.reason ?? 'GitSpace’s models aren’t offered here.' : enabled ? 'Claude, GPT and open models, paid from this account’s GitSpace credits.' : `Agents run on Claude, GPT and open models, paid from this account’s GitSpace credits${free}.`}</CardDescription>
+        <CardDescription>{!offered ? provider.credits?.reason ?? 'GitSpace’s models aren’t offered here.' : enabled ? 'Claude, GPT and open models, paid from this team’s GitSpace credits.' : `Agents run on Claude, GPT and open models, paid from this team’s GitSpace credits${free}.`}</CardDescription>
       </CardHeader>
       <CardFooter>
         {offered && !enabled ? credits.refusal === null
@@ -116,7 +116,7 @@ export function CreditsUsageSection({ answer, error, now }: { answer: CreditsAns
   return <section className="flex flex-col gap-3" aria-label="GitSpace credits">
     <div className="flex flex-col gap-1">
       <h2 className="text-subtitle font-semibold text-foreground">GitSpace credits</h2>
-      <p className="text-caption text-muted-foreground">Models GitSpace pays for, charged to this account at cost plus 10%.</p>
+      <p className="text-caption text-muted-foreground">Models GitSpace pays for, charged to this team at cost plus 10%.</p>
     </div>
     {error ? <p role="alert" className="text-caption text-destructive">GitSpace credits: {error}</p>
       : answer === undefined ? <p className="text-caption text-muted-foreground">Reading GitSpace credits…</p>

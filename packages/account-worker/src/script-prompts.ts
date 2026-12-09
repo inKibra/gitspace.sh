@@ -95,7 +95,7 @@ function success(value: RuntimeScriptPromptView | RuntimeScriptPromptOutcome): R
 }
 /** Why a prompt takes no answer, as its page shows it. */
 const REFUSED: Record<'unknown' | 'expired' | 'used' | 'closed', { status: number; code: string; message: string }> = {
-  unknown: { status: 404, code: 'SECURE_INPUT_UNKNOWN', message: 'This account has no such prompt' },
+  unknown: { status: 404, code: 'SECURE_INPUT_UNKNOWN', message: 'This team has no such prompt' },
   expired: { status: 410, code: 'SECURE_INPUT_EXPIRED', message: 'This prompt expired; the script stopped' },
   used: { status: 410, code: 'SECURE_INPUT_USED', message: 'This prompt was already answered' },
   closed: { status: 410, code: 'SECURE_INPUT_CLOSED', message: 'This prompt is no longer open: its run moved on or ended' },

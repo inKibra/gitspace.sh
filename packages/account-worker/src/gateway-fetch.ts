@@ -36,7 +36,7 @@ export function gatewayFetch(env: Pick<Env, 'ACCOUNT_STATE' | 'ACCOUNT_ID' | 'TE
     const url = new URL(request.url);
     const offer = await acrossRelease(() => accountObject(env.ACCOUNT_STATE, 'account').creditsOffer());
     if (!offer) return refused(creditRefusalSentence({ kind: 'not-offered' }));
-    if (url.hostname !== GITSPACE_GATEWAY_HOST || !url.pathname.startsWith(`/ai-gateway/gateways/${offer.gateway}/`)) return refused(`GitSpace models are sent only to this account's gateway, not ${url.origin}${url.pathname}`);
+    if (url.hostname !== GITSPACE_GATEWAY_HOST || !url.pathname.startsWith(`/ai-gateway/gateways/${offer.gateway}/`)) return refused(`GitSpace models are sent only to this team's gateway, not ${url.origin}${url.pathname}`);
     let tags: z.infer<typeof MetadataSchema>;
     try { tags = MetadataSchema.parse(JSON.parse(request.headers.get(GATEWAY_METADATA_HEADER) ?? 'null')); } catch { return refused('A GitSpace request must carry its gateway tags'); }
     if (!TagsSchema.safeParse(tags).success) return refused('A GitSpace request must name its reservation');

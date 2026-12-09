@@ -443,7 +443,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   async setCloudImageDefault(input: CloudImageSelection): Promise<CloudImageChoice> {
-    if (this.imageDefaultRun) throw new Error('An account image default update is already in progress');
+    if (this.imageDefaultRun) throw new Error('An update of the team’s image default is already in progress');
     const selection = cloudImageSelectionSchema.parse(input);
     const run = (async () => {
       const choice = await resolveCloudImage(this.env, selection);
@@ -456,11 +456,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   startCloudImage(input: { userId: string; machineId: string; operationId: string; selection: CloudImageSelection }): CloudImageState {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another team');
     const operationId = z.string().uuid().parse(input.operationId);
     const selection = cloudImageSelectionSchema.parse(input.selection);
     const machine = this.storedMachine(input.machineId);
-    if (!machine || machine.provider !== 'cloudflare-sandbox') throw new Error('Account cloud machine does not exist');
+    if (!machine || machine.provider !== 'cloudflare-sandbox') throw new Error('No such cloud machine is on this team');
     if (this.hasPendingSandbox(machine.id)) throw new Error('Finish sandbox provisioning before changing its image');
     const existing = this.cloudImage(machine.id);
     if (existing?.operation?.id === operationId) {
@@ -477,9 +477,9 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   retryCloudImage(input: { userId: string; machineId: string; operationId: string; cancel?: boolean }): CloudImageState {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another team');
     const state = this.cloudImage(input.machineId);
-    if (!this.storedMachine(input.machineId) || !state?.operation || state.operation.id !== input.operationId) throw new Error('Cloud image operation identity does not match this account machine');
+    if (!this.storedMachine(input.machineId) || !state?.operation || state.operation.id !== input.operationId) throw new Error('Cloud image operation identity does not match this team’s machine');
     if (!cloudImageOperationActive(state)) return state;
     if (this.imageRuns.has(input.machineId)) {
       if (input.cancel) throw new Error('Image operation is running; wait for it to settle before cancelling');
@@ -500,12 +500,12 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   recoverCloudImage(input: { userId: string; machineId: string; operationId: string; recoveryOperationId: string; selection: CloudImageSelection; discardUncheckpointedCandidate?: boolean; approvedBy: string }): CloudImageState {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Cloud image operation belongs to another team');
     const recoveryId = z.string().uuid().parse(input.recoveryOperationId);
     const selection = cloudImageSelectionSchema.parse(input.selection);
     const discardApproval = input.discardUncheckpointedCandidate ? { deviceId: z.string().min(1).parse(input.approvedBy), at: Date.now() } : undefined;
     const state = this.cloudImage(input.machineId);
-    if (!this.storedMachine(input.machineId) || !state?.operation) throw new Error('Account cloud machine image operation does not exist');
+    if (!this.storedMachine(input.machineId) || !state?.operation) throw new Error('This team’s cloud machine has no image operation');
     if (state.operation.id === recoveryId) {
       if (state.operation.recoveryOf !== input.operationId || JSON.stringify(state.selection) !== JSON.stringify(selection) || !!state.operation.discardApproval !== !!discardApproval) throw new Error('Recovery id is already bound to another operation, image or consent');
       return state;
@@ -572,12 +572,12 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   /** Atomic with the insert that follows it: both run in one synchronous Durable Object turn. */
   assertCloudMachineCapacity(): void {
     if (this.storedMachines().filter(machine => machine.provider === 'cloudflare-sandbox').length >= CLOUD_MACHINE_LIMIT) {
-      throw new Error(`This account already has ${CLOUD_MACHINE_LIMIT} cloud machines, the maximum. Destroy one before creating another.`);
+      throw new Error(`This team already has ${CLOUD_MACHINE_LIMIT} cloud machines, the maximum. Destroy one before creating another.`);
     }
   }
 
   beginSandboxProvisioning(input: SandboxEnrollment): FleetMachineDefinition {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Machine belongs to another team');
     if (!/^sandbox-[a-z0-9-]{1,64}$/u.test(input.machineId) || input.environment.GITSPACE_MACHINE_ID !== input.machineId || input.environment.GITSPACE_USER_ID !== input.userId) throw new Error('Sandbox enrollment identity is invalid');
     if (this.storedMachine(input.machineId) || this.wasMachineDestroyed(input.machineId)) throw new Error('Sandbox identity has already been allocated');
     const choice = cloudImageChoiceSchema.parse(input.choice);
@@ -602,7 +602,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   resumeSandboxProvisioning(userId: string, machineId: string): FleetMachineDefinition | null {
-    if (userId !== this.env.ACCOUNT_ID) throw new Error('Machine belongs to another account');
+    if (userId !== this.env.ACCOUNT_ID) throw new Error('Machine belongs to another team');
     if (this.abandonedSandbox(machineId)) throw new Error(SANDBOX_ABANDONED);
     if (!this.hasPendingSandbox(machineId)) return null;
     const current = this.storedMachine(machineId);
@@ -746,7 +746,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   async attachMachineWorkspace(machineId: string, workspace: MachineWorkspace): Promise<{ connected: boolean }> {
     await this.confirmPresence(machineId);
     const machine = this.storedMachine(machineId);
-    if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
+    if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled machine of this team');
     this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, workspace.workspaceId, workspace.projectId);
     return { connected: this.presenceConnected(machineId) };
   }
@@ -783,7 +783,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
    * its attachments there, and is asked once in the background to write them. */
   async machineAssignments(machineId: string) {
     const machine = this.storedMachine(machineId);
-    if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
+    if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled machine of this team');
     await this.indexMachineWorkspaces();
     const rows = this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string; recorded: number; record_json: string | null }>(
       'SELECT w.project_id,w.workspace_id,a.workspace_id IS NOT NULL AS recorded,a.record_json FROM machine_workspaces w LEFT JOIN machine_assignments a ON a.machine_id=w.machine_id AND a.workspace_id=w.workspace_id WHERE w.machine_id=? ORDER BY w.workspace_id',
@@ -1257,7 +1257,7 @@ function idleStopStatus(index: PlacementIndexProgress): string | null {
   if (index.complete) return null;
   const stuck = index.failed.filter(workspace => workspace.failures >= MACHINE_PLACEMENT_READ_ATTEMPTS);
   const first = stuck[0];
-  if (!first) return `${IDLE_STOP_PAUSED} while GitSpace checks this account's workspaces for work held on its machines: ${index.remaining} ${index.remaining === 1 ? 'workspace' : 'workspaces'} left to check.`;
+  if (!first) return `${IDLE_STOP_PAUSED} while GitSpace checks this team's workspaces for work held on its machines: ${index.remaining} ${index.remaining === 1 ? 'workspace' : 'workspaces'} left to check.`;
   const others = stuck.length - 1;
   return `${IDLE_STOP_PAUSED}: GitSpace could not read workspace ${first.name === null ? first.workspaceId : `“${first.name}” (${first.workspaceId})`} ${first.failures} times in a row (${first.reason.slice(0, 300)}).`
     + (others > 0 ? ` ${others} more ${others === 1 ? 'workspace' : 'workspaces'} could not be read either.` : '')

@@ -42,27 +42,41 @@ describe('Settings as a full page', () => {
   it('lists your own pages, then the team’s under its name, beside the page the address names', () => {
     const root = document.createElement('div');
     root.innerHTML = renderToStaticMarkup(frame('domains'));
-    expect(root.querySelector('[data-settings-group="you"]')?.textContent).toContain('You · Robin Meadowlark');
+    expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('User · You (Robin Meadowlark)');
     expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
-    // The team's group is titled with the team's name (the account's display name), never "Account".
-    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Robin');
+    // The team's group is titled "Team · " and the team's name (its display name), never "Account".
+    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
     expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');
-    // A team page's kicker is the team's name.
-    expect(root.querySelector('main')?.textContent).toContain('Robin');
-    expect(root.querySelector('main')?.textContent).not.toContain('Account · Settings');
+    // A team page's kicker is its group's title.
+    expect(root.querySelector('main')?.textContent).toContain('Team · Robin');
+    expect(root.querySelector('main')?.textContent).not.toContain('Account');
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
   });
 
-  it('lists the same groups for every role, the Audit log only for Owners and Admins, and no “My …” pages', () => {
+  it('titles the groups “User · You (<name>)” and “Team · <team name>” for an Owner and a Member, and kicks each page with its group', () => {
+    const root = document.createElement('div');
+    for (const role of ['owner', 'member'] as const) {
+      session.role = role;
+      root.innerHTML = renderToStaticMarkup(frame('profile'));
+      expect(root.querySelector('[data-settings-group="you"] > span')?.textContent, role).toBe('User · You (Robin Meadowlark)');
+      expect(root.querySelector('[data-settings-group="team"] > span')?.textContent, role).toBe('Team · Robin');
+      expect(root.querySelector('main')?.textContent, role).toContain('User · You (Robin Meadowlark)');
+      root.innerHTML = renderToStaticMarkup(frame('domains'));
+      expect(root.querySelector('main')?.textContent, role).toContain('Team · Robin');
+    }
+    session.role = 'owner';
+  });
+
+  it('lists the same groups for every role, and the Owners’ and Admins’ pages only to them, with no “My …” pages', () => {
     const root = document.createElement('div');
     for (const role of ['owner', 'admin', 'member'] as const) {
       session.role = role;
       root.innerHTML = renderToStaticMarkup(frame('profile'));
       expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
-      expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', ...(role === 'member' ? [] : ['Audit log'])]);
+      expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', ...(role === 'member' ? [] : ['GitHub', 'Domains', 'Source', 'Runtime', 'Audit log'])]);
       expect(root.textContent).not.toMatch(/My (inference|secrets|approved scripts)/u);
     }
     session.role = 'owner';
@@ -75,6 +89,21 @@ describe('Settings as a full page', () => {
       root.innerHTML = renderToStaticMarkup(frame('people'));
       expect(root.querySelector('[data-settings-nav="audit"]')?.getAttribute('href') ?? null).toBe(role === 'member' ? null : '/settings?page=audit');
     }
+    session.role = 'owner';
+  });
+
+  it('opens a Member’s direct link to an Owners’ and Admins’ page on who manages it, never its controls', () => {
+    const root = document.createElement('div');
+    session.role = 'member';
+    for (const page of ['github', 'domains', 'source', 'runtime', 'audit'] as const) {
+      root.innerHTML = renderToStaticMarkup(frame(page));
+      expect(root.querySelector('main')?.textContent, page).toContain('Owners and Admins manage this');
+      expect(root.querySelector('main h1')?.textContent, page).toBe({ github: 'GitHub', domains: 'Domains', source: 'Source', runtime: 'Runtime', audit: 'Audit log' }[page]);
+      expect(root.querySelector('main button'), page).toBeNull();
+    }
+    session.role = 'admin';
+    root.innerHTML = renderToStaticMarkup(frame('domains'));
+    expect(root.querySelector('main')?.textContent).not.toContain('Owners and Admins manage this');
     session.role = 'owner';
   });
 
@@ -201,7 +230,7 @@ describe('SourceSettings', () => {
       worker: { sha: 'answering-worker', version: 'answering-worker' },
       platformWorker: { sha: 'platform-record', version: 'platform-record' },
     } };
-    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('answering-worker');
     expect(html).toContain('Platform record');
     expect(html).toContain('platform-record');
@@ -210,38 +239,38 @@ describe('SourceSettings', () => {
   it('offers Back to default only while a target runs something other than the default release', () => {
     const defaultRelease = deploymentStatusFixture.defaultRelease;
     const following = { ...deploymentStatusFixture, desired: { worker: null, machine: null, frontend: null, updatedAt: deploymentStatusFixture.desired.updatedAt } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={following} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={following} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
     const selectedDefault = { ...following, desired: { ...following.desired, worker: defaultRelease, frontend: defaultRelease } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={selectedDefault} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={selectedDefault} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(true);
     const frontendTrial = { ...following, desired: { ...following.desired, frontend: 'frontend-release' } };
-    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={frontendTrial} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(false);
+    expect(backToDefaultDisabled(renderToStaticMarkup(<SourceSettings deployment={frontendTrial} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />))).toBe(false);
   });
 
   it('follows Back to default as the launch of the default release, and shows its failure until the selections change', () => {
     const defaultRelease = deploymentStatusFixture.defaultRelease ?? '';
     const launch: LaunchProgressView = { launchId: 'launch-default', source: { kind: 'release', sha: defaultRelease }, targets: ['worker', 'machine', 'frontend'], sha: defaultRelease, phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-08-30T10:06:00.000Z', updatedAt: '2026-08-30T10:06:30.000Z' };
-    const running = renderToStaticMarkup(<SourceSettings deployment={{ ...deploymentStatusFixture, launch }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const running = renderToStaticMarkup(<SourceSettings deployment={{ ...deploymentStatusFixture, launch }} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(running).toContain('Going back to default');
     expect(backToDefaultDisabled(running)).toBe(true);
     const failed: DeploymentStatusView = { ...deploymentStatusFixture, launch: { ...launch, status: 'failed', error: 'Platform reported c0ffee unhealthy' } };
-    const shown = renderToStaticMarkup(<SourceSettings deployment={failed} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const shown = renderToStaticMarkup(<SourceSettings deployment={failed} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(shown).toContain('Back to default failed: Platform reported c0ffee unhealthy');
     expect(backToDefaultDisabled(shown)).toBe(false);
-    const relaunched = renderToStaticMarkup(<SourceSettings deployment={{ ...failed, desired: { ...failed.desired, updatedAt: '2026-08-30T10:07:00.000Z' } }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const relaunched = renderToStaticMarkup(<SourceSettings deployment={{ ...failed, desired: { ...failed.desired, updatedAt: '2026-08-30T10:07:00.000Z' } }} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(relaunched).not.toContain('Back to default failed');
   });
 
   it('shows a target a release was never launched to as not launched', () => {
     const release = deploymentStatusFixture.releases[0]!;
     const deployment: DeploymentStatusView = { ...deploymentStatusFixture, releases: [{ ...release, status: { ...release.status, worker: 'skipped', frontend: 'skipped' } }] };
-    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={deployment} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('Worker · not launched');
     expect(html).toContain('Frontend · not launched');
   });
 
   it('on a direct install shows that it upgrades from its deploy in place of Back to default, and the commit it was deployed with', () => {
     const install: DeploymentStatusView = { ...deploymentStatusFixture, upgrades: 'install', desired: { ...deploymentStatusFixture.desired, worker: null, machine: 'machine-trial', frontend: null } };
-    const html = renderToStaticMarkup(<SourceSettings deployment={install} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={install} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).not.toContain('Back to default');
     expect(html).toContain('>Upgrades<');
     expect(html).toContain(INSTALL_UPGRADES_SENTENCE);
@@ -250,18 +279,18 @@ describe('SourceSettings', () => {
     // An account that upgrades by launching, or does not say, keeps Back to default and has no Upgrades row.
     const launching: Array<DeploymentStatusView['upgrades']> = ['account', undefined];
     for (const upgrades of launching) {
-      const hosted = renderToStaticMarkup(<SourceSettings deployment={{ ...install, upgrades }} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+      const hosted = renderToStaticMarkup(<SourceSettings deployment={{ ...install, upgrades }} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
       expect(hosted).toContain('Back to default');
       expect(hosted).not.toContain('>Upgrades<');
     }
   });
 
-  it('says it asks this account what it runs while status loads', () => {
-    expect(renderToStaticMarkup(<SourceSettings deployment={null} machines={[]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />)).toContain('Asking this account what it runs.');
+  it('says it asks this team what it runs while status loads', () => {
+    expect(renderToStaticMarkup(<SourceSettings deployment={null} machines={[]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />)).toContain('Asking this team what it runs.');
   });
 
   it('names a machine that failed a release, with its reason, and shows it still runs its release', () => {
-    const html = renderToStaticMarkup(<SourceSettings deployment={failedUpdateFixture} machines={[studioMachine]} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
+    const html = renderToStaticMarkup(<SourceSettings deployment={failedUpdateFixture} machines={[studioMachine]} machineViewer={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} />);
     expect(html).toContain('Studio desk failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
     expect(html).toContain('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
     expect(html).not.toContain('Machine studio');

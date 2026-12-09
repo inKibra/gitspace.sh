@@ -59,7 +59,7 @@ export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: 
     setError(null);
     try {
       const device = await loadDevice();
-      if (!device?.canDelegate) throw new Error('This browser cannot authorize machines. Recover your account in the browser to obtain an account-wide device grant.');
+      if (!device?.canDelegate) throw new Error('This browser cannot authorize machines. Recover your account in the browser to obtain a team-wide device grant.');
       const created = await requestPairing<Omit<Pairing, 'userId' | 'apiUrl'>>('create', { owner: whose });
       setPairing({ ...created, userId: device.userId, apiUrl: new URL('/', window.location.origin).href });
       setStatus(null);
@@ -98,14 +98,14 @@ export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: 
   return <Card>
     <CardHeader>
       <CardTitle>Add your computer</CardTitle>
-      <CardDescription>Link a Mac or Linux computer to this account. GitSpace includes its runtime; you do not need a source checkout, Bun, or your account recovery key.</CardDescription>
+      <CardDescription>Link a Mac or Linux computer to this team. GitSpace includes its runtime; you do not need a source checkout, Bun, or your account recovery key.</CardDescription>
     </CardHeader>
     <CardContent className="flex flex-col gap-6">
       <section className="flex flex-col gap-2">
         <h3 className="text-body font-semibold">1. Install and pair the computer you want to connect</h3>
         <p className="text-body text-muted-foreground">Install Git and the OpenSSH client first. On Windows, use a supported Linux distribution in WSL. The installer detects the platform and checks the download.</p>
         {!pairing || expired || status?.state === 'cancelled' ? <>
-          <p className="text-body text-muted-foreground">Generate a command for this account, run it in that computer’s terminal, then approve the matching signing key below. The command expires after ten minutes.</p>
+          <p className="text-body text-muted-foreground">Generate a command for this team, run it in that computer’s terminal, then approve the matching signing key below. The command expires after ten minutes.</p>
           {expired ? <p role="status" className="text-caption text-muted-foreground">The pairing command expired. Cancel any old attempt in the terminal before starting a new one.</p> : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button variant={whose === 'mine' ? 'primary' : 'secondary'} size="compact" disabled={busy} onClick={() => setWhose('mine')}>Mine</Button>
@@ -120,7 +120,7 @@ export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: 
           <span className="text-caption text-muted-foreground">Signing key, which must match the key printed in that computer’s terminal:</span>
           <code className="break-all text-caption">{status.machine.signingPublicKey}</code>
           {status.state === 'claimed' && !expired ? <>
-            <p className="text-body text-muted-foreground">Only approve a computer you control. It can run agents, access this account’s workspace data and configured credentials, and apply account-authorized releases. Your recovery key is not shared.</p>
+            <p className="text-body text-muted-foreground">Only approve a computer you control. It can run agents, access this team’s workspace data and configured credentials, and apply team-authorized releases. Your recovery key is not shared.</p>
             <div><Button variant="primary" disabled={busy} onClick={() => { void approve(); }}>{busy ? 'Approving...' : 'Approve this computer'}</Button></div>
           </> : null}
         </div> : null}
@@ -128,7 +128,7 @@ export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: 
       {status?.state === 'approved' || status?.state === 'enrolled' ? <section className="flex flex-col gap-2" aria-live="polite">
         <h3 className="text-body font-semibold">2. Wait for the runtime to connect</h3>
         <div><Badge color={machine?.state === 'online' ? 'green' : 'blue'}>{machine?.state === 'online' ? 'Connected' : 'Installing or connecting'}</Badge></div>
-        <p className="text-body text-muted-foreground">{machine?.state === 'online' ? 'This computer is ready for workspace placement. Its software releases are managed from your account.' : 'The terminal downloads the verified runtime and starts it. This can take a few minutes. Keep the terminal open until it reports readiness.'}</p>
+        <p className="text-body text-muted-foreground">{machine?.state === 'online' ? 'This computer is ready for workspace placement. Its software releases are managed from your team.' : 'The terminal downloads the verified runtime and starts it. This can take a few minutes. Keep the terminal open until it reports readiness.'}</p>
         {machine?.error ? <p role="alert" className="text-body text-destructive">{machine.error}</p> : null}
         <p className="text-caption text-muted-foreground">If setup was interrupted after linking, run <code>gitspace machine start</code>. Use <code>gitspace doctor</code> or <code>gitspace machine status</code> to diagnose a connection problem.</p>
       </section> : null}

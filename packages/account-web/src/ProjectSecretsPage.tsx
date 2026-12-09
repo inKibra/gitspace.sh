@@ -57,7 +57,7 @@ export function ProjectSecretsPage(props: ProjectSecretsProps) {
   const busy = useRef(false);
   const refreshVersion = useRef(0);
   const project = props.projects.find((candidate) => candidate.id === projectId);
-  const targetLabel = (target: WriteTarget): string => target.scope === 'global' ? 'Account' : props.projects.find((candidate) => candidate.id === target.projectId)?.name ?? target.projectId;
+  const targetLabel = (target: WriteTarget): string => target.scope === 'global' ? 'Team' : props.projects.find((candidate) => candidate.id === target.projectId)?.name ?? target.projectId;
   const refresh = async (): Promise<void> => {
     const version = ++refreshVersion.current;
     setLoading(true);
@@ -124,6 +124,8 @@ export function ProjectSecretsPage(props: ProjectSecretsProps) {
     });
   };
   const canForbid = whyAccount(props.access.accountRole, 'account.credentials') === null;
+  // The team's secrets and values are written by those who manage team secrets; everyone else sees them read-only.
+  const writes = (target: WriteTarget): boolean => target.scope !== 'global' || canForbid;
   const names: SecretNames = {
     person: (id) => id,
     project: (id) => props.projects.find((candidate) => candidate.id === id)?.name ?? id,
@@ -146,32 +148,32 @@ export function ProjectSecretsPage(props: ProjectSecretsProps) {
         <TableCell><div className="flex justify-end gap-1">
           {edits ? <Button variant="ghost" disabled={saving} aria-label={`Edit rule for ${secret.name}`} onClick={() => setRuleDialog({ kind: 'edit', target: rule, view: secret.rule })}>Edit rule</Button>
             : canForbid ? <Button variant="ghost" disabled={saving} onClick={() => setRuleDialog({ kind: 'forbid', target: rule, view: secret.rule })}>{secret.rule.rule.shellForbidden ? 'Allow shell' : 'Forbid shell'}</Button> : null}
-          {'grants' in secret ? <Button variant="ghost" disabled={saving} onClick={() => { setError(null); setGrantName(secret.name); }}>Manage grants</Button> : null}<Button variant="ghost" disabled={saving} onClick={() => openEditor('secret', target, secret.name)}>Replace</Button><Button variant="ghost" disabled={saving} aria-label={`Delete ${target.scope} secret ${secret.name}`} onClick={() => remove('secret', target, secret.name)}>Delete</Button></div></TableCell>
+          {writes(target) ? <>{'grants' in secret ? <Button variant="ghost" disabled={saving} onClick={() => { setError(null); setGrantName(secret.name); }}>Manage grants</Button> : null}<Button variant="ghost" disabled={saving} onClick={() => openEditor('secret', target, secret.name)}>Replace</Button><Button variant="ghost" disabled={saving} aria-label={`Delete ${target.scope} secret ${secret.name}`} onClick={() => remove('secret', target, secret.name)}>Delete</Button></> : null}</div></TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
   const valuesSection = (target: WriteTarget) => {
     const entries = Object.entries(values[target.scope]);
     return <section className="flex flex-col gap-3" aria-label={`${targetLabel(target)} values`}>
-      <div className="flex items-center justify-between gap-3"><h2 className="text-subtitle font-semibold">{target.scope === 'global' ? 'Account values' : 'Project values'}</h2><Button variant="secondary" disabled={saving} onClick={() => openEditor('value', target)}>Add {target.scope === 'global' ? 'account' : 'project'} value</Button></div>
+      <div className="flex items-center justify-between gap-3"><h2 className="text-subtitle font-semibold">{target.scope === 'global' ? 'Team values' : 'Project values'}</h2>{writes(target) ? <Button variant="secondary" disabled={saving} onClick={() => openEditor('value', target)}>Add {target.scope === 'global' ? 'team' : 'project'} value</Button> : null}</div>
       <p className="text-body text-muted-foreground">{target.scope === 'global' ? 'Visible, non-sensitive defaults inherited by every project.' : 'Visible overrides inherited by this project’s workspaces. Workspace overrides take precedence.'}</p>
-      {entries.length ? <Table><TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Value</TableHead><TableHead><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader><TableBody>{entries.map(([name, value], index) => <TableRow key={name} index={index}><TableCell><code>{name}</code></TableCell><TableCell><code className="break-all">{value}</code>{target.scope === 'project' && name in values.global ? <Badge color="blue">Overrides account value</Badge> : null}</TableCell><TableCell><div className="flex justify-end gap-1"><Button variant="ghost" disabled={saving} onClick={() => openEditor('value', target, name, value)}>Edit</Button><Button variant="ghost" disabled={saving} aria-label={`Delete ${target.scope} value ${name}`} onClick={() => remove('value', target, name)}>Delete</Button></div></TableCell></TableRow>)}</TableBody></Table> : <p className="text-caption text-muted-foreground">{loading ? 'Loading values…' : 'No values stored at this scope.'}</p>}
+      {entries.length ? <Table><TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Value</TableHead><TableHead><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader><TableBody>{entries.map(([name, value], index) => <TableRow key={name} index={index}><TableCell><code>{name}</code></TableCell><TableCell><code className="break-all">{value}</code>{target.scope === 'project' && name in values.global ? <Badge color="blue">Overrides team value</Badge> : null}</TableCell><TableCell><div className="flex justify-end gap-1">{writes(target) ? <><Button variant="ghost" disabled={saving} onClick={() => openEditor('value', target, name, value)}>Edit</Button><Button variant="ghost" disabled={saving} aria-label={`Delete ${target.scope} value ${name}`} onClick={() => remove('value', target, name)}>Delete</Button></> : null}</div></TableCell></TableRow>)}</TableBody></Table> : <p className="text-caption text-muted-foreground">{loading ? 'Loading values…' : 'No values stored at this scope.'}</p>}
     </section>;
   };
   const team = <div className="flex flex-col gap-8">
-      <section className="flex flex-col gap-3" aria-label="Account secrets">
-        <div className="flex items-center justify-between gap-3"><h2 className="text-subtitle font-semibold">Account secrets</h2><Button variant="primary" disabled={saving} onClick={() => openEditor('secret', { scope: 'global' })}>Add account secret</Button></div>
+      <section className="flex flex-col gap-3" aria-label="Team secrets">
+        <div className="flex items-center justify-between gap-3"><h2 className="text-subtitle font-semibold">Team secrets</h2>{canForbid ? <Button variant="primary" disabled={saving} onClick={() => openEditor('secret', { scope: 'global' })}>Add team secret</Button> : null}</div>
         <p className="text-body text-muted-foreground">Write-only credentials. Saving creates no grants. Each project needs explicit access for its project space, workspaces, or both.</p>
-        {accountSecrets.length ? secretTable(accountSecrets, { scope: 'global' }) : <EmptyState title={loading ? 'Loading account secrets…' : 'No account secrets'} />}
+        {accountSecrets.length ? secretTable(accountSecrets, { scope: 'global' }) : <EmptyState title={loading ? 'Loading team secrets…' : 'No team secrets'} />}
       </section>
       {valuesSection({ scope: 'global' })}
       <section className="flex flex-col gap-4 border-t border-border pt-6" aria-label="Project configuration">
         <div className="flex flex-col gap-2"><h2 className="text-subtitle font-semibold">Project overrides</h2><Select value={projectId} disabled={saving || draft !== null} onValueChange={(id) => { setProjectId(id); setProjectSecrets([]); setValues((current) => ({ global: current.global, project: {} })); setLoading(true); }}><SelectTrigger aria-label="Project for overrides" placeholder="Choose a project" /><SelectContent>{props.projects.map((candidate, index) => <SelectItem key={candidate.id} value={candidate.id} index={index}>{candidate.name}</SelectItem>)}</SelectContent></Select></div>
-        {project ? <><div className="flex items-center justify-between gap-3"><h3 className="text-body font-semibold">{project.name} · project secrets</h3><Button variant="secondary" disabled={saving} onClick={() => openEditor('secret', { scope: 'project', projectId })}>Add project secret</Button></div><p className="text-body text-muted-foreground">Project secrets override granted account secrets with the same name. Account writes above never follow this selection.</p>
+        {project ? <><div className="flex items-center justify-between gap-3"><h3 className="text-body font-semibold">{project.name} · project secrets</h3><Button variant="secondary" disabled={saving} onClick={() => openEditor('secret', { scope: 'project', projectId })}>Add project secret</Button></div><p className="text-body text-muted-foreground">Project secrets override granted team secrets with the same name. Team writes above never follow this selection.</p>
           {projectSecrets.length ? secretTable(projectSecrets, { scope: 'project', projectId }) : <p className="text-caption text-muted-foreground">{loading ? 'Loading project secrets…' : 'No project secret overrides.'}</p>}
-          {accountSecrets.filter((secret) => secret.grants.some((grant) => grant.projectId === projectId)).map((secret) => { const grant = secret.grants.find((candidate) => candidate.projectId === projectId)!; return <p key={secret.name} className="text-caption text-muted-foreground"><code>{secret.name}</code> · {projectSecrets.some((override) => override.name === secret.name) ? 'Overridden by project secret' : `Account grant · project space ${grant.projectSpaceEnabled ? 'on' : 'off'} · workspaces ${grant.workspacesEnabled ? 'on' : 'off'}`}</p>; })}
+          {accountSecrets.filter((secret) => secret.grants.some((grant) => grant.projectId === projectId)).map((secret) => { const grant = secret.grants.find((candidate) => candidate.projectId === projectId)!; return <p key={secret.name} className="text-caption text-muted-foreground"><code>{secret.name}</code> · {projectSecrets.some((override) => override.name === secret.name) ? 'Overridden by project secret' : `Team grant · project space ${grant.projectSpaceEnabled ? 'on' : 'off'} · workspaces ${grant.workspacesEnabled ? 'on' : 'off'}`}</p>; })}
           {valuesSection({ scope: 'project', projectId })}
-          <SecretAsksSection projectId={projectId} projectName={project.name} edits={props.access.editsRulesIn(projectId)} api={props.asks} roles={roles} names={names} canForbid={canForbid} /></> : <p className="text-body text-muted-foreground">Choose an explicit project to read or write its overrides. Account secrets and values work without a project.</p>}
+          <SecretAsksSection projectId={projectId} projectName={project.name} edits={props.access.editsRulesIn(projectId)} api={props.asks} roles={roles} names={names} canForbid={canForbid} /></> : <p className="text-body text-muted-foreground">Choose an explicit project to read or write its overrides. Team secrets and values work without a project.</p>}
       </section>
     </div>;
   const index = scope === 'Yours' ? 1 : 0;

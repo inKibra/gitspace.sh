@@ -66,7 +66,7 @@ export async function ensureProjectCodeRepository(env: Env, code: ArtifactsCodeS
 /** Repository identities and origins come only from canonical project metadata. The project repository's first import
  * runs as a project operation this waits on. */
 export async function ensureRuntimeCodeRepository(env: Env, userId: string, identity: RuntimeIdentity) {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different team');
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   const project = await authority.getProject();
   if (!project || project.id !== identity.projectId) throw new Error('Project is unavailable');

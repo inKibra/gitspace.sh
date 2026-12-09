@@ -298,7 +298,7 @@ export const AutomationTriggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('label').describe('When a gitspace:plan, gitspace:code, gitspace:review or gitspace:ship label is added to an issue or pull request.') }).strict(),
   /** A repository publishing something: `repository` null watches the project's own repository, or its upstream parent
    * when it is a fork; any other is an `owner/name` the account can read. */
-  z.object({ kind: z.literal('watch').describe('When a repository publishes a release, tag or deployment.'), repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, 'A watched repository is owner/name').nullable().describe('owner/name of a repository the account can read; null for the project\'s own, or its upstream when it is a fork.'), on: AutomationWatchOnSchema.describe('What to watch for.'), every: AutomationWatchEverySchema.describe('How often to check.') }).strict(),
+  z.object({ kind: z.literal('watch').describe('When a repository publishes a release, tag or deployment.'), repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, 'A watched repository is owner/name').nullable().describe('owner/name of a repository the team can read; null for the project\'s own, or its upstream when it is a fork.'), on: AutomationWatchOnSchema.describe('What to watch for.'), every: AutomationWatchEverySchema.describe('How often to check.') }).strict(),
 ]).describe('What starts the automation.');
 export type AutomationTrigger = z.infer<typeof AutomationTriggerSchema>;
 export type AutomationTriggerKind = AutomationTrigger['kind'];

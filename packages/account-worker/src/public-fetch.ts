@@ -119,7 +119,7 @@ export async function fetchPublicFile(url: string, options: { maxBytes: number; 
   for (let redirects = 0; ; redirects++) {
     if (target.protocol !== 'https:') throw new Error(`Files are fetched over https only; ${target.host || target.protocol} is not https`);
     const own = options.own && target.origin === options.own.origin ? options.own : null;
-    if (own && !target.pathname.startsWith('/files/')) throw new Error(`Only ${target.host}/files/ links of this account are fetched`);
+    if (own && !target.pathname.startsWith('/files/')) throw new Error(`Only ${target.host}/files/ links of this team are fetched`);
     const response = own ? await own.serve(new Request(target, { signal: options.signal })) : await publicFetch(target, { redirect: 'manual', signal: options.signal });
     const location = REDIRECT_STATUSES[response.status] ? response.headers.get('location') : null;
     if (location !== null) {

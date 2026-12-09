@@ -90,7 +90,7 @@ describe('acting for a bot', () => {
     expect(await call(admin, 'personal.providers.login.start', { providerId: 'anthropic' }, bot)).toMatchObject({ status: 403, text: expect.stringContaining('personal.providers.login.start is never done for a bot') });
     expect(await call(admin, 'devices.list', {}, bot)).toMatchObject({ status: 403, text: expect.stringContaining('devices.list is never done for a bot') });
     // A person is not a bot.
-    expect(await call(owner, 'settings.get', {}, admin.principalId)).toMatchObject({ status: 403, text: expect.stringContaining('No such bot is on this account') });
+    expect(await call(owner, 'settings.get', {}, admin.principalId)).toMatchObject({ status: 403, text: expect.stringContaining('No such bot is on this team') });
   });
 
   it('refuses a bot a subscription sign-in', async () => {

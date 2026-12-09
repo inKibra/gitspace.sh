@@ -76,7 +76,7 @@ export function normalizeRemoteRepositoryUrl(input: string): string {
     throw new Error('Use a repository HTTPS/SSH URL or GitHub owner/repo.');
   }
   if (url.password || (url.protocol !== 'ssh:' && url.username)) {
-    throw new Error('Do not include credentials in the repository URL. Use the account SSH key instead.');
+    throw new Error('Do not include credentials in the repository URL. Use the team’s SSH key instead.');
   }
   if (url.search || url.hash) {
     throw new Error('Use the repository root URL without a query or fragment, not a file or branch page.');

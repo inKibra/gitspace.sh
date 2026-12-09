@@ -122,7 +122,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const catalog = accountObject(env.FLEET_CATALOG, userId);
   const deviceRecords = async () => {
     const [root, records] = await Promise.all([vault.rootPublicKey(), vault.listDeviceGrants()]);
-    if (!root) throw new Error('Account credential authority is not configured');
+    if (!root) throw new Error('The team’s credential authority is not configured');
     const byId = Object.fromEntries(records.map((record) => [record.binding.deviceId, record]));
     const rootKey = credentialProtocolBase64.decode(root);
     const now = Date.now();
@@ -179,10 +179,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     try {
       const handle = input.handle.trim().toLowerCase();
       if (!/^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(handle)) throw new Error('Handle must be 1 to 30 lowercase letters, numbers, or hyphens');
-      if (principalId !== userId) throw new Error('The account handle is the account’s: only its Owner sets it');
+      if (principalId !== userId) throw new Error('The team handle is the team’s: only its Owner sets it');
       const current = await settings.get(deviceId);
       if (current.profile.handle && current.profile.handle !== handle) throw new Error('GitSpace handles are permanent');
-      if (handle !== env.TENANT_ID) throw new Error('Account handles are assigned by the platform and cannot be changed here');
+      if (handle !== env.TENANT_ID) throw new Error('Team handles are assigned by the platform and cannot be changed here');
       const result = await settings.setHandle(deviceId, input.expectedRevision, handle);
       if (result.status === 'conflict') {
         return err(errors.SettingsConflict(result));
@@ -326,7 +326,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     try {
       if (input.owner !== null) {
         const principal = (await currentView()).registry?.principals?.find((item) => item.principalId === input.owner);
-        if (!principal || (principal.kind !== 'person' && principal.kind !== 'bot') || (principal.status ?? 'active') !== 'active') throw new Error('A machine is given to an active person or bot of the account');
+        if (!principal || (principal.kind !== 'person' && principal.kind !== 'bot') || (principal.status ?? 'active') !== 'active') throw new Error('A machine is given to an active person or bot of the team');
       }
       return ok(await catalog.setMachineOwner(input.machineId, input.owner));
     } catch (error) { return err(errors.OperationFailed({ operation: 'give machine', message: message(error) })); }
@@ -472,7 +472,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const environmentState = server.implement(environmentStateContract).handler(async ({ input, errors }) => {
     try {
       const projectId = await projectIndex.locateWorkspace(input.spaceId, viewer);
-      if (!projectId) throw new Error('Workspace does not belong to this account');
+      if (!projectId) throw new Error('Workspace does not belong to this team');
       return ok(await accountObject(env.SPACE_AUTHORITY, `${userId}:${input.spaceId}`).getLifecycleState({ projectId, workspaceId: input.spaceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'read environment', message: message(error) })); }
   });
@@ -672,7 +672,7 @@ function actingCaller(view: Pick<DeviceVerifier, 'registry'>, admitted: { device
   const refused = paths.find((path) => !isBotManagedProcedure(path));
   if (refused !== undefined) return { status: 'error', error: { code: 'BOT_PROCEDURE_REFUSED', message: `${refused} is never done for a bot: only its own settings are` }, miss: false };
   const bot = principals.find((principal) => principal.principalId === actFor && principal.kind === 'bot' && (principal.status ?? 'active') === 'active');
-  if (!bot) return { status: 'error', error: { code: 'PRINCIPAL_NOT_FOUND', message: 'No such bot is on this account' }, miss: true };
+  if (!bot) return { status: 'error', error: { code: 'PRINCIPAL_NOT_FOUND', message: 'No such bot is on this team' }, miss: true };
   const name = bot.displayName ?? bot.principalId;
   const sponsor = bot.sponsor ? principals.find((principal) => principal.principalId === bot.sponsor) : undefined;
   const why = whyManageBot({ accountRole: admitted.accountRole }, { name, sponsor: sponsor ? { principalId: sponsor.principalId, name: sponsor.displayName ?? sponsor.principalId } : null });
@@ -701,7 +701,7 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
     }
     if (why !== null) return { code: 'ACCOUNT_ROLE_FORBIDDEN', message: why };
     const administration = requiredAdministrativeCapability(path, input);
-    if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${path} requires account-scoped ${administration}` };
+    if (administration !== null && !deviceCanAdminister(caller.device, administration)) return { code: 'RPC_FORBIDDEN', message: `${path} requires team-scoped ${administration}` };
   }
   return projectPolicyRefusal(env, userId, items, caller);
 }
@@ -971,7 +971,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (target?.kind !== 'machine') return reject(400, 'LAUNCH_MACHINE_REQUIRED', 'A launch or a project copy must name the machine that runs it');
     if (targets.some((other) => other?.kind !== 'machine' || other.machineId !== target.machineId)) return reject(400, 'RPC_MIXED_MACHINE_BATCH', 'Operations on different machines require separate signed batches');
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
-    if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this account`);
+    if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this team`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
     return answer(machine);
   }

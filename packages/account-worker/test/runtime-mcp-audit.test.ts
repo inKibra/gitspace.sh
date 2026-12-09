@@ -153,7 +153,7 @@ test('a header binding reaches the server as the person who made the connection,
     { action: 'secret.use', actor: member, via: 'Quill Desktop', project: projectId, workspace: workspaceId, detail: { name: 'ORCHARD_KEY', scope: 'project', channel: 'connection', connection: 'Keyed' } },
   ]);
   await secrets.setRule({ target: { scope: 'project', projectId, name: 'ORCHARD_KEY' }, rule: { accountRoles: ['member'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer', 'viewer'], updatedBy: env.ACCOUNT_ID });
-  await expect(mcp.invoke({ connectionId, name: 'pick', arguments: {} })).rejects.toThrow('account role (Owner) can’t use ORCHARD_KEY');
+  await expect(mcp.invoke({ connectionId, name: 'pick', arguments: {} })).rejects.toThrow('team role (Owner) can’t use ORCHARD_KEY');
 });
 
 /** A physical machine `label` of the account, online, reporting `features`. */

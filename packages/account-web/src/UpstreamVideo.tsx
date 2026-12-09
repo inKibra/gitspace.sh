@@ -240,7 +240,7 @@ function AutomationScene({ t }: { t: number }): ReactElement {
           <div className="flex flex-col gap-1.5 px-4 pb-3">
             {row('When', <>Watch {code(UPSTREAM)} · Release · <span className="text-muted-foreground">arrives instantly through your GitHub App</span></>)}
             {row('Only if', <>tag is {code('v*')}</>)}
-            {row('Then', 'Message the project agent: say what the release changes for this account, then ask')}
+            {row('Then', 'Message the project agent: say what the release changes for this team, then ask')}
           </div>
           <CardFooter><Badge variant="dot" color="green">On</Badge></CardFooter>
         </Card></Reveal>
@@ -391,7 +391,7 @@ function LaunchScene({ t }: { t: number }): ReactElement {
   const shape = 'rounded-lg';
   return <App title="Settings" sidebar={<AppSidebar workspaces={GITSPACE_WORKSPACES} gitspace="blue" active="releases" running={`Trial · ${running}`} />}>
     <PageCanvas>
-      <PageHeader kicker="Settings" title="Releases" description="What this account runs. The GitSpace project's agent proposes releases and you decide; workspaces can try their own versions without changing the default." />
+      <PageHeader kicker="Settings" title="Releases" description="What this team runs. The GitSpace project's agent proposes releases and you decide; workspaces can try their own versions without changing the default." />
       <section className="mb-6 flex flex-col gap-3">
         <h2 className="text-subtitle font-semibold">Running</h2>
         <div className={`${shape} bg-surface-2 px-5 py-4 shadow-surface-1 flex flex-col gap-2`}>

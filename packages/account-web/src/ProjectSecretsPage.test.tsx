@@ -215,7 +215,7 @@ it('opens Owners and Admins on the team’s secrets and a Member on their own va
       expect(document.body.querySelector('[aria-label="Account secrets"]')).toBeNull();
     } else {
       expect(owner()).toBe('Team');
-      expect(document.body.querySelector('[aria-label="Account secrets"]')?.textContent).toContain('SHARED');
+      expect(document.body.querySelector('[aria-label="Team secrets"]')?.textContent).toContain('SHARED');
       expect(document.body.textContent).not.toContain('Waiting on you');
     }
   }
@@ -230,5 +230,5 @@ it('has no Team | Yours in a project’s settings, which pass no own values', as
   window.history.replaceState(null, '', '/settings?project=crumb&page=secrets');
   await open('member', false);
   expect(document.body.querySelector('[data-secrets-owner]')).toBeNull();
-  expect(document.body.querySelector('[aria-label="Account secrets"]')).not.toBeNull();
+  expect(document.body.querySelector('[aria-label="Team secrets"]')).not.toBeNull();
 });

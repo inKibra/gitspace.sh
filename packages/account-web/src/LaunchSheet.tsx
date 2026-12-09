@@ -9,7 +9,7 @@ import { useWorkspaceRunMachine } from './useWorkspaceRunMachine.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
 /** What a direct install's launch dialogs say: the launch goes to machines only. */
-const MACHINES_ONLY = `It launches to this account's machines only. ${INSTALL_UPGRADES_SENTENCE}`;
+const MACHINES_ONLY = `It launches to this team's machines only. ${INSTALL_UPGRADES_SENTENCE}`;
 
 /** Resolve the selected workspace, not whichever workspace happens to be open behind its menu. `machinesOnly`: a
  * direct install, which launches to machines only. */
@@ -71,7 +71,7 @@ export function CanonicalLaunchDialog({ canonical, machines, machinesOnly = fals
         <option value="">Choose a machine</option>
         {online.map(machine => <option key={machine.id} value={machine.id}>{machine.label}</option>)}
       </select></label>
-      {online.length === 0 ? <p role="status" className="text-caption text-muted-foreground">No account machine is online.</p> : null}
+      {online.length === 0 ? <p role="status" className="text-caption text-muted-foreground">No team machine is online.</p> : null}
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>

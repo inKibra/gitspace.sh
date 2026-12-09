@@ -41,7 +41,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   const projects = accountObject(env.USER_PROJECTS, userId);
   const authorityFor = async (spaceId: string) => {
     const projectId = await projects.locateWorkspace(spaceId, viewer);
-    if (!projectId) throw new EnvironmentError('NotFound', 'Workspace does not belong to this account', { spaceId });
+    if (!projectId) throw new EnvironmentError('NotFound', 'Workspace does not belong to this team', { spaceId });
     const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
     // The workspace object owns the workspace's environment.
     return { projectId, authority, space: accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`), identity: { projectId, workspaceId: spaceId } };
@@ -340,7 +340,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const store = await revisionStore(projectId, path);
     if (once && (await store.environmentRevisions()).importState !== 'pending') return store.environmentRevisions();
     const project = await store.getProject();
-    if (project === null) throw new Error('Project does not belong to this account');
+    if (project === null) throw new Error('Project does not belong to this team');
     const read = await readEnvironmentImport({ code: new ArtifactsCodeStore(env.ARTIFACTS), projectId, projectName: project.name, repositories: projectRepositories(project) });
     const from = await through();
     const change = await store.proposeEnvironmentImport({ read, once, by: principalId, via: from.via });

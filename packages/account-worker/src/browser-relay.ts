@@ -143,8 +143,8 @@ const CAPTURE_STOP_MS = 120_000;
 /** A script's release waits this long for the extension to finish uploading its downloads. */
 const RELEASE_MS = 90_000;
 const PreviewReply = z.object({ image: z.string().max(600_000).nullable(), reason: z.string().max(256).nullable() });
-const NO_CHROME = 'No Chrome is paired with this account. Ask the user to pair one in Plugins → Browsers.';
-const UNCONFIRMED = 'A Chrome is paired with this account but its fingerprint is not confirmed yet. Ask the user to confirm it in Plugins → Browsers.';
+const NO_CHROME = 'No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.';
+const UNCONFIRMED = 'A Chrome is paired with this team but its fingerprint is not confirmed yet. Ask the user to confirm it in Plugins → Browsers.';
 const APPROVE_HINT = 'Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.';
 const USE_HINT = 'Ask that Chrome’s owner to hold this workspace, or a Lead, Owner or Admin to approve a team Chrome for this project in Plugins → Browsers.';
 /** Where a script's CDP connection reaches the relay object, from the browser session's sandbox binding only. */
@@ -302,7 +302,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       group: groupId => this.liveGroup(groupId),
       approved: async (projectId, pairingId) => {
         const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId && item.state === 'confirmed');
-        if (!pairing) throw new Error('The shared tab’s Chrome is no longer paired with this account');
+        if (!pairing) throw new Error('The shared tab’s Chrome is no longer paired with this team');
         await this.approved(projectId, pairingId, pairing.generation);
       },
       comment: async (workspace, write, by, scope) => {
@@ -565,7 +565,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
    * Admin asked for): its short single-use code, which the extension redeems for the pairing's details. A bot pairs
    * none. One a machine starts (`machineId`) replaces that machine's pairing still waiting for its Chrome. */
   async pair(trust: RuntimeBrowserTrust, owner: string | null, machineId?: string) {
-    if (trust.accountId !== this.env.ACCOUNT_ID) throw new Error('Browser pairing account mismatch');
+    if (trust.accountId !== this.env.ACCOUNT_ID) throw new Error('Browser pairing team mismatch');
     if (owner !== null && (await this.team.people()).some(person => person.principalId === owner && person.bot)) throw new Error('A bot can’t pair a Chrome: a person pairs their own, or an Owner or Admin pairs one as the team’s');
     const result = await this.ctx.blockConcurrencyWhile(async () => {
       const registry = await this.registry();
@@ -1044,7 +1044,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
    * workspace's group there shows it, and the workspace's Browser tab reads it again. */
   async everything(projectId: string, workspaceId: string, pairingId: string, on: boolean): Promise<BrowserEverything | null> {
     const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId && item.state === 'confirmed');
-    if (!pairing) throw new Error('That Chrome is no longer paired with this account');
+    if (!pairing) throw new Error('That Chrome is no longer paired with this team');
     const key = `${EVERYTHING}${pairingId}:${projectId}:${workspaceId}`;
     let everything: BrowserEverything | null = null;
     if (on) {
@@ -1400,7 +1400,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (!connection) return { ok: false, status: 409, code: 'WORKSPACE_CHROME_OFFLINE', message: 'This Chrome is not connected to GitSpace; adding a tab to a workspace needs it connected' };
     if (!connection.addTab) return { ok: false, status: 409, code: 'WORKSPACE_UPDATE_REQUIRED', message: ADD_TAB_UPDATE };
     const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId && item.state === 'confirmed');
-    if (!pairing) return { ok: false, status: 404, code: 'WORKSPACE_CHROME_UNKNOWN', message: 'This Chrome is no longer paired with this account' };
+    if (!pairing) return { ok: false, status: 404, code: 'WORKSPACE_CHROME_UNKNOWN', message: 'This Chrome is no longer paired with this team' };
     const [directory, settings, groups] = await Promise.all([this.env.USER_PROJECTS.getByName(this.env.ACCOUNT_ID).directorySnapshot(), this.ctx.storage.list({ prefix: 'browser.relay.project:' }), this.chromeGroups(pairingId)]);
     const approved = new Set([...settings].filter(([, stored]) => ProjectSettings.parse(stored).approvals.some(item => item.pairingId === pairingId && item.generation === pairing.generation)).map(([key]) => key.slice('browser.relay.project:'.length)));
     const projects = new Map(directory.projects.filter(project => LISTED_PROJECTS[project.lifecycle]).map(project => [project.id, project.name]));
@@ -1416,7 +1416,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       return { ok: true, value: { workspaces: listed.slice(0, BROWSER_WORKSPACE_CHOICES).map(workspace => ({ projectId: workspace.projectId, project: projects.get(workspace.projectId) ?? '', workspaceId: workspace.id, name: workspace.name, approved: approved.has(workspace.projectId) }) satisfies RuntimeBrowserWorkspaceChoice) } };
     }
     const workspace = workspaces.find(item => item.id === input.workspaceId && item.projectId === input.projectId);
-    if (!workspace) return { ok: false, status: 404, code: 'WORKSPACE_UNKNOWN', message: 'That is not an active workspace of this account' };
+    if (!workspace) return { ok: false, status: 404, code: 'WORKSPACE_UNKNOWN', message: 'That is not an active workspace of this team' };
     if (!reachable.has(workspace.projectId)) {
       const name = owner?.name.slice(0, 128) || 'Someone';
       return { ok: false, status: 403, code: 'WORKSPACE_CHROME_REFUSED', message: pairing.ownerPrincipal === null

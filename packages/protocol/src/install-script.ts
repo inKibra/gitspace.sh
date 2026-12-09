@@ -112,7 +112,7 @@ trap 'rm -rf "$staging"' 0
 trap 'exit 1' 1 2 15
 # No redirects: metadata and immutable files must be served by this account's own origin.
 fetch() { curl --fail --silent --show-error --proto '=https,http' --max-time "$3" --max-filesize "$4" "$1" -o "$2"; }
-fetch "\${base}/install/\${platform}.txt" "\${staging}/metadata" 60 4096 || fail 'This account has no release to install. Launch one with the machine target, then run this installer again.'
+fetch "\${base}/install/\${platform}.txt" "\${staging}/metadata" 60 4096 || fail 'This team has no release to install. Launch one with the machine target, then run this installer again.'
 {
   IFS= read -r marker || fail 'Incomplete install metadata.'
   IFS= read -r release || fail 'Incomplete install metadata.'
@@ -139,7 +139,7 @@ hex64 "$client_sha" && count "$client_size" || fail 'Invalid client pin.'
 
 bun_path="\${data_dir}/bun/\${bun_exe_sha}/bun"
 if [ ! -x "$bun_path" ] || [ "$(sha_of "$bun_path")" != "$bun_exe_sha" ]; then
-  fetch "\${base}/natives/\${bun_sha}" "\${staging}/bun.zip" 600 536870912 || fail 'Bun could not be downloaded from this account.'
+  fetch "\${base}/natives/\${bun_sha}" "\${staging}/bun.zip" 600 536870912 || fail 'Bun could not be downloaded from this team’s GitSpace.'
   verify "\${staging}/bun.zip" "$bun_sha" "$bun_size" 'The Bun archive'
   unzip -p "\${staging}/bun.zip" "$bun_member" > "\${staging}/bun" || fail 'The Bun archive has no executable.'
   verify "\${staging}/bun" "$bun_exe_sha" "$bun_exe_size" 'Bun'
@@ -148,7 +148,7 @@ if [ ! -x "$bun_path" ] || [ "$(sha_of "$bun_path")" != "$bun_exe_sha" ]; then
   mv -f "\${staging}/bun" "$bun_path"
 fi
 client_path="\${data_dir}/releases/\${release}/gitspace.js"
-fetch "\${base}/releases/\${release}/cli/gitspace.js" "\${staging}/gitspace.js" 600 268435456 || fail 'The client could not be downloaded from this account.'
+fetch "\${base}/releases/\${release}/cli/gitspace.js" "\${staging}/gitspace.js" 600 268435456 || fail 'The client could not be downloaded from this team’s GitSpace.'
 verify "\${staging}/gitspace.js" "$client_sha" "$client_size" 'The client'
 mkdir -p "\${data_dir}/releases/\${release}"
 mv -f "\${staging}/gitspace.js" "$client_path"
@@ -186,7 +186,7 @@ case ":\${PATH}:" in
     ;;
 esac
 if [ -z "$pair" ]; then
-  printf 'Machine pairing is optional; run the pairing command shown in your account (Settings, Machines, Add a computer).\\n'
+  printf 'Machine pairing is optional; run the pairing command shown in your team’s GitSpace (Settings, Machines, Add a computer).\\n'
   exit 0
 fi
 # Piped to sh, standard input is the rest of this script; setup must not read it.

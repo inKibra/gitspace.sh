@@ -509,7 +509,7 @@ export class BrowserShares {
   private async threadWrite(socket: WebSocket, viewer: RuntimeBrowserShareViewer, by: RuntimeBrowserCommentAuthor, record: ShareRecord, message: Extract<RuntimeBrowserShareViewerMessage, { type: 'commentReply' | 'commentResolve' }>): Promise<void> {
     const workspace = record.workspace;
     if (!workspace) return this.send(socket, { type: 'error', message: 'Comments need the tab in a workspace group' });
-    if (message.type === 'commentResolve' && viewer.guest) return this.send(socket, { type: 'error', message: 'Only the account’s owner resolves comments' });
+    if (message.type === 'commentResolve' && viewer.guest) return this.send(socket, { type: 'error', message: 'Only people on the team resolve comments' });
     const write: RuntimeBrowserCommentWrite = message.type === 'commentReply' ? { op: 'reply', threadId: message.threadId, text: message.text } : { op: 'resolve', threadId: message.threadId, ...(message.reopen === undefined ? {} : { reopen: message.reopen }) };
     try {
       await this.host.comment(workspace, write, by, { shareId: record.shareId });
@@ -631,7 +631,7 @@ export class BrowserShares {
   /** A Chrome that can share now: confirmed, its extension at `SHARE_PROTOCOL`, and connected. */
   private async ready(pairingId: string) {
     const pairing = await this.host.pairing(pairingId);
-    if (!pairing) throw new Error('This Chrome is not paired and confirmed with this account');
+    if (!pairing) throw new Error('This Chrome is not paired and confirmed with this team');
     if (pairing.protocol < SHARE_PROTOCOL) throw new Error(UPDATE_REQUIRED);
     if (!this.host.online(pairingId)) throw new Error(`"${pairing.name}" is offline: open that Chrome to share its tabs`);
     return pairing;

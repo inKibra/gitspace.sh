@@ -72,7 +72,7 @@ it('filters the log by person, kind, project, date range and text, and clears th
   await click(button('Phase'));
   expect(lastFilter()).toEqual({ anyPerson: true, group: 'phase' });
   await click(trigger('Project'));
-  await click(option('Account-wide (no project)'));
+  await click(option('Team-wide (no project)'));
   expect(lastFilter()).toMatchObject({ projectId: null });
   await click(trigger('Project'));
   await click(option('Docs'));
@@ -131,7 +131,7 @@ it('marks a change confirmed with a passkey or the recovery key, and nothing for
 
 it('tells a Member they cannot read the log and never asks for it', async () => {
   await open('cleo', 'member');
-  expect(container.textContent).toBe('Your account role (Member) can\'t read the audit log.');
+  expect(container.textContent).toBe('Your team role (Member) can\'t read the audit log.');
   expect(rpc.list).not.toHaveBeenCalled();
 });
 

@@ -65,6 +65,7 @@ import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
 import { ScopeBadge, ScopeTabs, useSettingsScope } from './settings/scope.js';
+import { Act } from './settings/team-kit.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
 import { aiServiceOptions } from './inference-settings.js';
@@ -205,16 +206,16 @@ export function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 
   const update = (field: keyof UserSettings['profile'], value: string | null) => onChange(replace(settings, 'profile', { ...settings.profile, [field]: value }));
   return <Group title="Identity"><SettingRows>
     <SettingRow title="Display name" description="Shown on your machines and shared work."><TextField label="Display name" value={settings.profile.displayName} placeholder="Your name" onChange={(value) => update('displayName', value)} /></SettingRow>
-    {owner ? <SettingRow title="GitSpace handle" description={settings.profile.handle ? 'Your permanent GitSpace account namespace.' : `Globally reserves your permanent ${installDomains().account} namespace.`}>
+    {owner ? <SettingRow title="GitSpace handle" description={settings.profile.handle ? 'The team’s permanent GitSpace namespace.' : `Globally reserves the team’s permanent ${installDomains().account} namespace.`}>
       <TextField label="GitSpace handle" value={settings.profile.handle ?? ''} placeholder="handle" disabled={settings.profile.handle !== null} onChange={(value) => update('handle', value.toLowerCase().replace(/[^a-z0-9-]/g, '') || null)} />
       <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
     </SettingRow>
-      : <SettingRow title="Account handle" description="The account’s, set by its Owner.">
-        <TextField label="Account handle" value={accountHandle ?? ''} placeholder="Not reserved" disabled onChange={() => undefined} />
+      : <SettingRow title="Team handle" description="The team’s, set by its Owner.">
+        <TextField label="Team handle" value={accountHandle ?? ''} placeholder="Not reserved" disabled onChange={() => undefined} />
         <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
       </SettingRow>}
     <SettingRow title="Appearance" description="Light, dark, or follow the system. Applies on every machine.">{subtleTabs(['system', 'light', 'dark'], settings.defaults.appearance, (value) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance: value as UserSettings['defaults']['appearance'] })), 'appearance')}</SettingRow>
-    <SettingRow title="Account storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
+    <SettingRow title="Team storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
   </SettingRows></Group>;
 }
 
@@ -523,11 +524,11 @@ export function ClientPermissions({ projects, projectId, setProjectId, capabilit
   refusals: ReadonlyMap<DeviceCapability, string>;
 }) {
   const scopes = ceiling
-    ? [...(ceiling.wholeAccount === null ? [{ value: '', label: 'Whole account' }] : []), ...ceiling.projects.map((project) => ({ value: project.id, label: `${project.name} · ${project.roleName}` }))]
-    : [{ value: '', label: 'Whole account' }, ...projects.map((project) => ({ value: project.id, label: project.name }))];
+    ? [...(ceiling.wholeAccount === null ? [{ value: '', label: 'Whole team' }] : []), ...ceiling.projects.map((project) => ({ value: project.id, label: `${project.name} · ${project.roleName}` }))]
+    : [{ value: '', label: 'Whole team' }, ...projects.map((project) => ({ value: project.id, label: project.name }))];
   return <SettingRows>
     <SettingRow title="Scope" description={ceiling ? `${ceiling.wholeAccount ? `${ceiling.wholeAccount}. ` : ''}${ceiling.holder === undefined ? 'Only projects you’re in; in each, the client acts with your project role there.' : `Only projects ${ceiling.holder} is in; in each, the client acts with its project role there.`}` : 'Everything, or one project.'}>
-      <Select value={projectId} onValueChange={(value) => setProjectId(value ?? '')}><SelectTrigger aria-label="Scope" placeholder={ceiling?.wholeAccount ? 'Pick a project' : 'Whole account'} />{selectOptions(scopes)}</Select>
+      <Select value={projectId} onValueChange={(value) => setProjectId(value ?? '')}><SelectTrigger aria-label="Scope" placeholder={ceiling?.wholeAccount ? 'Pick a project' : 'Whole team'} />{selectOptions(scopes)}</Select>
     </SettingRow>
     {CLIENT_CAPABILITIES.map((capability) => {
       const refused = refusals.get(capability.id) ?? null;
@@ -568,7 +569,7 @@ function ComposioSetupDialog({ open, onOpenChange, setup, onPut, onDelete }: {
     <DialogContent>
       <DialogHeader>
         <DialogTitle>{setup?.source === 'account' ? 'Replace Composio API key' : 'Set up Composio'}</DialogTitle>
-        <DialogDescription>Paste an API key from your Composio dashboard. GitSpace validates it, encrypts it in your account vault, and never shows it again.</DialogDescription>
+        <DialogDescription>Paste an API key from your Composio dashboard. GitSpace validates it, encrypts it in the team’s vault, and never shows it again.</DialogDescription>
       </DialogHeader>
       <form id="composio-setup-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         <InputGroup className="w-full"><InputField index={0} label="Composio API key" type="password" autoComplete="off" value={apiKey} onChange={setApiKey} placeholder="Enter API key" autoFocus required /></InputGroup>
@@ -728,7 +729,7 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
       {view?.connections.map(connection => {
         const scope = connection.scope;
         const projectIds = scope?.kind === 'project' ? [scope.projectId] : scope?.kind === 'projects' ? scope.projectIds : [];
-        const scopeText = projectIds.length === 0 ? 'Whole account' : `${projectIds.length === 1 ? 'Project' : 'Projects'}: ${projectIds.map(projectId => projects.find(project => project.id === projectId)?.name ?? projectId).join(', ')}`;
+        const scopeText = projectIds.length === 0 ? 'Whole team' : `${projectIds.length === 1 ? 'Project' : 'Projects'}: ${projectIds.map(projectId => projects.find(project => project.id === projectId)?.name ?? projectId).join(', ')}`;
         const { oauth } = connection;
         return <SettingRow key={connection.connectionId} title={<>{connection.label}<Badge color={connection.active ? 'green' : 'amber'}>{connection.active ? 'Active' : 'Inactive grant'}</Badge>{oauth ? <Badge color="blue">OAuth</Badge> : null}</>}
           description={<>{oauth ? <span className="mb-1 block">{oauth.client.registration === 'metadata-document' ? `Connected through OAuth by ${oauth.client.host ?? oauth.client.clientId}` : `Connected through OAuth by an app that registered itself${oauth.client.host ? ` and names ${oauth.client.host}` : ''}`} · returns to {oauth.redirectHost}</span> : null}{scopeText}<span className="mt-1 block">{connection.capabilities.join(', ')}</span><span className="mt-1 block">{connection.expiresAt ? `Expires ${new Date(connection.expiresAt).toLocaleString()}` : 'Until revoked'}</span>{connection.active ? null : <span className="mt-1 block">Its grant was revoked or expired. {oauth ? 'Revoke it to remove it, then connect the app again.' : 'Disable it and add a new connection.'}</span>}</>}>
@@ -740,8 +741,8 @@ export function McpAccessSettings({ projects, canManageMcp, canCreateMcp, onMcpS
         </SettingRow>;
       })}
     </SettingRows>
-    {!canManageMcp ? <p className="text-caption text-muted-foreground">Manage MCP from an active account-scoped browser with Device management permission.</p> : <>
-      {!canCreateMcp ? <p className="text-caption text-muted-foreground">This browser cannot delegate access. Use a delegating account browser to add a connection.</p> : null}
+    {!canManageMcp ? <p className="text-caption text-muted-foreground">Manage MCP from an active team-wide browser with Device management permission.</p> : <>
+      {!canCreateMcp ? <p className="text-caption text-muted-foreground">This browser cannot delegate access. Use a delegating browser to add a connection.</p> : null}
       <div className="flex flex-wrap gap-2 pt-3">
         <Button variant="primary" size="compact" disabled={!view || !canCreateMcp || loading || pending} onClick={() => open({ kind: 'create', inviteId: crypto.randomUUID() })}>Add connection</Button>
         <Button variant="ghost" size="compact" disabled={pending || loading} onClick={() => { setError(null); void refresh(); }}>Refresh status</Button>
@@ -964,13 +965,13 @@ export function PasskeySettings({ devices }: Pick<SettingsPageProps, 'devices'>)
 }
 
 /** Composio, the plugin provider: its account API key, set up from Plugins; `?setup=composio` opens its dialog. */
-export function ComposioSettings({ composioSetup, onPutComposioSetup, onDeleteComposioSetup }: Pick<SettingsPageProps, 'composioSetup' | 'onPutComposioSetup' | 'onDeleteComposioSetup'>) {
+export function ComposioSettings({ composioSetup, machineViewer, onPutComposioSetup, onDeleteComposioSetup }: Pick<SettingsPageProps, 'composioSetup' | 'machineViewer' | 'onPutComposioSetup' | 'onDeleteComposioSetup'>) {
   const [composioOpen, setComposioOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('setup') === 'composio');
   return <Group title="Plugin providers">
     <SettingRows>
-      <SettingRow title="Composio" description={composioSetup?.source === 'account' ? <>Encrypted account credential · updated {composioSetup.updatedAt?.toLocaleString() ?? 'recently'}</> : composioSetup?.source === 'platform' ? 'Provided by this GitSpace deployment' : 'Connect hosted apps without copying OAuth credentials into workspaces.'}>
+      <SettingRow title="Composio" description={composioSetup?.source === 'account' ? <>Encrypted team credential · updated {composioSetup.updatedAt?.toLocaleString() ?? 'recently'}</> : composioSetup?.source === 'platform' ? 'Provided by this GitSpace deployment' : 'Connect hosted apps without copying OAuth credentials into workspaces.'}>
         <Badge color={composioSetup?.configured ? 'green' : 'gray'}>{composioSetup?.configured ? 'Configured' : 'Not configured'}</Badge>
-        <Button variant="secondary" size="compact" onClick={() => setComposioOpen(true)}>{composioSetup?.source === 'account' ? 'Replace key' : 'Set up'}</Button>
+        {machineViewer === null || whyAccount(machineViewer.accountRole, 'account.connections') === null ? <Button variant="secondary" size="compact" onClick={() => setComposioOpen(true)}>{composioSetup?.source === 'account' ? 'Replace key' : 'Set up'}</Button> : null}
       </SettingRow>
     </SettingRows>
     <ComposioSetupDialog open={composioOpen} onOpenChange={setComposioOpen} setup={composioSetup} onPut={onPutComposioSetup} onDelete={onDeleteComposioSetup} />
@@ -995,7 +996,7 @@ export function PasskeysAndDevicesSettings({
       <p className="text-caption text-muted-foreground">Browsers signed in to GitSpace with a passkey or a link, each with its own key. The paired Chromes agents use are under Settings › Browsers.</p>
       <BrowserRows devices={own} onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
       <div className="pt-3"><Button variant="secondary" size="compact" disabled={!canConnectBrowser} onClick={() => setBrowserOpen(true)} leadingIcon={glyph(Monitor01)}>Connect another browser</Button></div>
-      {!canConnectBrowser && devices !== null ? <p className="text-caption text-muted-foreground">This browser cannot grant full account access. Use your recovery key on the other browser instead.</p> : null}
+      {!canConnectBrowser && devices !== null ? <p className="text-caption text-muted-foreground">This browser cannot grant full team access. Use your recovery key on the other browser instead.</p> : null}
       {browserOpen ? <ConnectBrowserDialog open={browserOpen} onOpenChange={setBrowserOpen} canConnectBrowser={canConnectBrowser} onPrepareBrowserInvitation={onPrepareBrowserInvitation} onCreateBrowserInvitation={onCreateBrowserInvitation} onBrowserInvitationStatus={onBrowserInvitationStatus} onCancelBrowserInvitation={onCancelBrowserInvitation} onBrowserConnected={onBrowserConnected} /> : null}
     </Group>
     {legacy.length ? <LegacyApiClients clients={legacy} onRevokeDevice={onRevokeDevice} /> : null}
@@ -1062,9 +1063,9 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
   return <>
     {sectionError ? <p role="alert" className="text-caption text-destructive">{sectionError}</p> : null}
     <Group title="Cloud image default">
-      <p className="text-caption text-muted-foreground">New cloud machines use this account-owned, pinned image. Changing this default never replaces an existing machine or silently follows a platform update.</p>
-      <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Loading pinned account image…'}</p>
-      <Button variant="secondary" disabled={pending.has('image')} onClick={() => { setImageTarget('default'); setSelection({ kind: 'platform-default' }); }}>Choose account image</Button>
+      <p className="text-caption text-muted-foreground">New cloud machines use this team-owned, pinned image. Changing this default never replaces an existing machine or silently follows a platform update.</p>
+      <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Loading the team’s pinned image…'}</p>
+      {manager ? <Button variant="secondary" disabled={pending.has('image')} onClick={() => { setImageTarget('default'); setSelection({ kind: 'platform-default' }); }}>Choose team image</Button> : null}
     </Group>
     <Group title="Machines">
       <p className="text-caption text-muted-foreground">Cloud machines are temporary. Stop saves supported workspace state before discarding the machine disk. Start runs a fresh machine environment and restores saved workspaces, not installed packages or machine-local configuration.</p>
@@ -1114,13 +1115,13 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
             }}>{machine.state === 'online' ? 'Stop' : 'Start'}</Button> : null}
             {manages && machine.provider !== 'physical' && machine.state !== 'deleting' ? <Button variant="ghost" disabled={active || busy} onClick={() => { if (window.confirm(`Destroy ${machine.label}? This cannot be undone.`)) void run(machine.id, () => onDestroyMachine(machine.id)); }}>Destroy</Button> : null}
             {manages && machine.provider === 'physical' ? <Button variant="ghost" disabled={active || busy} onClick={() => {
-              if (window.confirm(`Remove ${machine.label} from this account?\n\nIts workspaces are detached from it. Files on the computer stay where they are. To use it with GitSpace again, pair it again.\n\nIf you still have this computer, also run \`gitspace machine remove\` on it: that stops its GitSpace daemon.`)) void run(machine.id, () => onRemoveMachine(machine.id));
+              if (window.confirm(`Remove ${machine.label} from this team?\n\nIts workspaces are detached from it. Files on the computer stay where they are. To use it with GitSpace again, pair it again.\n\nIf you still have this computer, also run \`gitspace machine remove\` on it: that stops its GitSpace daemon.`)) void run(machine.id, () => onRemoveMachine(machine.id));
             }}>Remove</Button> : null}
           </CardFooter>
         </Card>;
       })}</SettingRows> : scope === 'Yours'
         ? <EmptyState icon={icon(Server01, 20)} title="No machines of yours" description="Add a computer and choose Mine, or ask an Owner or Admin to give you one." />
-        : <EmptyState icon={icon(Server01, 20)} title="No team machines" description={manager ? 'Create a cloud machine or connect a computer for the team. You can also finish account setup and add capacity later.' : 'Owners and Admins add team machines.'} />}
+        : <EmptyState icon={icon(Server01, 20)} title="No team machines" description={manager ? 'Create a cloud machine or connect a computer for the team. You can also finish setup and add capacity later.' : 'Owners and Admins add team machines.'} />}
       </TabsSubtlePanel>
       {editingMachine ? <Panel title={`Machine notes · ${editingMachine.label}`} description="Shared purpose, tools, constraints, and credential boundaries." footer={<><Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button><Button variant="primary" onClick={() => settle(onUpdateMachine(editingMachine.id, notes).then(() => setEditing(null)))}>Save notes</Button></>}>
         <textarea aria-label="Machine notes" rows={4} value={notes} className={`${shape.input} w-full border border-border bg-surface-2 p-2 text-body text-foreground`} onChange={(event) => setNotes(event.currentTarget.value)} />
@@ -1156,7 +1157,7 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
         </> : null}
       </DialogContent>
     </Dialog>
-    {imageTarget ? <Panel title={imageTarget === 'default' ? 'Choose account cloud image' : `Change image · ${machines.find(machine => machine.id === imageTarget)?.label ?? imageTarget}`} description={imageTarget === 'default' ? 'Verify the provider can prepare this image before saving it for future machines.' : 'Only this machine will checkpoint, replace its ephemeral disk, and recover saved workspaces. Ignored files and machine-local changes are not preserved.'} footer={<><Button variant="secondary" disabled={pending.has('image')} onClick={() => setImageTarget(null)}>Close</Button><Button variant="primary" loading={pending.has('image')} disabled={pending.has('image') || !cloudImageSelectionSchema.safeParse(selection).success} onClick={() => void run('image', async () => {
+    {imageTarget ? <Panel title={imageTarget === 'default' ? 'Choose team cloud image' : `Change image · ${machines.find(machine => machine.id === imageTarget)?.label ?? imageTarget}`} description={imageTarget === 'default' ? 'Verify the provider can prepare this image before saving it for future machines.' : 'Only this machine will checkpoint, replace its ephemeral disk, and recover saved workspaces. Ignored files and machine-local changes are not preserved.'} footer={<><Button variant="secondary" disabled={pending.has('image')} onClick={() => setImageTarget(null)}>Close</Button><Button variant="primary" loading={pending.has('image')} disabled={pending.has('image') || !cloudImageSelectionSchema.safeParse(selection).success} onClick={() => void run('image', async () => {
       if (imageTarget === 'default') await onSetCloudImageDefault(selection);
       else {
         if (!window.confirm(imageRecovery?.machineId === imageTarget && discardCandidate
@@ -1178,8 +1179,8 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
     </Panel> : null}
     {setup ? <AddMachinePanel machines={machines} teamAllowed={manager} onClose={() => setSetup(false)} />
       : sandboxSetup ? <Panel title="Create temporary cloud machine" description="Create a Cloudflare container using a pinned image. Runtime data not captured by workspace checkpoints is temporary. Cloudflare usage charges may apply." footer={<><Button variant="secondary" disabled={pending.has('create')} onClick={() => setSandboxSetup(false)}>Cancel</Button><Button variant="primary" loading={pending.has('create')} disabled={pending.has('create') || (!useAccountImage && !cloudImageSelectionSchema.safeParse(selection).success)} onClick={() => void run('create', async () => { await onCreateSandbox(useAccountImage ? undefined : selection); setSandboxSetup(false); })}>Create cloud machine</Button></>}>
-        <Switch label="Use pinned account image" checked={useAccountImage} disabled={pending.has('create')} onToggle={() => setUseAccountImage((value) => !value)} />
-        {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving account image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
+        <Switch label="Use the team’s pinned image" checked={useAccountImage} disabled={pending.has('create')} onToggle={() => setUseAccountImage((value) => !value)} />
+        {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving the team’s image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
       </Panel>
       : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
     {machineProfileDecisions ?? null}
@@ -1188,9 +1189,9 @@ export function MachineSettings({ settings, onChange, machines, onUpdateMachine,
 /** The account's hostname, from its Owner's handle. */
 export function HostnameSettings() {
   const handle = useAccountHandle();
-  return <Group title="Account hostname">{handle
-    ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your cloud account</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
-    : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`The account’s Owner chooses a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
+  return <Group title="Team hostname">{handle
+    ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your team</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
+    : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`The team’s Owner chooses a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
 }
 
 /** `sha ?? 'stable'` plus the running generation, as one running-row badge. */
@@ -1216,8 +1217,8 @@ function ReleaseRow({ release, desired, index, machineName }: { release: Release
 }
 /** Settings › Source. A direct install (`upgrades: 'install'`) upgrades by deploying: it shows an Upgrades row in place of
  * Back to default. */
-export function SourceSettings({ deployment, machines, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'machines' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
-  if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking this account what it runs." /></Group>;
+export function SourceSettings({ deployment, machines, machineViewer, onBackToDefault, onCheckCanonical, saving }: Pick<SettingsPageProps, 'deployment' | 'machines' | 'machineViewer' | 'onBackToDefault' | 'onCheckCanonical' | 'saving'>) {
+  if (!deployment) return <Group title="Running"><EmptyState icon={icon(Rocket02, 20)} title="Loading source status…" description="Asking this team what it runs." /></Group>;
   const machineName = (machineId: string) => machines.find((machine) => machine.id === machineId)?.label ?? machineId;
   const install = installManaged(deployment);
   const releases = [...deployment.releases].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -1243,7 +1244,7 @@ export function SourceSettings({ deployment, machines, onBackToDefault, onCheckC
   const defaultLabel = defaultRelease === null ? null : deployment.releases.find((release) => release.sha === defaultRelease)?.label ?? shortSha(defaultRelease);
   return <>
     <Group title="Running"><SettingRows>
-      <SettingRow title="Worker" description="The tenant worker answering this account, by its own version stamp."><Badge color={deployment.current.worker.sha === null ? 'gray' : 'blue'}><span className="font-mono">{deployment.current.worker.version ?? 'unknown'}</span></Badge></SettingRow>
+      <SettingRow title="Worker" description="The tenant worker answering this team, by its own version stamp."><Badge color={deployment.current.worker.sha === null ? 'gray' : 'blue'}><span className="font-mono">{deployment.current.worker.version ?? 'unknown'}</span></Badge></SettingRow>
       {deployment.current.platformWorker && deployment.current.platformWorker.version !== deployment.current.worker.version ? <SettingRow title="Platform record" description="The platform’s last recorded deployment differs from the Worker answering this request."><Badge color="gray"><span className="font-mono">{deployment.current.platformWorker.version ?? 'Not recorded'}</span></Badge></SettingRow> : null}
       {Object.entries(deployment.current.machines).map(([machineId, running]) => {
         const release = machineReleaseText(deployment, machineId);
@@ -1261,7 +1262,7 @@ export function SourceSettings({ deployment, machines, onBackToDefault, onCheckC
         : <SettingRow title="All targets" description={returning ? 'Going back to default: the worker swaps first, then machines and the frontend follow.'
           : returnFailure ? <span role="alert" className="text-destructive">Back to default failed: {returnFailure}</span>
           : `Selections updated ${new Date(deployment.desired.updatedAt).toLocaleString()}`}>
-          <Button variant="secondary" size="compact" disabled={onDefault || defaultRelease === null || saving || returning} onClick={() => { if (window.confirm('Go back to the default release? The worker swaps now; machines and the frontend follow.')) settle(onBackToDefault()); }}>Back to default</Button>
+          <Act reason={machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.source')} variant="secondary" size="compact" disabled={onDefault || defaultRelease === null || saving || returning} onClick={() => { if (window.confirm('Go back to the default release? The worker swaps now; machines and the frontend follow.')) settle(onBackToDefault()); }}>Back to default</Act>
         </SettingRow>}
     </SettingRows></Group>
     <Group title="GitSpace project"><SettingRows>
@@ -1311,7 +1312,8 @@ function githubCallbackOutcome(search: string): { error: boolean; text: string }
 function githubAppSettingsUrl(app: GitHubAppView): string {
   return app.owner.kind === 'organization' ? `https://github.com/organizations/${app.owner.login}/settings/apps/${app.slug}` : `https://github.com/settings/apps/${app.slug}`;
 }
-function GitHubAppCreate({ onStartGitHubApp }: Pick<SettingsPageProps, 'onStartGitHubApp'>) {
+/** `refusal`: why the viewer may not create the team's App (`account.source`), null when they may. */
+function GitHubAppCreate({ onStartGitHubApp, refusal }: Pick<SettingsPageProps, 'onStartGitHubApp'> & { refusal: string | null }) {
   const [kind, setKind] = useState<GitHubAppOwner['kind']>('user');
   const [login, setLogin] = useState('');
   const [pending, setPending] = useState(false);
@@ -1332,14 +1334,14 @@ function GitHubAppCreate({ onStartGitHubApp }: Pick<SettingsPageProps, 'onStartG
   };
   return <Group title="Create your GitHub App">
     <SettingRows>
-      <SettingRow title="Owner" description="GitHub creates the App under this account; GitSpace keeps its private key and secrets in your account vault.">
+      <SettingRow title="Owner" description="GitHub creates the App under this account; GitSpace keeps its private key and secrets in the team’s vault.">
         <Select value={kind} onValueChange={(value) => setKind(value === 'organization' ? 'organization' : 'user')}><SelectTrigger aria-label="GitHub App owner" />{selectOptions([{ value: 'user', label: 'My GitHub account' }, { value: 'organization', label: 'An organization I administer' }])}</Select>
       </SettingRow>
       {kind === 'organization' ? <SettingRow title="Organization" description="Its GitHub login, as in github.com/login. Only its administrators can create Apps for it.">
         <InputGroup className="w-64"><InputField index={0} label="Organization login" labelHidden value={login} placeholder="organization" autoComplete="off" onChange={setLogin} error={login.trim() && !organization.success ? 'Not a GitHub login' : undefined} /></InputGroup>
       </SettingRow> : null}
       <SettingRow title="GitHub App" description="GitHub opens its create page, where you confirm the App's name, then returns here.">
-        <Button variant="primary" size="compact" loading={pending} disabled={!owner} onClick={() => void create()}>Create GitHub App</Button>
+        <Act reason={refusal} variant="primary" size="compact" loading={pending} disabled={!owner} onClick={() => void create()}>Create GitHub App</Act>
       </SettingRow>
     </SettingRows>
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
@@ -1386,7 +1388,8 @@ function GitHubKeyDialog({ open, onOpenChange, app, onRotate, onRotated }: { ope
     </DialogContent>
   </Dialog>;
 }
-function GitHubAppSummary({ app, onStartGitHubInstall, onRotateGitHubKey }: { app: GitHubAppView } & Pick<SettingsPageProps, 'onStartGitHubInstall' | 'onRotateGitHubKey'>) {
+/** `refusal`: why the viewer may not install the App or replace its key (`account.source`), null when they may. */
+function GitHubAppSummary({ app, refusal, onStartGitHubInstall, onRotateGitHubKey }: { app: GitHubAppView; refusal: string | null } & Pick<SettingsPageProps, 'onStartGitHubInstall' | 'onRotateGitHubKey'>) {
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rotating, setRotating] = useState(false);
@@ -1413,8 +1416,8 @@ function GitHubAppSummary({ app, onStartGitHubInstall, onRotateGitHubKey }: { ap
           <CardDescription>Owned by <span className="font-mono">{app.owner.login}</span> · created {githubTime(app.createdAt)} · private key {githubTime(app.keyUpdatedAt)}</CardDescription>
         </CardHeader>
         <CardFooter className="gap-2">
-          <Button variant="primary" size="compact" loading={installing} trailingIcon={glyph(LinkExternal01)} onClick={() => void install()}>Install on GitHub</Button>
-          <Button variant="ghost" size="compact" onClick={() => { setRotated(false); setRotating(true); }}>Replace private key</Button>
+          <Act reason={refusal} variant="primary" size="compact" loading={installing} trailingIcon={glyph(LinkExternal01)} onClick={() => void install()}>Install on GitHub</Act>
+          <Act reason={refusal} variant="ghost" size="compact" onClick={() => { setRotated(false); setRotating(true); }}>Replace private key</Act>
         </CardFooter>
       </Card>
     </SettingRows>
@@ -1534,7 +1537,9 @@ function GitHubOrganizationRow({ login, title, index, summary, state, children, 
     </div>
   </Card>;
 }
-export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onStartGitHubInstall, onRotateGitHubKey, onGitHubAction }: Pick<SettingsPageProps, 'github' | 'teamGitIdentity' | 'onStartGitHubApp' | 'onStartGitHubInstall' | 'onRotateGitHubKey' | 'onGitHubAction'>) {
+export function GitHubSettings({ github, teamGitIdentity, machineViewer, onStartGitHubApp, onStartGitHubInstall, onRotateGitHubKey, onGitHubAction }: Pick<SettingsPageProps, 'github' | 'teamGitIdentity' | 'machineViewer' | 'onStartGitHubApp' | 'onStartGitHubInstall' | 'onRotateGitHubKey' | 'onGitHubAction'>) {
+  // Why the viewer may not change the team's App, its installs or its requests (`account.source`): only Owners may.
+  const refusal = machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.source');
   const shape = useShape();
   const [callback, setCallback] = useState(() => typeof window === 'undefined' ? null : githubCallbackOutcome(window.location.search));
   const [unrecorded] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('github') === 'request-unrecorded');
@@ -1574,7 +1579,8 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
   const banner = callback ? <p role={callback.error ? 'alert' : 'status'} className={`${shape.container} bg-surface-2 px-3 py-2 text-body shadow-surface-1 ${callback.error ? 'text-destructive' : 'text-foreground'}`}>{callback.text}</p> : null;
   const teamKey = <TeamSshKey identity={teamGitIdentity} />;
   if (!github) return <>{banner}<Group title="GitHub App"><EmptyState icon={icon(GitPullRequest, 20)} title="Loading GitHub…" description="Asking GitSpace Cloud for your GitHub App." /></Group>{teamKey}</>;
-  if (!github.app) return <>{banner}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} />{teamKey}</>;
+  const refusalNote = refusal ? <p data-github-refusal className="text-caption text-muted-foreground">{refusal}: Owners create and install the team’s GitHub App, replace its key and answer its installs.</p> : null;
+  if (!github.app) return <>{banner}{refusalNote}<GitHubAppCreate onStartGitHubApp={onStartGitHubApp} refusal={refusal} />{teamKey}</>;
   const app = github.app;
   let index = 0;
   const rows = [
@@ -1583,7 +1589,7 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
       state={<Badge variant="dot" size="compact" color="green">Installed</Badge>}
       actions={<>
         <Button variant="secondary" size="compact" trailingIcon={glyph(LinkExternal01)} onClick={() => window.open(githubInstallationUrl(installation), '_blank', 'noopener,noreferrer')}>Choose repositories on GitHub</Button>
-        <Button variant="ghost" size="compact" onClick={() => setUninstalling(installation)}>Uninstall…</Button>
+        <Act reason={refusal} variant="ghost" size="compact" onClick={() => setUninstalling(installation)}>Uninstall…</Act>
       </>}>
       <GitHubFact label="Repositories">{installation.repositories.length ? <span className="font-mono">{installation.repositories.join(', ')}</span> : installation.repositorySelection === 'all' ? 'All repositories' : 'None selected'}</GitHubFact>
       <GitHubFact label="Projects">{installation.projects.length ? installation.projects.map((project) => project.name).join(', ') : 'No GitSpace project uses these repositories yet'}</GitHubFact>
@@ -1593,8 +1599,8 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
       summary={`${installation.account.kind === 'organization' ? 'Organization' : 'Account'} · ${installation.repositorySelection === 'all' ? 'all repositories' : `${installation.repositories.length} selected ${installation.repositories.length === 1 ? 'repository' : 'repositories'}`}`}
       state={<Badge variant="dot" size="compact" color="amber">Is this yours?</Badge>}
       actions={<>
-        <Button variant="primary" size="compact" loading={pending === `confirm:${installation.id}`} disabled={pending !== null} onClick={() => void run(`confirm:${installation.id}`, { kind: 'confirm', installationId: installation.id })}>Yes, it's mine</Button>
-        <Button variant="ghost" size="compact" loading={pending === `uninstall:${installation.id}`} disabled={pending !== null} onClick={() => void run(`uninstall:${installation.id}`, { kind: 'uninstall', installationId: installation.id })}>Not mine: uninstall</Button>
+        <Act reason={refusal} variant="primary" size="compact" loading={pending === `confirm:${installation.id}`} disabled={pending !== null} onClick={() => void run(`confirm:${installation.id}`, { kind: 'confirm', installationId: installation.id })}>Yes, it's mine</Act>
+        <Act reason={refusal} variant="ghost" size="compact" loading={pending === `uninstall:${installation.id}`} disabled={pending !== null} onClick={() => void run(`uninstall:${installation.id}`, { kind: 'uninstall', installationId: installation.id })}>Not mine: uninstall</Act>
       </>}>
       <GitHubFact label="Installed">{githubTime(installation.installedAt)} by <span className="font-mono">{installation.installedBy}</span></GitHubFact>
       <GitHubFact label="Why we ask">You have a request whose organization GitSpace doesn't know. If this install answers it, keep it and the request is resolved.</GitHubFact>
@@ -1605,8 +1611,8 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
       summary={`${installation.account.kind === 'organization' ? 'Organization' : 'Account'} · not installed`}
       state={<Badge variant="dot" size="compact" color="red">Uninstalled on GitHub</Badge>}
       actions={<>
-        <Button variant="primary" size="compact" trailingIcon={glyph(LinkExternal01)} disabled={pending !== null} onClick={() => void installAgain()}>Install again</Button>
-        <Button variant="ghost" size="compact" loading={pending === `dismiss:${installation.id}`} disabled={pending !== null} onClick={() => void run(`dismiss:${installation.id}`, { kind: 'dismiss-uninstalled', installationId: installation.id })}>Dismiss</Button>
+        <Act reason={refusal} variant="primary" size="compact" trailingIcon={glyph(LinkExternal01)} disabled={pending !== null} onClick={() => void installAgain()}>Install again</Act>
+        <Act reason={refusal} variant="ghost" size="compact" loading={pending === `dismiss:${installation.id}`} disabled={pending !== null} onClick={() => void run(`dismiss:${installation.id}`, { kind: 'dismiss-uninstalled', installationId: installation.id })}>Dismiss</Act>
       </>}>
       <GitHubFact label="Uninstalled">{githubTime(installation.uninstalledAt)} by <span className="font-mono">{installation.uninstalledBy}</span> on GitHub</GitHubFact>
       <GitHubFact label="Affected">{installation.projects.length ? `${installation.projects.map((project) => project.name).join(', ')} can no longer sync ${installation.projects.map((project) => project.repository.slice(project.repository.indexOf('/') + 1)).join(', ')}; their workspaces keep their cloud copies.` : 'No GitSpace project used it.'}</GitHubFact>
@@ -1617,7 +1623,7 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
       actions={<>
         <CopyStepsButton variant={request.organization ? 'primary' : 'secondary'} text={ownerStepsText(app.name, request.organization, request.repository)} />
         {request.organization ? <Button variant="secondary" size="compact" trailingIcon={glyph(LinkExternal01)} onClick={() => window.open(githubInstallationsUrl(request.organization ?? ''), '_blank', 'noopener,noreferrer')}>I'm an owner: open on GitHub</Button> : null}
-        <Button variant="ghost" size="compact" disabled={pending !== null} onClick={() => setCancelling(request)}>Cancel request</Button>
+        <Act reason={refusal} variant="ghost" size="compact" disabled={pending !== null} onClick={() => setCancelling(request)}>Cancel request</Act>
       </>}>
       <GitHubFact label="Requested">by you · {githubTime(request.firstRequestedAt)}{request.times > 1 ? `, and again ${githubTime(request.lastRequestedAt)} (${request.times} requests, shown once)` : ''}</GitHubFact>
       {request.organization
@@ -1632,7 +1638,8 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
   const uninstallingProjects = uninstalling?.projects.map((project) => project.name).join(', ') ?? '';
   return <>
     {banner}
-    <GitHubAppSummary app={app} onStartGitHubInstall={onStartGitHubInstall} onRotateGitHubKey={onRotateGitHubKey} />
+    {refusalNote}
+    <GitHubAppSummary app={app} refusal={refusal} onStartGitHubInstall={onStartGitHubInstall} onRotateGitHubKey={onRotateGitHubKey} />
     <Group title="Organizations">
       {rows.length ? <SettingRows>{rows}</SettingRows> : <EmptyState icon={icon(GitPullRequest, 20)} title="Not installed yet" description="Install the App on GitHub and choose its repositories. GitSpace projects whose remote is one of them link automatically." />}
       {github.removed[0]
@@ -1702,7 +1709,7 @@ export function GitHubSettings({ github, teamGitIdentity, onStartGitHubApp, onSt
         <p className="text-caption text-muted-foreground">Was one of these yours? Install again from Install on GitHub, or from the project that needs it, so GitSpace expects it.</p>
         <DialogFooter>
           <Button variant="secondary" type="button" onClick={() => setReviewingRemoved(false)}>Close</Button>
-          <Button variant="ghost" type="button" loading={pending === 'clear-removed'} disabled={pending !== null} onClick={() => void run('clear-removed', { kind: 'clear-removed' }).then((done) => { if (done) setReviewingRemoved(false); })}>Clear list</Button>
+          <Act reason={refusal} variant="ghost" type="button" loading={pending === 'clear-removed'} disabled={pending !== null} onClick={() => void run('clear-removed', { kind: 'clear-removed' }).then((done) => { if (done) setReviewingRemoved(false); })}>Clear list</Act>
         </DialogFooter>
       </DialogContent> : null}
     </Dialog>
@@ -1718,7 +1725,7 @@ export function DefaultsSettings({ settings, machines, onChange }: Pick<Settings
 }
 
 const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string; description: string }> = {
-  profile: { kicker: 'Account', title: 'Your GitSpace profile', description: 'Cloud-owned identity and namespace shared by every machine.' },
+  profile: { kicker: 'Team', title: 'Your GitSpace profile', description: 'Cloud-owned identity and namespace shared by every machine.' },
   machines: { kicker: 'Machines', title: 'Machines', description: 'Live fleet state and placement notes from GitSpace Cloud.' },
   'runtime-providers': { kicker: 'Default inference', title: 'Set up Default inference', description: 'Connect providers and configure the Default profile. The same profile is available under Settings → Inference after setup.' },
   voice: { kicker: 'Voice', title: 'Pick a narration voice', description: 'The voice you hear when an agent narrates a walkthrough, saved to the Default profile’s Speech service.' },
@@ -1765,7 +1772,7 @@ export function OnboardingPage(props: SettingsPageProps) {
       <span aria-hidden className="flex items-center gap-1.5">{steps.map(({ label }, index) => <i key={label} className={`h-1.5 w-1.5 rounded-full ${index === step ? 'bg-foreground' : 'bg-border'}`} />)}</span>
     </>} />
     <div className="flex flex-col gap-8"><OnboardingContent section={current.section} {...props} /></div>
-    {last ? <Group title="Your GitSpace source"><SettingRows><SettingRow title="GitSpace is included" description="Your account always includes the GitSpace source project. Open it on a machine when you are ready to make changes; setup does not need a running machine or GitHub authorization."><Badge color="green">Included</Badge></SettingRow></SettingRows></Group> : null}
+    {last ? <Group title="Your GitSpace source"><SettingRows><SettingRow title="GitSpace is included" description="Your team always includes the GitSpace source project. Open it on a machine when you are ready to make changes; setup does not need a running machine or GitHub authorization."><Badge color="green">Included</Badge></SettingRow></SettingRows></Group> : null}
     <footer className="mt-10 flex items-center justify-between gap-4 border-t border-border pt-6">
       <Button variant="secondary" disabled={step === 0 || props.saving} onClick={() => setStep((value) => value - 1)}>Back</Button>
       <span className="flex items-center gap-3">

@@ -605,7 +605,7 @@ async function connectChrome(relay: DurableObjectStub<UserRelayDO>) {
 test('a relay call through the relay object explains itself when no Chrome is paired, none is approved, or the approved one is offline', async () => {
   const stub = env.RELAY.getByName(crypto.randomUUID());
   const f = await fixture('physical', false, { browserRelayPlacement: (projectId, pairingId, use) => stub.browserRelayPlacement(projectId, pairingId, use), browserRelayProjectSettings: (projectId, use) => stub.browserRelayProjectSettings(projectId, use), browserRelayExecute: authorization => stub.browserRelayExecute(authorization), browserRelayPowers: (projectId, workspaceId) => stub.browserRelayPowers(projectId, workspaceId), browserRelayEverything: (projectId, workspaceId, pairingId, on) => stub.browserRelayEverything(projectId, workspaceId, pairingId, on) });
-  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this account. Ask the user to pair one in Plugins → Browsers.');
+  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.');
   const chrome = await connectChrome(stub), named = `"Chrome ${chrome.pairingId.slice(0, 8)}" (${chrome.pairingId}`;
   await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.`);
   await answered(stub.browserRelaySetProjectSettings('project', 0, { defaultPairingId: chrome.pairingId, approvals: [{ pairingId: chrome.pairingId }] }, OWNER_VIEWER, true));
@@ -709,7 +709,7 @@ test('a comment thread: you start one and reply from the Browser tab, the main a
     { by: 'Brad', text: 'This price is wrong', at: started.root.createdAt }, { by: 'you (the main agent)', text: 'Fixed in the next commit', at: expect.any(String) },
   ] }]);
   f.state.root = true;
-  await expect(writeWorkspaceComment(f.storage, { op: 'resolve', threadId }, { kind: 'person', name: 'Dana', guest: true })).rejects.toThrow('Only the account’s owner and the main agent resolve comments');
+  await expect(writeWorkspaceComment(f.storage, { op: 'resolve', threadId }, { kind: 'person', name: 'Dana', guest: true })).rejects.toThrow('Only people on the team and the main agent resolve comments');
   // You reply; the main agent resolves it, once; open threads leave it out.
   await write({ op: 'reply', threadId, text: 'Thanks' });
   expect(await said({ action: 'commentResolve', threadId }, 'resolve')).toBe(`Thread ${threadId} is resolved.`);

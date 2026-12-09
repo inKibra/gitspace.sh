@@ -101,9 +101,9 @@ describe('refusal sentences', () => {
   test('amounts are shown in dollars, left rounded down and needed rounded up', () => {
     expect(creditRefusalSentence(refusals[0]!)).toBe('GitSpace credits are used up for now: $0.42 left, and this request needs up to $0.95. Ask the GitSpace operator for more, or choose a model from another provider.');
     expect(creditRefusalSentence({ kind: 'insufficient', availableMicros: -3_000_000, neededMicros: 10 })).toContain('$0.00 left');
-    expect(creditRefusalSentence(refusals[1]!)).toBe("This account reached today's cap for chat on GitSpace credits ($20.00). It resets at 00:00 UTC; until then choose a model from another provider.");
+    expect(creditRefusalSentence(refusals[1]!)).toBe("This team reached today's cap for chat on GitSpace credits ($20.00). It resets at 00:00 UTC; until then choose a model from another provider.");
     expect(creditRefusalSentence(refusals[2]!)).toContain('weekly cap on GitSpace credits ($50.00). It resets Monday 00:00 UTC.');
     expect(creditRefusalSentence(refusals[3]!)).toContain('($150.00). It resets on the 1st, 00:00 UTC.');
-    expect(creditRefusalSentence(refusals[4]!)).toBe('GitSpace credits are paused for this account: Unusual spend under review.');
+    expect(creditRefusalSentence(refusals[4]!)).toBe('GitSpace credits are paused for this team: Unusual spend under review.');
   });
 });

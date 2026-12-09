@@ -23,7 +23,7 @@ import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.
  * machine attached to the project's base workspace seeds it, the repository created empty (no import, no initial
  * commit) for the machine to publish the base branch's history. */
 async function projectRepositoryCredentials(env: Env, userId: string, machine: string, input: RuntimeRepositoryCredentialsInput) {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different team');
   const base = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
   const access = await requireWorkspaceAccess(env, userId, base, input.scope === 'write');
   // Seeding the project repository reads the project itself; workspace leases need only the workspace.
@@ -57,7 +57,7 @@ const MachineProjectBaseUpdateSchema = z.object({
  * the project (`recordMachineDivergence`) and queues nothing. Only a machine attached to the project's base workspace
  * asks, as for the project repository's write lease. Returns the queued operation's id, null when none was queued. */
 export async function machineProjectBaseUpdate(env: Env, userId: string, machineId: string, payload: Record<string, unknown>): Promise<{ operationId: string | null }> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Update base belongs to a different account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Update base belongs to a different team');
   const input = MachineProjectBaseUpdateSchema.parse(payload);
   const machine = RuntimeMachineIdSchema.parse(machineId);
   const base = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
@@ -83,7 +83,7 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
  * person's, else the App's installation token, the only one for a command no person started
  * (`GitHubAppDO.personRepositoryToken`). */
 async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different account');
+  if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different team');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
   const input = token ?? RuntimeOriginAccessInputSchema.parse(payload);
   if (input.machineId !== machine) throw new Error('Origin access target does not match the authenticated machine');

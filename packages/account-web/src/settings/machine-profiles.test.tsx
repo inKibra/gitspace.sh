@@ -98,9 +98,9 @@ it('shows a Member the library, each machine\'s readiness and the team approval,
   expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Version 1');
   expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Approved for team machines');
   expect(document.body.textContent).toContain('bun, gh · Ready on 1 machine');
-  for (const label of ['New profile', 'New version']) expect(buttons(label)[0]?.disabled, label).toBe(true);
+  for (const label of ['New profile', 'New version']) expect(buttons(label), label).toEqual([]);
   expect(buttons('Propose a profile')).toEqual([]);
-  expect(document.querySelectorAll(`[data-refused="${RESOURCES_REFUSAL}"]`).length).toBe(3);
+  expect(document.querySelector('[aria-label^="Remove "]')).toBeNull();
   await click('Show');
   const detail = document.querySelector('[data-profile-detail="web"]')?.textContent ?? '';
   expect(detail).toContain('bun --version');

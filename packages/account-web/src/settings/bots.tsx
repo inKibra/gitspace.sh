@@ -44,8 +44,8 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
     else onChanged();
   };
   return <Section title="Bots" scope="Team"
-    description="Principals with account role Member and no passkey. Each has a sponsor, an Owner or Admin whose name goes on its actions. Owners and Admins create bots."
-    actions={<Act reason={manage} variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating('')}>Create bot</Act>}>
+    description="Principals with team role Member and no passkey. Each has a sponsor, an Owner or Admin whose name goes on its actions. Owners and Admins create bots."
+    actions={manage ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating('')}>Create bot</Button>}>
     {error ? <FlowError>{error}</FlowError> : null}
     <Rows label="Bots">{bots.length ? bots.map((bot, index) => {
       const sponsor = bot.bot?.sponsor ?? null;
@@ -56,8 +56,8 @@ export function BotsSection({ people, viewerId, role, projects, onChanged }: { p
       return <Row key={bot.principalId} index={index}
         title={<span data-bot-row={bot.principalId} className="flex flex-wrap items-center gap-2">{personName(bot)}<Pill tone="violet">Bot</Pill><Pill>{bot.bot?.handle ?? ''}</Pill>{sponsor ? null : <Pill tone="amber">Blocked</Pill>}</span>}
         description={[standing, bot.bot?.description || null].filter((part) => part !== null).join(' · ')}>
-        {sponsor ? null : <Act reason={manage} variant="primary" data-bot-take-over={bot.principalId} onClick={() => void takeOver(bot)}>Take it over</Act>}
-        {manage ? <Act reason={manage} variant="secondary" data-bot-open={bot.principalId}>Open</Act> : <Button variant="secondary" asChild>
+        {sponsor || manage ? null : <Button variant="primary" data-bot-take-over={bot.principalId} onClick={() => void takeOver(bot)}>Take it over</Button>}
+        {manage ? null : <Button variant="secondary" asChild>
           <a data-bot-open={bot.principalId} href={settingsForUrl('profile', bot.principalId).href} onClick={(event) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
@@ -132,7 +132,7 @@ export function CreateBotFlow({ viewer, people, projects, name: initialName, onC
       <Button variant="primary" leadingIcon={step === 3 ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || context === null || (step === 1 && (sponsorWhy.get(sponsorId) ?? null) !== null) || (step === 3 && !change.ready)} onClick={next}>{step === 3 ? 'Create bot with passkey' : 'Next'}</Button>
     </>}>
     {created ? <FlowSuccess title={`${personName(created)} (${created.bot?.handle ?? ''}) is on the team`}>
-      Its account role is Member and {created.bot?.sponsor ? `${created.bot.sponsor.name} sponsors it` : 'it has no sponsor'}. It commits as {created.bot?.handle ?? ''}@bots.{window.location.host}.
+      Its team role is Member and {created.bot?.sponsor ? `${created.bot.sponsor.name} sponsors it` : 'it has no sponsor'}. It commits as {created.bot?.handle ?? ''}@bots.{window.location.host}.
     </FlowSuccess> : null}
     {!created && step === 0 ? <>
       <Field label="Name" placeholder="Release bot" value={name} onChange={(value) => { setName(value); change.setError(null); }} onEnter={next} />
@@ -163,7 +163,7 @@ export function CreateBotFlow({ viewer, people, projects, name: initialName, onC
     </div> : null}
     {!created && step === 3 ? <>
       <Facts title="The bot" items={[
-        `${input.name} (${input.handle})`, 'Account role: Member', `Sponsor: ${sponsor ? personName(sponsor) : sponsorId}`,
+        `${input.name} (${input.handle})`, 'Team role: Member', `Sponsor: ${sponsor ? personName(sponsor) : sponsorId}`,
         `Projects: ${joined.length ? joined.map((entry) => `${context?.roles.find((role) => role.roleId === entry.roleId)?.name ?? entry.roleId} in ${projects.find((project) => project.id === entry.projectId)?.name ?? entry.projectId}`).join(' · ') : 'None yet'}`,
         `Commits as ${input.handle}@bots.${window.location.host}`,
       ]} />

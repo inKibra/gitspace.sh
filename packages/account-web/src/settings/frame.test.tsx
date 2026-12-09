@@ -147,7 +147,7 @@ it('tells someone who manages no bot why its pages don’t open', async () => {
   session.role = 'member';
   await render('profile', 'b-release');
   expect(document.body.textContent).toContain('You can’t open this bot’s settings');
-  expect(document.body.textContent).toContain('Your account role (Member) can\'t manage bots: its sponsor, Owners and Admins manage a bot');
+  expect(document.body.textContent).toContain('Your team role (Member) can\'t manage bots: its sponsor, Owners and Admins manage a bot');
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
 });
 

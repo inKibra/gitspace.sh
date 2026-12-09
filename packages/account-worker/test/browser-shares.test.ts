@@ -291,7 +291,7 @@ test('a comment share: the latest hit is answered, a comment is anchored by the 
       expect(replied.replies).toEqual([{ id: expect.any(String), threadId, parentId: threadId, source: { kind: 'share', shareId }, page, anchor: null, by: { kind: 'person', name: 'Ana', guest: true }, text: 'And its label is cut off', createdAt: expect.any(String), resolved: null }]);
       expect((await ana.next('thread')).thread).toEqual(replied);
       ana.socket.send(JSON.stringify({ type: 'commentResolve', threadId }));
-      expect(await ana.next('error')).toEqual({ type: 'error', message: 'Only the account’s owner resolves comments' });
+      expect(await ana.next('error')).toEqual({ type: 'error', message: 'Only people on the team resolve comments' });
       // You resolve it from your Chrome's comment tool: its viewers see it resolved by you.
       const commentRoute = { label: 'comment' as const, path: '/api/browser-relay/comments' };
       const resolved = await signed(browser, { op: 'resolve', groupId, threadId }, commentRoute);

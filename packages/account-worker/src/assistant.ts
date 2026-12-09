@@ -116,7 +116,7 @@ function inferenceProvidersUrl(env: Env): string {
 /** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */
 async function teamDecider(env: Env): Promise<DigestDecide> {
   const profile = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
-  if (!profile) throw new Error('This account has no default inference profile');
+  if (!profile) throw new Error('This team has no default inference profile');
   return profileDecider(env, profile, env.ACCOUNT_ID);
 }
 

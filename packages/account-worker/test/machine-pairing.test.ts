@@ -525,7 +525,7 @@ describe('removing the person who paired a machine or invited people', () => {
     expect(await catalog.getMachine(grant.grant.machineId)).not.toHaveProperty('owner');
     for (const body of [{ userId: owner.userId, owner: 'team' }, { userId: owner.userId }]) {
       const refused = await SELF.fetch(signedRequest('create', body, ada.deviceId, ada.key));
-      expect(await refused.json()).toMatchObject({ status: 'error', error: { code: 'PAIRING_FORBIDDEN', message: 'Your account role (Member) can\'t manage team machines and browsers: Owners and Admins pair team machines' } });
+      expect(await refused.json()).toMatchObject({ status: 'error', error: { code: 'PAIRING_FORBIDDEN', message: 'Your team role (Member) can\'t manage team machines and browsers: Owners and Admins pair team machines' } });
     }
     const pairing = await created(ada, 'mine');
     const mine = await approved(ada, pairing);

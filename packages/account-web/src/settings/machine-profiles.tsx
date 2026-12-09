@@ -65,7 +65,7 @@ export function MachineProfiles({ refusal, proposes = false, viewer = null }: { 
       readOnly={proposes ? null : refusal}
       actions={proposes
         ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null, propose: true })}>Propose a profile</Button>
-        : <Act reason={refusal} variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null, propose: false })}>New profile</Act>}>
+        : refusal ? null : <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null, propose: false })}>New profile</Button>}>
       {error ? <FlowError>{error}</FlowError> : null}
       {view === null ? error ? null : <Hint>Loading machine profiles…</Hint>
         : view.profiles.length === 0 ? <Hint>No machine profile yet.</Hint>
@@ -85,8 +85,8 @@ export function MachineProfiles({ refusal, proposes = false, viewer = null }: { 
               {approved || refusal !== null ? null : <Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'team', profile })}>Approve for team machines</Button>}
               {proposes
                 ? <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile, propose: true })}>Propose a version</Button>
-                : <Act reason={refusal} variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile, propose: false })}>New version</Act>}
-              {proposes ? null : <Act reason={refusal} variant="ghost" size="compact" leadingIcon={glyph(Trash01)} aria-label={`Remove ${profile.name}`} onClick={() => setDialog({ kind: 'remove', profile })} />}
+                : refusal ? null : <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile, propose: false })}>New version</Button>}
+              {proposes || refusal ? null : <Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} aria-label={`Remove ${profile.name}`} onClick={() => setDialog({ kind: 'remove', profile })} />}
             </Row>;
           })}</Rows>}
     </Section>
@@ -150,7 +150,7 @@ function ProfileDetail({ profile, view, machines, viewer, nameOf, onSaved }: { p
           <Pill tone={entry?.state === 'ready' ? 'blue' : entry?.state === 'missing' ? 'amber' : 'gray'}>{readinessText(entry)}</Pill>
           <ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={onSaved} />
         </li>;
-      })}</ul> : <Hint>The account has no machine yet.</Hint>}
+      })}</ul> : <Hint>The team has no machine yet.</Hint>}
     </div>
     <div className="flex flex-col gap-1">
       <span className="text-caption font-medium text-foreground">Versions</span>

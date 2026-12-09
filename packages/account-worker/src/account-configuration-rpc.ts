@@ -531,7 +531,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       if (draft.target.kind !== 'machine') throw new McpConnectionValidationError('target', 'A test starts the server on the machine it runs on: pick one');
       const { machineId } = draft.target;
       const [machine, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, userId).getMachine(machineId), accountObject(env.TENANT_RELEASES, userId).machineReports()]);
-      if (!machine) throw new McpConnectionValidationError('target', `No machine ${machineId} is in this account`);
+      if (!machine) throw new McpConnectionValidationError('target', `No machine ${machineId} is in this team`);
       if (input.scope === 'team' ? machine.owner !== undefined : machine.owner !== principalId) {
         throw new McpConnectionValidationError('target', input.scope === 'team' ? `${machine.label} isn’t a team machine: a team server runs on a team machine` : `${machine.label} isn’t yours: a server of your own runs on one of your machines`);
       }

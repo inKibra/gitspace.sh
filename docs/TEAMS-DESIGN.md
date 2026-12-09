@@ -50,15 +50,22 @@ Settings and Project settings; their live state moved to the dashboards and Need
 
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
-- **The personal section**, "You · <name>": Profile, Git identity (author, the SSH key your own machines use, your
+- **The personal section**, titled "User · You (<name>)" (e.g. "User · You (Brad)"): Profile, Git identity (author, the SSH key your own machines use, your
   GitHub), Defaults, Agent preferences, Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy
   API clients of yours: only your own, whatever your role), MCP clients, Slack (your Slack links). For a bot, see
   section 10.
-- **The team section**, titled with the team's name ("Crumb & Co"): People & roles (with Bots, and for Owners and
+- **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"): People & roles (with Bots, and for Owners and
   Admins everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential` allows), Inference,
   Plugins, Browsers (paired Chromes, which agents use, and the cloud browser), Skills, Secrets & values, Approved
   scripts, Machines, Machine profiles, GitHub (the App and the team machines' SSH key, whose public key Owners and
-  Admins see), Domains, Source, Runtime, Audit log (Owners and Admins only).
+  Admins see), Domains, Source, Runtime, Audit log. GitHub, Domains, Source, Runtime and Audit log are Owners' and
+  Admins' only: a Member's nav lacks them, and a direct link shows "Owners and Admins manage this", not the controls.
+- **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
+  names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
+- **A Member sees the team pages they use read-only.** Controls their role can't use are not rendered (Add, Create,
+  Remove, Replace, Install, Give to…, Save, team toggles); a state a toggle would show reads as text. What they can do
+  stays: their own side of every Team | Yours page and the approvals they may make. The server's refusals stay as they
+  are. An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the role refusal.
 - **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
   GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
   every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents

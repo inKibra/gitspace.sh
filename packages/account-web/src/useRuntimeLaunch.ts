@@ -100,7 +100,7 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (installManaged(status)) throw new Error(INSTALL_UPGRADES_SENTENCE);
     const result = await rpcClient.deployment.backToDefault({});
     if (result.status === 'error') throw result.error;
-    if (!result.value.launch) throw new Error('The account did not start Back to default.');
+    if (!result.value.launch) throw new Error('GitSpace did not start Back to default.');
     return result.value.launch;
   });
   const discard = async (launchId: string) => {

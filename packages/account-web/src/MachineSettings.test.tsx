@@ -122,13 +122,13 @@ it('offers Remove on paired computers, online or offline, but not on cloud machi
   await act(() => removeButtons[0]!.click());
   expect(remove).toHaveBeenCalledTimes(1);
 });
-it('shows account image verification progress and failure beside the pin action', async () => {
+it('shows team image verification progress and failure beside the pin action', async () => {
   const verification = Promise.withResolvers<void>();
   const pin = vi.fn((_selection: CloudImageSelection) => verification.promise);
   const machine = (id: string) => ({ id, label: id, state: 'online' as const, kind: 'sandbox' as const, provider: 'cloudflare-sandbox' as const, notes: '', desiredState: 'online' as const, lifecycleRevision: 1, operationId: null, error: null });
   // Machines push the image panel far below the section's top-level alert.
   await render({ machines: [machine('cloud-a'), machine('cloud-b')], onSetCloudImageDefault: pin });
-  await button('Choose account image');
+  await button('Choose team image');
   await act(() => document.body.querySelector<HTMLElement>('[aria-label="Cloud image source"]')!.click());
   await act(() => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Custom immutable OCI image')!.click());
   const image = `ghcr.io/team/image@sha256:${'a'.repeat(64)}`;
@@ -140,7 +140,7 @@ it('shows account image verification progress and failure beside the pin action'
   await button('Verify and pin default');
   expect(pin).toHaveBeenCalledWith({ kind: 'custom', image });
   let panel = [...document.body.querySelectorAll('button')].find((candidate) => candidate.textContent === 'Verify and pin default')!.parentElement;
-  while (panel && !panel.textContent?.includes('Choose account cloud image')) panel = panel.parentElement;
+  while (panel && !panel.textContent?.includes('Choose team cloud image')) panel = panel.parentElement;
   expect(panel?.querySelector('[role="status"]')?.textContent).toContain('Verifying');
   await act(async () => { verification.reject(rpcErrors.operationFailed({ operation: 'set cloud image default', message: 'images/prepare returned 409' })); await verification.promise.catch(() => undefined); });
   expect(panel?.querySelector('[role="alert"]')?.textContent).toContain('images/prepare returned 409');
@@ -162,6 +162,9 @@ it('shows a Member their own machines to manage under Yours and the team\'s unde
   expect(container.textContent).not.toContain('Eli laptop');
   expect(buttons()).not.toContain('Notes');
   expect(buttons()).not.toContain('Create cloud machine');
+  // The team's image default reads as text: only Owners and Admins choose it.
+  expect(buttons()).not.toContain('Choose team image');
+  expect(buttons()).not.toContain('Give to …');
 });
 
 it('lets an Admin give a team machine to a person, and lists people\'s own machines under Team with whose they are', async () => {

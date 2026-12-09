@@ -38,12 +38,13 @@ async function tab(label: 'Team' | 'Yours') {
 /** Whose list is shown, its sentence, each row's owner badge and switch, and each row's access button. */
 function shown() {
   const owner = container.querySelector('[data-skills-owner]');
-  const footers = [...container.querySelectorAll('[role="switch"]')].map((element) => element.closest('[data-slot="card-footer"]') ?? element.parentElement?.parentElement);
+  const footers = [...container.querySelectorAll('button')].filter((button) => button.textContent === 'View access' || button.textContent === 'Manage access').map((element) => element.closest('[data-slot="card-footer"]') ?? element.parentElement);
   return {
     whose: owner?.getAttribute('data-skills-owner'), sentence: owner?.textContent,
     badges: footers.map((footer) => footer?.firstElementChild?.textContent),
     switches: [...container.querySelectorAll('[role="switch"]')],
     access: [...container.querySelectorAll('button')].filter((button) => button.textContent === 'View access' || button.textContent === 'Manage access').map((button) => button.textContent),
+    states: footers.map((footer) => footer?.lastElementChild?.textContent),
   };
 }
 
@@ -67,8 +68,10 @@ describe('SkillsPage', () => {
     expect(teamView.sentence).toBe(`${REFUSAL}: Owners and Admins turn the team’s skills on and off. Under Yours, turn one on for turns you start and workspaces you hold.`);
     expect(teamView.badges).toEqual(team.map(() => 'Team'));
     expect(teamView.access).toEqual(team.map(() => 'View access'));
-    expect(teamView.switches.map((element) => element.getAttribute('aria-disabled') ?? element.hasAttribute('data-disabled'))).toEqual(team.map(() => 'true'));
-    await act(() => teamView.switches[0]!.closest('div')!.click());
+    // On and off show as text: a Member gets no switch on the team's side.
+    expect(teamView.switches).toEqual([]);
+    expect(teamView.badges.length).toBe(team.length);
+    for (const [index, skill] of team.entries()) expect(teamView.states[index]).toBe(skill.enabled ? 'On' : 'Off');
     expect(update).not.toHaveBeenCalled();
     await tab('Yours');
     const own = shown();

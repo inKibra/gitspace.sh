@@ -83,7 +83,7 @@ const FEEDBACK_EVENTS: Readonly<Record<string, true>> = { pull_request_review: t
 /** Workspace agents post on GitHub as a person of the account (they run `gh` signed in as them) or as this account's
  * GitHub App, so what any of them authored is never delivered to a workspace: it may be an agent's own post. */
 const OWN_ACCOUNT_SKIP = 'Skipped: posted from a GitHub account agents post as';
-const OWN_APP_SKIP = 'Skipped: posted by this account\'s GitHub App, which agents post as';
+const OWN_APP_SKIP = 'Skipped: posted by this team\'s GitHub App, which agents post as';
 const MAX_NAME = 120;
 const MAX_INSTRUCTION = 16_000;
 /** Recorded deliveries a test without a chosen one reads, and the matching ones it shows. */
@@ -344,8 +344,8 @@ export const GITSPACE_RELEASES_AUTOMATION: AutomationDraftInput = {
     kind: 'messageProjectAgent',
     instruction: [
       'GitSpace {{release.tag}} is published: {{release.url}}',
-      'Read this project\'s repository and base branch, and gitspace_deployment_status for what this account runs and its default release. From the release notes, say in a few lines what changes from the default.',
-      'Then ask me with a question card. If this project\'s repository is inKibra/gitspace.sh: update this account to {{release.tag}}? Options: Launch it now (gitspace_deployment_launchPublished with tag {{release.tag}}; nothing is built), Not now, Skip this release. If it is a fork: bring {{release.tag}} into its base branch? Options: Merge it in a workspace and open a pull request, Not now, Skip this release; once that pull request is merged, ask whether to build and launch the branch.',
+      'Read this project\'s repository and base branch, and gitspace_deployment_status for what this team runs and its default release. From the release notes, say in a few lines what changes from the default.',
+      'Then ask me with a question card. If this project\'s repository is inKibra/gitspace.sh: update this team to {{release.tag}}? Options: Launch it now (gitspace_deployment_launchPublished with tag {{release.tag}}; nothing is built), Not now, Skip this release. If it is a fork: bring {{release.tag}} into its base branch? Options: Merge it in a workspace and open a pull request, Not now, Skip this release; once that pull request is merged, ask whether to build and launch the branch.',
       'If I skipped {{release.tag}} earlier in this conversation, do not ask again.',
     ].join('\n\n'),
   },
@@ -1439,7 +1439,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         // Choosing to watch a repository trusts what its maintainers publish (docs/AUTOMATIONS-DESIGN.md §4a).
         if (event.watchKey !== null && (await this.repository(projectId))?.toLowerCase() !== event.repository.toLowerCase()) return { trusted: true, label: `You watch ${event.repository}; what it publishes reaches the agent as trusted` };
         if (actor === null) return { trusted: true, label: event.event === 'check_suite' ? 'A check suite carries only GitHub\'s result' : 'Only people with write access can tag the repository' };
-        if (event.fromApp) return { trusted: true, label: 'Sent by this account\'s GitHub App' };
+        if (event.fromApp) return { trusted: true, label: 'Sent by this team\'s GitHub App' };
         // Only a GitHub App installed on the repository, or the repository's own workflows, comments as `<name>[bot]`.
         if (actor.endsWith('[bot]')) return { trusted: true, label: `@${actor} is an app on the repository` };
         if (this.rows('SELECT login FROM automation_trusted WHERE login=?', actor).length > 0) return { trusted: true, label: `@${actor} is on the trust list` };
@@ -1568,7 +1568,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const { event } = context;
     const pending = automation.conditions.map(condition => ({ label: conditionLabel(condition, context.bot), passed: null }));
     if ((automation.action.kind === 'sendToLinked' || automation.action.kind === 'messageWorkspace') && event.actor !== null) {
-      const own = event.fromApp ? `@${event.actor} is this account's GitHub App, which agents post as`
+      const own = event.fromApp ? `@${event.actor} is this team's GitHub App, which agents post as`
         : (await context.ownLogins()).has(event.actor.toLowerCase()) ? `@${event.actor} is the GitHub account of someone on this team, which agents post as` : null;
       if (own !== null) return { ...failedPlan(event.fromApp ? OWN_APP_SKIP : OWN_ACCOUNT_SKIP, 'skipped'), checks: [{ label: own, passed: false }, ...pending], timeline: [own] };
     }

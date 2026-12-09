@@ -105,7 +105,7 @@ export async function writeWorkspaceComment(storage: CommentStorage, write: Runt
     });
     return { thread, added: root, changed: true };
   }
-  if (write.op === 'resolve' && !browserCommentMayResolve(by)) throw new Error('Only the account’s owner and the main agent resolve comments');
+  if (write.op === 'resolve' && !browserCommentMayResolve(by)) throw new Error('Only people on the team and the main agent resolve comments');
   return storage.transaction(async tx => {
     const key = await threadKey(tx, write.threadId);
     if (key === undefined) throw new Error('This comment thread is not in the workspace');

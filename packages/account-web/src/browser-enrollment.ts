@@ -89,7 +89,7 @@ export interface PreparedBrowserInvitation {
  * browser's own access (`view`). */
 async function signBrowserInvitation(accountUrl: URL, view: DeviceView | undefined, ttlMs: number): Promise<SignedDeviceInvite> {
   const device = await currentDevice();
-  if (!device || !canConnectBrowser(device, view)) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot grant full account access. Use your recovery key to connect another browser.');
+  if (!device || !canConnectBrowser(device, view)) throw new DeviceEnrollmentError('CANNOT_DELEGATE', 'This browser cannot grant full team access. Use your recovery key to connect another browser.');
   assertEnrollmentOrigin(new URL(device.enrollUrl), accountUrl);
   const now = Date.now();
   const expiresAt = now + ttlMs;
@@ -176,7 +176,7 @@ export async function recoverAccountBrowser(handleInput: string, recoveryInput: 
     const inferred = accountHandleFromUrl(pageUrl);
     if (!inferred && !isLoopback(pageUrl) && pageUrl.origin !== siteUrl(installDomains()) && pageUrl.origin !== apiUrl(installDomains())) throw new DeviceEnrollmentError('UNSAFE_ORIGIN', `Open your account at ${accountUrlOf(installDomains(), 'your-handle')} to use a recovery key.`);
     const handle = handleInput.trim().toLowerCase();
-    if (!HANDLE.test(handle)) throw new DeviceEnrollmentError('INVALID_HANDLE', 'Use 1 to 30 lowercase letters, numbers, or hyphens for your account handle.');
+    if (!HANDLE.test(handle)) throw new DeviceEnrollmentError('INVALID_HANDLE', 'Use 1 to 30 lowercase letters, numbers, or hyphens for the team handle.');
     if (inferred && handle !== inferred) throw new DeviceEnrollmentError('ACCOUNT_MISMATCH', 'The recovery handle must match this account hostname.');
     const root = await parseRecoveryKey(savedKey);
     savedKey = '';

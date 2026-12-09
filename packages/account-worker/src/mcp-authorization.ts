@@ -283,7 +283,7 @@ export class McpAuthorizationVault {
     const now = Date.now();
     const row = this.host.storage.sql.exec<{ client_json: string; expires_at: number | null }>('SELECT client_json, expires_at FROM mcp_oauth_clients WHERE client_id = ?', clientId).toArray()[0];
     if (row && (row.expires_at === null || row.expires_at > now)) return { client: storedClientSchema.parse(JSON.parse(row.client_json)) };
-    if (!clientId.startsWith('https://')) return { problem: 'it is not registered with this account' };
+    if (!clientId.startsWith('https://')) return { problem: 'it is not registered with this team' };
     const fetched = await fetchClientDocument(clientId);
     if ('problem' in fetched) return fetched;
     const sql = this.host.storage.sql;
@@ -314,7 +314,7 @@ export class McpAuthorizationVault {
     const now = Date.now();
     const sql = this.host.storage.sql;
     if (sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM mcp_oauth_clients WHERE kind = 'dynamic' AND created_at > ?", now - REGISTRATION_WINDOW_MS).one().count >= REGISTRATIONS_PER_WINDOW) {
-      return oauthError(429, 'temporarily_unavailable', 'Too many client registrations for this account; try again in a few minutes', { 'retry-after': String(REGISTRATION_WINDOW_MS / 1000) });
+      return oauthError(429, 'temporarily_unavailable', 'Too many client registrations for this team; try again in a few minutes', { 'retry-after': String(REGISTRATION_WINDOW_MS / 1000) });
     }
     const clientId = `gsdc_${crypto.randomUUID()}`;
     const client: StoredClient = {
@@ -398,7 +398,7 @@ export class McpAuthorizationVault {
     try { raw = JSON.parse(new TextDecoder().decode(input.body)); } catch { return refuse('MCP_OAUTH_CONSENT_INVALID', 'The consent request is not JSON'); }
     if (input.operation === 'view') {
       const parsed = mcpOAuthConsentViewRequestSchema.safeParse(raw);
-      if (!parsed.success || parsed.data.userId !== config.user_id) return refuse('MCP_OAUTH_CONSENT_INVALID', 'The consent request is invalid or belongs to another account');
+      if (!parsed.success || parsed.data.userId !== config.user_id) return refuse('MCP_OAUTH_CONSENT_INVALID', 'The consent request is invalid or belongs to another team');
       const authorized = this.host.authorizeBrowser({ header: input.header, target: input.target, body: input.body, capabilities: ['rpc.read'] });
       if (authorized.status === 'error') return authorized;
       const pending = this.pending(parsed.data.requestId);
@@ -412,7 +412,7 @@ export class McpAuthorizationVault {
       } };
     }
     const parsed = mcpOAuthConsentDecisionSchema.safeParse(raw);
-    if (!parsed.success || parsed.data.userId !== config.user_id) return refuse('MCP_OAUTH_CONSENT_INVALID', 'The consent request is invalid or belongs to another account');
+    if (!parsed.success || parsed.data.userId !== config.user_id) return refuse('MCP_OAUTH_CONSENT_INVALID', 'The consent request is invalid or belongs to another team');
     const decision = parsed.data;
     const browserRequest = { header: input.header, target: input.target, body: input.body, capabilities: ['devices.manage'] satisfies DeviceCapability[] };
     const authorized = this.host.authorizeBrowser(browserRequest);
@@ -423,7 +423,7 @@ export class McpAuthorizationVault {
     const decided = () => this.host.storage.sql.exec("UPDATE mcp_oauth_requests SET state = 'decided' WHERE request_id = ? AND state = 'pending'", decision.requestId).rowsWritten === 1;
     if (decision.decision === 'deny') {
       if (!decided()) return refuse('MCP_OAUTH_REQUEST_DECIDED', 'This connection request was already answered');
-      return { status: 'ok', value: { redirectUrl: redirectWith(request.redirectUri, { error: 'access_denied', error_description: 'The account owner declined the connection', state: request.state, iss: this.issuer }) } };
+      return { status: 'ok', value: { redirectUrl: redirectWith(request.redirectUri, { error: 'access_denied', error_description: 'The person signed in to GitSpace declined the connection', state: request.state, iss: this.issuer }) } };
     }
     const { invite } = decision;
     const botId = decision.principalId !== undefined && decision.principalId !== authorized.value.principalId ? decision.principalId : null;
@@ -435,7 +435,7 @@ export class McpAuthorizationVault {
       : invite.issuer.kind === 'principal' && invite.issuer.principalId === botId && invite.issuer.signer.deviceId === browser?.deviceId;
     if (!browser?.canDelegate || !signedHere || invite.invite.userId !== config.user_id
       || invite.invite.kind !== 'client' || invite.invite.canDelegate || invite.invite.scope.kind === 'workspace') {
-      return refuse('RPC_FORBIDDEN', 'An MCP client grant needs a non-delegating client invitation for the account or its projects, signed by this browser');
+      return refuse('RPC_FORBIDDEN', 'An MCP client grant needs a non-delegating client invitation for the team or its projects, signed by this browser');
     }
     const owner = botId ?? authorized.value.principalId;
     const ceiling = await this.host.sliceCeiling(owner, bot?.value.name);
@@ -481,7 +481,7 @@ export class McpAuthorizationVault {
   private async authenticate(clientId: string, secret: string | null): Promise<string | null> {
     if (clientId.startsWith('https://')) return null;
     const row = this.host.storage.sql.exec<{ secret_hash: string | null }>("SELECT secret_hash FROM mcp_oauth_clients WHERE client_id = ? AND kind = 'dynamic'", clientId).toArray()[0];
-    if (!row) return 'This client is not registered with this account';
+    if (!row) return 'This client is not registered with this team';
     if (row.secret_hash === null) return null;
     if (secret === null) return 'This client authenticates with its client secret';
     return await tokenHash(secret) === row.secret_hash ? null : 'The client secret is wrong';

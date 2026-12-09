@@ -86,6 +86,8 @@ export function onboardingInferenceGate({ profile, models, modelsReady, modelsEr
 export function InferencePage({ inference, selectedProfileId, onSelectProfile, projects, schema, schemaLoading, schemaError, onRefreshSchema, models, imageModels, decisionModels, modelsReady, modelsLoading, modelsError, providers, onboarding = false, initialTab, settings }: InferencePageProps) {
   // Team | Yours, as on Machines: those who edit the team's profiles open on Team, everyone else on their own accounts.
   const { scope, choose } = useSettingsScope(settings === undefined || settings.teamRefusal === null);
+  // Why the viewer may not edit the team's profiles: they see them read-only, without the controls.
+  const refused = settings?.teamRefusal ?? null;
   const [dialog, setDialog] = useState<{ action: 'create' | 'rename' | 'duplicate' | 'delete'; profile: InferenceProfile | null } | null>(null);
   const [name, setName] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -147,7 +149,7 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
       {!profile ? <EmptyState title="Profile is unavailable" description="It may have been deleted. Choose an active profile; this view does not fall back to Default." /> : <section aria-label={`Inference profile ${profile.name}`} className="flex flex-col gap-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex flex-col gap-1"><h2 className="text-title font-semibold text-foreground">{profile.name}</h2><p className="text-caption text-muted-foreground">Independent configuration and credentials · <span className="tabular-nums">revision {profile.revision}</span></p></div>
-          {!onboarding ? <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={inference.pending} onClick={() => open('rename')}>Rename</Button><Button variant="secondary" disabled={inference.pending} onClick={() => open('duplicate')}>Duplicate</Button><Button variant="ghost" disabled={inference.pending || profile.id === DEFAULT_INFERENCE_PROFILE_ID} onClick={() => open('delete')}>Delete profile</Button></div> : null}
+          {!onboarding && refused === null ? <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={inference.pending} onClick={() => open('rename')}>Rename</Button><Button variant="secondary" disabled={inference.pending} onClick={() => open('duplicate')}>Duplicate</Button><Button variant="ghost" disabled={inference.pending || profile.id === DEFAULT_INFERENCE_PROFILE_ID} onClick={() => open('delete')}>Delete profile</Button></div> : null}
         </div>
         <div className="flex flex-col gap-2 text-caption text-muted-foreground">
           <p>Changes apply to the next admitted execution. Already running work keeps its original profile until it settles.</p>
@@ -156,12 +158,13 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
         </div>
         {schemaError ? <div role="alert" className="text-caption text-destructive">{schemaError}<Button variant="ghost" onClick={onRefreshSchema}>Retry editor metadata</Button></div> : null}
         {modelsError ? <p role="alert" className="text-caption text-destructive">Models: {modelsError}. Connect this profile’s providers or refresh. Existing selections are preserved.</p> : !modelsReady ? <p role="status" className="text-caption text-muted-foreground">{modelsLoading ? 'Loading this profile’s models…' : 'This profile’s model catalog is not ready yet.'}</p> : !models.length ? <p className="text-caption text-muted-foreground">No runnable models in this profile. Connect a provider on the Providers tab.</p> : null}
-        {editor?.missingDefaults.length ? <p role="alert" className="text-caption text-destructive">Editor defaults are unavailable for {editor.missingDefaults.join(', ')}. Refresh cloud metadata. Account values are not substituted.</p> : null}
-        {schemaLoading && !schema.length ? <p role="status" className="text-caption text-muted-foreground">Loading editor metadata…</p> : <RuntimeSettingsEditor key={profile.id} profileId={profile.id} sections={['Models', 'Providers', 'Services']} tab={tab} onTabChange={setTab} runtimeSettings={editor?.items ?? []} runtimeGeneration={profile.revision} models={models} imageModels={imageModels} decisionModels={decisionModels} modelsReady={modelsReady} ai={inference.ai ?? null} providers={section} saving={inference.pending || !!schemaError} onSetRuntimeSetting={async (path, value) => { await inference.update(profile, profile.name, updatedProfileSettings(profile, path, value)); }} />}
+        {editor?.missingDefaults.length ? <p role="alert" className="text-caption text-destructive">Editor defaults are unavailable for {editor.missingDefaults.join(', ')}. Refresh cloud metadata. The team’s values are not substituted.</p> : null}
+        {refused !== null ? <p data-inference-read-only className="text-caption text-muted-foreground">Owners and Admins edit this profile’s models, providers and services.</p>
+          : schemaLoading && !schema.length ? <p role="status" className="text-caption text-muted-foreground">Loading editor metadata…</p> : <RuntimeSettingsEditor key={profile.id} profileId={profile.id} sections={['Models', 'Providers', 'Services']} tab={tab} onTabChange={setTab} runtimeSettings={editor?.items ?? []} runtimeGeneration={profile.revision} models={models} imageModels={imageModels} decisionModels={decisionModels} modelsReady={modelsReady} ai={inference.ai ?? null} providers={section} saving={inference.pending || !!schemaError} onSetRuntimeSetting={async (path, value) => { await inference.update(profile, profile.name, updatedProfileSettings(profile, path, value)); }} />}
         <section aria-label="Project assignments" className="flex flex-col gap-3">
           <h3 className="text-subtitle font-semibold">Affected projects <span className="tabular-nums">({affected.length})</span></h3>
-          {affected.length ? affected.map((project) => <div key={project.id} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{project.name}</span><ProjectInferenceSelector projectId={project.id} projectName={project.name} /></div>) : <p className="text-caption text-muted-foreground">No projects use this profile yet.</p>}
-          {others.length ? <><h3 className="pt-3 text-subtitle font-semibold">Assign other projects</h3>{others.map((project) => <div key={project.id} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{project.name}</span><ProjectInferenceSelector projectId={project.id} projectName={project.name} /></div>)}</> : null}
+          {affected.length ? affected.map((project) => <div key={project.id} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{project.name}</span>{refused === null ? <ProjectInferenceSelector projectId={project.id} projectName={project.name} /> : null}</div>) : <p className="text-caption text-muted-foreground">No projects use this profile yet.</p>}
+          {others.length && refused === null ? <><h3 className="pt-3 text-subtitle font-semibold">Assign other projects</h3>{others.map((project) => <div key={project.id} className="flex flex-wrap items-center justify-between gap-3"><span className="text-body">{project.name}</span><ProjectInferenceSelector projectId={project.id} projectName={project.name} /></div>)}</> : null}
         </section>
       </section>}
     </>}
@@ -179,7 +182,7 @@ export function InferencePage({ inference, selectedProfileId, onSelectProfile, p
   if (onboarding || settings === undefined) return <div className="flex flex-col gap-6">{content}</div>;
   const index = scope === 'Yours' ? 1 : 0;
   return <PageCanvas><PageHeader kicker={settings.kicker} title="Inference" description="The team’s inference profiles, one per project, and your own provider accounts."
-    actions={scope === 'Team' ? <><Button variant="ghost" disabled={inference.loading} onClick={() => void inference.refresh()}>Refresh</Button><Button variant="primary" disabled={!state || inference.pending} onClick={() => open('create')}>New profile</Button></> : undefined} />
+    actions={scope === 'Team' ? <><Button variant="ghost" disabled={inference.loading} onClick={() => void inference.refresh()}>Refresh</Button>{settings.teamRefusal === null ? <Button variant="primary" disabled={!state || inference.pending} onClick={() => open('create')}>New profile</Button> : null}</> : undefined} />
     <div className="flex flex-col gap-2 pb-6">
       <ScopeTabs scope={scope} onChoose={choose} idPrefix="inference-scope" />
       <p data-inference-owner={scope} className="text-body text-muted-foreground">{scope === 'Yours'

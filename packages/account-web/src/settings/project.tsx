@@ -70,7 +70,7 @@ export function ProjectSettingsPage({ projects, loading, projectId, page, operat
       : <JoinProjectPanel project={{ id: outside.projectId, name: outside.name }} memberCount={outside.memberCount} onJoin={() => members.api.join(outside.projectId)} onJoined={() => onOpen(outside.projectId, 'members')} />}
   </FullPage>;
   if (!project) return <FullPage back="Back to work" onBack={onBack} nav={null}><PageCanvas>
-    {loading ? <p className="py-10 text-body text-muted-foreground">Loading projects…</p> : <EmptyState title="Project not found" description="It may have been deleted. Choose another project from your account sidebar." />}
+    {loading ? <p className="py-10 text-body text-muted-foreground">Loading projects…</p> : <EmptyState title="Project not found" description="It may have been deleted. Choose another project from the sidebar." />}
   </PageCanvas></FullPage>;
   const entry = PROJECT_SETTINGS_PAGES[page];
   const nav = <>

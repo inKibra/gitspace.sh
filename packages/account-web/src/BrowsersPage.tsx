@@ -34,7 +34,7 @@ export function BrowsersPage({ status, error, now, onConfigure }: BrowsersPagePr
   const connected = paired.filter((pairing) => pairing.connected);
   const agents = paired.reduce((sum, pairing) => sum + pairing.agentsUsing, 0);
   return <PageCanvas>
-    <PageHeader kicker="Account" title="Browsers" description="The paired Chromes and cloud browsers agents use now: each paired Chrome, whether it is connected and how many agents use it, and the cloud browsers open. Browsers you signed in to GitSpace are under Settings › You › Passkeys and devices." actions={configure} />
+    <PageHeader kicker="Team" title="Browsers" description="The paired Chromes and cloud browsers agents use now: each paired Chrome, whether it is connected and how many agents use it, and the cloud browsers open. Browsers you signed in to GitSpace are under Settings › You › Passkeys and devices." actions={configure} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     {status === undefined ? error ? null : <p className="text-body text-muted-foreground">Loading paired Chromes…</p> : <>
       <div className="pb-4">{chromeScope.tabs}</div>

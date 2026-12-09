@@ -130,7 +130,7 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
 /** One membership row of a project, with its role's name. */
 export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string }
-const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this account';
+const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this team';
 
 /** A directory project's `viewerRole`, as sent. */
 interface DirectoryRole { id: string; name: string; allowed: ProjectAction[] }
@@ -1024,7 +1024,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   private workspaceProject(workspaceId: string): string {
     const projectId = this.ctx.storage.sql.exec<{ project_id: string }>('SELECT project_id FROM workspace_projects WHERE workspace_id=?', workspaceId).toArray()[0]?.project_id;
-    if (projectId === undefined) throw new Error(`Workspace ${workspaceId} is not in this account`);
+    if (projectId === undefined) throw new Error(`Workspace ${workspaceId} is not in this team`);
     return projectId;
   }
 
@@ -2533,7 +2533,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
 
   /** Initializes canonical base metadata only; never creates or acquires a checkout. */
   ensureBaseWorkspace(input: { userId: string; projectId: string }): CloudWorkspaceDefinition {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Account does not own this project authority');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('This team does not own this project authority');
     const project = this.requireProject();
     if (project.id !== input.projectId) throw new Error('Project identity mismatch');
     const existing = this.ctx.storage.sql.exec<WorkspaceRow>('SELECT * FROM workspaces WHERE workspace_id=?', project.id).toArray()[0];

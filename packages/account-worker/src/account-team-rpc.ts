@@ -45,7 +45,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   /** A person or bot still on the account. */
   const principal = async (principalId: string): Promise<PersonView> => {
     const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status !== 'removed');
-    if (!found) throw new Error('No such person or bot is on this account');
+    if (!found) throw new Error('No such person or bot is on this team');
     return found;
   };
   const nameOf = (target: PersonView) => target.displayName ?? target.email ?? target.principalId;
@@ -137,7 +137,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
       if (why) throw new Error(why);
       const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === input.principalId);
-      if (!found) throw new Error('No such person is on this account');
+      if (!found) throw new Error('No such person is on this team');
       const [projects, visible] = await Promise.all([index.principalProjects(input.principalId), actor.accountRole === 'owner' ? null : index.visibleProjects(viewer)]);
       const seen = visible === null ? null : new Set(visible.map((project) => project.id));
       return ok({ person: found, projects: projects.filter((project) => seen === null || seen.has(project.projectId)) });
@@ -145,7 +145,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   const setAccountRole = server.implement(setPersonAccountRoleContract).handler(async ({ input, errors }) => {
     try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }))); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'change account role', message: message(error) })); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
   });
   /** Removes a person (the vault commits it), then they let go of every handle they hold. */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {

@@ -110,7 +110,7 @@ export function RoleChangeDialog({ person, to, people, viewerId, onClose, onChan
   const [changed, setChanged] = useState(false);
   const change = useConfirmedChange(stepUp ? { purpose: 'team.account-role.set', targets: [person.principalId, to] } : null, async (proof) => {
     const result = await (proof ? stepUpRpcClient(proof) : rpcClient).people.setAccountRole({ principalId: person.principalId, accountRole: to, ...(losing ? { handBotsTo: handOver.plan } : {}) });
-    if (result.status === 'error') return refusalOf(result.error, 'Change account role');
+    if (result.status === 'error') return refusalOf(result.error, 'Change team role');
     setChanged(true);
     onChanged();
     return null;
@@ -120,12 +120,12 @@ export function RoleChangeDialog({ person, to, people, viewerId, onClose, onChan
   const label = promotion ? `Make ${first} ${accountRoleName(to)}` : `Change ${first} to ${accountRoleName(to)}`;
   return <FlowDialog id={promotion ? 'promote' : 'demote'} done={changed} onClose={onClose}
     title={changed ? `${first} is now ${accountRoleName(to)}` : `Change ${first} to ${accountRoleName(to)}`}
-    description={changed ? undefined : promotion ? `${name} is ${accountRoleName(from)} now. ${accountRoleName(to)} is an account role: it decides account pages; inside a project, their project role still decides.` : `${name} is ${accountRoleName(from)} now.`}
+    description={changed ? undefined : promotion ? `${name} is ${accountRoleName(from)} now. ${accountRoleName(to)} is a team role: it decides team pages; inside a project, their project role still decides.` : `${name} is ${accountRoleName(from)} now.`}
     footer={changed ? done(onClose) : <>
       <Button variant="secondary" onClick={onClose} disabled={change.busy}>Cancel</Button>
       <Button variant="primary" leadingIcon={stepUp ? glyph(Fingerprint01) : undefined} loading={change.busy} disabled={change.busy || !change.ready} onClick={change.confirm}>{stepUp ? `${label} with passkey` : label}</Button>
     </>}>
-    {changed ? <FlowSuccess title="Saved and recorded">{name}’s account role is {accountRoleName(to)} (was {accountRoleName(from)}).{losing ? handOverLine(handOver) : ''}</FlowSuccess> : <>
+    {changed ? <FlowSuccess title="Saved and recorded">{name}’s team role is {accountRoleName(to)} (was {accountRoleName(from)}).{losing ? handOverLine(handOver) : ''}</FlowSuccess> : <>
       {promotion
         ? <Facts title={`What ${first} gains`} items={[...gained, ...(to === 'owner' ? ['Lead in every project, including ones made later'] : []), ...(to === 'admin' ? ['Sees only projects they’re a member of; joins others with Join project, which is recorded'] : [])]} />
         : <Facts title={`What ${first} loses`} items={[...lost, ...(from === 'owner' ? ['Lead in every project: they keep only their own memberships'] : [])]} />}
@@ -237,7 +237,7 @@ export function NewRoleFlow({ roles, onClose, onChanged }: { roles: readonly Pro
     const taken = [...roles.map((role) => role.name), ...ACCOUNT_ROLES.map(accountRoleName)].find((entry) => entry.toLowerCase() === trimmed.toLowerCase());
     if (!trimmed) return 'Name the role, like QA or Support.';
     if (trimmed.length > 24) return 'Keep it to 24 characters: it shows on every member row.';
-    if (taken) return `${taken} is already ${ACCOUNT_ROLES.some((role) => accountRoleName(role) === taken) ? 'an account role: project roles and account roles never share names' : 'a project role'}. Pick another name.`;
+    if (taken) return `${taken} is already ${ACCOUNT_ROLES.some((role) => accountRoleName(role) === taken) ? 'a team role: project roles and team roles never share names' : 'a project role'}. Pick another name.`;
     const result = await rpcClient.projectRoles.create({ name: trimmed, description: `Started from ${source?.name ?? 'no role'}.`, allowed: source?.allowed ?? [] });
     if (result.status === 'error') return refusalOf(result.error, 'Create project role');
     setMade(result.value.name);
@@ -278,13 +278,13 @@ export function DeleteRoleDialog({ role, onClose, onChanged }: { role: ProjectRo
 
 /** A project an inviter sees, as Settings lists it. */
 export interface InviteProject { id: string; name: string }
-const INVITE_STEPS = ['Who', 'Account role', 'Projects', 'Review'] as const;
+const INVITE_STEPS = ['Who', 'Team role', 'Projects', 'Review'] as const;
 const PROJECT_ROWS = PROJECT_PERMISSIONS.flatMap((group) => group.rows);
 
 /** What an account role may do on account pages, from the fixed role table. */
 function accountRoleDetail(role: AccountRole): string {
   const labels = ACCOUNT_PERMISSIONS.rows.filter((row) => ACCOUNT_ROLE_ACTIONS[role].has(row.action)).map((row) => row.label);
-  const pages = labels.length ? labels.join(' · ') : 'Reads account pages; changes none';
+  const pages = labels.length ? labels.join(' · ') : 'Reads team pages; changes none';
   return role === 'owner' ? `${pages} · Lead in every project` : pages;
 }
 
@@ -379,7 +379,7 @@ export function InviteFlow({ viewer, view, projects, onClose, onSent }: {
     </> : null}
     {!sent && step === 0 ? <Field label="Email address" placeholder={`name@${context?.domains[0] ?? 'studio.example.com'}`} value={email} onChange={(value) => { setEmail(value); change.setError(null); }} onEnter={next}
       hint={context === null ? 'Loading the allowed email domains…' : context.domains.length ? `Allowed: ${context.domains.map((domain) => `@${domain}`).join(', ')}.` : 'No email domain is allowed yet: an Owner or Admin adds one under Invites first.'} /> : null}
-    {!sent && step === 1 ? <div role="radiogroup" aria-label="Account role" className="flex flex-col gap-2">{ACCOUNT_ROLES.map((entry) => {
+    {!sent && step === 1 ? <div role="radiogroup" aria-label="Team role" className="flex flex-col gap-2">{ACCOUNT_ROLES.map((entry) => {
       const refused = entry === 'owner' && ownerReason ? `${ownerReason}: only Owners invite Owners` : null;
       return <button key={entry} type="button" role="radio" aria-checked={entry === accountRole} data-choice={entry} disabled={refused !== null} title={refused ?? undefined} onClick={() => setAccountRole(entry)}
         className={`flex min-w-0 flex-col items-start gap-0.5 rounded-xl px-3 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-55 ${entry === accountRole ? 'bg-[color-mix(in_oklab,#6B97FF_10%,transparent)] shadow-[inset_0_0_0_1.5px_#6B97FF]' : 'shadow-[inset_0_0_0_1px_var(--border)] hover:bg-hover'}`}>
@@ -399,7 +399,7 @@ export function InviteFlow({ viewer, view, projects, onClose, onSent }: {
       {hidden.length ? <Hint>You don’t manage the members of {hidden.map((project) => project.name).join(', ')}: their Leads add people there.</Hint> : null}
     </div>) : null}
     {!sent && step === 3 ? <>
-      <Facts title="The invitation" items={[`To ${address}`, `Account role: ${accountRoleName(accountRole)}`, `Projects: ${projectLine}`, 'The link works once and expires in 7 days', 'You send the link yourself: GitSpace doesn’t email it']} />
+      <Facts title="The invitation" items={[`To ${address}`, `Team role: ${accountRoleName(accountRole)}`, `Projects: ${projectLine}`, 'The link works once and expires in 7 days', 'You send the link yourself: GitSpace doesn’t email it']} />
       <Hint>{signing.signed ? 'Creating the link needs your passkey.' : 'Signing the link with this browser…'}</Hint>
       {change.prompt}
     </> : null}
@@ -466,7 +466,7 @@ export function RevokeCredentialDialog({ person, target, own, onClose, onChanged
     plugin: `${target.label} is signed out: agents can’t use it until it is connected again.`,
   };
   const label = `Revoke ${noun}`;
-  const recorded = own ? 'It’s recorded in the account audit and your notices.' : `${first} gets a notice naming you, and the account audit records it.`;
+  const recorded = own ? 'It’s recorded in the team audit and your notices.' : `${first} gets a notice naming you, and the team audit records it.`;
   return <FlowDialog id="revoke-credential" done={revoked} onClose={onClose}
     title={revoked ? `${target.label} revoked` : `Revoke ${own ? 'your' : `${first}’s`} ${noun}`}
     footer={revoked ? done(onClose) : <>

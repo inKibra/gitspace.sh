@@ -112,7 +112,7 @@ it('shows who asks and where the answer goes, ticks what the app asked for, and 
   expect(container.querySelector('[data-oauth-redirect-host]')?.textContent).toBe('agents.example');
   expect(container.querySelector('img')?.getAttribute('src')).toBe('https://agents.example/logo.png');
   expect(['Read', 'Write', 'Talk to agents', 'Fleet', 'Decide as you'].map(label => control('checkbox', label).getAttribute('aria-checked'))).toEqual(['true', 'true', 'true', 'false', 'false']);
-  expect(control('radio', 'Whole account').getAttribute('aria-checked')).toBe('true');
+  expect(control('radio', 'Whole team').getAttribute('aria-checked')).toBe('true');
   await press(control('checkbox', 'Write'));
   await press(control('radio', '90 days'));
   await press(button('Allow'));
@@ -163,7 +163,7 @@ it('asks for the passkey on Allow when a powerful permission is ticked, and take
   root = createRoot(container);
   stepUps.passkeyAvailable = false;
   await render();
-  await press(control('checkbox', 'Account administration'));
+  await press(control('checkbox', 'Team administration'));
   expect(container.textContent).toContain('This account has no passkey yet, so confirm with your recovery key.');
   expect(button('Allow').disabled).toBe(true);
   await type(container.querySelector<HTMLInputElement>('input[placeholder="gsr_…"]')!, 'gsr_answer');
@@ -182,16 +182,16 @@ it('offers a Member only their projects with their role there, disables what the
     ] }),
   };
   await render();
-  expect(control('radio', 'Whole account').getAttribute('aria-disabled')).toBe('true');
+  expect(control('radio', 'Whole team').getAttribute('aria-disabled')).toBe('true');
   expect(control('radio', 'Only the projects I choose').getAttribute('aria-checked')).toBe('true');
-  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Your account role (Member) can\'t grant the whole account: pick projects');
-  await press(control('radio', 'Whole account'));
-  expect(control('radio', 'Whole account').getAttribute('aria-checked')).toBe('false');
+  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Your team role (Member) can\'t grant the whole team: pick projects');
+  await press(control('radio', 'Whole team'));
+  expect(control('radio', 'Whole team').getAttribute('aria-checked')).toBe('false');
   expect(container.querySelector('input[placeholder="Project name"]')).toBeNull();
 
   expect(control('checkbox', 'Fleet').getAttribute('aria-disabled')).toBe('true');
   expect(control('checkbox', 'Fleet').getAttribute('aria-checked')).toBe('false');
-  expect(container.querySelector('[data-capability-refusal="fleet.control"]')?.textContent).toBe('Your account role (Member) can\'t grant fleet.control: only Owners and Admins can');
+  expect(container.querySelector('[data-capability-refusal="fleet.control"]')?.textContent).toBe('Your team role (Member) can\'t grant fleet.control: only Owners and Admins can');
   await press(control('checkbox', 'Orchard · Designer'));
   expect(control('checkbox', 'Lifecycle control').getAttribute('aria-disabled')).toBe('true');
   expect(container.querySelector('[data-capability-refusal="lifecycle.control"]')?.textContent).toBe('Your project role in Orchard (Designer) can\'t approve environment requests');
@@ -215,7 +215,7 @@ it('connects the app as a bot its viewer manages: that bot’s projects and role
   expect(container.textContent).toContain('Allow Agents to use your GitSpace?');
   await press(control('radio', 'Release bot (release-bot) · a bot you manage'));
   expect(container.textContent).toContain('Allow Agents to use GitSpace as Release bot?');
-  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Release bot’s account role (Member) can\'t grant the whole account: pick projects');
+  expect(container.querySelector('[data-whole-account-refusal]')?.textContent).toBe('Release bot’s team role (Member) can\'t grant the whole team: pick projects');
   expect(control('radio', 'Only the projects I choose').getAttribute('aria-checked')).toBe('true');
   expect(container.querySelector('input[placeholder="Project name"]')).toBeNull();
   expect(container.textContent).toContain('Only projects Release bot is in. In each, the app acts with its project role there.');
@@ -234,7 +234,7 @@ it('connects as the person when they pick You again, with their own projects bac
   await render();
   await press(control('radio', 'Release bot (release-bot) · a bot you manage'));
   await press(control('radio', 'You'));
-  expect(control('radio', 'Whole account').getAttribute('aria-checked')).toBe('true');
+  expect(control('radio', 'Whole team').getAttribute('aria-checked')).toBe('true');
   await press(button('Allow'));
   expect(api.bots).toEqual([null]);
   expect(decisions).toMatchObject([{ body: { decision: 'allow', invite: { issuer: { kind: 'device' } } } }]);

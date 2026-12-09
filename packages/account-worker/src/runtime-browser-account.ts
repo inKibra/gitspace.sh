@@ -191,7 +191,7 @@ export function createAccountBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const carrier = browsers.find(browser => browser.approved && browser.connected) ?? browsers[0];
     if (!carrier) {
       if (command.action === 'shares') return [];
-      throw new Error('No Chrome is paired with this account, so it has no shares');
+      throw new Error('No Chrome is paired with this team, so it has no shares');
     }
     return managed(conversationId, conversation.root, { kind: 'account-relay', accountId: env.ACCOUNT_ID, pairingId: carrier.pairingId, generation: carrier.generation }, command);
   }

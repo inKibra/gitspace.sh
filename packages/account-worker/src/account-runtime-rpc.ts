@@ -90,7 +90,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
     try {
       const command = input.command, gate = SESSION_COMMAND_CLASS[command.type];
       const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, gate === 'read' ? 'rpc.read' : 'session.prompt');
-      if ((gate === 'phase' || gate === 'settings' || gate === 'instructions') && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires account administration');
+      if ((gate === 'phase' || gate === 'settings' || gate === 'instructions') && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires team administration');
       // A phase move needs its target phase; the project's Instructions are the environment's; agents, settings and
       // inference are the project's settings; comments are the commenting role's.
       const action: ProjectAction | null = gate === 'read' ? null

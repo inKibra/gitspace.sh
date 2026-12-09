@@ -409,7 +409,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const named = fleet.filter(machine => machine.id === request.machine || machine.label === request.machine);
       if (named.length > 1) throw new Error('Machine label is ambiguous; use its id');
       chosen = named[0];
-      if (!chosen) throw new Error(`No machine is named ${request.machine}. This account's machines: ${fleet.map(machine => machine.label).sort().join(', ') || 'none'}.`);
+      if (!chosen) throw new Error(`No machine is named ${request.machine}. This team's machines: ${fleet.map(machine => machine.label).sort().join(', ') || 'none'}.`);
       if (chosen.state !== 'online') throw new Error(`${chosen.label} is offline. Start GitSpace on ${chosen.label} or attach another machine.`);
       const capabilities = offered(chosen.id);
       const missing = layout.filter(need => !capabilities.has(need));
@@ -1556,8 +1556,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     } }, { name: 'account skills', read: async input => {
       // The skills on for the turn's actor and the team; the block brief comes with gitspace-ui.
       const skills = await enabledSkills(input.conversationId);
-      if (!skills.length) return input.told.skills !== undefined && input.told.skills !== 'none' ? [{ key: 'skills', version: 'none', text: 'No account skills are enabled now.' }] : [];
-      const listed = `Enabled account skills:\n${skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')}`;
+      if (!skills.length) return input.told.skills !== undefined && input.told.skills !== 'none' ? [{ key: 'skills', version: 'none', text: 'No skills are enabled now.' }] : [];
+      const listed = `Enabled skills:\n${skills.map(skill => `- ${skill.id}: ${skill.description} (read skill://${skill.id})`).join('\n')}`;
       const text = skills.some(skill => skill.id === 'gitspace-ui') ? `${UI_BLOCK_BRIEF}\n\n${listed}` : listed;
       return [{ key: 'skills', version: await sha256Hex(text), text }];
     } }, { name: 'canonical', read: async input => {

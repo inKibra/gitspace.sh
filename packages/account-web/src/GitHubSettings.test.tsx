@@ -43,8 +43,29 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 function render(overrides: Partial<ComponentProps<typeof GitHubSettings>> = {}) {
-  return act(() => root.render(<GitHubSettings github={noApp} teamGitIdentity={null} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused} {...overrides} />));
+  const { machineViewer = null, ...rest } = overrides;
+  return act(() => root.render(<GitHubSettings github={noApp} teamGitIdentity={null} machineViewer={machineViewer} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused} {...rest} />));
 }
+
+// Members never reach this page (Settings hides it); an Admin sees it, with the App's actions, which are Owners', refused.
+it('shows an Admin the App’s actions disabled with the reason, and an Owner them live', async () => {
+  const reason = "Your team role (Admin) can't manage source, releases and the GitHub App";
+  const action = (label: string) => [...document.body.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label);
+  await render({ github: installed, machineViewer: { principalId: 'p-mia', accountRole: 'admin' } });
+  expect(document.body.querySelector('[data-github-refusal]')?.textContent).toContain(reason);
+  for (const label of ['Install on GitHub', 'Replace private key', 'Uninstall…', "Yes, it's mine", 'Not mine: uninstall', 'Cancel request']) {
+    expect(action(label)?.disabled, label).toBe(true);
+    expect(action(label)?.closest('[data-refused]')?.getAttribute('data-refused'), label).toBe(reason);
+  }
+  await render({ github: installed, machineViewer: { principalId: 'p-ada', accountRole: 'owner' } });
+  expect(document.body.querySelector('[data-github-refusal]')).toBeNull();
+  for (const label of ['Install on GitHub', 'Replace private key', 'Uninstall…']) {
+    expect(action(label)?.disabled, label).toBe(false);
+    expect(action(label)?.closest('[data-refused]'), label).toBeNull();
+  }
+  await render({ github: noApp, machineViewer: { principalId: 'p-mia', accountRole: 'admin' } });
+  expect(action('Create GitHub App')?.disabled).toBe(true);
+});
 async function click(label: string) {
   const target = [...document.body.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === label);
   if (!target) throw new Error(`Missing button: ${label}`);

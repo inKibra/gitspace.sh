@@ -884,7 +884,7 @@ test('machines attach finds a machine by its platform, and a miss names what the
       expect(await attachInFreshWorkspace({ needs })).toMatchObject({ outcome: { state: 'attaching', machineId: mac }, requested: [mac] });
     }
     expect(await attachInFreshWorkspace({ needs: ['ios'] })).toMatchObject({ error: 'No online machine offers ios. Online: Desktop (linux-x64), MacBook-Pro-2.local (darwin-arm64).', requested: [] });
-    expect(await attachInFreshWorkspace({ machine: 'MacBook' })).toMatchObject({ error: 'No machine is named MacBook. This account\'s machines: Desktop, MacBook-Pro-2.local.', requested: [] });
+    expect(await attachInFreshWorkspace({ machine: 'MacBook' })).toMatchObject({ error: 'No machine is named MacBook. This team\'s machines: Desktop, MacBook-Pro-2.local.', requested: [] });
   });
 });
 

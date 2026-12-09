@@ -486,7 +486,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
-    if (!row) throw new Error('Account secret does not exist');
+    if (!row) throw new Error('Team secret does not exist');
     const base = input.projectSpaceEnabled === undefined ? true : input.projectSpaceEnabled;
     const workspaces = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
     if (typeof base !== 'boolean' || typeof workspaces !== 'boolean') throw new Error('Secret grant applicability must be boolean');
@@ -501,7 +501,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
-    if (!row) throw new Error('Account secret does not exist');
+    if (!row) throw new Error('Team secret does not exist');
     const subject = secretRuleSubject({ scope: 'team', name });
     const stored = this.storedRule(subject);
     if (stored?.projectRoles.some((entry) => entry.projectId === projectId)) {

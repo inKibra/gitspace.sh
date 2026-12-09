@@ -85,15 +85,15 @@ it('lets an Admin revoke each thing a Member connected, but never the browser as
   expect(onRevoke).toHaveBeenCalledWith({ kind: 'passkey', id: 'yubikey', label: 'YubiKey' });
 });
 
-it('shows each MCP client\'s slice: the projects the viewer sees by name, the rest counted, or the whole account', async () => {
+it('shows each MCP client\'s slice: the projects the viewer sees by name, the rest counted, or the whole team', async () => {
   await act(() => root.render(<PersonPage {...page({})} />));
   expect(container.textContent).toContain('Token · Crumb, 1 other project · rpc.read');
-  expect(container.textContent).toContain('Signed in with OAuth · Whole account · rpc.read, rpc.write');
+  expect(container.textContent).toContain('Signed in with OAuth · Whole team · rpc.read, rpc.write');
 });
 
 it('shows an Admin an Owner\'s connections with every Revoke refused, and a person their own notices', async () => {
   await act(() => root.render(<PersonPage {...page({ person: owner })} />));
-  expect(revoke('Laptop').closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Admin) can\'t change Owners');
+  expect(revoke('Laptop').closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your team role (Admin) can\'t change Owners');
   expect(container.textContent).toContain('only an Owner revokes it');
   expect(container.textContent).not.toContain('Notices');
   await act(() => root.render(<PersonPage {...page({ viewer: { principalId: member.principalId, accountRole: 'member' }, notices: [{ id: 1, at: '2026-11-30T11:00:00Z', actor: 'Ada', kind: 'credential.revoked', credential: { kind: 'device', label: 'Laptop' } }] })} />));

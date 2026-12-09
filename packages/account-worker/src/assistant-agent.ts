@@ -123,7 +123,7 @@ export async function runAssistantAgent(input: {
 export async function prepareAssistantModel(env: Env): Promise<AssistantModel | null> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const profile = (await vault.ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
-  if (!profile) throw new Error('This account has no default inference profile');
+  if (!profile) throw new Error('This team has no default inference profile');
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async (provider) => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({

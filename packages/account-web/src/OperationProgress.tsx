@@ -128,7 +128,7 @@ export function OperationProgress({ operation }: { operation: CloudProjectOperat
 
 const COPY_PHASES: Record<NonNullable<ProjectCopyOperation['phase']>, string> = {
   'reading-origin': 'reading the origin', 'checking-cache': 'checking its cache of the origin', 'filling-cache': 'filling its cache from a checkout',
-  fetching: 'fetching from the origin', publishing: 'publishing into GitSpace', 'updating-base': 'asking the account for Update base',
+  fetching: 'fetching from the origin', publishing: 'publishing into GitSpace', 'updating-base': 'asking GitSpace for Update base',
 };
 
 /** A machine's copy of a project's base branch while a page waits on it (`copyProjectThroughMachine`): its step, git's

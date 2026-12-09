@@ -80,7 +80,7 @@ export async function scopedDeviceRefusal(env: Env, userId: string, scope: Devic
   const index = accountObject(env.USER_PROJECTS, userId);
   for (const { path, input } of items) {
     if (path.startsWith('runtime.') || path.startsWith('chatter.')) continue;
-    if (!scopedProcedure(path)) return `${path} needs a sign-in for the whole account`;
+    if (!scopedProcedure(path)) return `${path} needs a sign-in for the whole team`;
     if (scope.kind === 'workspace') return `${path} is outside this sign-in's workspace`;
     if (Object.hasOwn(FILTERED_LISTS, path)) continue;
     const targets = TARGETED[path]?.(input) ?? null;

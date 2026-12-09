@@ -130,16 +130,16 @@ it('lists each person with their account role, passkeys and last passkey use, an
 it('keeps the last Owner: their role and Remove are refused until a second Owner exists', async () => {
   await open('ben', 'admin', [ada, ben, cleo]);
   // An Admin is refused an Owner's change before the last-Owner rule applies.
-  expect(refusal('Account role for Ada Vance')).toBe('Your account role (Admin) can\'t change Owners');
+  expect(refusal('Team role for Ada Vance')).toBe('Your team role (Admin) can\'t change Owners');
   await act(() => root.unmount());
   root = createRoot(container);
   await open('ada', 'owner', [ada, ben, cleo]);
-  expect(refusal('Account role for Ada Vance')).toBe('The last Owner can’t be demoted');
+  expect(refusal('Team role for Ada Vance')).toBe('The last Owner can’t be demoted');
   await act(() => root.unmount());
   root = createRoot(container);
   const dana = person('dana', 'Dana Hill', 'owner');
   await open('ada', 'owner', [ada, dana, cleo]);
-  expect(refusal('Account role for Dana Hill')).toBeNull();
+  expect(refusal('Team role for Dana Hill')).toBeNull();
   expect(refusal('Remove Dana Hill')).toBeNull();
   expect(refusal('Remove Ada Vance')).toBe('You can’t remove yourself');
 });
@@ -147,7 +147,7 @@ it('keeps the last Owner: their role and Remove are refused until a second Owner
 it('asks for a passkey to promote, then sends the change with the step-up', async () => {
   await open('ada', 'owner', [ada, ben, cleo]);
   rpc.steppedSetAccountRole.mockResolvedValue(ok({ ...cleo, accountRole: 'admin' }));
-  await click(byLabel('Account role for Cleo Park'));
+  await click(byLabel('Team role for Cleo Park'));
   await click(option('Admin'));
   expect(document.body.querySelector('[data-flow="promote"]')?.textContent).toContain('What Cleo gains');
   expect(rpc.requestStepUp).toHaveBeenCalledWith({ purpose: 'team.account-role.set', targets: ['cleo', 'admin'] });
@@ -156,13 +156,13 @@ it('asks for a passkey to promote, then sends the change with the step-up', asyn
   expect(rpc.stepUpRpcClient).toHaveBeenCalledWith('proof-1');
   expect(rpc.steppedSetAccountRole).toHaveBeenCalledWith({ principalId: 'cleo', accountRole: 'admin' });
   expect(rpc.setAccountRole).not.toHaveBeenCalled();
-  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Cleo Park’s account role is Admin (was Member)');
+  expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('Cleo Park’s team role is Admin (was Member)');
 });
 
 it('demotes an Admin without a passkey and shows the server’s refusal as it gave it', async () => {
   await open('ada', 'owner', [ada, ben, cleo]);
   rpc.setAccountRole.mockResolvedValue(refused('Ben Ortiz sponsors a bot'));
-  await click(byLabel('Account role for Ben Ortiz'));
+  await click(byLabel('Team role for Ben Ortiz'));
   await click(option('Member'));
   expect(rpc.requestStepUp).not.toHaveBeenCalled();
   await click(button('Change Ben to Member'));
@@ -172,10 +172,10 @@ it('demotes an Admin without a passkey and shows the server’s refusal as it ga
 
 it('leaves Owner changes to Owners: an Admin cannot make, change or remove an Owner', async () => {
   await open('ben', 'admin', [ada, person('dana', 'Dana Hill', 'owner'), ben, cleo]);
-  expect(refusal('Account role for Dana Hill')).toBe('Your account role (Admin) can\'t change Owners');
-  expect(refusal('Remove Dana Hill')).toBe('Your account role (Admin) can\'t change Owners');
+  expect(refusal('Team role for Dana Hill')).toBe('Your team role (Admin) can\'t change Owners');
+  expect(refusal('Remove Dana Hill')).toBe('Your team role (Admin) can\'t change Owners');
   expect(refusal('Remove Cleo Park')).toBeNull();
-  await click(byLabel('Account role for Cleo Park'));
+  await click(byLabel('Team role for Cleo Park'));
   expect(option('Owner')?.hasAttribute('data-disabled')).toBe(true);
   expect(option('Admin')?.hasAttribute('data-disabled')).toBe(false);
 });
@@ -204,7 +204,7 @@ const releaseBot: PersonView = {
 it('demotes a sponsor to Member only after saying where each bot goes: to an Owner or Admin, the viewer first, or blocked', async () => {
   await open('ada', 'owner', [ada, ben, cleo, person('dana', 'Dana Hill', 'admin'), releaseBot]);
   rpc.setAccountRole.mockResolvedValue(ok({ ...ben, accountRole: 'member' }));
-  await click(byLabel('Account role for Ben Ortiz'));
+  await click(byLabel('Team role for Ben Ortiz'));
   await click(option('Member'));
   expect(document.body.querySelector('[data-bot-hand-over]')?.textContent).toContain('Ben sponsors Release bot. A bot’s sponsor must be an Admin or Owner');
   await click(byLabel('New sponsor for Release bot'));
@@ -256,29 +256,29 @@ it('names who adds a domain when none is allowed, and refuses a Member with thei
   await open('cleo', 'member', [ada, cleo], 'invites');
   expect(document.body.textContent).toContain('No domain is allowed yet, so no one can be invited. An Owner or Admin adds one here.');
   expect(document.body.querySelector('[aria-label="Allowed email domains"] [data-read-only], section[aria-label="Allowed email domains"] [data-read-only]')?.getAttribute('data-read-only'))
-    .toBe('Your account role (Member) can\'t manage the team: Owners and Admins change the list');
-  expect(button('Add domain')?.disabled).toBe(true);
+    .toBe('Your team role (Member) can\'t manage the team: Owners and Admins change the list');
+  expect(button('Add domain')).toBeUndefined();
 });
 
 it('shows a Member the people read only, with every change refused by their account role', async () => {
   await open('cleo', 'member', [ada, ben, cleo]);
   expect(document.body.querySelector('section[aria-label="People"] [data-read-only]')?.getAttribute('data-read-only'))
-    .toBe('Your account role (Member) can\'t manage the team: only Owners and Admins change account roles and remove people');
+    .toBe('Your team role (Member) can\'t manage the team: only Owners and Admins change team roles and remove people');
   for (const name of ['Ada Vance', 'Ben Ortiz', 'Cleo Park']) {
-    expect(refusal(`Account role for ${name}`)).toBe('Your account role (Member) can\'t manage the team');
-    expect(refusal(`Remove ${name}`)).toBe('Your account role (Member) can\'t manage the team');
+    expect(byLabel(`Team role for ${name}`), name).toBeNull();
+    expect(byLabel(`Remove ${name}`), name).toBeNull();
   }
   await act(() => root.unmount());
   root = createRoot(container);
   await open('cleo', 'member', [ada, ben, cleo], 'roles');
-  expect(button('New role')?.disabled).toBe(true);
-  expect(byLabel('Engineer: Create workspaces')?.closest('button')?.disabled).toBe(true);
-  expect(byLabel('Delete QA')?.closest('button')?.disabled).toBe(true);
+  expect(button('New role')).toBeUndefined();
+  expect(byLabel('Engineer: Create workspaces')?.closest('button')).toBeNull();
+  expect(byLabel('Delete QA')).toBeNull();
 });
 
 it('edits project roles: Lead is fixed, a default toggles, a new role starts from another, and a held role’s delete shows the refusal', async () => {
   await open('ada', 'owner', [ada, ben, cleo], 'roles');
-  expect(byLabel('Lead: Create workspaces')?.closest('button')?.disabled).toBe(true);
+  expect(byLabel('Lead: Create workspaces')?.closest('button')).toBeNull();
   rpc.updateRole.mockResolvedValue(ok(roleView('engineer', 3)));
   await click(byLabel('Engineer: Delete workspaces'));
   expect(rpc.updateRole).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'engineer', allowed: [...DEFAULT_PROJECT_ROLES.engineer.allowed, 'workspace.delete'] }));
@@ -286,7 +286,7 @@ it('edits project roles: Lead is fixed, a default toggles, a new role starts fro
   await click(button('New role'));
   await type('Name', 'Admin');
   await click(button('Create role'));
-  expect(alert() ?? document.body.querySelector('[data-flow="new-role"]')?.textContent).toContain('Admin is already an account role');
+  expect(alert() ?? document.body.querySelector('[data-flow="new-role"]')?.textContent).toContain('Admin is already a team role');
   expect(rpc.createRole).not.toHaveBeenCalled();
   rpc.createRole.mockResolvedValue(ok({ ...qa, roleId: 'custom-support', name: 'Support', holders: 0 }));
   await type('Name', 'Support');
@@ -396,7 +396,7 @@ it('lists open invitations: resend signs a new 7-day link with a step-up and sho
   await open('ben', 'admin', [ada, ben], 'invites');
   expect(document.body.querySelector('[data-invite-row="inv-pat"]')).toBeNull();
   expect(inviteRow('inv-kim')?.textContent).toContain('Engineer in Crumb');
-  expect(rowButton('inv-olu', 'Resend')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Admin) can\'t change Owners');
+  expect(rowButton('inv-olu', 'Resend')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your team role (Admin) can\'t change Owners');
   expect(rowButton('inv-olu', 'Revoke')?.disabled).toBe(true);
 
   const fresh = 'https://example.gitspace.sh/#join=fresh-link';

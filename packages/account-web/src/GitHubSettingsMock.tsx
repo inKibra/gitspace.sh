@@ -271,7 +271,7 @@ function GitHubSettingsMock(): ReactElement {
         <PageCanvas>
           <PageHeader kicker="Settings" title="GitHub" description="Your GitHub App reads your private repositories and sends their events here. Without it, GitSpace reads a private repository through one of your machines, using your own access." />
           {scenario === 'today'
-            ? <div className="flex flex-col gap-8"><GitHubSettings github={TODAY} teamGitIdentity={null} onStartGitHubApp={async () => { throw new Error('mock'); }} onStartGitHubInstall={async () => '#'} onRotateGitHubKey={async () => { throw new Error('mock'); }} onGitHubAction={async () => undefined} /></div>
+            ? <div className="flex flex-col gap-8"><GitHubSettings github={TODAY} teamGitIdentity={null} machineViewer={null} onStartGitHubApp={async () => { throw new Error('mock'); }} onStartGitHubInstall={async () => '#'} onRotateGitHubKey={async () => { throw new Error('mock'); }} onGitHubAction={async () => undefined} /></div>
             : <ProposedPage scenario={scenario} />}
         </PageCanvas>
       </SidebarInset>

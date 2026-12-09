@@ -103,3 +103,16 @@ it('starts an Owner on the team’s Chromes and other people’s, badged by whos
   expect(Object.keys(cards())).toEqual([studio.pairingId]);
   expect(cards()[studio.pairingId]).toContain('Yours');
 });
+
+it('lists another person’s Chrome with their name under an Admin’s Team tab, and never under a Member’s', async () => {
+  // An Admin manages the team's browsers (`teamManager`); a Member doesn't.
+  await act(() => root.render(<BrowsersPage status={{ pairings: [office, anas], cloudWorkspaces: 0, teamManager: true }} error={null} now={NOW} onConfigure={() => undefined} />));
+  await chooseScope('Team');
+  expect(Object.keys(cards())).toEqual([office.pairingId, anas.pairingId]);
+  expect(cards()[anas.pairingId]).toContain('Ana’s');
+  await act(() => root.render(<BrowsersPage status={{ pairings: [office, anas], cloudWorkspaces: 0, teamManager: false }} error={null} now={NOW} onConfigure={() => undefined} />));
+  await chooseScope('Team');
+  expect(Object.keys(cards())).toEqual([office.pairingId]);
+  await chooseScope('Yours');
+  expect(Object.keys(cards())).toEqual([]);
+});

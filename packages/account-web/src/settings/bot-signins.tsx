@@ -25,7 +25,7 @@ type Mode =
 function reach(scope: DeviceScope | null, projects: readonly InviteProject[]): string {
   if (scope === null) return 'Unknown scope';
   const name = (id: string) => projects.find((project) => project.id === id)?.name ?? id;
-  return scope.kind === 'user' ? 'Whole account' : scope.kind === 'project' ? name(scope.projectId) : scope.kind === 'projects' ? scope.projectIds.map(name).join(', ') : 'One workspace';
+  return scope.kind === 'user' ? 'Whole team' : scope.kind === 'project' ? name(scope.projectId) : scope.kind === 'projects' ? scope.projectIds.map(name).join(', ') : 'One workspace';
 }
 
 /** The bot's sign-ins, each with Edit access, Rotate secret (client secrets) and Revoke, and New client secret. */

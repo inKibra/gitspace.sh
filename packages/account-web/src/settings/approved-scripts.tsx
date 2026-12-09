@@ -156,8 +156,11 @@ export function ScriptDetailDialog({ script, context, onChanged, onClose }: { sc
   return <FlowDialog id="script-detail" wide title={<span className="font-mono">{script.name}</span>} description={script.description} onClose={onClose}
     footer={<>
       <Button variant="ghost" onClick={onClose}>Close</Button>
-      <Act reason={editRefusal} variant="secondary" onClick={() => setFlow('edit')}>Edit</Act>
-      <Act reason={revokeRefusal} variant="secondary" onClick={() => setFlow('revoke')}>Revoke</Act>
+      {/* Who keeps the script decides Edit and Revoke: everyone else doesn't see them. */}
+      {keeper ? null : <>
+        <Act reason={editRefusal} variant="secondary" onClick={() => setFlow('edit')}>Edit</Act>
+        <Act reason={revokeRefusal} variant="secondary" onClick={() => setFlow('revoke')}>Revoke</Act>
+      </>}
       {script.scope === 'team' ? null : <Act reason={promoteRefusal} variant="secondary" onClick={() => setFlow('promote')}>Promote</Act>}
       {pending && !revoked ? <a data-script-review={pending.n} href={scriptApprovalUrl(script.id, pending.n).pathname}><Button variant="primary">Review v{pending.n}</Button></a> : null}
     </>}>

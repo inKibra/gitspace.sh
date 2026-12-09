@@ -443,9 +443,9 @@ describe('OAuth for /mcp', () => {
     expect(ceiling?.capabilities.find((capability) => capability.id === 'lifecycle.control')?.byProject[orchard]).toContain('(Designer)');
 
     const refused = (message: string) => ({ status: 403, json: { status: 'error', error: { code: 'MCP_SLICE_REFUSED', message: expect.stringContaining(message) } } });
-    expect(await allow(robin, requestId, ['rpc.read'])).toEqual(refused('Your account role (Member) can\'t grant the whole account'));
+    expect(await allow(robin, requestId, ['rpc.read'])).toEqual(refused('Your team role (Member) can\'t grant the whole team'));
     expect(await allow(robin, requestId, ['rpc.read', 'lifecycle.control'], { kind: 'project', projectId: orchard })).toEqual(refused('Your project role in Orchard (Designer)'));
-    expect(await allow(robin, requestId, ['rpc.read', 'account.admin'], { kind: 'project', projectId: orchard })).toEqual(refused('Your account role (Member) can\'t grant account.admin'));
+    expect(await allow(robin, requestId, ['rpc.read', 'account.admin'], { kind: 'project', projectId: orchard })).toEqual(refused('Your team role (Member) can\'t grant account.admin'));
     // Within the ceiling, the same request is granted.
     expect((await allow(robin, requestId, ['rpc.read'], { kind: 'project', projectId: orchard })).status).toBe(200);
 
@@ -462,7 +462,7 @@ describe('OAuth for /mcp', () => {
       const response = await call(`${ORIGIN}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-gitspace-user': env.ACCOUNT_ID, [RPC_DEVICE_HEADER]: signRpcRequest({ deviceId: robin.deviceId, signingPrivateKey: robin.key, method: 'POST', path, body }) } });
       return { status: response.status, json: answerSchema.parse(await response.json()) };
     };
-    expect(await create({ kind: 'user' }, ['rpc.read'], 7 * 86_400_000)).toEqual(refused('Your account role (Member) can\'t grant the whole account'));
+    expect(await create({ kind: 'user' }, ['rpc.read'], 7 * 86_400_000)).toEqual(refused('Your team role (Member) can\'t grant the whole team'));
     expect(await create({ kind: 'project', projectId: orchard }, ['lifecycle.control'], 7 * 86_400_000)).toEqual(refused('(Designer)'));
     expect(await create({ kind: 'project', projectId: orchard }, ['rpc.read'], null)).toEqual(refused('needs an expiry, at most 1 year away'));
     expect((await create({ kind: 'project', projectId: orchard }, ['rpc.read'], 7 * 86_400_000)).status).toBe(200);

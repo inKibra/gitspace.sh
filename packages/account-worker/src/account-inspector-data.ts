@@ -59,7 +59,7 @@ export interface InspectorCloudContext {
 /** Resolves canonical identity only: stored rows of the workspace and its project, read in parallel when the caller
  * names the project. It never opens the workspace's runtime. */
 export async function readInspectorContext(env: Env, userId: string, spaceId: string, projectId?: string, expectedGeneration?: number): Promise<InspectorCloudContext> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('Account does not own this inspector scope');
+  if (userId !== env.ACCOUNT_ID) throw new Error('This team does not own this inspector scope');
   const placementRead = accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`).get();
   const resolvedProjectId = projectId ?? (await placementRead)?.projectId
     ?? await accountObject(env.USER_PROJECTS, userId).locateWorkspace(spaceId, { principalId: userId, accountRole: 'owner' });

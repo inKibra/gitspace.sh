@@ -103,9 +103,9 @@ describe('environment revisions', () => {
       .toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in ${name} (Engineer) can't edit project settings` } }) });
     expect((await view(engineer, 'environment.revisions.list', { projectId })).current?.n).toBe(2);
     const read = await call(outsider, 'environment.revisions.list', { projectId });
-    expect(read.text).toContain('Project does not belong to this account');
+    expect(read.text).toContain('Project does not belong to this team');
     expect(read.text).not.toContain('Run bun test.');
-    expect((await call(outsider, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb\nHi.'), summary: 'Hi' })).text).toContain('Project does not belong to this account');
+    expect((await call(outsider, 'environment.revisions.propose', { projectId, snapshot: snapshot('# Crumb\nHi.'), summary: 'Hi' })).text).toContain('Project does not belong to this team');
   });
 
   it('rolls back by saving the old snapshot as a new revision and keeps the history', async () => {
@@ -343,7 +343,7 @@ describe('the Environment import through the RPC', () => {
     const [engineer, viewer, outsider] = await Promise.all([person(projectId, 'engineer'), person(projectId, 'viewer'), person(projectId, null)]);
 
     // No role in the project: refused before anything is read.
-    expect((await call(outsider, 'environment.revisions.import', { projectId })).text).toContain('Project does not belong to this account');
+    expect((await call(outsider, 'environment.revisions.import', { projectId })).text).toContain('Project does not belong to this team');
     expect(opened).toEqual([]);
 
     const imported = await view(engineer, 'environment.revisions.import', { projectId });

@@ -124,7 +124,7 @@ test('personal project approvals cannot authorize another relay owner', () => fi
   await relay.setProjectSettings('project', 0, { defaultPairingId: browser.pairingId, approvals: [{ pairingId: browser.pairingId }] });
   await fixture(async other => {
     expect((await other.projectSettings('project')).browsers).toEqual([]);
-    await expect(other.placement('project', browser.pairingId)).rejects.toThrow('No Chrome is paired with this account');
+    await expect(other.placement('project', browser.pairingId)).rejects.toThrow('No Chrome is paired with this team');
   });
 }));
 test('project revocation during extension authorization prevents the subsequent tab read', () => fixture(async (relay, chrome, root) => {
@@ -414,7 +414,7 @@ test('a forgotten default Chrome is no default: approving its replacement makes 
 
 test('a relay call that cannot run says why and what to do, naming the Chromes it could use', () => fixture(async (relay, chrome) => {
   const unhelpful = /browser_control|project Settings/;
-  await expect(relay.placement('project')).rejects.toThrow(/^No Chrome is paired with this account\. Ask the user to pair one in Plugins → Browsers\.$/);
+  await expect(relay.placement('project')).rejects.toThrow(/^No Chrome is paired with this team\. Ask the user to pair one in Plugins → Browsers\.$/);
   const a = await chrome('A'), b = await chrome('B');
   await relay.setChrome(a.pairingId, { name: 'Work' }); await relay.setChrome(b.pairingId, { name: 'Home' });
   const work = `"Work" (${a.pairingId}, online)`, home = `"Home" (${b.pairingId}, online)`;

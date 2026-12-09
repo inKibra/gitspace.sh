@@ -107,9 +107,9 @@ it('adds a connection with ordinary permissions without asking for a passkey; a 
 it('offers a Member a slice of their projects, disables capabilities their roles refuse with the reason, and expires in 30 days', async () => {
   status = { ...fallback, ceiling: sliceCeiling({ accountRole: 'member', memberships: [{ projectId: 'orchard-1', projectName: 'Orchard', role: DEFAULT_PROJECT_ROLES.designer }] }) };
   await render();
-  expect(document.body.textContent).toContain('Your account role (Member) can\'t grant the whole account: pick projects. Only projects you’re in');
+  expect(document.body.textContent).toContain('Your team role (Member) can\'t grant the whole team: pick projects. Only projects you’re in');
   expect(switchDisabled('Fleet')).toBe(true);
-  expect(document.body.textContent).toContain('Your account role (Member) can\'t grant fleet.control: only Owners and Admins can');
+  expect(document.body.textContent).toContain('Your team role (Member) can\'t grant fleet.control: only Owners and Admins can');
   expect(switchDisabled('Lifecycle control')).toBe(true);
   expect(document.body.textContent).toContain('Your project role in Orchard (Designer) can\'t approve environment requests');
   expect(switchDisabled('Read')).toBe(false);

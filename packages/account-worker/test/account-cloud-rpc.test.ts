@@ -393,7 +393,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     const fixture = await account(['rpc.read', 'rpc.write'], 'client');
     const result = await SELF.fetch(fixture.request(single('environment.approve', { spaceId: 'any-space', executionHash: `sha256:${'a'.repeat(64)}`, scope: 'workspace' })));
     expect(result.status).toBe(403);
-    expect(await result.json()).toEqual({ error: { code: 'RPC_FORBIDDEN', message: 'environment.approve requires account-scoped lifecycle.control' } });
+    expect(await result.json()).toEqual({ error: { code: 'RPC_FORBIDDEN', message: 'environment.approve requires team-scoped lifecycle.control' } });
   });
 });
 
@@ -2164,9 +2164,9 @@ describe('the account policy by account role', () => {
       ['deployment.launch', launch, 'manage source, releases and the GitHub App', false],
     ];
     for (const [path, input, phrase, adminMay] of cases) {
-      expect(await call(member, path, input), path).toEqual(refusal(`Your account role (Member) can't ${phrase}`));
+      expect(await call(member, path, input), path).toEqual(refusal(`Your team role (Member) can't ${phrase}`));
       if (adminMay) expect((await call(admin, path, input)).text, path).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
-      else expect(await call(admin, path, input), path).toEqual(refusal(`Your account role (Admin) can't ${phrase}`));
+      else expect(await call(admin, path, input), path).toEqual(refusal(`Your team role (Admin) can't ${phrase}`));
       expect((await call(owner, path, input)).text, path).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
     }
     // Past the policy, machine work meets its routing checks.
@@ -2188,7 +2188,7 @@ describe('the account policy by account role', () => {
     for (const [id, owner] of [[own, member.principalId], [team, undefined], [theirs, other.principalId]] as const) {
       await catalog.putMachine({ id, label: id, state: 'offline', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
     }
-    const forbidden = refusal('Your account role (Member) can\'t manage team machines and browsers');
+    const forbidden = refusal('Your team role (Member) can\'t manage team machines and browsers');
     const notes = (machineId: string) => ({ machineId, notes: 'Bun and the Android SDK' });
     try {
       expect(parse((await call(member, 'machine.updateNotes', notes(own))).text)).toMatchObject({ status: 'ok', value: { id: own, notes: 'Bun and the Android SDK', owner: member.principalId } });
@@ -2205,7 +2205,7 @@ describe('the account policy by account role', () => {
       expect(given).toMatchObject({ status: 'ok', value: { id: team } });
       expect(given.value).not.toHaveProperty('owner');
       expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);
-      expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: 'p-nobody' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A machine is given to an active person or bot of the account' } } });
+      expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: 'p-nobody' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A machine is given to an active person or bot of the team' } } });
     } finally {
       for (const id of [own, team, theirs]) await catalog.removeMachine(id);
     }
@@ -2218,7 +2218,7 @@ describe('the account policy by account role', () => {
     const name = `Web ${crypto.randomUUID().slice(0, 8)}`;
     const content = { checks: [{ label: 'bun', command: 'bun --version', install: 'curl -fsSL https://bun.sh/install | bash' }], setup: '', teardown: '' };
     const profile = { name, summary: 'bun', image: null, note: '', ...content, hash: await machineProfileHash(content) };
-    expect(await call(member, 'machine.profiles.save', profile)).toEqual(refusal('Your account role (Member) can\'t manage team machines and browsers'));
+    expect(await call(member, 'machine.profiles.save', profile)).toEqual(refusal('Your team role (Member) can\'t manage team machines and browsers'));
     // An Admin's save approves the version for team machines, with their passkey.
     const request = admin.request(single('machine.profiles.save', profile));
     const view = await passkeyChallenge({ deviceId: admin.deviceId, key: admin.signingPrivateKey }, 'machine-profile.approve', ['profile', `new:${name}`, profile.hash]);
@@ -2229,7 +2229,7 @@ describe('the account policy by account role', () => {
     const created = z.object({ value: z.object({ profiles: z.array(z.object({ id: z.string(), name: z.string() })) }) }).parse(saved).value.profiles.find((entry) => entry.name === name);
     if (!created) throw new Error('The Admin\'s profile was not saved');
     expect(parse((await call(member, 'machine.profiles.list')).text)).toMatchObject({ status: 'ok', value: { profiles: expect.arrayContaining([expect.objectContaining({ id: created.id, name })]) } });
-    expect(await call(member, 'machine.profiles.remove', { id: created.id })).toEqual(refusal('Your account role (Member) can\'t manage team machines and browsers'));
+    expect(await call(member, 'machine.profiles.remove', { id: created.id })).toEqual(refusal('Your team role (Member) can\'t manage team machines and browsers'));
     expect(parse((await call(owner, 'machine.profiles.remove', { id: created.id })).text)).toMatchObject({ status: 'ok' });
     expect(parse((await call(member, 'machine.profiles.list')).text).value.profiles).not.toContainEqual(expect.objectContaining({ id: created.id }));
   });
@@ -2255,7 +2255,7 @@ describe('the account policy by account role', () => {
     const member = await person('member');
     const before = await skillIn(member, 'team', 'space-chain');
     const change = { id: before.id, expectedRevision: before.revision, enabled: !before.enabled, scope: before.scope, exceptions: [], assignments: [] };
-    expect(await call(member, 'skills.update', { scope: 'team', update: change })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await call(member, 'skills.update', { scope: 'team', update: change })).toEqual(refusal('Your team role (Member) can\'t manage team plugins and skills'));
     expect(await skillIn(member, 'team', 'space-chain')).toEqual(before);
     expect(parse((await call(admin, 'skills.update', { scope: 'team', update: change })).text)).toMatchObject({ status: 'ok' });
     const after = { ...before, enabled: !before.enabled, revision: before.revision + 1 };
@@ -2296,7 +2296,7 @@ describe('the account policy by account role', () => {
 
     // The platform offers nothing and has no /credits route.
     network.use(http.get(creditsPath, () => new HttpResponse(null, { status: 404 })));
-    expect(await call(member, 'providers.credits.enable', { profileId: 'default' })).toEqual(refusal('Your account role (Member) can\'t edit inference profiles'));
+    expect(await call(member, 'providers.credits.enable', { profileId: 'default' })).toEqual(refusal('Your team role (Member) can\'t edit inference profiles'));
     expect(failure((await call(admin, 'providers.credits.enable', { profileId: 'default' })).text)).toBe(notOffered);
     expect(parse((await call(member, 'credits.view')).text)).toMatchObject({ status: 'ok', value: { offered: false, reason: notOffered, view: null } });
 
@@ -2323,9 +2323,9 @@ describe('the account policy by account role', () => {
 
   it('refuses a Member\'s API client as it refuses the Member, and an account client without account.admin by its device', async () => {
     const memberClient = await person('member', ['rpc.read', 'rpc.write', 'account.admin'], 'client');
-    expect(await call(memberClient, 'inference.create', { name: 'Gated', sourceProfileId: null })).toEqual(refusal('Your account role (Member) can\'t edit inference profiles'));
+    expect(await call(memberClient, 'inference.create', { name: 'Gated', sourceProfileId: null })).toEqual(refusal('Your team role (Member) can\'t edit inference profiles'));
     const ownerClient = await account(['rpc.read', 'rpc.write'], 'client');
-    expect(await call(ownerClient, 'github.app.rotateKey', {})).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'github.app.rotateKey requires account-scoped account.admin' } }) });
+    expect(await call(ownerClient, 'github.app.rotateKey', {})).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'github.app.rotateKey requires team-scoped account.admin' } }) });
   });
 
   it('lists and revokes only a Member\'s own devices; an Admin manages everyone\'s but an Owner\'s', async () => {
@@ -2343,9 +2343,9 @@ describe('the account policy by account role', () => {
     expect(await listed(owner)).toEqual(expect.arrayContaining([ownerDevice, adminDevice, memberDevice]));
 
     const revoke = async (fixture: { request: (envelope: unknown) => Request }, deviceId: string) => (await call(fixture, 'devices.revoke', { deviceId })).text;
-    expect(await revoke(member, admin.deviceId)).toContain('Your account role (Member) can\'t manage the team');
-    expect(await revoke(member, owner.deviceId)).toContain('Your account role (Member) can\'t change Owners');
-    expect(await revoke(admin, owner.deviceId)).toContain('Your account role (Admin) can\'t change Owners');
+    expect(await revoke(member, admin.deviceId)).toContain('Your team role (Member) can\'t manage the team');
+    expect(await revoke(member, owner.deviceId)).toContain('Your team role (Member) can\'t change Owners');
+    expect(await revoke(admin, owner.deviceId)).toContain('Your team role (Admin) can\'t change Owners');
     expect(parse(await revoke(admin, member.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: member.deviceId } });
     const second = await person('member');
     expect(parse(await revoke(second, second.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: second.deviceId } });
@@ -2366,8 +2366,8 @@ describe('the account policy by account role', () => {
     expect(await result(owner, 'mcp.connections.create', { scope: 'team', connection: draft })).toMatchObject({ status: 'ok', value: { id: 'ledger', scope: 'team', principalId: owner.userId, revision: 1 } });
     expect(await result(admin, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 1, connection: { ...draft, label: 'Ledger CRM' } }))
       .toMatchObject({ status: 'ok', value: { id: 'ledger', scope: 'team', principalId: owner.userId, label: 'Ledger CRM', revision: 2 } });
-    expect(await call(lead, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 2, connection: draft })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
-    expect(await call(lead, 'mcp.connections.delete', { scope: 'team', connectionId: 'ledger', expectedRevision: 2 })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await call(lead, 'mcp.connections.update', { scope: 'team', connectionId: 'ledger', expectedRevision: 2, connection: draft })).toEqual(refusal('Your team role (Member) can\'t manage team plugins and skills'));
+    expect(await call(lead, 'mcp.connections.delete', { scope: 'team', connectionId: 'ledger', expectedRevision: 2 })).toEqual(refusal('Your team role (Member) can\'t manage team plugins and skills'));
 
     // The Lead sees the team's plugin and turns it on in their project with no account action.
     expect(await listed(lead)).toEqual(['team:ledger']);
@@ -2400,7 +2400,7 @@ describe('the account policy by account role', () => {
     const test = async (fixture: { request: (envelope: unknown) => Request }, scope: 'team' | 'personal', machineId: string) => parse((await call(fixture, 'mcp.connections.test', { scope, connection: draft(machineId) })).text);
     const refused = (message: string) => ({ status: 'error', error: { data: { message } } });
 
-    expect(await call(lead, 'mcp.connections.test', { scope: 'team', connection: draft(team) })).toEqual(refusal('Your account role (Member) can\'t manage team plugins and skills'));
+    expect(await call(lead, 'mcp.connections.test', { scope: 'team', connection: draft(team) })).toEqual(refusal('Your team role (Member) can\'t manage team plugins and skills'));
     expect(await test(lead, 'personal', team)).toMatchObject(refused('ledger-cloud-2 isn’t yours: a server of your own runs on one of your machines'));
     expect(await test(owner, 'team', leads)).toMatchObject(refused('rinas-mac isn’t a team machine: a team server runs on a team machine'));
     expect(await test(owner, 'team', away)).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-host-offline', data: { machineId: away, reason: 'Unavailable: ledger-away is offline' } } });
@@ -2664,13 +2664,13 @@ describe('team management', () => {
     const owners = env.ACCOUNT_ID;
 
     expect(PeopleSchema.parse(await value(member, 'people.list')).map((entry) => [entry.principalId, entry.accountRole])).toEqual(expect.arrayContaining([[owners, 'owner'], [admin.principalId, 'admin'], [member.principalId, 'member']]));
-    expect((await call(member, 'people.get', { principalId: admin.principalId })).text).toContain('Your account role (Member) can\'t manage the team');
+    expect((await call(member, 'people.get', { principalId: admin.principalId })).text).toContain('Your team role (Member) can\'t manage the team');
     expect(await value(member, 'people.get', { principalId: member.principalId })).toMatchObject({ person: { principalId: member.principalId, accountRole: 'member' }, projects: [] });
 
     const setRole = (caller: Caller, principalId: string, accountRole: string, proof: string | null = null) => call(caller, 'people.setAccountRole', { principalId, accountRole }, proof);
-    expect(await setRole(member, admin.principalId, 'member')).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
-    expect((await setRole(admin, member.principalId, 'owner')).text).toContain('Your account role (Admin) can\'t change Owners');
-    expect((await setRole(admin, owners, 'member')).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect(await setRole(member, admin.principalId, 'member')).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
+    expect((await setRole(admin, member.principalId, 'owner')).text).toContain('Your team role (Admin) can\'t change Owners');
+    expect((await setRole(admin, owners, 'member')).text).toContain('Your team role (Admin) can\'t change Owners');
     // A promotion takes a passkey, for exactly that change.
     expect((await setRole(admin, member.principalId, 'admin')).text).toContain('use your recovery key, to confirm this');
     expect((await setRole(admin, member.principalId, 'admin', await stepUp(admin, 'team.account-role.set', [admin.principalId, 'admin']))).text).toContain('issued for another action');
@@ -2698,14 +2698,14 @@ describe('team management', () => {
     const admin = await person('admin');
     const member = await person('member');
     const audit = await auditFrom();
-    expect(await call(member, 'people.remove', { principalId: admin.principalId })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
-    expect((await call(admin, 'people.remove', { principalId: env.ACCOUNT_ID })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect(await call(member, 'people.remove', { principalId: admin.principalId })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
+    expect((await call(admin, 'people.remove', { principalId: env.ACCOUNT_ID })).text).toContain('Your team role (Admin) can\'t change Owners');
     expect((await call(owner, 'people.remove', { principalId: env.ACCOUNT_ID })).text).toContain('The last Owner can’t be removed');
     expect(await value(admin, 'people.remove', { principalId: member.principalId })).toEqual({ principalId: member.principalId, revokedDevices: 1, revokedPasskeys: 0 });
     expect((await call(member, 'people.list')).status).toBe(401);
     expect(z.array(z.object({ deviceId: z.string(), revokedAt: z.string().nullable() })).parse(await value(owner, 'devices.list')).find((device) => device.deviceId === member.deviceId)?.revokedAt).toEqual(expect.any(String));
     expect(PeopleSchema.parse(await value(owner, 'people.list'))).toContainEqual(expect.objectContaining({ principalId: member.principalId, status: 'removed' }));
-    expect((await call(admin, 'people.remove', { principalId: member.principalId })).text).toContain('No such person is on this account');
+    expect((await call(admin, 'people.remove', { principalId: member.principalId })).text).toContain('No such person is on this team');
     expect(await audit()).toEqual([['person.remove', admin.principalId, member.principalId]]);
   });
 
@@ -2719,7 +2719,7 @@ describe('team management', () => {
 
     await value(owner, 'projects.members.add', member(lead.principalId, 'lead'));
     expect((await call(admin, 'projects.members.add', member(outsider.principalId, 'viewer'))).text).toContain(`a member of ${project}: join it first`);
-    expect(await call(viewer, 'projects.members.join', { projectId })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect(await call(viewer, 'projects.members.join', { projectId })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
     expect((await call(owner, 'projects.members.join', { projectId })).text).toContain('Owners lead every project without joining');
     expect(await value(admin, 'projects.members.join', { projectId })).toMatchObject({ principalId: admin.principalId, roleId: 'lead', joinedVia: 'join' });
     expect(await value(lead, 'projects.members.add', member(viewer.principalId, 'viewer'))).toMatchObject({ principalId: viewer.principalId, roleId: 'viewer', role: 'Viewer', joinedVia: 'direct', addedBy: lead.principalId });
@@ -2729,7 +2729,7 @@ describe('team management', () => {
     expect((await call(lead, 'projects.members.add', member(env.ACCOUNT_ID, 'viewer'))).text).toContain('is an Owner: only an Owner');
     expect((await call(owner, 'projects.members.add', member(env.ACCOUNT_ID, 'viewer'))).text).toContain('is an Owner: Owners lead every project');
     expect(await value(admin, 'projects.members.setRole', member(viewer.principalId, 'engineer'))).toMatchObject({ roleId: 'engineer', role: 'Engineer' });
-    expect((await call(outsider, 'projects.members.list', { projectId })).text).toContain('Project does not belong to this account');
+    expect((await call(outsider, 'projects.members.list', { projectId })).text).toContain('Project does not belong to this team');
 
     const listed = z.array(z.object({ principalId: z.string(), roleId: z.string(), joinedVia: z.string() })).parse(await value(viewer, 'projects.members.list', { projectId }));
     expect(listed[0]).toEqual({ principalId: env.ACCOUNT_ID, roleId: 'lead', joinedVia: 'owner' });
@@ -2755,7 +2755,7 @@ describe('team management', () => {
     const member = await person('member');
     const audit = await auditFrom();
     const reviewer = { name: 'Reviewer', description: 'Reviews and posts', allowed: ['phase.review', 'chatter.post'] };
-    expect(await call(member, 'projectRoles.create', reviewer)).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t edit project roles') });
+    expect(await call(member, 'projectRoles.create', reviewer)).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t edit project roles') });
     const created = z.object({ roleId: z.string(), custom: z.boolean(), holders: z.number() }).parse(await value(admin, 'projectRoles.create', reviewer));
     expect(created).toEqual({ roleId: expect.stringMatching(/^custom-/u), custom: true, holders: 0 });
     expect((await call(admin, 'projectRoles.create', { ...reviewer, name: 'reviewer' })).text).toContain('A project role named reviewer already exists');
@@ -2789,7 +2789,7 @@ describe('team management', () => {
     expect((await call(owner, 'team.domains.add', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is already allowed');
     expect((await call(admin, 'team.domains.add', { domain: 'gmail.com' })).text).toContain('@gmail.com is a public email provider');
     expect((await call(admin, 'team.domains.add', { domain: 'not a domain' })).text).toContain('use the part after the @');
-    expect(await call(member, 'team.domains.add', { domain: 'other.example' })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+    expect(await call(member, 'team.domains.add', { domain: 'other.example' })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
     expect(await value(member, 'team.domains.list')).toMatchObject([{ domain: 'studio.crumbco.example' }]);
     expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example', revokedInvites: 0 });
     expect((await call(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is not an allowed domain');
@@ -2798,7 +2798,7 @@ describe('team management', () => {
 
   it('refuses an Owner\'s API client team changes without account.admin', async () => {
     const client = await account(['rpc.read', 'rpc.write'], 'client');
-    expect(await call(client, 'team.domains.add', { domain: 'studio.crumbco.example' })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'team.domains.add requires account-scoped account.admin' } }) });
+    expect(await call(client, 'team.domains.add', { domain: 'studio.crumbco.example' })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'RPC_FORBIDDEN', message: 'team.domains.add requires team-scoped account.admin' } }) });
   });
 
   /** A seven-day invitation link signed by `from`'s browser, as the People page signs one. */
@@ -2855,8 +2855,8 @@ describe('team management', () => {
     const audit = await auditFrom();
     expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('Add an allowed email domain first');
     await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
-    expect(await invite(member, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
-    expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'owner' })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect(await invite(member, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
+    expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'owner' })).text).toContain('Your team role (Admin) can\'t change Owners');
     expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }] })).text).toContain('join it first');
     expect((await invite(owner, { email: 'ada@other.example', accountRole: 'member' })).text).toContain('@other.example isn’t an allowed email domain');
     expect((await invite(owner, { email: 'ada@gmail.com', accountRole: 'member' })).text).toContain('@gmail.com isn’t an allowed email domain');
@@ -2904,9 +2904,9 @@ describe('team management', () => {
     expect((await join(first.link)).text).toContain('DEVICE_INVITE_CANCELLED');
 
     const grace = await sent(owner, { email: 'grace@studio.crumbco.example', accountRole: 'owner' });
-    expect((await call(admin, 'invites.revoke', { inviteId: grace.invite.inviteId })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await call(admin, 'invites.revoke', { inviteId: grace.invite.inviteId })).text).toContain('Your team role (Admin) can\'t change Owners');
     const graceToken = inviteLink(admin);
-    expect((await call(admin, 'invites.resend', { inviteId: grace.invite.inviteId, invite: graceToken }, await stepUp(admin, 'team.invite.create', [linkedInvite(graceToken).invite.inviteId]))).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await call(admin, 'invites.resend', { inviteId: grace.invite.inviteId, invite: graceToken }, await stepUp(admin, 'team.invite.create', [linkedInvite(graceToken).invite.inviteId]))).text).toContain('Your team role (Admin) can\'t change Owners');
     expect(await value(owner, 'invites.revoke', { inviteId: grace.invite.inviteId })).toMatchObject({ inviteId: grace.invite.inviteId, status: 'revoked' });
     expect((await call(owner, 'invites.revoke', { inviteId: grace.invite.inviteId })).text).toContain('This invitation was already revoked');
     expect(PeopleSchema.parse(await value(owner, 'people.list'))).toContainEqual(expect.objectContaining({ principalId: grace.invite.principalId, status: 'removed' }));
@@ -3010,10 +3010,10 @@ describe('team management', () => {
     expect((await call(member, 'people.list')).status).toBe(200);
 
     // An Admin can't take an Owner's things; a Member can't take another person's, nor read them.
-    expect((await revoke(admin, env.ACCOUNT_ID, owner.deviceId, await revokeStepUp(admin, env.ACCOUNT_ID, 'device', owner.deviceId))).text).toContain('Your account role (Admin) can\'t change Owners');
-    expect((await call(admin, 'people.revoke', { principalId: env.ACCOUNT_ID, kind: 'plugin', id: 'any-plugin' })).text).toContain('Your account role (Admin) can\'t change Owners');
+    expect((await revoke(admin, env.ACCOUNT_ID, owner.deviceId, await revokeStepUp(admin, env.ACCOUNT_ID, 'device', owner.deviceId))).text).toContain('Your team role (Admin) can\'t change Owners');
+    expect((await call(admin, 'people.revoke', { principalId: env.ACCOUNT_ID, kind: 'plugin', id: 'any-plugin' })).text).toContain('Your team role (Admin) can\'t change Owners');
     expect((await call(owner, 'people.list')).status).toBe(200);
-    expect((await revoke(member, admin.principalId, admin.deviceId, await revokeStepUp(member, admin.principalId, 'device', admin.deviceId))).text).toContain('Your account role (Member) can\'t manage the team');
+    expect((await revoke(member, admin.principalId, admin.deviceId, await revokeStepUp(member, admin.principalId, 'device', admin.deviceId))).text).toContain('Your team role (Member) can\'t manage the team');
     // The browser asking is never revoked from the page.
     expect((await revoke(member, member.principalId, member.deviceId, await revokeStepUp(member, member.principalId, 'device', member.deviceId))).text).toContain('This is the browser you’re using');
 
@@ -3027,7 +3027,7 @@ describe('team management', () => {
     const admin = await person('admin');
     const member = await person('member');
     for (const path of ['people.connections', 'people.get']) {
-      expect(await call(member, path, { principalId: admin.principalId }), path).toMatchObject({ text: expect.stringContaining('Your account role (Member) can\'t manage the team') });
+      expect(await call(member, path, { principalId: admin.principalId }), path).toMatchObject({ text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
     }
     expect(ConnectionsSchema.parse(await value(member, 'people.connections', { principalId: member.principalId })).devices).toEqual([{ deviceId: member.deviceId, current: true }]);
   });
@@ -3168,7 +3168,7 @@ describe('team management', () => {
     await value(admin, 'team.domains.add', { domain });
     const read = async (caller: Caller) => AuditPageSchema.parse(await value(caller, 'audit.list', { filter: { from } })).entries.map((row) => [row.action, row.actorId, row.subject, row.redacted, row.text]);
 
-    expect(await call(member, 'audit.list', { filter: {} })).toMatchObject({ status: 403, text: expect.stringContaining('Your account role (Member) can\'t read the audit log') });
+    expect(await call(member, 'audit.list', { filter: {} })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t read the audit log') });
     expect(await call(member, 'audit.export', { filter: {}, format: 'csv' })).toMatchObject({ status: 403 });
     expect(await read(owner)).toEqual([
       ['domain.add', admin.principalId, null, false, `Allowed invitations to @${domain}`],
@@ -3289,7 +3289,7 @@ describe('team management', () => {
       expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 1 });
       expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 1 } }]);
       // A Lead who is not an Admin never forbids the shell, alone or in a whole rule.
-      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your account role (Member) can\'t manage team secrets');
+      expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your team role (Member) can\'t manage team secrets');
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
       expect(await ruleRows(from)).toEqual([[lead.principalId, projectId, 'DEPLOY_KEY', 'root']]);
     });
@@ -3312,7 +3312,7 @@ describe('team management', () => {
       // Its grant to the project is its rule there.
       expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 1, rule: { projectRoles: [{ projectId }] } });
       const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
-      expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your account role (Member) can\'t manage team secrets' } }) });
+      expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Member) can\'t manage team secrets' } }) });
       expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 2 });
       expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 3 });
       expect(await ruleRows(from)).toEqual([

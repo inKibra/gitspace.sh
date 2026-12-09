@@ -76,7 +76,7 @@ it('lists each bot with its handle, sponsor and purpose, and refuses Create bot 
   expect(document.body.querySelector('[data-bot-row="b-release"]')?.textContent).toBe('Release botBotrelease-bot');
   expect(document.body.textContent).toContain('Sponsored by Theo Park · Cuts releases');
   expect(document.body.querySelector('[data-person-row]')).toBeNull();
-  expect(button('Create bot')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Member) can\'t manage bots');
+  expect(button('Create bot')).toBeUndefined();
 });
 
 it('creates a bot: suggests its handle, takes only an Owner or Admin as sponsor, offers roles within the creator’s own, and confirms with a passkey naming handle and sponsor', async () => {
@@ -133,7 +133,7 @@ it('opens Create bot named after a legacy API client for an Owner or Admin, and 
 
 it('opens a bot’s own pages for an Owner or Admin, and refuses a Member', async () => {
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="rina" role="member" projects={projects} onChanged={() => {}} />));
-  expect(document.body.querySelector('[data-bot-open="b-release"]')?.closest('[data-refused]')?.getAttribute('data-refused')).toBe('Your account role (Member) can\'t manage bots');
+  expect(document.body.querySelector('[data-bot-open="b-release"]')).toBeNull();
   await act(() => root.render(<BotsSection people={[maya, theo, rina, releaseBot]} viewerId="theo" role="admin" projects={projects} onChanged={() => {}} />));
   const open = document.body.querySelector<HTMLAnchorElement>('a[data-bot-open="b-release"]');
   expect(new URL(open?.href ?? '').search).toBe('?page=profile&bot=b-release');

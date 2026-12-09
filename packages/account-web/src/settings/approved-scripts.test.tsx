@@ -107,6 +107,25 @@ it('shows a Member only their own personal scripts as theirs, and a bot’s page
   expect(document.body.textContent).toContain('Release bot’s approved scripts');
 });
 
+it('shows a Member a team script with no Edit or Revoke, and an Admin both', async () => {
+  library = [script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'echo seed')])];
+  const labels = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim());
+  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+  await settle();
+  await click(button('Open'));
+  expect(labels()).not.toContain('Edit');
+  expect(labels()).not.toContain('Revoke');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  session.principalId = 'theo';
+  session.role = 'admin';
+  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+  await settle();
+  await click(button('Open'));
+  expect(labels()).toContain('Edit');
+  expect(labels()).toContain('Revoke');
+});
+
 it('revokes with the typed name and a passkey naming the script, warns when it is the only approved version, and shows it revoked', async () => {
   session.principalId = 'theo';
   session.role = 'admin';

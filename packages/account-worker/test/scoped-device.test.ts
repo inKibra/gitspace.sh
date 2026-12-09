@@ -241,7 +241,7 @@ it('admits the assistant’s calls and a confirmed call for a scoped client by t
   const answered = await runAssistantCalls(env, actor, [{ path: 'space.view', input: ownView }]);
   expect(answered.status === 'answered' ? answered.response.status : answered).toBe(200);
   expect(await runAssistantCalls(env, actor, [{ path: 'space.view', input: otherView }])).toMatchObject({ status: 'refused', code: 'RPC_FORBIDDEN', message: `space.view: project ${other.projectId} is outside this sign-in's projects` });
-  expect(await runAssistantCalls(env, actor, [{ path: 'settings.get', input: {} }])).toMatchObject({ status: 'refused', code: 'RPC_FORBIDDEN', message: 'settings.get needs a sign-in for the whole account' });
+  expect(await runAssistantCalls(env, actor, [{ path: 'settings.get', input: {} }])).toMatchObject({ status: 'refused', code: 'RPC_FORBIDDEN', message: 'settings.get needs a sign-in for the whole team' });
   const confirmed = (body: unknown) => answerConfirmedCall(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, procedure: 'space.view', deviceId: device.deviceId, body: stringify(body), contentType: 'application/result-rpc+devalue; sv=1', confirmedWith: 'passkey' });
   expect((await confirmed(single('space.view', ownView))).status).toBe(200);
   const outside = await confirmed(single('space.view', otherView));

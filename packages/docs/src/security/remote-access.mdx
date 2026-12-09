@@ -13,7 +13,7 @@ This page describes the current implementation in `packages/`. It separates auth
 
 Account creation generates an Ed25519 root key. The private key is encoded as the `gsr_` recovery key and shown to the user. The control plane receives the public key.
 
-The root key signs browser authority. An account-wide delegating browser can approve a machine grant without copying the root key to that machine. Possession of the recovery key is account-root authority: it enrolls a browser and can confirm any action that asks for a passkey.
+The root key signs browser authority. A team-wide delegating browser can approve a machine grant without copying the root key to that machine. Possession of the recovery key is account-root authority: it enrolls a browser and can confirm any action that asks for a passkey.
 
 <Warning>
 GitSpace does not store the recovery key and cannot restore it. Keep it outside source control, chat, workspace notes, and browser screenshots.
@@ -21,9 +21,9 @@ GitSpace does not store the recovery key and cannot restore it. Keep it outside 
 
 ## Passkeys
 
-A passkey is a WebAuthn credential bound to the account host, requiring user verification (biometric or the security key's PIN). Its registration (credential id, public key, host, origin) is signed by the device key of the browser that enrolled it, which must be an account-wide delegating browser. GitSpace stores the public key and the signed registration, never a secret.
+A passkey is a WebAuthn credential bound to the account host, requiring user verification (biometric or the security key's PIN). Its registration (credential id, public key, host, origin) is signed by the device key of the browser that enrolled it, which must be a team-wide delegating browser. GitSpace stores the public key and the signed registration, never a secret.
 
-Passkey sign-in on a new browser: the account issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device.
+Passkey sign-in on a new browser: GitSpace issues an invitation naming the new browser's device key, valid two minutes, and the passkey signs its hash. The registration and the assertion travel in the device grant, so every verifier, including machines, checks the passkey's signature itself. GitSpace's servers hold no key that can mint a device.
 
 Sensitive actions take a step-up: a passkey assertion over a one-time challenge naming the exact action and its targets, for one browser, expiring after two minutes. Enrolling or revoking a passkey, creating a browser invitation link, and opening or answering a secure-input request need one. The recovery key can sign the same challenge instead. Revoking a passkey stops its sign-ins and step-ups; browsers it already connected stay until revoked. See `docs/PASSKEYS-DESIGN.md` in the repository.
 
@@ -31,7 +31,7 @@ Sensitive actions take a step-up: a passkey assertion over a one-time challenge 
 
 `gitspace machine setup --pair <token>` creates separate Ed25519 signing and X25519 key-exchange keys on the computer. It proves possession of the signing key before the browser can approve the request.
 
-The browser signs a grant naming the account, machine, public keys, generation, allowed capabilities, and approving device. The grant carries the root/device proof chain. Verification also checks the canonical issuer's revocation and expiry state. Revoking that authority can invalidate a dependent machine grant.
+The browser signs a grant naming the team, machine, public keys, generation, allowed capabilities, and approving device. The grant carries the root/device proof chain. Verification also checks the canonical issuer's revocation and expiry state. Revoking that authority can invalidate a dependent machine grant.
 
 Pairing tokens expire after ten minutes and cannot bind a second set of machine keys. A claimed machine can retry retrieval with a fresh signature until the original expiry. The machine receives only its own enrollment configuration, not the account root private key.
 
@@ -45,7 +45,7 @@ Private workspace-service browser sessions require `rpc.write`, not just `rpc.re
 
 Device-signed tunnel uploads must declare `Content-Length`, capped at 64 MiB. The signed header includes the body SHA-256. Authentication checks the signature, timestamp, and current device authority before reading the body. The relay streams the upload and verifies its length and digest before sending normal EOF. A mismatch aborts the request, but cannot undo bytes already delivered to the service.
 
-Chrome extension pairing and project approval are separate. Confirm the extension's fingerprint in account Settings, then approve that Chrome in your personal Project Settings. Project approval covers your workspaces in that project, including yolo mode. It does not replace the shared origin grants in `browser.origins`. Revocation rejects saved grants immediately and closes that Chrome's project groups. The account retains failed closure requests and retries when the extension reconnects. Reapproval creates new authority rather than reviving old grants.
+Chrome extension pairing and project approval are separate. Confirm the extension's fingerprint in the team's Settings, then approve that Chrome in your personal Project Settings. Project approval covers your workspaces in that project, including yolo mode. It does not replace the shared origin grants in `browser.origins`. Revocation rejects saved grants immediately and closes that Chrome's project groups. GitSpace retains failed closure requests and retries when the extension reconnects. Reapproval creates new authority rather than reviving old grants.
 
 Anonymous extension connections require a live invitation awaiting a key. Limits apply to IPv6 /64 and /48 networks, and IPv4 /32 and /24 networks. Only confirmed keys bypass those limits.
 
@@ -53,7 +53,7 @@ Anonymous extension connections require a live invitation awaiting a key. Limits
 
 Current package code encrypts these data classes:
 
-- GitSpace drive files (`drive://base/` and `drive://workspace/`) use AES-GCM with scope keys derived from the account artifact key. Checkpoint blobs also use AES-GCM. Authorized cloud services and machines can decrypt this data; the managed credential vault is part of the trust boundary.
+- GitSpace drive files (`drive://base/` and `drive://workspace/`) use AES-GCM with scope keys derived from the team's artifact key. Checkpoint blobs also use AES-GCM. Authorized cloud services and machines can decrypt this data; the managed credential vault is part of the trust boundary.
 - Machine credential envelopes use ephemeral X25519 key agreement, HKDF-SHA256 key derivation, and AES-GCM authenticated encryption.
 
 These are scoped guarantees. They do not imply that every request or terminal byte uses the same encryption boundary.
@@ -76,9 +76,9 @@ The managed Cloudflare image currently starts the machine host as `root`. Its en
 Do not treat the machine signing key or local host controls as confidential from code running in that sandbox. Removing variables from a command's environment does not prevent a same-user process from reading another process's `/proc` environment or host-owned files. Supervisor socket permissions likewise do not isolate processes running as the same user.
 </Warning>
 
-Treat code executed in a managed sandbox—including dependency install scripts and repository tests—as able to exercise that machine's permissions. The machine control channel rejects account-level controls such as device revocation, account-secret administration, inference configuration, and fleet power; signed-in devices perform those operations through the account RPC. Cloud authorization checks, not credential secrecy inside the container, enforce those limits.
+Treat code executed in a managed sandbox—including dependency install scripts and repository tests—as able to exercise that machine's permissions. The machine control channel rejects team-level controls such as device revocation, team-secret administration, inference configuration, and fleet power; signed-in devices perform those operations through the account RPC. Cloud authorization checks, not credential secrecy inside the container, enforce those limits.
 
-This is a boundary within one tenant's machine, not evidence of cross-tenant access. Cloudflare documents the sandbox as its [unit of trust](https://developers.cloudflare.com/sandbox/concepts/security/). The account's inference credentials remain in the cloud vault rather than being placed in the machine environment.
+This is a boundary within one tenant's machine, not evidence of cross-tenant access. Cloudflare documents the sandbox as its [unit of trust](https://developers.cloudflare.com/sandbox/concepts/security/). The team's inference credentials remain in the cloud vault rather than being placed in the machine environment.
 
 ## Relay and Worker visibility
 

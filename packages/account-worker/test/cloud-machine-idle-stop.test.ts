@@ -143,7 +143,7 @@ it('builds the placement index 20 workspaces per idle check and stops nothing un
 
   await idleCheck();
   expect(objects(placements).size).toBe(20);
-  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 25 workspaces left to check.' });
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this team\'s workspaces for work held on its machines: 25 workspaces left to check.' });
   await idleCheck();
   expect(objects(placements).size).toBe(40);
   expect(actions).toEqual([]);
@@ -226,7 +226,7 @@ it('names a workspace that keeps failing to read on the running machine and keep
 
   for (let attempt = 1; attempt < MACHINE_PLACEMENT_READ_ATTEMPTS; attempt += 1) {
     await idleCheck();
-    expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 1 workspace left to check.' });
+    expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this team\'s workspaces for work held on its machines: 1 workspace left to check.' });
   }
   await idleCheck();
   const machine = await fleet.getMachine(sandbox.id);
@@ -250,7 +250,7 @@ it('recovers from a workspace read that failed, clears the idle-stop status and 
   const actions = provider();
 
   await idleCheck();
-  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this account\'s workspaces for work held on its machines: 1 workspace left to check.' });
+  expect(await fleet.getMachine(sandbox.id)).toMatchObject({ state: 'online', error: 'Idle stop is paused while GitSpace checks this team\'s workspaces for work held on its machines: 1 workspace left to check.' });
   await legacyPlacement(projectId, flaky, null, 'closed');
   await idleCheck();
   expect(await unreadWorkspaces()).toEqual([]);

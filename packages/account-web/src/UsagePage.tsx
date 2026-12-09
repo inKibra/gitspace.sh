@@ -121,7 +121,7 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
   const weekSpend = spent.reduce((sum, { row }) => sum + row.costUsd, 0);
   const todaySpend = spent.reduce((sum, { row }) => row.day === today ? sum + row.costUsd : sum, 0);
   return <PageCanvas>
-    <PageHeader kicker="Account" title="Usage" description="This account’s GitSpace credits, how much of each signed-in plan is used now, and what GitSpace’s own services spent today and this week." actions={<Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={() => onOpenInference(null)}>Inference settings</Button>} />
+    <PageHeader kicker="Team" title="Usage" description="This team’s GitSpace credits, how much of each signed-in plan is used now, and what GitSpace’s own services spent today and this week." actions={<Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={() => onOpenInference(null)}>Inference settings</Button>} />
     {error ? <p role="alert" className="pb-2 text-caption text-destructive">{error}</p> : null}
     {(profiles ?? []).flatMap((profile) => profile.error === null ? [] : [<p key={profile.id} role="alert" className="pb-2 text-caption text-destructive">{profile.name}: {profile.error}</p>])}
     {profiles === undefined ? error ? null : <p className="text-body text-muted-foreground">Reading usage…</p> : <div className="flex flex-col gap-10">

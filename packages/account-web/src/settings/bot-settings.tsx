@@ -112,7 +112,7 @@ function BotProfile({ bot, onChanged }: { bot: PersonView; onChanged(): void }) 
     <Section title="Identity" actions={<Button variant="primary" loading={busy} disabled={busy} onClick={() => void save()}>Save changes</Button>}>
       <Field label="Name" value={name} onChange={setName} />
       <Field label="What it’s for" value={description} onChange={setDescription} />
-      <Facts title="The bot" items={[`Handle: ${bot.bot?.handle ?? ''}`, 'Account role: Member, never more', sponsor ? `Sponsor: ${sponsor.name}` : 'Sponsor: none, so its sign-ins are blocked']} />
+      <Facts title="The bot" items={[`Handle: ${bot.bot?.handle ?? ''}`, 'Team role: Member, never more', sponsor ? `Sponsor: ${sponsor.name}` : 'Sponsor: none, so its sign-ins are blocked']} />
       {error ? <FlowError>{error}</FlowError> : null}
     </Section>
     <Section title="Projects" description="Its project roles, given like anyone’s by each project’s Leads, within their own.">

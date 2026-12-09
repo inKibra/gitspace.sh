@@ -802,7 +802,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await failure(() => space().runtimeSnapshot(identity))).toContain(`failed to start 7 times in a row (last: reset while runtime open: rebuilding the snapshot); it tries again at ${new Date(secondAt + 3_600_000).toISOString()}`);
 
     await reset(14, secondAt);
-    expect(await failure(() => space().runtimeSnapshot(identity))).toBe('The workspace failed to start 15 times in a row (last: reset while runtime open: rebuilding the snapshot); it is paused until an account administrator resumes it');
+    expect(await failure(() => space().runtimeSnapshot(identity))).toBe('The workspace failed to start 15 times in a row (last: reset while runtime open: rebuilding the snapshot); it is paused until a team administrator resumes it');
     expect(await space().storageBreakerStatus()).toMatchObject({ quarantined: true });
     expect(await env.ACCOUNT_STATE.getByName('account').listStorageIncidents()).toContainEqual(expect.objectContaining({ objectId: space().id.toString(), kind: 'quarantine', reason: expect.stringContaining('failed to start 15 times') }));
     // A resume starts the count over: the next start runs at once.

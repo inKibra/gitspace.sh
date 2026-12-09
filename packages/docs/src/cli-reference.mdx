@@ -1,13 +1,13 @@
 ---
 $schema: https://holocron.so/frontmatter.json
 title: CLI reference
-description: Link and operate a computer from your browser-managed GitSpace account.
+description: Link and operate a computer for your browser-managed GitSpace team.
 icon: terminal
 ---
 
 # CLI reference
 
-The `gitspace` client connects a computer to an existing account. Create and recover accounts at [platform.gitspace.sh](https://platform.gitspace.sh). Manage projects, workspaces, agents, and releases in the web app.
+The `gitspace` client connects a computer to an existing team. Sign up or recover at [platform.gitspace.sh](https://platform.gitspace.sh). Manage projects, workspaces, agents, and releases in the web app.
 
 Cloud-only use does not require this client.
 
@@ -17,9 +17,9 @@ Cloud-only use does not require this client.
 | --- | --- |
 | `gitspace machine setup --pair <token>` | Pair through browser approval, download the verified runtime, and start it. |
 | `gitspace machine setup --pair <token> --label <label>` | Pair with a custom machine name. |
-| `gitspace machine start` | Start the installed account-managed runtime, or finish its initial download if setup was interrupted. |
+| `gitspace machine start` | Start the installed team-managed runtime, or finish its initial download if setup was interrupted. |
 | `gitspace machine stop` | Ask the local runtime to stop. It does not force-kill a process that takes too long. |
-| `gitspace machine status` | Show the machine name, the local process, the running and desired machine releases (and a failed update's reason), separate relay-service and machine-tunnel probes, account URL, and log path. |
+| `gitspace machine status` | Show the machine name, the local process, the running and desired machine releases (and a failed update's reason), separate relay-service and machine-tunnel probes, the team's URL, and log path. |
 | `gitspace machine remove` | Stop and revoke this computer, retaining its local workspace files and runtime installation. |
 | `gitspace machine recover --source <path> --workspace <id> [--targets worker,machine,frontend]` | Build and activate the selected releases from a ready GitSpace source checkout held by this machine. For recovering a host that can't take a release the normal way. |
 
@@ -29,7 +29,7 @@ Local identity and runtime state live under `~/.config/gitspace/`. The daemon lo
 
 ### MCP servers on this computer
 
-A plugin's MCP server can be pinned to one of your machines. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your account.
+A plugin's MCP server can be pinned to one of your machines. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your team's GitSpace.
 
 | Command | Purpose |
 | --- | --- |
@@ -43,11 +43,11 @@ The connection ID is the one the server's start error names.
 
 | Command | Purpose |
 | --- | --- |
-| `gitspace open` | Open the linked account URL in a browser. |
-| `gitspace open --print` | Print that account URL. |
-| `gitspace browser install` | Put your account's Chrome extension in `~/gitspace/chrome-extension`, show it, and start its pairing. This computer keeps the extension up to date. |
+| `gitspace open` | Open the linked team's URL in a browser. |
+| `gitspace open --print` | Print that URL. |
+| `gitspace browser install` | Put your team's Chrome extension in `~/gitspace/chrome-extension`, show it, and start its pairing. This computer keeps the extension up to date. |
 
-`gitspace open` does not create browser invitations. Choose **Sign in with a passkey** on your account page, use **Settings › Passkeys and devices › Browsers › Connect another browser** in a connected browser, or fill in **Use your recovery key** on your account page. See [Connect machines and browsers](/remote-access).
+`gitspace open` does not create browser invitations. Choose **Sign in with a passkey** on your team's sign-in page, use **Settings › Passkeys and devices › Browsers › Connect another browser** in a connected browser, or fill in **Use your recovery key** on your team's sign-in page. See [Connect machines and browsers](/remote-access).
 
 After `gitspace browser install`, open Chrome's **Extensions › Manage Extensions**, turn on **Developer mode**, choose **Load unpacked**, and pick the `chrome-extension` folder. GitSpace opens in a new tab: check that the fingerprint matches the one in the extension, then choose its projects. The pairing waits 10 minutes; run the command again after that.
 
@@ -63,7 +63,7 @@ Options: `--ttl` (from `60s` to `8h`, default `8h`), `--refresh` (also issue a 7
 
 | Command | Purpose |
 | --- | --- |
-| `gitspace doctor` | Check machine enrollment, installed runtime components, Git/OpenSSH tools, and account connectivity. |
+| `gitspace doctor` | Check machine enrollment, installed runtime components, Git/OpenSSH tools, and the connection to your team. |
 | `gitspace --help` | Show the command tree. |
 | `gitspace --version` | Show the installed client version. |
 
@@ -71,6 +71,6 @@ Git and the OpenSSH client are system prerequisites. The prebuilt machine runtim
 
 ## Software releases
 
-The account release system manages Worker, frontend, and machine versions. The local client has no account login, logout, or standalone update command. Pair a computer through the browser and use the account release controls for runtime changes.
+The team's release system manages Worker, frontend, and machine versions. The local client has no account login, logout, or standalone update command. Pair a computer through the browser and use the team's release controls for runtime changes.
 
 Pi inference and conversation state run in the cloud. Machines execute authorized tools and lifecycle processes. Machine releases use the deployment executable manifest to verify their artifacts. Provider inference credentials remain under cloud authority, separate from machine tool installations.

@@ -50,9 +50,9 @@ export async function accountDistributionResponse(request: Request, env: Env, pa
   const platform = metadata ? machineNativePlatformSchema.safeParse(metadata[1]) : null;
   if (platform && !platform.success) return new Response('Not found', { status: 404, headers: PUBLIC_HEADERS });
   const source = await installSource(env);
-  if (!source) return new Response('This account has no machine release to install yet: launch one with the machine target.', { status: 503, headers: PUBLIC_HEADERS });
+  if (!source) return new Response('This team has no machine release to install yet: launch one with the machine target.', { status: 503, headers: PUBLIC_HEADERS });
   const cli = source.manifest.files.find(file => file.path === CLIENT_PATH);
-  if (!cli) return new Response('This account\'s release has no client', { status: 503, headers: PUBLIC_HEADERS });
+  if (!cli) return new Response('This team\'s release has no client', { status: 503, headers: PUBLIC_HEADERS });
   if (platform?.success) {
     const bun = source.manifest.natives[platform.data].bun;
     const metadata = formatInstallMetadata({ release: source.sha, portableSha256: source.manifestSha256, bun: { sha256: bun.sha256, size: bun.size, executableSha256: bun.executable.sha256, executableSize: bun.executable.size, member: bun.member }, cli: { sha256: cli.sha256, size: cli.size } });

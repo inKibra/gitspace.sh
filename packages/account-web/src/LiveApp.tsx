@@ -22,7 +22,7 @@ import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type Recover
 import { ComposioSettings, OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
 import { OwnInference, SettingsPage } from './settings/pages.js';
 import { MySecretsSettings } from './settings/my-secrets.js';
-import { useTeamName } from './settings/scope.js';
+import { useTeamTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
@@ -626,7 +626,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   if (!projectValues && projects.state === 'failure') return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(projects.error, 'Load project directory')} action={<Button variant="ghost" onClick={() => void projects.refetch()}>Retry</Button>} /></PageCanvas>;
   // The workspace opens at once; the directory, when it arrives, only says whether the project exists.
   const selectedProject = projectValues?.find((project) => project.id === projectId);
-  if (projectValues && !selectedProject) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from your account sidebar." /></PageCanvas>;
+  if (projectValues && !selectedProject) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas>;
   const projectOperation = latestOperation(operations.filter((operation) => operation.projectId === projectId), null);
   // A workspace link under the wrong project: the directory knows the workspace's own project.
   const owner = workspaceId ? account?.projects.find((project) => project.id !== projectId && account.directory[project.id]?.workspaces.some((workspace) => workspace.id === workspaceId)) : undefined;
@@ -646,7 +646,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
 /** The Inspector of the open workspace, as the principal this browser acts as reviews it. */
 export function RuntimeInspector({ context }: { context: RuntimeInspectorContext }) {
   const viewer = useViewer();
-  if (!viewer) return <EmptyState title="Loading Inspector…" description="Reading account settings." />;
+  if (!viewer) return <EmptyState title="Loading Inspector…" description="Reading your settings." />;
   return <LiveInspector projectId={context.snapshot.projectId} spaceId={context.snapshot.workspaceId} generation={context.scope.generation} reviewerId={viewer.principalId} sessionId={context.sessionId} scope={context.scope} workspaces={context.workspaces} onSelectWorkspace={(id) => selectInspection(context.snapshot.projectId, id)} onSetRelations={context.onSetRelations} refreshToken={context.snapshot.cursor} resourceRequest={context.resourceRequest} initialView={context.initialView} runtimeAvailable onAskAgent={context.onAskAgent} onGenerateChangeGuide={() => context.onAskAgent('Use the review-guide-narrator skill to generate or refresh the Change Guide.')} onClose={context.onClose} runtimeContext={context} />;
 }
 
@@ -659,7 +659,7 @@ function GitSpaceProduct() {
   const queryRuntime = useResultRuntime();
   const [draft, setDraft] = useState<UserSettings | null>(null);
   const machineViewer = useViewer();
-  const teamName = useTeamName();
+  const teamTitle = useTeamTitle();
   // Whom Settings › Machines can give a machine to: the account's active people and bots.
   const [machinePeople, setMachinePeople] = useState<readonly { principalId: string; name: string }[]>([]);
   useEffect(() => {
@@ -837,7 +837,7 @@ function GitSpaceProduct() {
       setDraft({ ...updated.value });
       await settingsQuery.refetch();
     } catch (error) {
-      setSettingsError(rpcErrorMessage(error, 'Save account settings'));
+      setSettingsError(rpcErrorMessage(error, 'Save settings'));
       throw error;
     }
   };
@@ -982,7 +982,7 @@ function GitSpaceProduct() {
       url.searchParams.delete('workspace');
       navigateProductUrl(url, 'replace');
     } catch (error) {
-      setSettingsError(rpcErrorMessage(error, 'Complete account setup'));
+      setSettingsError(rpcErrorMessage(error, 'Complete setup'));
       throw error;
     }
   };
@@ -1144,7 +1144,7 @@ function GitSpaceProduct() {
     {...profileModels} modelsLoading={modelsQuery.state === 'pending'}
     providers={providersSection} onboarding={onboarding}
     initialTab={onboarding || location.searchParams.get('tab') === 'providers' ? 'Providers' : undefined}
-    settings={onboarding ? undefined : { kicker: teamName, own: <OwnInference />, teamRefusal: machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.inference') }}
+    settings={onboarding ? undefined : { kicker: teamTitle, own: <OwnInference />, teamRefusal: machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.inference') }}
   />;
   // Account/machine metadata refreshes are not navigation away from an open workspace. A workspace link opens the
   // workspace without waiting for settings; settings that arrive saying setup is unfinished still show setup.
@@ -1152,14 +1152,14 @@ function GitSpaceProduct() {
   const workspaceOpen = !forceOnboarding && route !== 'settings' && (onboarded ?? (route === 'agent' && selectedProjectId.length > 0));
   const settingsOpen = !workspaceOpen && !!settingsValue && !!draft;
   const reads = [
-    ['Account settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Git identity', gitIdentityQuery], ['Machines', machinesQuery],
+    ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Git identity', gitIdentityQuery], ['Machines', machinesQuery],
     ['Devices', devicesQuery], ['Source', settingsDeploymentQuery], ['Composio setup', composioSetupQuery], ['GitHub', githubQuery],
     ['Projects', productProjectsQuery], ['Models', modelsQuery],
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
   useToasts([
     // An account settings read that fails because GitSpace was updated is the update toast's to explain.
-    workspaceOpen && settingsQuery.state === 'failure' && !appUpdate.current() ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Account settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
+    workspaceOpen && settingsQuery.state === 'failure' && !appUpdate.current() ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
     ...reads.map(([label, query]): Toast | null => settingsOpen && query.state === 'failure' ? { key: `settings-read:${label}:${rpcErrorMessage(query.error, label)}`, tone: 'error', persistent: true, message: `${label}: ${rpcErrorMessage(query.error, label)}`, action: { label: 'Retry', onClick: () => void query.refetch() } } : null),
   ]);
   if (workspaceOpen) return <LiveWorkspace onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} />;
@@ -1436,7 +1436,7 @@ const projectMembersApi: ProjectMembersApi = {
 export function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDirectoryContext>>, confirmLfs: ConfirmLfsTransition, refreshGraph: (projectId: string) => Promise<void>): AccountWorkActions {
   const inspectTarget = async (spaceId: string): Promise<InspectorView> => {
     const project = account.projects.find((candidate) => candidate.id === spaceId || account.directory[candidate.id]?.workspaces.some((workspace) => workspace.id === spaceId));
-    if (!project) throw new Error('This workspace is no longer in the account directory. Refresh before retrying.');
+    if (!project) throw new Error('This workspace is no longer in the team’s directory. Refresh before retrying.');
     return configurationResult(rpcClient.inspector.view({ projectId: project.id, workspaceId: spaceId === project.id ? null : spaceId }));
   };
   const cloudIdentity = (canonical: InspectorView) => {
@@ -1603,7 +1603,7 @@ function AccountConfiguration({ view, providers }: { view: ConfigurationView; pr
   const values = read.value ?? [];
   const readError = read.error ? rpcErrorMessage(read.error, 'project.list') : null;
   const secretAccess = useSecretRuleAccess();
-  const kicker = useTeamName();
+  const kicker = useTeamTitle();
   useToasts([
     read.initialLoading ? { key: 'configuration-projects-loading', tone: 'info', persistent: true, message: 'Loading projects for assignments…' } : null,
     readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,

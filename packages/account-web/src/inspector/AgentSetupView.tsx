@@ -24,7 +24,7 @@ interface Draft {
 }
 
 function selectionReason(agent: AgentDefinitionSetup): string {
-  if (agent.selection === 'settings') return 'An account per-agent model setting overrides the definition selector.';
+  if (agent.selection === 'settings') return 'A team per-agent model setting overrides the definition selector.';
   if (agent.selection === 'definition') return 'The definition’s model selector determines the current role and model.';
   return 'No definition or per-agent model selector applies; the active session model is inherited.';
 }
@@ -113,10 +113,10 @@ export function AgentSetupView({ state, onDirtyChange }: { state: InspectorAgent
             <dt className="text-muted-foreground">Tools</dt><dd className="break-all font-mono">{selected.tools.join(', ') || 'Not specified'}</dd>
             <dt className="text-muted-foreground">Spawns</dt><dd className="break-all font-mono">{selected.spawns ?? 'Not specified'}</dd>
           </dl>
-          <p className="text-caption text-muted-foreground text-pretty">{state.immutable ? 'This definition and selection were retained at admission. Later definition or account setting changes do not change this child.' : `${selectionReason(selected)} This preview uses saved definitions and current settings, not unsaved edits or historical usage.`}</p>
+          <p className="text-caption text-muted-foreground text-pretty">{state.immutable ? 'This definition and selection were retained at admission. Later definition or team setting changes do not change this child.' : `${selectionReason(selected)} This preview uses saved definitions and current settings, not unsaved edits or historical usage.`}</p>
         </CardContent>
       </Card>
-      {!state.immutable && !selected.editable && !draft ? <div className="flex flex-col gap-2"><p className="text-caption text-muted-foreground">{cloud ? 'Inspect the inherited definition below, or create a cloud session override. The inherited source and account Settings are unchanged.' : 'Inspect the inherited file below, or copy it into this checkout. A workspace override takes precedence without modifying the inherited source or account Settings.'}</p><Button variant="secondary" type="button" disabled={!!saving || state.status === 'loading' || !!state.error} onClick={() => { setSaved(null); setDrafts((current) => ({ ...current, [selected.name]: { definition: selected, path: `.agents/agents/${selected.name}.md`, expectedRevision: null, content: selected.content } })); }}>{cloud ? 'Create cloud override' : 'Create workspace override'}</Button></div> : null}
+      {!state.immutable && !selected.editable && !draft ? <div className="flex flex-col gap-2"><p className="text-caption text-muted-foreground">{cloud ? 'Inspect the inherited definition below, or create a cloud session override. The inherited source and team Settings are unchanged.' : 'Inspect the inherited file below, or copy it into this checkout. A workspace override takes precedence without modifying the inherited source or team Settings.'}</p><Button variant="secondary" type="button" disabled={!!saving || state.status === 'loading' || !!state.error} onClick={() => { setSaved(null); setDrafts((current) => ({ ...current, [selected.name]: { definition: selected, path: `.agents/agents/${selected.name}.md`, expectedRevision: null, content: selected.content } })); }}>{cloud ? 'Create cloud override' : 'Create workspace override'}</Button></div> : null}
       <section className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2"><label htmlFor="agent-definition-source" className="text-caption font-medium">{state.immutable ? 'Retained source' : canEdit ? 'Definition source' : 'Inherited source'}</label><span className="break-all font-mono text-caption text-muted-foreground">{draft?.path ?? selected.path}</span></div>
         {/* FLUID-GAP: multi-line file editor — the registry has no textarea/code editor. */}

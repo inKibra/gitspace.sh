@@ -446,7 +446,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * (`receivePersonSignIn`) for the same person to finish (`connectPerson`). */
   startPersonSignIn(principalId: string): { url: string } {
     const app = this.app();
-    if (!app) throw new Error('This account has no GitHub App to sign in with. An Admin creates it in Settings › GitHub App.');
+    if (!app) throw new Error('This team has no GitHub App to sign in with. An Admin creates it in Settings › GitHub App.');
     const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
     this.ctx.storage.sql.exec('DELETE FROM person_sign_ins WHERE principal_id = ? OR expires_at < ?', principalId, Date.now());
     this.ctx.storage.sql.exec('INSERT INTO person_sign_ins(state, principal_id, code, expires_at) VALUES (?, ?, NULL, ?)', state, principalId, Date.now() + STATE_TTL_MS);
@@ -576,12 +576,12 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** The manifest form that creates the App on GitHub; its state is good for one creation callback. */
   startApp(owner: GitHubAppOwner): GitHubAppManifestForm {
     const parsed = GitHubAppOwnerSchema.parse(owner);
-    if (this.app() || this.creating) throw new Error('This account already has a GitHub App');
+    if (this.app() || this.creating) throw new Error('This team already has a GitHub App');
     const state = this.createState('create', null);
     const manifest = {
       name: `GitSpace ${this.env.TENANT_ID}`,
       url: this.env.ACCOUNT_URL,
-      description: `Connects GitHub to the GitSpace account ${this.env.TENANT_ID}.`,
+      description: `Connects GitHub to the GitSpace team ${this.env.TENANT_ID}.`,
       hook_attributes: { url: new URL('/github/webhook', this.env.ACCOUNT_URL).href, active: true },
       redirect_url: new URL('/github/app/created', this.env.ACCOUNT_URL).href,
       setup_url: new URL('/github/installed', this.env.ACCOUNT_URL).href,
@@ -601,7 +601,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   async appCreated(code: string, state: string): Promise<void> {
     if (this.consumeState(state, 'create') === null) throw new Error('This GitHub App link expired or was already used; start again from Settings');
     if (!/^[A-Za-z0-9_-]{1,256}$/u.test(code)) throw new Error('GitHub sent an invalid App code');
-    if (this.app() || this.creating) throw new Error('This account already has a GitHub App');
+    if (this.app() || this.creating) throw new Error('This team already has a GitHub App');
     this.creating = true;
     try {
       const created = await githubRequest(`/app-manifests/${code}/conversions`, { method: 'POST', schema: ManifestConversionSchema });
@@ -641,7 +641,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * this unauthenticated redirect never records one. Any other redirect changes nothing: the installation webhook
    * decides. */
   async installed(input: { installationId: number | null; setupAction: SetupAction; state: string | null }): Promise<'installed' | 'updated' | 'requested' | 'request-unrecorded' | 'received'> {
-    if (!this.app()) throw new Error('This account has no GitHub App');
+    if (!this.app()) throw new Error('This team has no GitHub App');
     const started = this.consumeState(input.state, 'install');
     if (input.setupAction === 'request') {
       if (started === null) return 'request-unrecorded';
@@ -664,7 +664,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** Records a request the account's own browser reports making on GitHub after GitHub returned without state: for a
    * project's repository owner when it started from that project, of unknown organization otherwise. */
   async recordStartedRequest(projectId?: string): Promise<GitHubState> {
-    if (!this.app()) throw new Error('This account has no GitHub App');
+    if (!this.app()) throw new Error('This team has no GitHub App');
     this.recordRequest(projectId === undefined ? null : await this.installTarget(projectId));
     this.changed();
     return this.state();
@@ -1001,13 +1001,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
   /** The App's OAuth client id: a shared guide's reader signs in through the App's user authorization. */
   readerClientId(): string {
     const app = this.app();
-    if (!app) throw new Error('This account has no GitHub App, so readers cannot sign in with GitHub');
+    if (!app) throw new Error('This team has no GitHub App, so readers cannot sign in with GitHub');
     return app.client_id;
   }
 
   /** Stores a key generated on GitHub once the vault confirmed GitHub accepts it for this App. */
   async rotateKey(privateKey: string): Promise<GitHubState> {
-    if (!this.app()) throw new Error('This account has no GitHub App');
+    if (!this.app()) throw new Error('This team has no GitHub App');
     await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).rotateGitHubAppKey(privateKey);
     this.ctx.storage.sql.exec('UPDATE app SET key_updated_at = ?', Date.now());
     this.changed();

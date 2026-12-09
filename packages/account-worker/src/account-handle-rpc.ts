@@ -43,7 +43,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
   /** A person on the account as `whyHandle` reads a target: their name and their role in the workspace's project. */
   const targetOf = async (principalId: string, handle: WorkspaceHandle): Promise<NonNullable<HandleAttempt['target']>> => {
     const person = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status === 'active');
-    if (!person) throw new Error('No such person is on this account');
+    if (!person) throw new Error('No such person is on this team');
     const access = await index.projectAccess({ principalId, accountRole: person.accountRole }, handle.projectId);
     return { principalId, name: person.displayName ?? person.email ?? principalId, role: access.status === 'member' ? { ...access.role, allowed: new Set(access.role.allowed) } : null };
   };

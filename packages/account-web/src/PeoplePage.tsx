@@ -66,7 +66,7 @@ export function PeoplePage({ viewer, people, presence, place, error, now, onOpen
   const ordered = [...online, ...shown.filter((person) => !byId.get(person.principalId)?.online)];
   const invited = (people ?? []).filter((person) => person.status === 'invited').length;
   return <PageCanvas>
-    <PageHeader kicker="Account" title="People" description="Everyone on the account and who is online now. Open someone for everything they’ve connected."
+    <PageHeader kicker="Team" title="People" description="Everyone on the team and who is online now. Open someone for everything they’ve connected."
       actions={<Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>People & roles</Button>} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     {people === undefined ? error ? null : <p className="text-body text-muted-foreground">Loading people…</p> : <>
@@ -154,7 +154,7 @@ export function noticeTitle(notice: PrincipalNotice): string {
 /** An MCP client's projects as the viewer may name them: the whole account, or the projects they see and how many
  * others. */
 function clientSlice(projectIds: readonly string[] | null, projects: readonly PersonProjectRole[]): string {
-  if (projectIds === null) return 'Whole account';
+  if (projectIds === null) return 'Whole team';
   const named = projectIds.flatMap((projectId) => projects.find((entry) => entry.projectId === projectId)?.project ?? []);
   const others = projectIds.length - named.length;
   return [...named, ...(others > 0 ? [`${others} other project${others === 1 ? '' : 's'}`] : [])].join(', ') || 'No project';
@@ -194,7 +194,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
         { kind: 'plugin', id: plugin.connectionId, label: plugin.label })) },
   ] : [];
   return <PageCanvas>
-    <PageHeader kicker="People" title={`${name}${own ? ' (you)' : ''}`} description={`${person.email ?? 'No email'} · account role ${accountRoleName(person.accountRole)}`}
+    <PageHeader kicker="People" title={`${name}${own ? ' (you)' : ''}`} description={`${person.email ?? 'No email'} · team role ${accountRoleName(person.accountRole)}`}
       actions={<>{back}{staff ? <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>People & roles</Button> : null}</>} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     <div className="flex flex-col gap-6">
@@ -204,7 +204,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
           <CardDescription>{projects.length ? projects.map((entry) => `${entry.role} in ${entry.project}`).join(' · ') : person.accountRole === 'owner' ? 'Lead in every project' : 'In no project you can see'} · {passkeyLine(person, now)}</CardDescription>
         </CardHeader>
       </Card>
-      {!own && staff ? <Note>{refusal ? `${refusal}: you see what ${name} connected, and only an Owner revokes it.` : `Revoking signs ${name} out of that one thing at once; they get a notice naming you, and the account audit records it.`}</Note> : null}
+      {!own && staff ? <Note>{refusal ? `${refusal}: you see what ${name} connected, and only an Owner revokes it.` : `Revoking signs ${name} out of that one thing at once; they get a notice naming you, and the team audit records it.`}</Note> : null}
       {connections === undefined ? error ? null : <Note>Loading what {own ? 'you’ve' : `${name} has`} connected…</Note> : groups.map((group) => <Section key={group.key} title={<span className="inline-flex items-center gap-2">{group.icon}{group.title}</span>}>
         <Rows label={group.title}>{group.rows.length ? group.rows : <Row title={group.empty} />}</Rows>
       </Section>)}

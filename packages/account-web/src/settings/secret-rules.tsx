@@ -148,8 +148,8 @@ export function EditRuleDialog({ target, where, rule, projects, roles, names, ca
     </>}>
     {saved ? <FlowSuccess title={ruleLine(subject, saved, names)}>Saved and recorded in the audit log. GitSpace checks it from the next time it delivers {name} to a lifecycle script, an MCP connection or a browser fill.</FlowSuccess> : null}
     {!saved && step === 0 ? <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">Account roles</span>
-        <ChipPicker label="Account roles" options={[{ id: 'account:admin', label: 'Owners and Admins' }, { id: 'account:member', label: 'Members' }]} picked={draft.roles} onChange={(picked) => setDraft({ ...draft, roles: picked })} /></div>
+      <div className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">Team roles</span>
+        <ChipPicker label="Team roles" options={[{ id: 'account:admin', label: 'Owners and Admins' }, { id: 'account:member', label: 'Members' }]} picked={draft.roles} onChange={(picked) => setDraft({ ...draft, roles: picked })} /></div>
       {projects.map((project) => <div key={project.id} className="flex flex-col gap-1.5"><span className="text-caption font-medium text-foreground">Project roles in {project.name}</span>
         <ChipPicker label={`Project roles in ${project.name}`} options={roles.map((role) => ({ id: `${project.id}:${role.roleId}`, label: role.name }))} picked={draft.roles} onChange={(picked) => setDraft({ ...draft, roles: picked })} /></div>)}
       {rolesError ? <FlowError>{rolesError}</FlowError> : <Hint>Someone may use {name} when any one of their roles is picked; Owners always count as Admins.</Hint>}

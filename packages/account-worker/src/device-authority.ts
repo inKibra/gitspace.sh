@@ -205,7 +205,7 @@ export class DeviceVerifier {
     const { issuer } = record.invite;
     if (issuer.kind !== 'principal') return null;
     const bot = this.registry?.principals?.find((principal) => principal.principalId === issuer.principalId);
-    if (!bot || bot.kind !== 'bot' || (bot.status ?? 'active') !== 'active') return { code: 'PRINCIPAL_UNKNOWN', message: 'Device acts for no bot of this account' };
+    if (!bot || bot.kind !== 'bot' || (bot.status ?? 'active') !== 'active') return { code: 'PRINCIPAL_UNKNOWN', message: 'Device acts for no bot of this team' };
     const sponsor = bot.sponsor ? this.registry?.principals?.find((principal) => principal.principalId === bot.sponsor) : undefined;
     const refusal = botSignInRefusal({ name: bot.displayName ?? bot.principalId, sponsor: sponsor ? { principalId: sponsor.principalId, name: sponsor.displayName ?? sponsor.principalId } : null });
     return refusal === null ? null : { code: 'BOT_BLOCKED', message: refusal };
@@ -291,7 +291,7 @@ export class DeviceVerifier {
     browserOnly?: boolean;
     accountScope: boolean;
   }, now: number): DeviceVerdict<{ device: VerifiedDevice; principalId: string; accountRole: AccountRole; joinPending: boolean; bodySha256: string }> {
-    if (!this.registry) return reject('RPC_FORBIDDEN', 'Account credential authority does not own this tenant', true);
+    if (!this.registry) return reject('RPC_FORBIDDEN', 'The team’s credential authority does not own this tenant', true);
     const header = input.header ? decodeSignedRpcHeader(input.header) : null;
     if (!header) return reject('RPC_UNAUTHORIZED', 'Device signature is missing or invalid');
     const record = this.resolve(header.deviceId);
@@ -312,8 +312,8 @@ export class DeviceVerifier {
     const principalId = this.principal(this.registry, device.deviceId);
     // A vault older than the principal tables lists none; every device then acts as the owner.
     const principal = this.registry.principals?.find((record) => record.principalId === principalId);
-    if (this.registry.principals && !principal) return reject('PRINCIPAL_UNKNOWN', 'Device acts for no person of this account');
-    if (principal?.status === 'removed') return reject('PRINCIPAL_REMOVED', 'This person was removed from the account');
+    if (this.registry.principals && !principal) return reject('PRINCIPAL_UNKNOWN', 'Device acts for no person of this team');
+    if (principal?.status === 'removed') return reject('PRINCIPAL_REMOVED', 'This person was removed from the team');
     return { status: 'ok', value: { device, principalId, accountRole: principal?.accountRole ?? 'owner', joinPending: principal?.joinPending === true, bodySha256: header.bodySha256 } };
   }
 

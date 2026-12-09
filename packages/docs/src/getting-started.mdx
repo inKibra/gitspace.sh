@@ -7,7 +7,7 @@ icon: play
 
 # Getting started
 
-Start at [platform.gitspace.sh](https://platform.gitspace.sh). You need an invitation and a permanent account handle. You do not need to install anything to create an account or use cloud machines.
+Start at [platform.gitspace.sh](https://platform.gitspace.sh). You need an invitation and a permanent team handle. You do not need to install anything to create an account or use cloud machines.
 
 ## 1. Create an invited account
 
@@ -19,9 +19,9 @@ Your browser creates the account root key and displays a recovery key beginning 
 Save the recovery key before creating the account. GitSpace does not store it and cannot restore it. Anyone with this key can act as your account root.
 </Warning>
 
-Choose **Create invited account**, then **Open GitSpace**. This enrolls the browser and opens your account. You do not need a local machine or a terminal for this step.
+Choose **Create invited account**, then **Open GitSpace**. This enrolls the browser and opens your team's GitSpace. You do not need a local machine or a terminal for this step.
 
-To connect another browser, enroll a passkey under **Settings › Passkeys and devices** and choose **Sign in with a passkey** on your account URL in the new browser. You can also create an invitation from **Settings › Passkeys and devices › Browsers › Connect another browser** in your connected browser, or fill in **Use your recovery key** in the new browser. See [Connect machines and browsers](/remote-access).
+To connect another browser, enroll a passkey under **Settings › Passkeys and devices** and choose **Sign in with a passkey** on your team's URL in the new browser. You can also create an invitation from **Settings › Passkeys and devices › Browsers › Connect another browser** in your connected browser, or fill in **Use your recovery key** in the new browser. See [Connect machines and browsers](/remote-access).
 
 <Note>
 Joining someone else's team? You don't create an account. Open the invite link they sent you on their team's address, choose **Join**, and create a passkey. See [Teams](/teams#invite-people).
@@ -33,11 +33,11 @@ If initial account creation was interrupted, return to platform.gitspace.sh and 
 
 Complete your profile, then choose a machine during setup. You can also skip this step and return through **Settings › Machines**.
 
-Pi conversations, task state, provider authentication, and inference run in the account cloud. A machine supplies a checkout and runs file changes, shell commands, terminals, and services. You can configure providers without connecting one.
+Pi conversations, task state, provider authentication, and inference run in your team's cloud. A machine supplies a checkout and runs file changes, shell commands, terminals, and services. You can configure providers without connecting one.
 
 ### Use a cloud machine
 
-Choose **Create cloud machine** and confirm. GitSpace creates a temporary machine with the standard tools and your account's runtime. Wait for its state to become **online** before placing work on it. Provider usage charges may apply. In a team, Owners and Admins create cloud machines.
+Choose **Create cloud machine** and confirm. GitSpace creates a temporary machine with the standard tools and your team's runtime. Wait for its state to become **online** before placing work on it. Provider usage charges may apply. In a team, Owners and Admins create cloud machines.
 
 A cold start or restore can take several minutes. Keep the page open; GitSpace updates the machine state when it is ready.
 
@@ -57,13 +57,13 @@ Choose **Add a computer** in the web app. Choose whether it is **Mine** (it join
 
 The client supports published macOS and Linux platform builds. On Windows, use a supported Linux distribution in WSL. Install Git and the OpenSSH client first. GitSpace supplies the verified machine runtime and its Bun executable; no GitSpace source checkout or local build is required.
 
-In the browser, choose **Generate pairing command**. Copy that command to the computer's terminal. It installs the client of your account's release from your account's address, then pairs the computer:
+In the browser, choose **Generate pairing command**. Copy that command to the computer's terminal. It installs the client of your team's release from your team's address, then pairs the computer:
 
 ```bash
 curl -fsSL https://<handle>.gitspace.sh/install | sh -s -- --pair <short-lived-pairing-token>
 ```
 
-Add `--label <name>` after the token to name the computer; it defaults to the host name. The client is installed at `~/.local/bin/gitspace`; add that directory to your PATH to run `gitspace` by name. The client always installs from your account: there is no installer without one.
+Add `--label <name>` after the token to name the computer; it defaults to the host name. The client is installed at `~/.local/bin/gitspace`; add that directory to your PATH to run `gitspace` by name. The client always installs from a team: there is no installer without one.
 
 The computer generates its own keys. Compare its name and signing key in the browser with the terminal, then choose **Approve this computer**. The command downloads the verified runtime and starts it. Keep the terminal open until setup reports readiness, then check that the browser shows **Connected**.
 
@@ -71,7 +71,7 @@ The computer generates its own keys. Compare its name and signing key in the bro
 Only approve a computer you control. An enrolled machine can access your workspace data and configured credentials. Pairing does not copy your account recovery key to that machine.
 </Warning>
 
-Pairing commands expire after ten minutes. If setup stops after the account has approved and linked the machine, resume with:
+Pairing commands expire after ten minutes. If setup stops after your team has approved and linked the machine, resume with:
 
 ```bash
 gitspace machine start
@@ -86,7 +86,7 @@ gitspace doctor
 
 ## 3. Configure your agent provider
 
-Connect a provider from the setup **Inference** step or **Settings › Inference › Providers**. Select the inference profile used by your project, then choose its model settings. You can choose **Skip for now** while exploring the account, but agents can't run until a provider is connected; the Inbox reminds you.
+Connect a provider from the setup **Inference** step or **Settings › Inference › Providers**. Select the inference profile used by your project, then choose its model settings. You can choose **Skip for now** while exploring GitSpace, but agents can't run until a provider is connected; the Inbox reminds you.
 
 In a team, **Settings › Inference** holds the team's providers, and each person can add their own provider accounts under **Settings › My inference**. Once two or more people are active, subscriptions are personal and go under My inference. See [Teams](/teams#team-and-personal-resources).
 
@@ -104,7 +104,7 @@ GitSpace uses this SSH identity for GitHub imports, including pasted HTTPS brows
 
 GitSpace reapplies your saved author name, email, and SSH configuration when it restores a workspace, before setup scripts or agents can run. These settings stay local to GitSpace repositories; they do not change your global Git configuration.
 
-Every account includes the GitSpace source project. Setup creates its cloud definition and base workspace without an online machine or GitHub authorization. There is no source-project opt-out. A **Cloud only** project remains available in the sidebar and **Projects**, including its saved workspaces, before its first runtime opens and while all machines are stopped. A machine checkout is not required to view these cloud records.
+Every team includes the GitSpace source project. Setup creates its cloud definition and base workspace without an online machine or GitHub authorization. There is no source-project opt-out. A **Cloud only** project remains available in the sidebar and **Projects**, including its saved workspaces, before its first runtime opens and while all machines are stopped. A machine checkout is not required to view these cloud records.
 
 Finishing setup takes you to **Projects**, without selecting a project or starting a machine. Select a project to inspect its cloud records and conversations. Open a workspace on a machine when you need a checkout or machine effects.
 
@@ -128,8 +128,8 @@ After unexpected disk loss, the last completed checkpoint limits checkout recove
 
 Add each computer through its own pairing walkthrough. Each receives a separate identity and grant.
 
-Your account manages three active release targets: Worker, frontend, and machine runtime. Pi runs in the cloud Worker. Saved OMP conversations remain historical data, not a runtime fallback.
+Your team manages three active release targets: Worker, frontend, and machine runtime. Pi runs in the cloud Worker. Saved OMP conversations remain historical data, not a runtime fallback.
 
-The installer bootstraps a computer; there is no standalone local update command. Use account release controls for subsequent runtime changes. An older native-v1 host must pass through the existing authenticated recovery/bootstrap path before it can accept the native-v2 runtime. Selecting a release alone cannot upgrade that predecessor.
+The installer bootstraps a computer; there is no standalone local update command. Use the team's release controls for subsequent runtime changes. An older native-v1 host must pass through the existing authenticated recovery/bootstrap path before it can accept the native-v2 runtime. Selecting a release alone cannot upgrade that predecessor.
 
 See [CLI reference](/cli-reference) for local start, stop, status, and diagnostic commands, or [Agent workflow](/agent-workflow) for the workspace workflow.

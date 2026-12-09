@@ -51,7 +51,7 @@ export function sponsorRequestProcedures(env: Env, userId: string, viewer: Proje
       if (request === null) throw new Error('No such request to use a bot’s secret');
       const people = await vault.teamPeople();
       const bot = people.find((person) => person.principalId === request.ownerPrincipal && person.kind === 'bot');
-      if (bot === undefined) throw new Error('That bot is no longer on this account');
+      if (bot === undefined) throw new Error('That bot is no longer on this team');
       const refused = sponsorDecisionRefusal({ name: nameOf(bot, bot.principalId), sponsor: bot.bot?.sponsor ?? null }, viewer.principalId);
       if (refused !== null) throw new Error(refused);
       if (input.decision === 'approved' && confirmation === null) throw new Error('Approving a bot’s use of its secret needs your passkey');

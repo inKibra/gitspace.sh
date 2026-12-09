@@ -357,7 +357,7 @@ describe('team invitations', () => {
     await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
     expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com isn’t an allowed email domain: an Owner or Admin adds it first' } });
     expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '“ada” isn’t an email address' } });
-    expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your account role (Admin) can\'t change Owners' } });
+    expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Admin) can\'t change Owners' } });
     const invite = link(laptop);
     expect(await vault().createTeamInvite({ invite, email, accountRole: 'owner', projects: [], actor: owner(laptop) })).toMatchObject({ error: { code: 'STEP_UP_ENROLL_REQUIRED' } });
     expect(await vault().teamInvites()).toEqual([]);

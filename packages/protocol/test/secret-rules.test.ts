@@ -164,7 +164,7 @@ describe('refusals name role and level', () => {
   });
   it('the account role, when it does not', () => {
     expect(secretRefusal({ secret: team, rule: rule(DELIVERIES.scripts, { accountRoles: ['owner', 'admin'], projectRoles: [] }), actor: engineer, use: USES.script, names }))
-      .toBe('Your account role (Member) can’t use STRIPE_KEY: its rule allows Owners and Admins');
+      .toBe('Your team role (Member) can’t use STRIPE_KEY: its rule allows Owners and Admins');
   });
   it('a person’s own secret is theirs alone', () => {
     expect(secretRefusal({ secret: own, rule: startingRule(own, false), actor: engineer, use: USES.script, names })).toBe('Only Rina uses their own NPM_TOKEN');

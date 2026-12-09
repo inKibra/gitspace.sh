@@ -155,7 +155,7 @@ export async function platformStorageControl(request: Request, env: Env): Promis
   if (!parsed.success) return Response.json({ error: 'Invalid storage control request' }, { status: 400 });
   const input = parsed.data;
   const object = budgetedObject(env, input.objectId);
-  if (!object) return Response.json({ error: 'No Durable Object of this account has that id' }, { status: 404 });
+  if (!object) return Response.json({ error: 'No Durable Object of this team has that id' }, { status: 404 });
   const incident = (kind: StorageIncidentReport['kind'], reason: string, className: string) => accountObject(env.ACCOUNT_STATE, 'account')
     .recordStorageIncident({ objectId: input.objectId, className, name: null, kind, reason, at: new Date().toISOString() })
     .catch((error: unknown) => console.error(JSON.stringify({ event: 'storage_incident_unrecorded', objectId: input.objectId, error: error instanceof Error ? error.message : String(error) })));
@@ -238,14 +238,14 @@ export function storageIncidentProcedures(env: Env) {
   const pause = server.implement(storageIncidentsPauseContract).handler(async ({ input, errors }) => {
     try {
       const object = budgetedObject(env, input.objectId);
-      if (!object) throw new Error('No Durable Object of this account has that id');
+      if (!object) throw new Error('No Durable Object of this team has that id');
       return ok({ quarantined: (await object.pauseStorage(input.reason)).quarantined });
     } catch (error) { return err(errors.OperationFailed({ operation: 'pause storage', message: error instanceof Error ? error.message : String(error) })); }
   });
   const inspect = server.implement(storageIncidentsInspectContract).handler(async ({ input, errors }) => {
     try {
       const object = budgetedObject(env, input.objectId);
-      if (!object) throw new Error('No Durable Object of this account has that id');
+      if (!object) throw new Error('No Durable Object of this team has that id');
       return ok(await object.inspectStorage());
     } catch (error) { return err(errors.OperationFailed({ operation: 'inspect storage', message: error instanceof Error ? error.message : String(error) })); }
   });

@@ -44,8 +44,8 @@ describe('the gateway fetch', () => {
     platformState('test-gateway');
     const { reached, send } = binding();
     const cases: Array<[string, Record<string, string>, string]> = [
-      ['https://gateway.ai.cloudflare.com/v1/account/test-gateway/anthropic/v1/messages', { 'cf-aig-metadata': tags() }, 'only to this account\'s gateway'],
-      ['https://workers-binding.ai/ai-gateway/gateways/other-gateway/anthropic/v1/messages', { 'cf-aig-metadata': tags() }, 'only to this account\'s gateway'],
+      ['https://gateway.ai.cloudflare.com/v1/account/test-gateway/anthropic/v1/messages', { 'cf-aig-metadata': tags() }, 'only to this team\'s gateway'],
+      ['https://workers-binding.ai/ai-gateway/gateways/other-gateway/anthropic/v1/messages', { 'cf-aig-metadata': tags() }, 'only to this team\'s gateway'],
       [route, { 'cf-aig-metadata': tags({ tenant: 'other' }) }, 'another tenant'],
       [route, { 'cf-aig-metadata': tags({ account: 'u-other' }) }, 'another account'],
       [route, { 'cf-aig-metadata': tags({ workspace: 'ws-other' }) }, 'another workspace'],
@@ -84,6 +84,6 @@ describe('the gateway fetch', () => {
     });
     expect(handed).toEqual([['GATEWAY', 'READER']]);
     expect(events).toContainEqual(expect.objectContaining({ type: 'response', status: 400 }));
-    expect(JSON.stringify(events.at(-1))).toContain('only to this account\'s gateway');
+    expect(JSON.stringify(events.at(-1))).toContain('only to this team\'s gateway');
   });
 });

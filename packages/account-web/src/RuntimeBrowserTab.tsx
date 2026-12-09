@@ -341,7 +341,7 @@ export function RuntimeBrowserTab({ snapshot, projectName, browsers, machines, o
       <h3 className="text-body font-medium">Recovery</h3>
       <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface-1 text-caption">
         {recovery.map(row => <li key={row.machineId ?? 'account'} className="flex flex-col gap-2 p-2.5">
-          <p className="font-medium">{row.machineId === null ? 'Your account' : machineLabel(row.machineId)}</p>
+          <p className="font-medium">{row.machineId === null ? 'Your team' : machineLabel(row.machineId)}</p>
           {row.error ? <p role="alert" className="text-destructive">{row.error}</p> : null}
           {row.records.map(record => <div key={record.id} className="flex flex-col gap-1">
             <div className="flex items-center gap-2"><Badge size="compact" color={record.state === 'stopped' ? 'gray' : 'amber'}>{record.state}</Badge><span className="break-all font-mono">{record.id}</span></div>

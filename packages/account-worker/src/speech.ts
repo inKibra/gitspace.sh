@@ -144,7 +144,7 @@ export function speechCloudProcedures(env: Env, userId: string, deviceId: string
         const view = await deviceAuthority(env).current();
         if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
         const device = view.device(deviceId, Date.now());
-        if (!device || device.scope.kind !== 'user' || !deviceHasCapability(device, 'rpc.write')) throw new Error('A voice sample needs a device of this account that may make changes');
+        if (!device || device.scope.kind !== 'user' || !deviceHasCapability(device, 'rpc.write')) throw new Error('A voice sample needs a device of this team that may make changes');
         const profileId = input.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
         profile = (await vault.ensureInference()).profiles.find(entry => entry.id === profileId);
         if (!profile) throw new Error(`Inference profile ${profileId} does not exist`);

@@ -464,7 +464,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         this.starts.settled();
         const reason = `The workspace failed to start ${gate.failures} times in a row (last: ${gate.lastFailure})`;
         this.pauseStorage(reason);
-        throw new Error(`${reason}; it is paused until an account administrator resumes it`);
+        throw new Error(`${reason}; it is paused until a team administrator resumes it`);
       }
       if (gate.status === 'waiting') {
         void this.scheduleAlarm('runtime', gate.retryAt);
@@ -1553,7 +1553,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       // The worker authenticated this machine's request; only fleet membership is checked here.
       authorizeMachine: async machineId => {
         const machine = await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId);
-        if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
+        if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled machine of this team');
       },
       capabilities: async machineId => machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineReports())[machineId]),
     });
@@ -1890,7 +1890,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Account-only call after provider acknowledgement that the VM has stopped.
    * Deliberately absent from signed machine control; canonical content is retained. */
   discardStoppedLocalWork(input: { userId: string; machineId: string; projectId: string; spaceId: string; expectedGeneration: number }): SpaceAuthorityResult<void> {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Machine discard belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Machine discard belongs to another team');
     return this.commit(() => {
       const current = this.get();
       if (!current || current.projectId !== input.projectId || current.spaceId !== input.spaceId
@@ -1907,7 +1907,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Account-only recovery after a provider-verified stop and explicit discard approval.
    * No signed machine-control operation exposes this capability. */
   recoverStoppedImage(input: { userId: string; expectedGeneration: number; receipt: CloudImageDiscardReceipt }): SpaceAuthorityResult<SpaceAuthorityRecord> {
-    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Image recovery belongs to another account');
+    if (input.userId !== this.env.ACCOUNT_ID) throw new Error('Image recovery belongs to another team');
     const receipt = cloudImageDiscardReceiptSchema.parse(input.receipt);
     return this.commit(() => {
       const current = this.get();

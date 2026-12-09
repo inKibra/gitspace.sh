@@ -331,7 +331,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (!conversation.root) return reply('The user’s Chrome (source:"relay") is main-agent-only; subagents use the headless browser.');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
     const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(input.conversationId));
-    if (!settings.browsers.length) return reply('No Chrome is paired with this account that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
+    if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
     const approved = settings.browsers.filter(browser => browser.approved), usable = approved.filter(browser => browser.unavailable === null);
     const powers = approved.length ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     const rows = settings.browsers.map(browser => {
@@ -781,7 +781,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
   async function secureInput(input: Parameters<NonNullable<ToolServices['secureInput']>>[0]): Promise<RuntimeSecureInputQuestion> {
     const { args } = input;
     if (!(await options.runtime().browserConversation(input.conversationId)).root) throw new Error('Only the main agent asks for secure input.');
-    if (!env.CREDENTIALS) throw new Error('This account has no credential vault');
+    if (!env.CREDENTIALS) throw new Error('This team has no credential vault');
     const tab = await fillTab(args, input.conversationId);
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), now = Date.now();
     const request: RuntimeSecureInputQuestion = {

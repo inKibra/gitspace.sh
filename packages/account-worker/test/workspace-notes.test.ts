@@ -366,7 +366,7 @@ describe('a person’s own profile', () => {
     const admin = await ownerBrowser();
     await actAs(admin.deviceId, `p-admin-${crypto.randomUUID()}`, 'admin');
     const adminOwn = (await ok(admin, 'settings.state', {}, State)).user;
-    expect((await call(admin, 'settings.reserveHandle', { expectedRevision: adminOwn.revision, handle: env.TENANT_ID })).text).toContain('The account handle is the account’s: only its Owner sets it');
+    expect((await call(admin, 'settings.reserveHandle', { expectedRevision: adminOwn.revision, handle: env.TENANT_ID })).text).toContain('The team handle is the team’s: only its Owner sets it');
     expect((await ok(admin, 'settings.state', {}, State)).user.profile.handle).toBeNull();
 
     // She names herself: her settings, the people directory, the note's writer, the message that carries it and the

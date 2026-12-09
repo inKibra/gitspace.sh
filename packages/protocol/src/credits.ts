@@ -152,13 +152,13 @@ export function creditRefusalSentence(refusal: CreditRefusal): string {
     case 'insufficient':
       return `GitSpace credits are used up for now: ${dollars(refusal.availableMicros, false)} left, and this request needs up to ${dollars(refusal.neededMicros, true)}. Ask the GitSpace operator for more, or choose a model from another provider.`;
     case 'cap':
-      if (refusal.window === 'chat-day') return `This account reached today's cap for chat on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets at 00:00 UTC; until then choose a model from another provider.`;
-      if (refusal.window === 'week') return `This account reached its weekly cap on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets Monday 00:00 UTC.`;
-      return `This account reached its monthly cap on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets on the 1st, 00:00 UTC.`;
+      if (refusal.window === 'chat-day') return `This team reached today's cap for chat on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets at 00:00 UTC; until then choose a model from another provider.`;
+      if (refusal.window === 'week') return `This team reached its weekly cap on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets Monday 00:00 UTC.`;
+      return `This team reached its monthly cap on GitSpace credits (${dollars(refusal.capMicros, false)}). It resets on the 1st, 00:00 UTC.`;
     case 'quarantined':
-      return `GitSpace credits are paused for this account: ${refusal.reason.replace(/[.\s]+$/u, '')}.`;
+      return `GitSpace credits are paused for this team: ${refusal.reason.replace(/[.\s]+$/u, '')}.`;
     case 'unconfigured':
-      return 'This account has no GitSpace credits yet. Ask the GitSpace operator for some.';
+      return 'This team has no GitSpace credits yet. Ask the GitSpace operator for some.';
     case 'unreachable':
       return 'GitSpace credits could not be checked just now; send the message again in a minute.';
     case 'not-offered':

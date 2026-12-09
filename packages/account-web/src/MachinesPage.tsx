@@ -47,7 +47,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
   // Online: running, meant to run, and reachable at an endpoint.
   const online = (machines ?? []).filter((machine) => machine.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint !== null);
   return <PageCanvas>
-    <PageHeader kicker="Account" title="Machines" description="What each machine is doing now: its state, its release and the workspaces it runs." actions={configure} />
+    <PageHeader kicker="Team" title="Machines" description="What each machine is doing now: its state, its release and the workspaces it runs." actions={configure} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     {machines === undefined ? <p className="text-body text-muted-foreground">Loading machines…</p>
       : machines.length === 0 ? <EmptyState icon={<Server01 width={24} height={24} strokeWidth={1.5} />} title="No machines" description="Add a computer or a cloud machine in Settings → Machines." action={configure} />

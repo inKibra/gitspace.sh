@@ -51,7 +51,7 @@ function Ended({ confirmation, expired }: { confirmation: ConfirmationView; expi
     {state === 'done' ? <><p className="font-medium">Done: GitSpace made this change, as you, through {client}.</p>
       <p className="text-caption text-muted-foreground">{client} gets its result when it sends the same call again within {minutes} minutes.</p></>
       : state === 'failed' ? <><p className="font-medium">GitSpace ran this change; it was refused or failed.</p>
-        <p className="text-caption text-destructive" data-confirmation-outcome>{outcome ?? 'The account gave no reason.'}</p></>
+        <p className="text-caption text-destructive" data-confirmation-outcome>{outcome ?? 'GitSpace gave no reason.'}</p></>
       : state === 'running' ? <><p className="font-medium">Confirmed: GitSpace is making this change.</p>
         <p className="text-caption text-muted-foreground">Reload this page to see how it ended.</p></>
       : state === 'cancelled' ? <p>You cancelled this confirmation. The change was not made.</p>

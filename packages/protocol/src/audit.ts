@@ -485,7 +485,7 @@ export const PROCEDURE_AUDIT = {
   'inspector.artifacts.shares.revoke': resource,
   'project.list': null,
   'project.create': setting,
-  'project.ensureGitSpace': unrecorded('Creates the account’s own GitSpace project when it is missing'),
+  'project.ensureGitSpace': unrecorded('Creates the team’s own GitSpace project when it is missing'),
   'project.archive': setting,
   'project.restore': setting,
   'project.setBaseBranch': setting,
@@ -664,7 +664,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
   let said: string;
   let namesProject = false;
   switch (entry.action) {
-    case 'person.role': said = `Changed ${possessive(subject)} account role: ${accountRoleLabel(text(detail, 'from'))} → ${accountRoleLabel(text(detail, 'to'))}`; break;
+    case 'person.role': said = `Changed ${possessive(subject)} team role: ${accountRoleLabel(text(detail, 'from'))} → ${accountRoleLabel(text(detail, 'to'))}`; break;
     case 'person.remove': said = `Removed ${subject} from the team. History keeps the name.`; break;
     case 'credential.revoke': said = text(detail, 'reason') === 'api-clients-ended'
       ? `Revoked ${possessive(subject)} API client ${text(detail, 'label')}: API clients ended 30 days after bots replaced them`
@@ -673,7 +673,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'domain.remove': said = `Stopped allowing invitations to @${text(detail, 'domain')}`; break;
     case 'invite.create': {
       const projects = projectsOf(detail.projects);
-      said = `Invited ${text(detail, 'email')} with account role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;
+      said = `Invited ${text(detail, 'email')} with team role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;
       namesProject = projects.length > 0;
       break;
     }

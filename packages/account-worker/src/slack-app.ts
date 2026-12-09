@@ -420,7 +420,7 @@ export class SlackApp {
     if (started === undefined || started.expires_at <= Date.now()) throw new Error('This Slack install link expired or was already used; start again from Settings');
     if (!/^[A-Za-z0-9._-]{1,512}$/u.test(code)) throw new Error('Slack did not authorize the install');
     const row = this.row();
-    if (row === undefined) throw new Error('This account has no Slack app');
+    if (row === undefined) throw new Error('This team has no Slack app');
     const secrets = await this.secrets(row);
     const access = await slackCall('oauth.v2.access', `Basic ${btoa(`${row.client_id}:${secrets.clientSecret}`)}`,
       { code, redirect_uri: new URL(CALLBACK_PATH, this.vault.env.ACCOUNT_URL).href }, AccessSchema);

@@ -34,7 +34,7 @@ describe('Cloud workspace authority controls', () => {
   it('rejects claimed human approval before authority writes', async () => {
     const { call, context, owned } = await fixture();
     for (const [tool, method] of [['space_workflow', 'waiveGate'], ['space_guide', 'approve'], ['space_rubric', 'judge']] as const) {
-      await expect(call(tool, { method, actorKind: 'human', reviewerId: 'human' })).rejects.toThrow('authenticated account administration');
+      await expect(call(tool, { method, actorKind: 'human', reviewerId: 'human' })).rejects.toThrow('authenticated team administration');
     }
     expect(await context.getWorkflow(owned)).toBeNull();
     expect(await context.getChangeGuide(owned)).toBeNull();

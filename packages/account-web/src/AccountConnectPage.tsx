@@ -63,7 +63,7 @@ export function AccountConnectPage({ error, onRecover, onEnroll, onPasskeySignIn
             key = '';
           }}>
             <InputGroup className="w-full">
-              <InputField index={0} label="Account handle" value={handle} onChange={setHandle} readOnly={inferredHandle !== null} autoComplete="username" autoCapitalize="none" spellCheck={false} required />
+              <InputField index={0} label="Team handle" value={handle} onChange={setHandle} readOnly={inferredHandle !== null} autoComplete="username" autoCapitalize="none" spellCheck={false} required />
               <InputField index={1} label="Recovery key" type="password" value={recoveryKey} onChange={setRecoveryKey} placeholder="gsr_…" autoComplete="off" autoCapitalize="none" spellCheck={false} required />
             </InputGroup>
             <Button variant="primary" type="submit" disabled={!handle.trim() || !recoveryKey.trim()}>Connect with recovery key</Button>
@@ -170,7 +170,7 @@ export function JoinTeamPage({ join, onJoined }: { join: { token: string; invite
       if (!live) return;
       const code = cause instanceof DeviceEnrollmentError ? cause.code : '';
       if (code === 'ACCOUNT_HOST_MISMATCH') setPhase(wrongHost(null));
-      else if (code === 'TEAM_INVITE_NOT_FOUND') setPhase({ step: 'closed', signIn: false, title: 'This invitation isn’t here', detail: `${here ?? 'This account'} has no such invitation. Open the link exactly as you received it, on the address it names.` });
+      else if (code === 'TEAM_INVITE_NOT_FOUND') setPhase({ step: 'closed', signIn: false, title: 'This invitation isn’t here', detail: `${here ?? 'This team'} has no such invitation. Open the link exactly as you received it, on the address it names.` });
       else setPhase({ step: 'closed', signIn: false, title: 'The invitation could not be read', detail: stepUpErrorMessage(cause, 'Reload this page to try again.') });
     });
     return () => { live = false; };
@@ -202,7 +202,7 @@ export function JoinTeamPage({ join, onJoined }: { join: { token: string; invite
     } finally { setBusy(false); }
   };
   const summary: ReadonlyArray<readonly [string, string]> = [
-    ['Team', preview.team], ['For', preview.email], ['Account role', accountRoleName(preview.accountRole)], ['Invited by', preview.inviter ?? 'Not named'], ['Expires', new Date(preview.expiresAt).toLocaleString()],
+    ['Team', preview.team], ['For', preview.email], ['Team role', accountRoleName(preview.accountRole)], ['Invited by', preview.inviter ?? 'Not named'], ['Expires', new Date(preview.expiresAt).toLocaleString()],
   ];
   return <JoinFrame caption={caption} title={`Join ${preview.team}`} step={JOIN_STEP[phase.step]}
     description={`${preview.inviter ?? 'Someone on the team'} invited ${preview.email} as ${accountRoleName(preview.accountRole)}. You join as your own user, signed in with your own passkey.`}>

@@ -162,7 +162,7 @@ it('offers GitSpace’s models on step 3 while offered: one click turns on credi
   await act(() => root.render(<CreditsOnboarding onEnable={onEnable} onUpdate={onUpdate} />));
   for (let step = 0; step < 2; step += 1) await act(async () => button('Continue')!.click());
   const card = container.querySelector<HTMLElement>('[data-provider="gitspace"]')!;
-  expect(card.textContent).toContain('Agents run on Claude, GPT and open models, paid from this account’s GitSpace credits ($5.00 free this month).');
+  expect(card.textContent).toContain('Agents run on Claude, GPT and open models, paid from this team’s GitSpace credits ($5.00 free this month).');
   expect(button('Continue')?.disabled).toBe(true);
   await act(async () => button('Use GitSpace’s models')!.click());
   expect(onEnable).toHaveBeenCalledOnce();

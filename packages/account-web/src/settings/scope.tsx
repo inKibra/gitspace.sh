@@ -43,9 +43,11 @@ export function ScopeBadge({ whose }: { whose: 'team' | 'yours' | { name: string
   return <Badge color={whose === 'team' ? 'gray' : 'blue'}>{whose === 'team' ? 'Team' : whose === 'yours' ? 'Yours' : `${whose.name}’s`}</Badge>;
 }
 
-/** The team's name, which titles its Settings group and heads its pages: the account's display name, else its handle. */
-export function useTeamName(): string {
+/** The title of the team's Settings group and the kicker of its pages: "Team · <name>", the name being the team's
+ * display name, else its handle; "Team" when it has neither. */
+export function useTeamTitle(): string {
   const viewer = useViewer();
   const handle = useAccountHandle();
-  return viewer?.owner.name ?? handle ?? 'Team';
+  const name = viewer?.owner.name ?? handle ?? null;
+  return name === null ? 'Team' : `Team · ${name}`;
 }

@@ -68,9 +68,9 @@ Built-in checks are `bun`, `gh`, `git`, `postgres`, `vercel`, and `node`. They r
 
 A command check requires `kind: "command"`, a `label`, and a `command`. Checks need execution approval too; read their commands before running them.
 
-Values resolve in this order, from lowest to highest priority: bundle default, account value, project value, workspace value. Only values declared by the effective profile enter the lifecycle environment.
+Values resolve in this order, from lowest to highest priority: bundle default, team value, project value, workspace value. Only values declared by the effective profile enter the lifecycle environment.
 
-Profiles name required secrets; they do not store secret material in the bundle. A project secret takes priority over an account secret of the same name. The account secret needs an explicit project grant that covers the current project space or workspace. Without either source, the requirement remains missing.
+Profiles name required secrets; they do not store secret material in the bundle. A project secret takes priority over a team secret of the same name. The team secret needs an explicit project grant that covers the current project space or workspace. Without either source, the requirement remains missing.
 
 ## Terminal environment
 
@@ -114,7 +114,7 @@ Unqualified scripts and `.base.sh` scripts run for every profile. A script suffi
 | Phase | Successful-run identity |
 | --- | --- |
 | `cloud/provision` | Durable workspace identity. A prior success skips later requests unless the user explicitly requests a rerun, even if the profile or script hashes changed |
-| `machine/prepare` | Account, project, verified machine, profile, and approved script hashes |
+| `machine/prepare` | Team, project, verified machine, profile, and approved script hashes |
 | `workspace/materialize` | Workspace checkout generation and phase. Profile or script changes do not repeat a completed phase without an explicit rerun |
 | `workspace/dematerialize` | Workspace checkout generation and phase. Profile or script changes do not repeat a completed phase without an explicit rerun |
 | `cloud/destroy` | Explicit destruction request for the durable workspace's recorded resources |
@@ -219,7 +219,7 @@ Services started from `.gitspace/services.json` receive the same two URL variabl
 
 The runner observes the output file during execution and merges valid partial bindings into the cloud ledger. It also reads them when the phase finishes, including failure. Write each resource ID as soon as the provider returns it, using a temporary file and an atomic rename over the output path. The input bindings are a phase-start snapshot; later scripts in the same phase must also read the shared output file to see new IDs. Preserve its earlier bindings when adding another resource. A binding the output omits keeps its recorded value; to remove one (a resource the script deleted, or a stale value), write it as `null`, for example `{"bindings": {"sourcePin": null}}`. Keep the output file within 64 KiB. A resource created before its ID reaches the cloud still needs provider-side reconciliation after interruption.
 
-Bindings are strings for resource IDs, URLs, or `secret:NAME` references. They are not a credential store. A secret reference names a secret; it does not turn the binding into the secret's plaintext value. Store it as a project secret or grant an account secret to the project, then declare the required name in the profile.
+Bindings are strings for resource IDs, URLs, or `secret:NAME` references. They are not a credential store. A secret reference names a secret; it does not turn the binding into the secret's plaintext value. Store it as a project secret or grant a team secret to the project, then declare the required name in the profile.
 
 Binding names start with a letter and contain letters, digits, underscores, periods, or hyphens, up to 128 characters. Values can contain up to 4,096 characters. Credential-like binding names require a `secret:NAME` reference. Private keys and URLs with embedded credentials reject. These checks catch common mistakes, not every possible secret.
 
@@ -285,7 +285,7 @@ Only an approved `cloud/provision` or `workspace/materialize` script registers c
 }
 ```
 
-After the phase's scripts succeed, the machine checks the file (at most 64 KiB; each credential names a service and `http` port with declared routes; the routes are approved) and replaces the workspace's registrations with it. A phase that writes no file leaves the credentials unchanged; when an approved route sets `tokens: true`, it still registers the routes. An invalid file or unapproved routes fail the run. GitSpace keeps registrations with the workspace URL, apart from the machine serving it, and ends them when the workspace is archived or deleted. Agents cannot register: the account accepts a registration only from the machine running that approved phase, for approved routes.
+After the phase's scripts succeed, the machine checks the file (at most 64 KiB; each credential names a service and `http` port with declared routes; the routes are approved) and replaces the workspace's registrations with it. A phase that writes no file leaves the credentials unchanged; when an approved route sets `tokens: true`, it still registers the routes. An invalid file or unapproved routes fail the run. GitSpace keeps registrations with the workspace URL, apart from the machine serving it, and ends them when the workspace is archived or deleted. Agents cannot register: GitSpace accepts a registration only from the machine running that approved phase, for approved routes.
 
 | Kind | Checked |
 | --- | --- |
@@ -333,7 +333,7 @@ Each script result has its own `exitCode`: zero means success, a nonzero value m
 
 For unattended runs, full output lives in durable cloud log chunks, not in an artifact file inside the checkout. Interactive runs retain safe step metadata instead of raw terminal output. The `environment` tool's `runLog` method accepts `runId` and optional `offset`. It returns `output`, `nextOffset`, and `cursor`. Follow `nextOffset` while more stored chunks are available. A null `nextOffset` means caught up for now, not necessarily that a running script has finished; retain `cursor`, the first unread stored row, and use it as the next request's offset after a run update. Read subsequent chunks rather than treating the preview as the full log.
 
-Closed or offline workspaces retain cloud lifecycle records and logs. Running scripts still requires an authorized online machine. These are account-private records, not public artifact links. The runner redacts known resolved secret values and the cloud applies further sanitization, but redaction is not a guarantee that arbitrary output contains no secrets. Never print credentials or enable shell tracing around them.
+Closed or offline workspaces retain cloud lifecycle records and logs. Running scripts still requires an authorized online machine. These are team-private records, not public artifact links. The runner redacts known resolved secret values and the cloud applies further sanitization, but redaction is not a guarantee that arbitrary output contains no secrets. Never print credentials or enable shell tracing around them.
 
 The runner also keeps a private, sanitized local spool until upload finishes. After an interrupted run is confirmed stopped, recovery uploads that spool before recording failure. Recovered output is labeled and may repeat lines that reached the cloud before the interruption.
 

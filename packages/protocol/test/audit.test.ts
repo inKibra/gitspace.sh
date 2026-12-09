@@ -40,11 +40,11 @@ describe('PROCEDURE_AUDIT', () => {
 describe('auditSentence', () => {
   const cases: ReadonlyArray<readonly [string, AuditChange, { actor: string; text: string }]> = [
     ['an account role change', { actor: 'maya', action: 'person.role', subject: 'theo', detail: { from: 'member', to: 'admin' } },
-      { actor: 'Maya Chen', text: 'Changed Theo Park’s account role: Member → Admin' }],
+      { actor: 'Maya Chen', text: 'Changed Theo Park’s team role: Member → Admin' }],
     ['a project role change, naming the project', { actor: 'maya', action: 'project.member.role', subject: 'rina', detail: { projectId: 'ledger', from: 'engineer', to: 'lead' } },
       { actor: 'Maya Chen', text: 'Changed Rina Ortiz’s project role in Ledger: Engineer → Lead' }],
     ['an invitation with its projects', { actor: 'maya', action: 'invite.create', subject: 'p-jules', detail: { email: 'jules@crumbco.example', accountRole: 'member', projects: ['crumb:contributor'] }, confirmedWith: 'cred-1' },
-      { actor: 'Maya Chen', text: 'Invited jules@crumbco.example with account role Member · Contributor in Crumb · confirmed with Maya Chen’s passkey' }],
+      { actor: 'Maya Chen', text: 'Invited jules@crumbco.example with team role Member · Contributor in Crumb · confirmed with Maya Chen’s passkey' }],
     ['a prompt through an MCP client', { actor: 'maya', action: 'prompt.submit', subject: null, via: 'Claude Code', projectId: 'crumb', workspaceId: 'w-1', detail: { workspace: 'slot-holds', excerpt: 'Run the hold-expiry tests' } },
       { actor: 'Maya Chen via Claude Code', text: 'Prompted slot-holds: “Run the hold-expiry tests” in Crumb' }],
     ['a phase move by an automation', { actor: 'system', action: 'phase.move', subject: null, projectId: 'ledger', detail: { workspace: 'tax-rates-2027', to: 'ship' } },

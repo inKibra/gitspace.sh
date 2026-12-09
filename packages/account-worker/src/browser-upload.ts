@@ -112,7 +112,7 @@ export async function browserRequestSigner(storage: Pick<DurableObjectStorage, '
   const now = Date.now();
   if (Math.abs(now - claim.issuedAt) > SIGNATURE_WINDOW_MS) return fail(401, `${code}_SIGNATURE_EXPIRED`, `${Noun} signature expired; check this computer’s clock`);
   const signer = await pairing(claim.pairingId);
-  if (!signer || signer.generation !== claim.generation) return fail(401, 'BROWSER_PAIRING_UNCONFIRMED', 'This Chrome is not paired and confirmed with this account');
+  if (!signer || signer.generation !== claim.generation) return fail(401, 'BROWSER_PAIRING_UNCONFIRMED', 'This Chrome is not paired and confirmed with this team');
   try {
     const key = await crypto.subtle.importKey('raw', browserUnbase64(signer.publicKey), 'Ed25519', false, ['verify']);
     if (!await crypto.subtle.verify('Ed25519', key, browserUnbase64(claim.signature), new TextEncoder().encode(browserSignedText(label, { ...claim, method: request.method, pathname: request.pathname, bodySha256: request.bodySha256 })))) return fail(401, `${code}_SIGNATURE_INVALID`, `Invalid ${noun} signature`);

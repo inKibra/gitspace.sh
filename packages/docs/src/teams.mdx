@@ -7,19 +7,19 @@ icon: users
 
 # Teams
 
-An account can have several people. Each person signs in with their own passkey, sees the projects they belong to, and acts under the roles they hold. Every action records who did it.
+A team can have several people. Each person signs in with their own passkey, sees the projects they belong to, and acts under the roles they hold. Every action records who did it.
 
 ## Roles
 
-### Account roles
+### Team roles
 
-Account roles are fixed: **Owner**, **Admin** and **Member**. They govern account pages and the team itself.
+Team roles are fixed: **Owner**, **Admin** and **Member**. They govern team pages and the team itself.
 
 | Role | What it can do |
 | --- | --- |
-| **Owner** | Everything, including the account's source and releases, the GitHub App, and changing Owners. Owners are Lead in every project. |
+| **Owner** | Everything, including the team's source and releases, the GitHub App, and changing Owners. Owners are Lead in every project. |
 | **Admin** | Manage people, bots, project roles, inference, team plugins, skills and secrets, the Slack app, machines, browsers and the audit log, and edit any project's Instructions. An Admin sees only the projects they are a member of, and can join any project as Lead with **Join project** on its Members page. |
-| **Member** | Read account pages and manage their own sections under **Settings › You**. |
+| **Member** | Read team pages and manage their own pages under **User · You** in Settings. |
 
 The last Owner can't be demoted or removed. Promoting someone, and changing or removing an Owner, takes your passkey.
 
@@ -49,23 +49,23 @@ Owners and Admins choose **Invite people** on **Settings › People & roles**.
 
 Invitations go only to addresses at an allowed email domain. Add domains under **Invites › Allowed email domains**. Public email providers such as `gmail.com` can't be allowed.
 
-The invitation steps are **Who**, **Account role**, **Projects** (a role in each project you manage) and **Review**. **Create invite link with passkey** creates a link. GitSpace doesn't email it: send it to the person yourself. The link works once and lasts 7 days. Only Owners can invite Owners.
+The invitation steps are **Who**, **Team role**, **Projects** (a role in each project you manage) and **Review**. **Create invite link with passkey** creates a link. GitSpace doesn't email it: send it to the person yourself. The link works once and lasts 7 days. Only Owners can invite Owners.
 
 **Invites › Pending invites** lists open invitations. **Resend** makes a new link (the old one stops working) and **Revoke** cancels it.
 
-The person opens the link on your account's address, chooses **Join**, and creates a passkey. They then sign in with that passkey. They can set their name later on **Settings › Profile**.
+The person opens the link on your team's address, chooses **Join**, and creates a passkey. They then sign in with that passkey. They can set their name later on **Settings › Profile**.
 
 Removing a person takes their first name to confirm. It revokes their browsers and passkeys and cancels their invitations. Their row stays so history keeps their name. If they sponsor bots, you hand each bot to another Owner or Admin, or block it.
 
 ## People
 
-**People** in the sidebar shows everyone on the account and who is online now. For people you share a project with, a card says which workspace they are in. Bots appear in their own section.
+**People** in the sidebar shows everyone on the team and who is online now. For people you share a project with, a card says which workspace they are in. Bots appear in their own section.
 
 Your own page, and anyone's page for Owners and Admins, lists their browsers, passkeys, MCP clients and plugin sign-ins, each with **Revoke**. Revoking a browser or passkey takes your passkey. The person gets a notice naming who revoked it. Your page also keeps your notices.
 
 ## The handle
 
-The handle says who is driving a workspace. It applies once the account has two or more active people; bots don't count. With one person, you drive every workspace as before.
+The handle says who is driving a workspace. It applies once the team has two or more active people; bots don't count. With one person, you drive every workspace as before.
 
 - The person who creates a workspace holds it. Workspaces created by automations or agents start **Free**.
 - Several people can hold a workspace together.
@@ -88,7 +88,7 @@ Take over, Assign and Release need those permissions in your project role (Lead 
 
 Questions from a held workspace's agents go to its holders; a plan goes to holders whose role may move into Code. In a free workspace they go to people whose role may assign the handle. A request for a bot-held workspace goes to the bot's sponsor.
 
-Removing someone from a project or the account releases their handles there.
+Removing someone from a project or the team releases their handles there.
 
 ## Workspace notes
 
@@ -109,7 +109,7 @@ Holders don't write notes: they message the agent, and comment on its messages, 
 
 ## Bots
 
-A bot is a team member for automation: a CI job, a script or an app that works in GitSpace on its own. It has a handle ending in `-bot`, commits as `<handle>@bots.<your account host>`, and always has the **Member** account role.
+A bot is a team member for automation: a CI job, a script or an app that works in GitSpace on its own. It has a handle ending in `-bot`, commits as `<handle>@bots.<your team host>`, and always has the **Member** team role.
 
 Owners and Admins create bots under **Settings › People & roles › Bots** with **Create bot**: name and handle, a **sponsor** (an Owner or Admin), and a project role in each project, within your own role there. Creating a bot takes your passkey.
 
@@ -137,7 +137,7 @@ Several settings pages have **Team** and **Yours** tabs.
 
 ## Needs you
 
-The board's **Needs you** column is your inbox: questions, plans and approvals waiting on you, plus account rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, or a Slack app that needs updating. Which rows you see depends on your current roles.
+The board's **Needs you** column is your inbox: questions, plans and approvals waiting on you, plus team rows such as a failed automation, a blocked bot, an Environment proposal, a script or machine profile to approve, a script prompt, a bot's request to use a secret, or a Slack app that needs updating. Which rows you see depends on your current roles.
 
 Notices, such as a revoked device, a handle request or a dismissed note, show with **Got it** and don't count. An alert older than two days folds into **Older alerts**.
 
@@ -145,10 +145,10 @@ Notices, such as a revoked device, a handle request or a dismissed note, show wi
 
 **Settings › Audit log** (Owners and Admins) records who did what, kept for a year: team changes and invitations, role changes, prompts and steers (with an excerpt), phase moves, approvals, comment and note deletions, handle actions, bot actions, resources, settings, secret uses and rule changes, and passkey and device actions.
 
-Filter by person, project, date and kind, or search. **Export** gives CSV or JSON of what the filters show. Each row marks actions made through an MCP client, and whether a passkey or the recovery key confirmed them. A bot's row names its sponsor. An Admin sees the account-wide rows and rows of projects they are in; other projects' rows show when and what kind, with who and what hidden.
+Filter by person, project, date and kind, or search. **Export** gives CSV or JSON of what the filters show. Each row marks actions made through an MCP client, and whether a passkey or the recovery key confirmed them. A bot's row names its sponsor. An Admin sees the team-wide rows and rows of projects they are in; other projects' rows show when and what kind, with who and what hidden.
 
 Prompts, phase moves and turns name the person who started them. Commits keep that person as author and add `Co-authored-by` for other people who prompted the turn or whose notes it included.
 
 ## Legacy API clients
 
-GitSpace no longer creates API clients. People connect apps as [MCP clients](/assistant#connect-an-mcp-client); scripts and services sign in as a bot. Existing API clients keep working until 30 days after your account first ran this release. **Settings › Passkeys and devices › API clients (legacy)** lists them with the date each is revoked, **Revoke**, and for Owners and Admins **Make a bot for this**.
+GitSpace no longer creates API clients. People connect apps as [MCP clients](/assistant#connect-an-mcp-client); scripts and services sign in as a bot. Existing API clients keep working until 30 days after your team first ran this release. **Settings › Passkeys and devices › API clients (legacy)** lists them with the date each is revoked, **Revoke**, and for Owners and Admins **Make a bot for this**.

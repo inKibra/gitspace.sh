@@ -133,7 +133,7 @@ it('lets a sponsor connect a client as the bot within the bot’s ceiling, refus
 
   const scope: DeviceScope = { kind: 'project', projectId };
   expect(await consent(member, 'decide', { requestId: request.requestId, decision: 'allow', invite: invitation(member, bot, scope, ['rpc.read']), principalId: bot }))
-    .toMatchObject({ status: 403, json: { error: { message: 'Your account role (Member) can\'t manage bots' } } });
+    .toMatchObject({ status: 403, json: { error: { message: 'Your team role (Member) can\'t manage bots' } } });
   // Above the bot's own roles: a Viewer in Crumb can't take workspaces, so its client gets no Write there.
   expect(await consent(admin, 'decide', { requestId: request.requestId, decision: 'allow', invite: invitation(admin, bot, scope, ['rpc.read', 'rpc.write']), principalId: bot }))
     .toMatchObject({ status: 403, json: { error: { code: 'MCP_SLICE_REFUSED', message: expect.stringContaining('Release bot’s project role in Crumb (Viewer) can\'t') } } });
@@ -184,7 +184,7 @@ it('makes a client secret with a passkey naming the bot; client_credentials give
   const first = invitation(admin, bot, scope, ['rpc.read', 'rpc.write'], 'release-ci');
   const create = { expectedRevision: accepted(await signIns(admin, 'status', bot)).revision, label: 'release-ci', invite: first, kind: 'client-secret' };
   // Only Owners and Admins, with a passkey naming the bot and the invitation; a bot's client is never a bare token.
-  expect(await signIns(member, 'create', bot, create)).toMatchObject({ status: 'error', error: { message: 'Your account role (Member) can\'t manage bots' } });
+  expect(await signIns(member, 'create', bot, create)).toMatchObject({ status: 'error', error: { message: 'Your team role (Member) can\'t manage bots' } });
   expect(await signIns(admin, 'create', bot, { ...create, kind: 'token' })).toMatchObject({ status: 'error', error: { code: 'MCP_BOT_CLIENT' } });
   expect(await signIns(admin, 'create', bot, create)).toMatchObject({ status: 'error', error: { code: expect.stringMatching(/^STEP_UP_/u) } });
   const created = accepted(await signIns(admin, 'create', bot, create, await recoveryProof(admin, { purpose: 'bot.client-secret', targets: [bot, first.invite.inviteId] })));

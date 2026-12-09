@@ -467,7 +467,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   /** Back to default: every target returns to the default release. */
   backToDefault(): Promise<LaunchProgress> {
     const sha = this.defaultRelease();
-    if (sha === null) throw new Error('This account has no default release yet: launch the GitSpace project\'s branch or a published release first');
+    if (sha === null) throw new Error('This team has no default release yet: launch the GitSpace project\'s branch or a published release first');
     return this.startHeldLaunch(sha, [...ALL_TARGETS]);
   }
 
@@ -537,7 +537,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (this.desired().machine !== null) return;
     const followed = this.defaultMachineRelease();
     if (!followed) {
-      await this.ctx.storage.put(`machine-default-error:${machineId}`, 'The account has no default release machines can follow yet: launch the GitSpace project\'s branch or a published release.');
+      await this.ctx.storage.put(`machine-default-error:${machineId}`, 'The team has no default release machines can follow yet: launch the GitSpace project\'s branch or a published release.');
       return;
     }
     await this.ctx.storage.put(`machine-default:${machineId}`, followed.sha);
@@ -565,7 +565,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
 
   private requireInferenceCompatibility(version: number | undefined, sha: string, cutover: boolean): void {
     if (cutover && version !== 1) {
-      throw new Error(`Release ${sha} does not support inference profiles. Build and select a release advertising inferenceVersion 1; account-wide credential rollback is disabled.`);
+      throw new Error(`Release ${sha} does not support inference profiles. Build and select a release advertising inferenceVersion 1; team-wide credential rollback is disabled.`);
     }
   }
 

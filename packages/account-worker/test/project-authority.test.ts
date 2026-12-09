@@ -582,7 +582,7 @@ describe('UserProjectIndexDO', () => {
       expect(await index.visibleProjects(owner)).toEqual(await index.list());
       expect((await index.visibleProjects(owner, 'active')).map((project) => project.id)).toEqual(['harbor', 'lantern', 'orchard']);
       expect(await index.projectAccess(owner, 'orchard')).toMatchObject({ status: 'member', role: { id: 'lead' } });
-      expect(await index.projectAccess(owner, 'nowhere')).toEqual({ status: 'refused', reason: 'Project does not belong to this account' });
+      expect(await index.projectAccess(owner, 'nowhere')).toEqual({ status: 'refused', reason: 'Project does not belong to this team' });
       expect(await index.locateWorkspace('orchard-space', owner)).toBe('orchard');
       expect(await index.visibleProjects(member)).toEqual([]);
       expect(await index.visibleProjects(admin)).toEqual([]);
@@ -593,7 +593,7 @@ describe('UserProjectIndexDO', () => {
       await index.putProjectMember({ projectId: 'orchard', principalId: member.principalId, roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
       expect((await index.visibleProjects(member)).map((project) => project.id)).toEqual(['orchard']);
       expect(await index.projectAccess(member, 'orchard')).toMatchObject({ status: 'member', role: { id: 'contributor', name: 'Contributor' } });
-      expect(await index.projectAccess(member, 'lantern')).toEqual({ status: 'refused', reason: 'Project does not belong to this account' });
+      expect(await index.projectAccess(member, 'lantern')).toEqual({ status: 'refused', reason: 'Project does not belong to this team' });
       expect(await index.locateWorkspace('orchard-space', member)).toBe('orchard');
       expect(await index.locateWorkspace('lantern-space', member)).toBeNull();
       expect(await index.removeProjectMember('orchard', member.principalId)).toEqual([]);

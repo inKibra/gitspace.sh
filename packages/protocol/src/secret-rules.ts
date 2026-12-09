@@ -273,8 +273,8 @@ export function secretRefusal(input: {
         return actor.projectRole === null ? `${who} ${input.subject === undefined ? 'aren’t' : 'isn’t'} a member of ${project}, so can’t use ${secret.name}: ${allows}`
           : `${your} project role in ${project} (${names.projectRole(actor.projectRole)}) can’t use ${secret.name}: ${allows}`;
       }
-      return actor.accountRole === null ? `Not a user of this account, so can’t use ${secret.name}`
-        : `${your} account role (${accountRoleName(actor.accountRole)}) can’t use ${secret.name}: ${allows}`;
+      return actor.accountRole === null ? `Not on this team, so can’t use ${secret.name}`
+        : `${your} team role (${accountRoleName(actor.accountRole)}) can’t use ${secret.name}: ${allows}`;
     }
     if (!byAccount && entry?.applies && !(use.place === 'base' ? entry.applies.base : entry.applies.workspaces)) {
       return `${secret.name} doesn’t reach ${use.place === 'base' ? `${project}’s project space` : `${project}’s workspaces`}`;

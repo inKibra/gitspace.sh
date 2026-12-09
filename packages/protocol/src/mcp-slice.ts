@@ -60,7 +60,7 @@ export function sliceCeiling(input: { accountRole: AccountRole; memberships: rea
   return {
     accountRole: input.accountRole,
     ...(input.holder === undefined ? {} : { holder: input.holder }),
-    wholeAccount: team ? null : `${whose} account role (${roleName}) can't grant the whole account: pick projects`,
+    wholeAccount: team ? null : `${whose} team role (${roleName}) can't grant the whole team: pick projects`,
     projects: input.memberships.map((membership) => ({ id: membership.projectId, name: membership.projectName, roleName: membership.role.name })),
     capabilities: deviceCapabilitySchema.options.map((id) => {
       const need = CAPABILITY_NEED[id];
@@ -70,7 +70,7 @@ export function sliceCeiling(input: { accountRole: AccountRole; memberships: rea
           ? whyProject(membership.role, membership.projectName, need.actions[0], input.holder)
           : null;
       }
-      const refusal = need?.kind === 'account' && !team ? `${whose} account role (${roleName}) can't grant ${id}: only Owners and Admins can` : null;
+      const refusal = need?.kind === 'account' && !team ? `${whose} team role (${roleName}) can't grant ${id}: only Owners and Admins can` : null;
       return { id, refusal, byProject };
     }),
   };
@@ -85,7 +85,7 @@ export function sliceRefusal(slice: McpSlice, ceiling: SliceCeiling): string | n
   const unreachable = slice.projectIds?.find((projectId) => !reachable.has(projectId));
   if (unreachable !== undefined) {
     const whose = ceiling.holder === undefined ? 'Your' : `${ceiling.holder}’s`;
-    return `${whose} account role (${accountRoleName(ceiling.accountRole)}) can't reach ${unreachable}: ${ceiling.holder === undefined ? 'you’re not' : `${ceiling.holder} isn’t`} a member of it`;
+    return `${whose} team role (${accountRoleName(ceiling.accountRole)}) can't reach ${unreachable}: ${ceiling.holder === undefined ? 'you’re not' : `${ceiling.holder} isn’t`} a member of it`;
   }
   const projectIds = slice.projectIds ?? [...reachable];
   for (const id of slice.capabilities) {
@@ -118,7 +118,7 @@ export const MCP_GRANT_TTL = { minMs: DAY_MS, maxMs: 365 * DAY_MS, defaultMs: 30
  * not. A workspace scope is no slice: MCP grants cover the account or its projects. */
 export function mcpGrantRefusal(grant: { scope: DeviceScope; capabilities: readonly DeviceCapability[]; grantTtlMs: number | null }, ceiling: SliceCeiling): string | null {
   if (grant.grantTtlMs === null || grant.grantTtlMs > MCP_GRANT_TTL.maxMs) return 'An MCP client grant needs an expiry, at most 1 year away';
-  if (grant.scope.kind === 'workspace') return 'An MCP client grant covers the account or its projects, not one workspace';
+  if (grant.scope.kind === 'workspace') return 'An MCP client grant covers the team or its projects, not one workspace';
   return sliceRefusal({ projectIds: sliceProjectIds(grant.scope), capabilities: grant.capabilities }, ceiling);
 }
 

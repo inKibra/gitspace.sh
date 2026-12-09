@@ -25,7 +25,7 @@ An agent attaches a machine itself when it first needs one, with its `machines` 
 
 Structured agent questions appear as native interactions. Answer the decision directly without searching terminal output for a prompt.
 
-In an account with several people, only a workspace's holders prompt its agent and answer its questions; others leave notes. See [The handle](/teams#the-handle).
+In a team with several people, only a workspace's holders prompt its agent and answer its questions; others leave notes. See [The handle](/teams#the-handle).
 
 Agents don't ask before each tool call. People decide plans, [approved scripts](/approvals), lifecycle scripts, browser sites, and secret entry; an agent can't grant any of these to itself. Project browser approval and allowed-domain restrictions apply to signed-in Chrome access.
 
@@ -105,15 +105,15 @@ Process visibility spans the workspace, not just the current conversation. Priva
 
 Exit tracking and conversation Stop keep the original process identity. They use that machine's current ready attachment and remain pending while it is unreachable.
 
-## Configure account and project access
+## Configure team and project access
 
 **Settings** holds the team's pages (**Inference**, **Plugins**, **Skills**, **Secrets & values**, **Approved scripts**, **Machines**, **Machine profiles**) and your own (**My inference**, **My secrets**, **Agent preferences**, **MCP clients**). **Project settings** holds each project's **Members**, **Repositories**, **Inference**, **Plugins**, **Secrets**, **Environment** and **Automations**. You can manage them with no workspace open and no machine online. Who may change what follows your [roles](/teams#roles).
 
 **Inference** loads provider and model catalogs for the selected profile. Until the model catalog is ready, saved model choices stay visible but cannot be changed in the model picker. A loading catalog does not mean that a model or provider is missing. **Project settings › Inference** picks the profile every workspace in the project uses.
 
-Skills have account defaults and per-project assignments. Set their use in the project's main space separately from their use in its workspaces. Root agent sessions refresh those assignments before their next prompt or provider request. A settings change does not wake an idle agent or erase instructions already in its conversation. Subagents do not copy the parent's skill assignments.
+Skills have team defaults and per-project assignments. Set their use in the project's main space separately from their use in its workspaces. Root agent sessions refresh those assignments before their next prompt or provider request. A settings change does not wake an idle agent or erase instructions already in its conversation. Subagents do not copy the parent's skill assignments.
 
-Plugins have **Team** and **Yours** tabs. Owners and Admins manage team connections, and a project's Leads turn them on for the project. Your own connection to a service is used instead of the team's while you hold a workspace or act in it. A plugin server can run pinned to one of your machines; it is unavailable while that machine is offline. Tool calls check current grants, connection settings, and secret access, including calls through a cached tool handle. If those checks cannot reach the account, the call fails rather than using stale permission.
+Plugins have **Team** and **Yours** tabs. Owners and Admins manage team connections, and a project's Leads turn them on for the project. Your own connection to a service is used instead of the team's while you hold a workspace or act in it. A plugin server can run pinned to one of your machines; it is unavailable while that machine is offline. Tool calls check current grants, connection settings, and secret access, including calls through a cached tool handle. If those checks cannot reach the team's GitSpace, the call fails rather than using stale permission.
 
 Secrets are team secrets, project secrets, or your own values, each delivered by its rule. See [Environment › Secrets](/environment#secrets). Management pages return secret metadata, not stored plaintext.
 

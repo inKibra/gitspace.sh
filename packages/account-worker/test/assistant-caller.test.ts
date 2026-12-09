@@ -115,7 +115,7 @@ describe('the assistant acting as the person who asked', () => {
     expect(await projectIds(lead.actor)).toContain(projectId);
     expect(await projectIds(member.actor)).not.toContain(projectId);
     // A Member may not read another person; an Admin may.
-    expect(await refusal(await run(member.actor, 'people.get', { principalId: lead.principalId }))).toMatchObject({ message: 'Your account role (Member) can\'t manage the team' });
+    expect(await refusal(await run(member.actor, 'people.get', { principalId: lead.principalId }))).toMatchObject({ message: 'Your team role (Member) can\'t manage the team' });
     expect(await value(await run(admin.actor, 'people.get', { principalId: lead.principalId }))).toMatchObject({ person: { principalId: lead.principalId } });
     // An Engineer's change is refused where the project's Lead's is allowed.
     const engineer = await person(teamId, 'member', 'link');
@@ -140,7 +140,7 @@ describe('the assistant acting as the person who asked', () => {
     expect(await refusal(await run(removed.actor, 'project.list'))).toMatchObject({ code: 'SLACK_USER_UNKNOWN' });
     expect(await refusal(await run(removed.actor, 'secrets.asks.delete', { projectId: 'any', name: 'ANY' }))).toMatchObject({ code: 'SLACK_LINK_REQUIRED' });
     const ownerActor: AssistantActor = { surface: 'slack', teamId, slackUserId: owner };
-    expect(await refusal(await run(ownerActor, 'people.setAccountRole', { principalId: removed.principalId, accountRole: 'admin' }))).toEqual({ code: 'RPC_FORBIDDEN', message: 'people.setAccountRole requires account-scoped account.admin' });
+    expect(await refusal(await run(ownerActor, 'people.setAccountRole', { principalId: removed.principalId, accountRole: 'admin' }))).toEqual({ code: 'RPC_FORBIDDEN', message: 'people.setAccountRole requires team-scoped account.admin' });
     expect(await refusal(await run(ownerActor, 'invites.revoke', { inviteId: 'any' }))).toMatchObject({ code: 'RPC_FORBIDDEN' });
   });
 
@@ -205,7 +205,7 @@ describe('the assistant acting as the person who asked', () => {
     const { projectId } = await project(principalId);
     const actor: AssistantActor = { surface: 'mcp', deviceId: binding.deviceId };
     expect(await projectIds(actor)).toContain(projectId);
-    expect(await refusal(await run(actor, 'people.get', { principalId: env.ACCOUNT_ID }))).toMatchObject({ message: 'Your account role (Member) can\'t manage the team' });
+    expect(await refusal(await run(actor, 'people.get', { principalId: env.ACCOUNT_ID }))).toMatchObject({ message: 'Your team role (Member) can\'t manage the team' });
     expect(await vault().revokeDeviceGrant(binding.deviceId)).toMatchObject({ status: 'ok' });
     invalidateDeviceAuthority();
     expect(await refusal(await run(actor, 'project.list'))).toEqual({ code: 'RPC_DEVICE_UNKNOWN', message: 'The client this call came through is revoked or expired' });

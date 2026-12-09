@@ -59,7 +59,7 @@ async function project(): Promise<string> {
 it('creates a bot only for an Owner or Admin, with a passkey naming its handle and its sponsor', async () => {
   const [admin, member] = await Promise.all([caller('admin'), caller('member')]);
   const input = { name: 'Release bot', handle: 'release-bot', description: 'Cuts releases', sponsorId: admin.principalId, projects: [] };
-  expect(await call(member, 'bots.create', input, await proofFor(member, input))).toContain('Your account role (Member) can\'t manage bots');
+  expect(await call(member, 'bots.create', input, await proofFor(member, input))).toContain('Your team role (Member) can\'t manage bots');
   expect(await call(admin, 'bots.create', input)).toContain('use your recovery key, to confirm this');
   expect(await call(admin, 'bots.create', input, await proofFor(admin, { ...input, handle: 'deploy-bot' }))).toContain('issued for another action');
   const bot = Bot.parse(await value(admin, 'bots.create', input, await proofFor(admin, input)));
@@ -92,7 +92,7 @@ it('lists bots with their sponsor among the account’s people, never online, an
   const presence = z.array(z.object({ principalId: z.string() }).loose()).parse(await value(admin, 'people.presence', {}));
   expect(presence.map((entry) => entry.principalId)).not.toContain(bot.principalId);
   // A bot is never invited or made Admin: its account role is Member.
-  expect(await call(owner, 'people.setAccountRole', { principalId: bot.principalId, accountRole: 'admin' })).toContain('A bot’s account role is Member, never more');
+  expect(await call(owner, 'people.setAccountRole', { principalId: bot.principalId, accountRole: 'admin' })).toContain('A bot’s team role is Member, never more');
 });
 
 it('lets a Lead add a bot to their project and change its role, within their own role there', async () => {

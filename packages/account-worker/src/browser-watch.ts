@@ -50,7 +50,7 @@ const MESSAGE_MAX = 4096;
 const Size = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
 type Size = z.infer<typeof Size>;
 const TAKE_OVER_FIRST = 'Take over this tab to use it from here';
-const NO_CONTROL = 'This device cannot drive tabs: use a browser signed in to manage this account';
+const NO_CONTROL = 'This device cannot drive tabs: use a browser signed in to manage this team';
 
 function described(error: unknown) { return error instanceof Error ? error.message : String(error); }
 function fail(status: number, code: string, message: string) { return Response.json({ status: 'error', error: { code, message } }, { status, headers: { 'cache-control': 'private, no-store' } }); }

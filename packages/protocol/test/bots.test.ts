@@ -107,8 +107,8 @@ describe('sponsors', () => {
 describe('a bot’s roles', () => {
   it('keeps its account role at Member', () => {
     expect(botAccountRoleRefusal('member')).toBeNull();
-    expect(botAccountRoleRefusal('admin')).toBe('A bot’s account role is Member, never more');
-    expect(botAccountRoleRefusal('owner')).toBe('A bot’s account role is Member, never more');
+    expect(botAccountRoleRefusal('admin')).toBe('A bot’s team role is Member, never more');
+    expect(botAccountRoleRefusal('owner')).toBe('A bot’s team role is Member, never more');
   });
 
   it('gives project roles within the editor’s own', () => {

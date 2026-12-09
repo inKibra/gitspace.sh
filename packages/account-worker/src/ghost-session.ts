@@ -359,7 +359,7 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
   }
   const target: GhostTarget = { ...identity, conversationId: conversation.id, until: opening.until === null ? null : Math.min(opening.until, Math.max(entries - 1, 0)) };
   const profile = inference.profiles.find(entry => entry.id === opening.profileId);
-  if (!profile) throw new Error(opening.profileId === DEFAULT_INFERENCE_PROFILE_ID ? 'This account has no default inference profile' : `Inference profile ${opening.profileId} is not in this account`);
+  if (!profile) throw new Error(opening.profileId === DEFAULT_INFERENCE_PROFILE_ID ? 'This team has no default inference profile' : `Inference profile ${opening.profileId} is not in this team`);
   // Credential pins live in memory: a ghost keeps nothing.
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async provider => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };

@@ -695,7 +695,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   return <SidebarMenuItem>
     <SpaceSummaryContext.Provider value={baseSummary}>
       <SidebarMenuButton className={projectArchived ? 'opacity-60' : baseReleased ? 'text-muted-foreground' : undefined} icon={SpaceStatusGlyph} isActive={baseSelected && !picker.mode} aria-description={project.error ?? undefined}
-        title={stacking ? 'Move to the top level' : [baseSummary ? `${project.name} · project agent · ${summaryLabel(baseSummary)}${baseReleased ? ' · released' : ''}` : project.lifecycle === 'cloud-only' ? 'Saved in your account · no checkout' : `${project.name} · Status unknown`, project.error].filter(Boolean).join(' · ')}
+        title={stacking ? 'Move to the top level' : [baseSummary ? `${project.name} · project agent · ${summaryLabel(baseSummary)}${baseReleased ? ' · released' : ''}` : project.lifecycle === 'cloud-only' ? 'Saved in your team · no checkout' : `${project.name} · Status unknown`, project.error].filter(Boolean).join(' · ')}
         onClick={() => { if (!picker.mode) onSelectProject?.(project.id); else if (stacking) picker.pick('top'); }}
         onMouseEnter={() => { if (stacking) picker.setHover('top'); }} onMouseLeave={() => { if (stacking) picker.setHover(null); }}
         onDragOver={(event) => { if (stacking) event.preventDefault(); }} onDrop={(event) => { if (!stacking || !picker.dragging) return; event.preventDefault(); picker.pick('top'); picker.setDragging(null); }}>

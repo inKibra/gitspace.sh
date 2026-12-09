@@ -76,7 +76,7 @@ export class AccountGitLfsStore implements GitLfsStore {
 }
 
 export async function createAccountGitLfsStore(env: Env, userId: string, projectId: string, publicationId: string): Promise<AccountGitLfsStore> {
-  if (userId !== env.ACCOUNT_ID) throw new Error('LFS account identity mismatch');
+  if (userId !== env.ACCOUNT_ID) throw new Error('LFS team identity mismatch');
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
   const project = await authority.getProject();
   if (!project || project.id !== projectId || project.lifecycle === 'deleting') throw new Error('LFS project is unavailable');

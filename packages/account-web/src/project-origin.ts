@@ -42,7 +42,7 @@ async function originReader(projectId: string, action: string): Promise<{ machin
   const target = blocked.state === 'needs-machine' ? blocked.origin : blocked.repository;
   if (bridge === null) {
     const fix = blocked.state === 'needs-machine' ? '' : `, or install the GitHub App on ${blocked.organization}`;
-    throw new Error(`GitSpace can't read ${target}: attach one of your machines to the project's base workspace to read it with the account SSH key${fix}, then try again.`);
+    throw new Error(`GitSpace can't read ${target}: attach one of your machines to the project's base workspace to read it with the team SSH key${fix}, then try again.`);
   }
   if (!bridge.online) throw new Error(`${action} reads ${target} through ${bridge.label}, which is offline: bring ${bridge.label} online, then try again.`);
   return { machineId: bridge.machineId, branches: blocked.branches };

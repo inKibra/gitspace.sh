@@ -20,8 +20,8 @@ describe('MCP slice ceiling', () => {
 
   it('keeps a Member to projects and away from account capabilities', () => {
     const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb, loaf] });
-    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.read'] }, ceiling)).toBe("Your account role (Member) can't grant the whole account: pick projects");
-    expect(sliceRefusal({ projectIds: ['crumb'], capabilities: ['devices.manage'] }, ceiling)).toBe("Your account role (Member) can't grant devices.manage: only Owners and Admins can");
+    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.read'] }, ceiling)).toBe("Your team role (Member) can't grant the whole team: pick projects");
+    expect(sliceRefusal({ projectIds: ['crumb'], capabilities: ['devices.manage'] }, ceiling)).toBe("Your team role (Member) can't grant devices.manage: only Owners and Admins can");
     expect(sliceRefusal({ projectIds: ['crumb', 'loaf'], capabilities: ['rpc.read', 'rpc.write', 'operator.decide', 'lifecycle.control'] }, ceiling)).toBeNull();
   });
 
@@ -33,7 +33,7 @@ describe('MCP slice ceiling', () => {
 
   it('refuses a project the person does not reach, naming their role', () => {
     const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb] });
-    expect(sliceRefusal({ projectIds: ['crumb', 'rye'], capabilities: ['rpc.read'] }, ceiling)).toBe('Your account role (Member) can\'t reach rye: you’re not a member of it');
+    expect(sliceRefusal({ projectIds: ['crumb', 'rye'], capabilities: ['rpc.read'] }, ceiling)).toBe('Your team role (Member) can\'t reach rye: you’re not a member of it');
   });
 
   it('lists the reachable projects with the role name there', () => {
@@ -49,9 +49,9 @@ describe('MCP slice ceiling', () => {
 
   it('names a bot whose ceiling it is in every refusal, and keeps the name over the wire', () => {
     const ceiling = sliceCeiling({ accountRole: 'member', memberships: [crumb], holder: 'Release bot' });
-    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s account role (Member) can't grant the whole account: pick projects");
-    expect(sliceRefusal({ projectIds: ['ledger'], capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s account role (Member) can't reach ledger: Release bot isn’t a member of it");
-    expect(sliceRefusal({ projectIds: null, capabilities: ['fleet.control'] }, { ...ceiling, wholeAccount: null })).toBe("Release bot’s account role (Member) can't grant fleet.control: only Owners and Admins can");
+    expect(sliceRefusal({ projectIds: null, capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s team role (Member) can't grant the whole team: pick projects");
+    expect(sliceRefusal({ projectIds: ['ledger'], capabilities: ['rpc.read'] }, ceiling)).toBe("Release bot’s team role (Member) can't reach ledger: Release bot isn’t a member of it");
+    expect(sliceRefusal({ projectIds: null, capabilities: ['fleet.control'] }, { ...ceiling, wholeAccount: null })).toBe("Release bot’s team role (Member) can't grant fleet.control: only Owners and Admins can");
     expect(sliceCeilingSchema.parse(JSON.parse(JSON.stringify(ceiling)))).toEqual(ceiling);
   });
 
@@ -63,8 +63,8 @@ describe('MCP slice ceiling', () => {
     expect(mcpGrantRefusal(grant, ceiling)).toBeNull();
     expect(mcpGrantRefusal({ ...grant, grantTtlMs: null }, ceiling)).toBe('An MCP client grant needs an expiry, at most 1 year away');
     expect(mcpGrantRefusal({ ...grant, grantTtlMs: MCP_GRANT_TTL.maxMs + 1 }, ceiling)).toBe('An MCP client grant needs an expiry, at most 1 year away');
-    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'workspace', workspaceId: 'crumb-1' } }, ceiling)).toBe('An MCP client grant covers the account or its projects, not one workspace');
-    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'user' } }, ceiling)).toBe("Your account role (Member) can't grant the whole account: pick projects");
+    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'workspace', workspaceId: 'crumb-1' } }, ceiling)).toBe('An MCP client grant covers the team or its projects, not one workspace');
+    expect(mcpGrantRefusal({ ...grant, scope: { kind: 'user' } }, ceiling)).toBe("Your team role (Member) can't grant the whole team: pick projects");
     expect(sliceCeilingSchema.parse(JSON.parse(JSON.stringify(ceiling)))).toEqual(ceiling);
   });
 });
