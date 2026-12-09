@@ -19,11 +19,11 @@ import { nativeMirrorKey, PORTABLE_MANIFEST_FILE, portableFileKey, portableManif
 export async function installRuntime(configRoot: string, account: { accountUrl: string; blobs: Pick<CheckpointBlobStore, 'get'> }): Promise<string> {
   const platform = currentDistributionPlatform();
   const response = await fetch(new URL(`/distribution/v1/install/${platform}.txt`, account.accountUrl), { redirect: 'error', signal: AbortSignal.timeout(60_000) });
-  if (!response.ok) throw new Error(`Your account has no machine release to install (HTTP ${response.status}). Launch a release with the machine target, then run gitspace machine start.`);
+  if (!response.ok) throw new Error(`Your team has no machine release to install (HTTP ${response.status}). Launch a release with the machine target, then run gitspace machine start.`);
   const install = parseInstallMetadata(await response.text());
   const key = `releases/${install.release}/${PORTABLE_MANIFEST_FILE}`;
   const bytes = await account.blobs.get(key, `sha256:${install.portableSha256}`);
-  if (!bytes) throw new Error(`Release ${install.release} has no portable files in your account`);
+  if (!bytes) throw new Error(`Release ${install.release} has no portable files in your team`);
   const manifest = portableManifestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
   const root = join(configRoot, 'runtimes', `${install.release}-${platform}-${Bun.version}`);
   if (!existsSync(join(root, 'host.js'))) {
@@ -37,12 +37,12 @@ export async function installRuntime(configRoot: string, account: { accountUrl: 
         manifest, output: join(staging, 'machine'),
         file: async file => {
           const content = await account.blobs.get(portableFileKey(key, file.path), `sha256:${file.sha256}`);
-          if (!content) throw new Error(`Release file ${file.path} is missing from your account`);
+          if (!content) throw new Error(`Release file ${file.path} is missing from your team`);
           return content;
         },
         archive: async pin => {
           const content = await account.blobs.get(nativeMirrorKey(pin.sha256), `sha256:${pin.sha256}`);
-          if (!content) throw new Error(`Your account holds no copy of ${pin.url}`);
+          if (!content) throw new Error(`Your team holds no copy of ${pin.url}`);
           return new Response(content.slice());
         },
       });

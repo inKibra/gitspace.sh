@@ -126,6 +126,40 @@ it('shows a Member a team script with no Edit or Revoke, and an Admin both', asy
   expect(labels()).toContain('Revoke');
 });
 
+it('shows a Member Promote only on a personal script whose project they may approve it for, and an Admin on a project script', async () => {
+  const labels = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim());
+  const mine = script('s-mine', 'tail-logs', 'personal', 'sam', [version(1, 'approved', 'tail -f log', 'sam')]);
+  const crumb = script('s-crumb', 'seed-db', 'project', 'crumb', [version(1, 'approved', 'echo seed')]);
+  let projectRefusal: string | null = 'Your project role (Writer) can’t approve scripts for Crumb';
+  actions.review = async (scriptId) => ({
+    script: mine, n: 1, viewer: 'sam', projectName: 'Crumb', workspaceName: 'seed-db', submittedBy: 'sam', personalFor: null, secrets: [], previous: null, canForward: false,
+    scopes: [{ scope: 'personal', refusal: null, secretBlock: false }, { scope: 'project', refusal: projectRefusal, secretBlock: false }, { scope: 'team', refusal: `${scriptId} needs an Owner or Admin`, secretBlock: false }],
+  });
+  const open = async (opened: ApprovedScriptView) => {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    library = [opened];
+    await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+    await settle();
+    await click(button(opened.scope === 'project' ? 'Crumb' : 'Personal'));
+    await click(button('Open'));
+  };
+  await open(crumb);
+  expect(labels()).not.toContain('Promote');
+  await open(mine);
+  expect(labels()).not.toContain('Promote');
+  projectRefusal = null;
+  await open(mine);
+  expect(labels()).toContain('Promote');
+  // A project script's only wider scope is the team's.
+  await open(crumb);
+  expect(labels()).not.toContain('Promote');
+  session.principalId = 'theo';
+  session.role = 'admin';
+  await open(crumb);
+  expect(labels()).toContain('Promote');
+});
+
 it('revokes with the typed name and a passkey naming the script, warns when it is the only approved version, and shows it revoked', async () => {
   session.principalId = 'theo';
   session.role = 'admin';

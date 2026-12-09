@@ -15,7 +15,8 @@ export interface ProjectAssignmentMatrixProps {
   unassignedLabel?: string;
   resetLabel?: string;
   onReset?(projectId: string): void;
-  onChange(assignment: ProjectAssignmentValue): void;
+  /** Without it each state reads as text. */
+  onChange?(assignment: ProjectAssignmentValue): void;
 }
 
 export function ProjectAssignmentMatrix({ projects, assignments, defaultProjectSpaceEnabled, defaultWorkspacesEnabled, disabled = false, unassignedLabel = 'Inherited default', resetLabel = 'Use default', onReset, onChange }: ProjectAssignmentMatrixProps) {
@@ -40,10 +41,10 @@ export function ProjectAssignmentMatrix({ projects, assignments, defaultProjectS
             </div>
           </TableCell>
           <TableCell>
-            <Switch checked={value.projectSpaceEnabled} disabled={disabled} label={value.projectSpaceEnabled ? 'On' : 'Off'} onToggle={() => onChange({ ...value, projectSpaceEnabled: !value.projectSpaceEnabled })} />
+            {onChange ? <Switch checked={value.projectSpaceEnabled} disabled={disabled} label={value.projectSpaceEnabled ? 'On' : 'Off'} onToggle={() => onChange({ ...value, projectSpaceEnabled: !value.projectSpaceEnabled })} /> : <span className="text-body text-foreground">{value.projectSpaceEnabled ? 'On' : 'Off'}</span>}
           </TableCell>
           <TableCell>
-            <Switch checked={value.workspacesEnabled} disabled={disabled} label={value.workspacesEnabled ? 'On' : 'Off'} onToggle={() => onChange({ ...value, workspacesEnabled: !value.workspacesEnabled })} />
+            {onChange ? <Switch checked={value.workspacesEnabled} disabled={disabled} label={value.workspacesEnabled ? 'On' : 'Off'} onToggle={() => onChange({ ...value, workspacesEnabled: !value.workspacesEnabled })} /> : <span className="text-body text-foreground">{value.workspacesEnabled ? 'On' : 'Off'}</span>}
           </TableCell>
           {onReset ? <TableCell>{assignment ? <Button variant="ghost" disabled={disabled} onClick={() => onReset(project.id)}>{resetLabel}</Button> : null}</TableCell> : null}
         </TableRow>;

@@ -262,7 +262,12 @@ function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing:
   return <Dialog open onOpenChange={open => { if (!open && pending === null) onClose(); }}><DialogContent size="lg">
     <DialogHeader><DialogTitle>{pairing.name}</DialogTitle><DialogDescription>{pairing.owner === null ? 'The team’s · ' : pairing.yours ? 'Yours · ' : `${pairing.owner.name}’s · `}{pairing.pairedAt ? `Paired ${day(pairing.pairedAt)} · fingerprint ` : 'Fingerprint '}<span className="font-mono" title={`SHA-256 ${pairing.pairedKeyFingerprint}`}>{shortFingerprint(pairing.pairedKeyFingerprint)}</span> · {seen}</DialogDescription></DialogHeader>
     <div className="flex max-h-[60dvh] flex-col gap-5 overflow-y-auto">
-      <InputGroup><InputField index={0} label="Name" value={name} onChange={setName} disabled={pending !== null || !pairing.canManage} /><InputField index={1} label="Note for agents" value={note} onChange={setNote} placeholder="The account it is signed in to, say" disabled={pending !== null || !pairing.canManage} /></InputGroup>
+      {pairing.canManage
+        ? <InputGroup><InputField index={0} label="Name" value={name} onChange={setName} disabled={pending !== null} /><InputField index={1} label="Note for agents" value={note} onChange={setNote} placeholder="The account it is signed in to, say" disabled={pending !== null} /></InputGroup>
+        : <dl data-chrome-details="" className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-body">
+          <dt className="text-muted-foreground">Name</dt><dd className="text-foreground [overflow-wrap:anywhere]">{pairing.name}</dd>
+          <dt className="text-muted-foreground">Note for agents</dt><dd className="text-foreground [overflow-wrap:anywhere]">{pairing.note || 'None'}</dd>
+        </dl>}
       {pairing.extension?.updateRequired ? <div className="flex flex-col gap-2"><p className="text-caption text-destructive">This GitSpace release refuses the extension as too old. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div>
         : pairing.connected && !powersSupported ? <div className="flex flex-col gap-2"><p className="text-caption text-[#b45309]">Update the extension in this Chrome to 5.11 for powers to work: the ones you turn on are kept, but this version cannot enforce them. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div> : null}
       <section className="flex flex-col gap-2" aria-label="Projects">
@@ -273,14 +278,16 @@ function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing:
           const approved = browser?.approved ?? false;
           const powers = browser?.powers ?? [];
           const isDefault = settings?.defaultPairingId === id;
+          // Where the viewer can't approve this Chrome, its approval, default and powers read as text.
+          const readOnly = settings !== undefined && !browser?.canApprove;
           return <div key={project.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 break-words text-body">{project.name}</span>
-            {approved ? isDefault ? <Badge color="gray">Project default</Badge> : <Button variant="ghost" size="compact" disabled={pending !== null || !browser?.canApprove} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
-            <Switch aria-label={`Approved in ${project.name}`} label={approved ? 'Approved' : 'Not approved'} checked={approved} disabled={pending !== null || !settings || !browser?.canApprove} onToggle={() => update(project.id, `approve:${project.id}`, current => approved
+            {approved ? isDefault ? <Badge color="gray">Project default</Badge> : readOnly ? null : <Button variant="ghost" size="compact" disabled={pending !== null} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
+            {readOnly ? <Badge color={approved ? 'green' : 'gray'}>{approved ? 'Approved' : 'Not approved'}</Badge> : <Switch aria-label={`Approved in ${project.name}`} label={approved ? 'Approved' : 'Not approved'} checked={approved} disabled={pending !== null || !settings} onToggle={() => update(project.id, `approve:${project.id}`, current => approved
               ? { defaultPairingId: current.defaultPairingId === id ? null : current.defaultPairingId, approvals: projectApprovals(current).filter(item => item.pairingId !== id) }
-              : approveChrome(current, id))} />
-            {approved ? <div role="group" aria-label={`Powers in ${project.name}`} className="flex w-full flex-col border-l-2 border-border pl-2">
-              {BROWSER_POWERS.map(power => <Switch key={power} size="compact" aria-label={`${BROWSER_POWER_LABELS[power]} in ${project.name}`} label={BROWSER_POWER_LABELS[power]} checked={powers.includes(power)} disabled={pending !== null || !browser?.canApprove}
+              : approveChrome(current, id))} />}
+            {approved ? readOnly ? <p className="w-full text-caption text-muted-foreground">Powers: {powers.length ? powers.map(power => BROWSER_POWER_LABELS[power]).join(', ') : 'none'}</p> : <div role="group" aria-label={`Powers in ${project.name}`} className="flex w-full flex-col border-l-2 border-border pl-2">
+              {BROWSER_POWERS.map(power => <Switch key={power} size="compact" aria-label={`${BROWSER_POWER_LABELS[power]} in ${project.name}`} label={BROWSER_POWER_LABELS[power]} checked={powers.includes(power)} disabled={pending !== null}
                 onToggle={() => update(project.id, `power:${project.id}`, current => withPower(current, id, power, !powers.includes(power)))} />)}
             </div> : null}
           </div>;

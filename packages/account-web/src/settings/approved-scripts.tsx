@@ -150,6 +150,18 @@ export function ScriptDetailDialog({ script, context, onChanged, onClose }: { sc
   const editRefusal = revoked ? `${script.name} is revoked; an agent submits it again` : keeper;
   const revokeRefusal = revoked ? `${script.name} is already revoked` : keeper ?? (current || pending ? null : 'Nothing approved or waiting to revoke');
   const promoteRefusal = revoked ? `${script.name} is revoked` : current === null ? 'Only an approved version is promoted' : null;
+  // Owners and Admins promote to the team. Anyone else promotes only a personal script, to its project, where the
+  // cloud's review of the version says their project role may; until it answers, Promote isn't shown.
+  const staff = whyAccount(context.viewer.accountRole, 'account.credentials') === null;
+  const [leads, setLeads] = useState(false);
+  useEffect(() => {
+    if (staff || script.scope !== 'personal' || current === null) return;
+    let live = true;
+    void context.actions.review(script.id, current.n).then((found) => {
+      if (live) setLeads(typeof found !== 'string' && found.scopes.some((entry) => entry.scope === 'project' && (entry.refusal === null || entry.secretBlock)));
+    });
+    return () => { live = false; };
+  }, [script.id, script.scope, current?.n, staff]);
   if (flow === 'revoke') return <RevokeDialog script={script} context={context} onChanged={onChanged} onClose={() => setFlow(null)} />;
   if (flow === 'edit') return <EditScriptDialog script={script} context={context} onChanged={onChanged} onClose={() => setFlow(null)} />;
   if (flow === 'promote' && current) return <PromoteDialog script={script} version={current} context={context} onChanged={onChanged} onClose={() => setFlow(null)} />;
@@ -161,7 +173,7 @@ export function ScriptDetailDialog({ script, context, onChanged, onClose }: { sc
         <Act reason={editRefusal} variant="secondary" onClick={() => setFlow('edit')}>Edit</Act>
         <Act reason={revokeRefusal} variant="secondary" onClick={() => setFlow('revoke')}>Revoke</Act>
       </>}
-      {script.scope === 'team' ? null : <Act reason={promoteRefusal} variant="secondary" onClick={() => setFlow('promote')}>Promote</Act>}
+      {script.scope !== 'team' && (staff || leads) ? <Act reason={promoteRefusal} variant="secondary" onClick={() => setFlow('promote')}>Promote</Act> : null}
       {pending && !revoked ? <a data-script-review={pending.n} href={scriptApprovalUrl(script.id, pending.n).pathname}><Button variant="primary">Review v{pending.n}</Button></a> : null}
     </>}>
     <Summary rows={[

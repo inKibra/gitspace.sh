@@ -55,7 +55,7 @@ interface EnrolledPairing {
 async function loadConfig(options: { readOnly?: boolean } = {}): Promise<MachineConfig | null> {
   try {
     const config = JSON.parse(await readFile(CONFIG_PATH, 'utf8')) as Omit<MachineConfig, 'version'> & { version: number };
-    if (config.version !== 3 && config.version !== 4) throw new Error('This is a legacy enrollment. Revoke the old machine in your account before relinking it. Your local files have not been changed.');
+    if (config.version !== 3 && config.version !== 4) throw new Error('This is a legacy enrollment. Revoke the old machine in your team before relinking it. Your local files have not been changed.');
     if (config.version === 3) {
       const migrated: MachineConfig = { version: 4, apiUrl: config.apiUrl, accountUrl: config.accountUrl, handle: config.handle, userId: config.userId, relayUrl: config.relayUrl, rootPublicKey: config.rootPublicKey, machine: config.machine };
       if (!options.readOnly) await savePrivateJson(CONFIG_PATH, migrated);
@@ -69,7 +69,7 @@ async function loadConfig(options: { readOnly?: boolean } = {}): Promise<Machine
 }
 async function requireConfig(): Promise<MachineConfig> {
   const config = await loadConfig();
-  if (!config) throw new Error('This machine is not linked. Open your GitSpace account, choose Settings > Machines > Add a computer, and follow the pairing steps.');
+  if (!config) throw new Error('This machine is not linked. Open your team in GitSpace, choose Settings > Machines > Add a computer, and follow the pairing steps.');
   return config;
 }
 async function savePrivateJson(path: string, value: unknown): Promise<void> {
@@ -190,7 +190,7 @@ async function startMachine(): Promise<void> {
   });
   closeSync(log);
   child.unref();
-  console.log(`Starting ${config.machine.label}. Its releases are managed by your account.`);
+  console.log(`Starting ${config.machine.label}. Its releases are managed by your team.`);
   const reader = await open(LOG_PATH, 'r');
   const bytes = Buffer.alloc(16 * 1024);
   let recent = '';
@@ -234,14 +234,14 @@ async function stopMachine(): Promise<void> {
   console.log(signalled === null ? 'Machine is stopped' : 'Machine stopped');
 }
 
-const program = new Command().name('gitspace').description('Connect this computer to your GitSpace account').version('1.0.0');
+const program = new Command().name('gitspace').description('Connect this computer to your GitSpace team').version('1.0.0');
 const machine = program.command('machine').description('Link and operate this computer');
-machine.command('setup').description('Link using the pairing command from your account, then start the runtime')
+machine.command('setup').description('Link using the pairing command from your team, then start the runtime')
   .requiredOption('--pair <token>', 'Short-lived pairing token from Settings > Machines > Add a computer')
   .option('--label <label>', 'Machine label', hostname())
   .action(async (options: { pair: string; label: string }) => {
     requireSystemTools();
-    if (await loadConfig()) throw new Error('This computer is already linked. Use gitspace machine start, or remove its enrollment before linking another account.');
+    if (await loadConfig()) throw new Error('This computer is already linked. Use gitspace machine start, or remove its enrollment before linking another team.');
     const token = decodeMachinePairingToken(options.pair);
     if (!token) throw new Error('This is not a complete pairing token: copy the whole command from Settings > Machines > Add a computer again.');
     let pending: PendingPairing;
@@ -281,11 +281,11 @@ machine.command('setup').description('Link using the pairing command from your a
     }
     throw new Error('Pairing expired. Create a new pairing command in the browser.');
   });
-machine.command('start').description('Start the installed account-managed runtime').action(startMachine);
+machine.command('start').description('Start the installed team-managed runtime').action(startMachine);
 machine.command('stop').description('Stop this machine runtime').action(stopMachine);
 machine.command('recover').description('Build and activate selected tenant releases from a ready source workspace')
   .requiredOption('--source <path>', 'GitSpace source checkout held by this machine')
-  .requiredOption('--workspace <id>', 'Account workspace id of that checkout')
+  .requiredOption('--workspace <id>', 'Workspace id of that checkout in your team')
   .option('--targets <targets>', 'Comma-separated release targets: worker, machine, frontend', 'machine')
   .action(async (options: { source: string; workspace: string; targets: string }) => {
     const targets = options.targets.split(',').map(target => releaseTargetSchema.parse(target.trim()));
@@ -320,7 +320,7 @@ machine.command('recover').description('Build and activate selected tenant relea
     const install = Bun.spawn([bun, 'install', '--frozen-lockfile'], { cwd: source, env: environment, stdout: 'inherit', stderr: 'inherit' });
     if (await install.exited !== 0) throw new Error('Recovery source dependency installation failed; the existing host was not changed');
     const recovery = Bun.spawn([bun, entrypoint, options.workspace, source, targets.join(',')], { cwd: source, env: environment, stdout: 'inherit', stderr: 'inherit' });
-    if (await recovery.exited !== 0) throw new Error('Source recovery did not confirm activation; inspect the account deployment progress for the selected targets.');
+    if (await recovery.exited !== 0) throw new Error('Source recovery did not confirm activation; inspect the team\'s deployment progress for the selected targets.');
   });
 /** A release as status names it: its label and short sha, or the channel build a machine runs without a release. */
 function releaseName(sha: string | null, status: MachineDeploymentStatus | null): string {
@@ -392,7 +392,7 @@ machine.command('remove').description('Stop and revoke this computer; retain its
   console.log('Machine revoked. Local workspace files and runtime installation were retained.');
 });
 const machineMcpEnv = machine.command('mcp').description('MCP servers this computer runs').command('env')
-  .description(`Values an MCP server pinned to this computer takes from it, kept in ${join('~', '.gitspace', 'mcp')}; never sent to your account`);
+  .description(`Values an MCP server pinned to this computer takes from it, kept in ${join('~', '.gitspace', 'mcp')}; never sent to GitSpace`);
 machineMcpEnv.command('set').description('Set a value: pipe it in or type it, then Ctrl-D')
   .argument('<connection>', 'The connection id, as the start error names it').argument('<name>', 'The value name the connection binds')
   .action(async (connectionId: string, name: string) => {
@@ -411,7 +411,7 @@ machineMcpEnv.command('unset').description('Remove a value')
   .action(async (connectionId: string, name: string) => {
     console.log(await unsetMachineMcpEnv(machineMcpEnvRoot(), connectionId, name) ? `Removed ${name} for ${connectionId}` : `${name} was not set for ${connectionId}`);
   });
-program.command('open').description('Open your account in the browser').option('--print', 'Print the account URL').action(async (options: { print?: boolean }) => {
+program.command('open').description('Open your team in the browser').option('--print', 'Print the account URL').action(async (options: { print?: boolean }) => {
   const config = await requireConfig();
   if (!options.print) await openBrowser(config.accountUrl);
   console.log(config.accountUrl);
@@ -424,7 +424,7 @@ async function desktop(command: string[], input?: string): Promise<boolean> {
   return true;
 }
 const browser = program.command('browser').description('The GitSpace extension for Chrome on this computer');
-browser.command('install').description('Put your account\'s Chrome extension in ~/gitspace/chrome-extension and show it; this computer keeps it up to date').action(async () => {
+browser.command('install').description('Put your team\'s Chrome extension in ~/gitspace/chrome-extension and show it; this computer keeps it up to date').action(async () => {
   const config = await requireConfig();
   const relay = new BrowserRelaySupervisor({ environmentRoot: join(CONFIG_ROOT, 'machine'), machineId: config.machine.id, accountUrl: config.accountUrl, enabled: true });
   const { chromeExtensionPath } = await relay.setup();
@@ -484,9 +484,9 @@ operatorCredits.command('grant <tenant> <usd>').description('Add dollars of GitS
     if (!adminPrivateKey) throw new Error('Set GITSPACE_ADMIN_PRIVATE_KEY to the platform admin key (base64) to sign the grant');
     console.log(JSON.stringify(await grantOperatorCredits({ platformUrl: options.platform, tenant, usd, reason: options.reason, grantedBy: options.by, adminPrivateKey }), null, 2));
   });
-program.command('doctor').description('Check this machine installation and account connection').action(async () => {
+program.command('doctor').description('Check this machine installation and its connection to your team').action(async () => {
   const config = await loadConfig();
-  const checks: Array<[string, 'ok' | 'warn' | 'fail', string]> = [['machine', config ? 'ok' : 'warn', config?.machine.label ?? 'Link from Settings > Machines in your account']];
+  const checks: Array<[string, 'ok' | 'warn' | 'fail', string]> = [['machine', config ? 'ok' : 'warn', config?.machine.label ?? 'Link from Settings > Machines in your team']];
   for (const tool of ['git', 'ssh', 'ssh-agent', 'ssh-add', 'ssh-keygen']) checks.push([tool, Bun.which(tool) ? 'ok' : 'fail', Bun.which(tool) ?? 'Install Git and the OpenSSH client']);
   const lfs = gitLfsStatus();
   checks.push(['git-lfs', lfs ? 'fail' : 'ok', lfs ?? Bun.which('git-lfs') ?? '']);

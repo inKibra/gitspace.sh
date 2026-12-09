@@ -180,8 +180,8 @@ export function MarketingApp() {
     <section id="start" className="mx-auto w-full max-w-4xl px-6 py-20 lg:py-28">
       <div className="mx-auto max-w-2xl text-center">
         <Badge color="gray">Invite only</Badge>
-        <h2 className="mt-5 text-balance text-display font-semibold tracking-tight">Create your GitSpace account.</h2>
-        <p className="mt-4 text-pretty text-body text-muted-foreground">Bring your invitation and choose your permanent handle, or recover an account with your saved key. No installation is required to create your account.</p>
+        <h2 className="mt-5 text-balance text-display font-semibold tracking-tight">Create your GitSpace team.</h2>
+        <p className="mt-4 text-pretty text-body text-muted-foreground">Bring your invitation and choose your permanent handle, or recover a team with your saved key. No installation is required to create your team.</p>
         <a href={platformSiteUrl(installDomains())} className="mt-8 inline-block"><Button variant="primary" size="lg">Use invitation <ArrowRight width={18} height={18} /></Button></a>
       </div>
     </section>

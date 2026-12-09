@@ -17,7 +17,7 @@ export function PlatformApp() {
       : <section className="mx-auto w-full max-w-3xl px-6 py-28 text-center">
         <Badge color="gray">404</Badge>
         <h1 className="mt-5 text-display font-semibold">That page does not exist.</h1>
-        <a href="/" className="mt-8 inline-block"><Button variant="primary">Create or recover an account</Button></a>
+        <a href="/" className="mt-8 inline-block"><Button variant="primary">Create or recover a team</Button></a>
       </section>}
   </main>;
 }

@@ -9,7 +9,7 @@ You or an agent can modify GitSpace from a workspace and hot-deploy changes thro
 GitSpace is invite-only. No installation or machine is needed: agents, inference and file edits run on Cloudflare.
 
 1. Open your invitation link (`https://platform.gitspace.sh/?invite=gsi_…`) and choose a permanent account handle.
-2. Choose **Prepare recovery key**, save the key in a password manager, paste it back to confirm, then choose **Create invited account**.
+2. Choose **Prepare recovery key**, save the key in a password manager, paste it back to confirm, then choose **Create invited team**.
 3. Choose **Open GitSpace** within five minutes. This connects the browser to `https://<handle>.gitspace.sh`.
 4. Follow the six setup steps. Machines, runtime, Git and defaults can be left as they are. At **Default inference**, connect a provider and choose a Default model on the **Models** tab:
    - **Sign in** with an Anthropic, OpenAI or GitHub Copilot subscription, or **Add API key** for any listed provider.

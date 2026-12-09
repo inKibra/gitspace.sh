@@ -143,9 +143,9 @@ export function SkillsPage(props: SkillsPageProps) {
           assignments={[...expandedSkill.assignments.filter((assignment) => !expandedSkill.exceptions.includes(assignment.projectId)), ...expandedSkill.exceptions.map((projectId) => ({ projectId, projectSpaceEnabled: false, workspacesEnabled: false }))]}
           defaultProjectSpaceEnabled={expandedSkill.scope === 'project' || expandedSkill.scope === 'all'}
           defaultWorkspacesEnabled={expandedSkill.scope === 'workspaces' || expandedSkill.scope === 'all'}
-          disabled={!editable || saving !== null}
-          onReset={(projectId) => void save(expandedSkill, { assignments: expandedSkill.assignments.filter((assignment) => assignment.projectId !== projectId), exceptions: expandedSkill.exceptions.filter((id) => id !== projectId) })}
-          onChange={(assignment) => void save(expandedSkill, { assignments: [...expandedSkill.assignments.filter((candidate) => candidate.projectId !== assignment.projectId), assignment], exceptions: expandedSkill.exceptions.filter((id) => id !== assignment.projectId) })}
+          disabled={saving !== null}
+          onReset={editable ? (projectId) => void save(expandedSkill, { assignments: expandedSkill.assignments.filter((assignment) => assignment.projectId !== projectId), exceptions: expandedSkill.exceptions.filter((id) => id !== projectId) }) : undefined}
+          onChange={editable ? (assignment) => void save(expandedSkill, { assignments: [...expandedSkill.assignments.filter((candidate) => candidate.projectId !== assignment.projectId), assignment], exceptions: expandedSkill.exceptions.filter((id) => id !== assignment.projectId) }) : undefined}
         />
         {!props.projects.length ? <p className="text-caption text-muted-foreground">Create a project to override inherited defaults. The team’s library is available without one.</p> : null}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}

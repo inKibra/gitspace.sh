@@ -9,7 +9,7 @@ import { Toasts } from './toasts.js';
 
 const team = DEFAULT_GITSPACE_SKILLS.map((skill) => ({ ...skill, revision: 1 }));
 const personal = team.map((skill) => ({ ...skill, enabled: false }));
-const REFUSAL = 'Your account role (Member) can\'t manage team plugins and skills';
+const REFUSAL = 'Your team role (Member) can\'t manage team plugins and skills';
 const page = (teamRefusal: string | null, update: SkillsPageProps['update']) => <Toasts><SkillsPage kicker="Crumb & Co" projects={[{ id: 'project-a', name: 'GitSpace' }]} skills={{ team, personal }} teamRefusal={teamRefusal} update={update} /></Toasts>;
 const unused: SkillsPageProps['update'] = async () => { throw new Error('not called'); };
 
@@ -47,6 +47,15 @@ function shown() {
     states: footers.map((footer) => footer?.lastElementChild?.textContent),
   };
 }
+/** Opens the first skill's access dialog by its button's text; answers the matrix's switches and its first row's cells. */
+async function openAccess(label: 'View access' | 'Manage access') {
+  const button = [...container.querySelectorAll('button')].find((candidate) => candidate.textContent === label);
+  if (!button) throw new Error(`Missing button: ${label}`);
+  await act(() => button.click());
+  const dialog = document.querySelector('[role="dialog"]');
+  if (!dialog) throw new Error('Missing access dialog');
+  return { switches: [...dialog.querySelectorAll('[role="switch"]')], cells: [...dialog.querySelectorAll('tbody tr:first-child td')].map((cell) => cell.textContent) };
+}
 
 describe('SkillsPage', () => {
   it('renders the durable default GitSpace skill catalog', () => {
@@ -73,6 +82,14 @@ describe('SkillsPage', () => {
     expect(teamView.badges.length).toBe(team.length);
     for (const [index, skill] of team.entries()) expect(teamView.states[index]).toBe(skill.enabled ? 'On' : 'Off');
     expect(update).not.toHaveBeenCalled();
+    // The project matrix reads as text: no switches and no Use default.
+    const access = await openAccess('View access');
+    expect(access.switches).toEqual([]);
+    const first = team[0]!;
+    expect(access.cells).toEqual(['GitSpaceInherited default', first.scope === 'project' || first.scope === 'all' ? 'On' : 'Off', first.scope === 'workspaces' || first.scope === 'all' ? 'On' : 'Off']);
+    const close = [...document.querySelectorAll('[role="dialog"] button')].find((candidate) => candidate.textContent === 'Done');
+    if (!(close instanceof HTMLElement)) throw new Error('Missing Done');
+    await act(() => close.click());
     await tab('Yours');
     const own = shown();
     expect(own.badges).toEqual(personal.map(() => 'Yours'));
@@ -90,5 +107,7 @@ describe('SkillsPage', () => {
     expect(view.badges).toEqual(team.map(() => 'Team'));
     await act(() => view.switches[0]!.closest('div')!.click());
     expect(update).toHaveBeenCalledWith('team', team[0], { enabled: false, scope: team[0]!.scope, exceptions: [], assignments: [] });
+    const access = await openAccess('Manage access');
+    expect(access.switches.length).toBe(2);
   });
 });

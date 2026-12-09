@@ -90,7 +90,7 @@ export function AccountStart() {
       const { handle: accountHandle } = identity;
       const rootPublicKey = credentialProtocolBase64.encode(ed25519.getPublicKey(rootPrivateKey));
       const requestAccount = async (path: string, payload: Record<string, string>, baseUrl = window.location.origin) => {
-        if (rootKeyRef.current !== rootPrivateKey) throw new Error('Resume with your saved recovery key to open this account.');
+        if (rootKeyRef.current !== rootPrivateKey) throw new Error('Resume with your saved recovery key to open this team.');
         const response = await sendSigned(platformClock, timestamp => fetch(new URL(path, baseUrl), {
           method: 'POST',
           cache: 'no-store',
@@ -109,10 +109,10 @@ export function AccountStart() {
         || (result.response.status === 404 && result.body.error.code === 'ACCOUNT_NOT_FOUND')
         || (result.response.status === 409 && result.body.error.code === 'ACCOUNT_INCOMPLETE')
       )) {
-        if (!invitation) throw new Error('Enter your invitation to finish creating this account.');
+        if (!invitation) throw new Error('Enter your invitation to finish creating this team.');
         result = await requestAccount('/v1/accounts/bootstrap', { handle: accountHandle, invite: invitation, rootPublicKey });
       }
-      if (!result.response.ok || result.body.status === 'error') throw new Error(result.body.status === 'error' ? result.body.error.message : `Account allocation failed with HTTP ${result.response.status}`);
+      if (!result.response.ok || result.body.status === 'error') throw new Error(result.body.status === 'error' ? result.body.error.message : `Team allocation failed with HTTP ${result.response.status}`);
       // Allocation is trusted platform work; application keys/state initialize
       // only at the tenant origin. Repeating this step after recovery is safe
       // when a previous allocation succeeded but tenant initialization did not.
@@ -121,8 +121,8 @@ export function AccountStart() {
         result = await requestAccount('/v1/accounts/bootstrap', { handle: accountHandle, rootPublicKey, vaultKey: credentialProtocolBase64.encode(vaultKey) }, result.body.value.apiUrl);
       } finally { vaultKey.fill(0); }
       const { response, body } = result;
-      if (!response.ok || body.status === 'error') throw new Error(body.status === 'error' ? body.error.message : `Account request failed with HTTP ${response.status}`);
-      if (rootKeyRef.current !== rootPrivateKey) throw new Error('Resume with your saved recovery key to open this account.');
+      if (!response.ok || body.status === 'error') throw new Error(body.status === 'error' ? body.error.message : `Team request failed with HTTP ${response.status}`);
+      if (rootKeyRef.current !== rootPrivateKey) throw new Error('Resume with your saved recovery key to open this team.');
       const now = Date.now();
       const expiresAt = now + 5 * 60_000;
       const browserInvite = signDeviceInvite({
@@ -149,7 +149,7 @@ export function AccountStart() {
       setInvite('');
       setCreated({ enrollmentUrl: accountUrl.toString(), expiresAt, handle: accountHandle });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Account creation failed');
+      setError(cause instanceof Error ? cause.message : 'Team creation failed');
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -158,15 +158,15 @@ export function AccountStart() {
   return <section id="start" className="mx-auto w-full max-w-4xl px-6 py-20 lg:py-28">
       <div className="mx-auto max-w-2xl text-center">
         <Badge color="gray">Invite only</Badge>
-        <h2 className="mt-5 text-balance text-display font-semibold tracking-tight">Create your GitSpace account.</h2>
-        <p className="mt-4 text-pretty text-body text-muted-foreground">Enter your invitation and choose your permanent handle, or recover an account with your saved key. Open GitSpace in this browser, then create a cloud machine or connect a computer when you need one. No installation is required to create your account.</p>
+        <h2 className="mt-5 text-balance text-display font-semibold tracking-tight">Create your GitSpace team.</h2>
+        <p className="mt-4 text-pretty text-body text-muted-foreground">Enter your invitation and choose your permanent handle, or recover a team with your saved key. Open GitSpace in this browser, then create a cloud machine or connect a computer when you need one. No installation is required to create your team.</p>
       </div>
       {created
         ? <Card className="mx-auto mt-10 max-w-2xl bg-surface-2 shadow-surface-3"><CardContent className="p-6 lg:p-8">
-          <Badge color="green">Account ready</Badge>
+          <Badge color="green">Team ready</Badge>
           <h3 className="mt-5 text-title font-semibold">{created.handle}.{installDomains().account}</h3>
           <p className="mt-2 text-pretty text-body text-muted-foreground">Keep your saved recovery key safe. GitSpace cannot restore it for you. The private root key has been cleared from this page.</p>
-          <p className="mt-4 text-pretty text-body text-muted-foreground">{created.enrollmentUrl ? 'Open GitSpace within five minutes to connect this browser. You can set up your account and create a cloud machine without installing the client.' : 'The browser connection link has expired. Use your saved recovery key to get a new one.'}</p>
+          <p className="mt-4 text-pretty text-body text-muted-foreground">{created.enrollmentUrl ? 'Open GitSpace within five minutes to connect this browser. You can set up your team and create a cloud machine without installing the client.' : 'The browser connection link has expired. Use your saved recovery key to get a new one.'}</p>
           <div className="mt-6 flex flex-wrap gap-3">
             {created.enrollmentUrl ? <a href={created.enrollmentUrl} referrerPolicy="no-referrer"><Button variant="primary">Open GitSpace <ArrowRight width={16} height={16} /></Button></a> : <Button variant="primary" onClick={() => { setCreated(null); setUsingSavedKey(true); }}>Use saved recovery key</Button>}
           </div>
@@ -184,7 +184,7 @@ export function AccountStart() {
           {identity ? <>
             <div className="space-y-4 rounded-lg bg-surface-2 p-4 shadow-surface-2">
               <h3 className="text-body font-semibold">{usingSavedKey ? 'Saved recovery key loaded' : 'Save your recovery key first'}</h3>
-              <p className="text-pretty text-caption text-muted-foreground">Save this key in a password manager with your handle and invitation. Anyone with the key can control your account. It stays in this page until your browser connection link is ready, never in browser storage. If signup is interrupted, resume with the same key.</p>
+              <p className="text-pretty text-caption text-muted-foreground">Save this key in a password manager with your handle and invitation. Anyone with the key can control your team. It stays in this page until your browser connection link is ready, never in browser storage. If signup is interrupted, resume with the same key.</p>
               {!usingSavedKey ? <>
                 <label className="block">
                   <span className="mb-2 block text-caption font-medium">Recovery key</span>
@@ -195,9 +195,9 @@ export function AccountStart() {
                   <input type="password" value={recoveryConfirmation} disabled={creating} onChange={(event) => setRecoveryConfirmation(event.target.value)} className="min-h-12 w-full rounded-lg bg-surface-3 px-4 font-mono text-caption outline-none focus:ring-2 focus:ring-[color:var(--focus-ring)]" autoComplete="off" autoCapitalize="none" spellCheck={false} />
                 </label>
               </> : null}
-              <p className="text-pretty text-caption text-muted-foreground">Preparing or importing a key does not create an account. Continue below when your key is saved. Every retry uses this same key and handle.</p>
+              <p className="text-pretty text-caption text-muted-foreground">Preparing or importing a key does not create a team. Continue below when your key is saved. Every retry uses this same key and handle.</p>
             </div>
-            <Button variant="primary" type="submit" disabled={creating || recoveryConfirmation.trim() !== identity.recoveryKey || (!usingSavedKey && !invite)} className="w-full">{creating ? 'Checking account…' : usingSavedKey ? 'Recover or finish signup' : 'Create invited account'}</Button>
+            <Button variant="primary" type="submit" disabled={creating || recoveryConfirmation.trim() !== identity.recoveryKey || (!usingSavedKey && !invite)} className="w-full">{creating ? 'Checking team…' : usingSavedKey ? 'Recover or finish signup' : 'Create invited team'}</Button>
           </> : <>
             <label className="flex min-h-12 items-center gap-3 text-caption">
               <input type="checkbox" checked={usingSavedKey} onChange={(event) => { setUsingSavedKey(event.target.checked); setSavedRecoveryKey(''); setError(null); }} />

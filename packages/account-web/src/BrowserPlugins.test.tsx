@@ -299,8 +299,8 @@ it('starts an Owner on Team with the team’s Chrome and another person’s, and
   expect(chromeCards()['Work Chrome']).toContain('Yours');
 });
 
-it('offers no Forget for a Chrome the viewer cannot unpair, and disables its approval in a project where they cannot approve it', async () => {
-  relay = status([confirmed(work, 'Work Chrome'), teamChrome(false)]);
+it('offers no Forget for a Chrome the viewer cannot unpair, shows its name and note as text, and its approval as text in a project where they cannot approve it', async () => {
+  relay = status([confirmed(work, 'Work Chrome'), { ...teamChrome(false), note: 'Signed in to the shared admin account' }]);
   settings.alpha = { ...settings.alpha!, browsers: [...settings.alpha!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: false })] };
   settings.beta = { ...settings.beta!, browsers: [...settings.beta!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: true })] };
   await render();
@@ -308,7 +308,11 @@ it('offers no Forget for a Chrome the viewer cannot unpair, and disables its app
   expect(document.body.querySelector('[aria-label="Forget Office Chrome"]')).toBeNull();
   await act(() => button('Manage Chrome').click());
   expect(document.body.textContent).toContain('The team’s · Paired Oct 23');
-  expect(byLabel('Approved in Alpha').querySelector('[role="switch"]')?.hasAttribute('data-disabled')).toBe(true);
+  expect(document.body.querySelector('[role="dialog"] input[type="text"]')).toBeNull();
+  expect(document.body.querySelector('[data-chrome-details]')?.textContent).toBe('NameOffice ChromeNote for agentsSigned in to the shared admin account');
+  expect(document.body.querySelector('[aria-label="Approved in Alpha"]')).toBeNull();
+  const alpha = [...document.body.querySelectorAll('[aria-label="Projects"] span')].find(candidate => candidate.textContent === 'Alpha')?.parentElement;
+  expect(alpha?.textContent).toBe('AlphaNot approved');
   expect(byLabel('Approved in Beta').querySelector('[role="switch"]')?.hasAttribute('data-disabled')).toBe(false);
   expect([...document.body.querySelectorAll('button')].some(candidate => candidate.textContent === 'Forget this Chrome')).toBe(false);
 });
