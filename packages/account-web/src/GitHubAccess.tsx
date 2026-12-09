@@ -125,7 +125,7 @@ function MachineWayIn({ repository, onAttachMachine }: { repository: string; onA
   const shape = useShape();
   return <div className={`flex flex-col gap-2 bg-surface-2 p-3 ${shape.container}`}>
     <span className="text-caption font-medium text-foreground">Or attach a machine that can read it</span>
-    <span className="text-caption text-muted-foreground">Attach one of your machines that can read <span className="font-mono text-foreground">{repository}</span> (your account SSH key on GitHub) to this project, and GitSpace syncs with GitHub through that machine, using your own access. The App also adds pull requests, checks, automations and syncing without a machine.</span>
+    <span className="text-caption text-muted-foreground">Attach one of your machines that can read <span className="font-mono text-foreground">{repository}</span> (its SSH key on GitHub: yours on your own machine, the team’s read-only key on a team machine) to this project, and GitSpace syncs with GitHub through that machine, using your own access. The App also adds pull requests, checks, automations and syncing without a machine.</span>
     <div className="flex flex-wrap gap-2"><Button variant="secondary" size="compact" type="button" leadingIcon={glyph(Monitor01)} onClick={onAttachMachine}>Attach a machine</Button></div>
   </div>;
 }
@@ -157,7 +157,7 @@ function MachineCopy({ target, lead, alternative, machines, onCopy }: MachineCop
   };
   return <div className={`flex flex-col gap-2 bg-surface-2 p-3 ${shape.container}`}>
     <span className="text-caption font-medium text-foreground">{lead}</span>
-    <span className="text-caption text-muted-foreground">One of your machines that can read <span className="font-mono text-foreground [overflow-wrap:anywhere]">{target}</span> (with your account SSH key) copies its base branch into GitSpace with your own access, then stays attached to this project to keep it in sync.</span>
+    <span className="text-caption text-muted-foreground">One of your machines that can read <span className="font-mono text-foreground [overflow-wrap:anywhere]">{target}</span> (with its SSH key: yours on your own machine, the team’s read-only key on a team machine) copies its base branch into GitSpace with your own access, then stays attached to this project to keep it in sync.</span>
     {machine === null
       ? <span role="status" className="text-caption text-muted-foreground">None of your machines is online. Start one that can read it, or add a computer in Settings → Machines.</span>
       : <div className="flex flex-wrap items-center gap-2">
@@ -206,7 +206,7 @@ export function RemoteReachPanel({ reach, viaMachine, checking, onCheckAgain, on
     catch (cause) { setError(rpcErrorMessage(cause, 'Install GitHub App')); }
     finally { setInstalling(false); }
   };
-  const machineLine = 'Once the project exists, one of your machines that can read it (with your account SSH key) copies it in from the project page and keeps it in sync.';
+  const machineLine = 'Once the project exists, one of your machines that can read it (with its SSH key: yours on your own machine, the team’s read-only key on a team machine) copies it in from the project page and keeps it in sync.';
   return <section aria-label="Repository access" className={`flex flex-col gap-2 bg-surface-2 p-3 ${shape.container}`}>
     <div className="flex items-start justify-between gap-3">
       <span className="min-w-0 font-mono text-caption text-muted-foreground [overflow-wrap:anywhere]">{reach.url}</span>
@@ -219,7 +219,7 @@ export function RemoteReachPanel({ reach, viaMachine, checking, onCheckAgain, on
     {access.state === 'ready'
       ? <p className="text-caption text-muted-foreground">GitSpace reads it itself: it is public, or your GitHub App covers it.</p>
       : access.state === 'needs-machine' || access.state === 'awaits-copy'
-        ? <p className="text-caption text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with your account SSH key. {machineLine}</p>
+        ? <p className="text-caption text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with that machine’s SSH key. {machineLine}</p>
         : viaMachine
           ? <p className="text-caption text-muted-foreground">This repository is private, and you chose one of your machines instead of the App. {machineLine}</p>
           : <>
@@ -243,7 +243,7 @@ export function RemoteReachPanel({ reach, viaMachine, checking, onCheckAgain, on
   </section>;
 }
 
-/** An SSH origin off GitHub waiting for its copy: one of the person's machines copies it in with the account SSH key. */
+/** An SSH origin off GitHub waiting for its copy: one of the person's machines copies it in with that machine's SSH key. */
 function MachineOriginCard({ origin, copy }: { origin: string; copy: MachineCopyProps }): ReactElement {
   const shape = useShape();
   return <section aria-label="Repository access" className={`flex w-full max-w-[560px] flex-col gap-4 border border-border bg-card p-5 ${shape.container}`}>
@@ -253,7 +253,7 @@ function MachineOriginCard({ origin, copy }: { origin: string; copy: MachineCopy
     </div>
     <div className="flex flex-col gap-1.5">
       <h2 className="text-subtitle font-semibold text-foreground">Copy this repository in through one of your machines</h2>
-      <p className="text-body text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with your account SSH key. This project's agent and workspaces start once a machine copies it in.</p>
+      <p className="text-body text-muted-foreground">GitSpace reads an SSH origin only through one of your machines, with that machine’s SSH key. This project's agent and workspaces start once a machine copies it in.</p>
     </div>
     <MachineCopy target={origin} lead="Copy through a machine" alternative="Choose another machine that can read it." {...copy} />
   </section>;

@@ -145,10 +145,10 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     get scriptPrompts() { return unexpected(); },
     commitHooks: hooks,
     // The bridge's answer: a helper that answers by the attempt (here with the person's token, and the path git named);
-    // for `uncovered`, the account answered no token.
+    // for `uncovered`, the account answered no token now, and its helper refuses as the account would.
     github: { async attempt(attachment, attemptId) {
       asked.push(`${attachment.attachmentId}:${attachment.generation}:${attemptId}`);
-      if (attemptId === 'uncovered') return null;
+      if (attemptId === 'uncovered') return { helper: '!f() { echo "refused by the attempt" >&2; echo quit=1; echo; }; f', token: null };
       return { helper: '!f() { while read -r line && [ -n "$line" ]; do case $line in path=*) echo "path seen ${line#path=}" >&2;; esac; done; echo username=x-access-token; echo password=person-token; }; f', token: 'github_pat_person' };
     } },
   });
@@ -158,7 +158,7 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     const dispatch = RuntimeToolDispatchSchema.parse({
       version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'cache', generation: 1, conversationId: 'conversation-7', conversationKind: 'main',
       taskId: 't', requestId: attemptId, attemptId, ...sent, tool: 'bash',
-      args: { command: 'echo "token=${GH_TOKEN:-none}"; printf "protocol=https\\nhost=github.com\\npath=acme-labs/widgets.git\\n\\n" | git credential fill 2>&1 | grep -E "^password=|path seen"' },
+      args: { command: 'echo "token=${GH_TOKEN:-none}"; printf "protocol=https\\nhost=github.com\\npath=acme-labs/widgets.git\\n\\n" | git credential fill 2>&1 | grep -E "^password=|path seen|refused by"' },
       deadlineAt: new Date(Date.now() + 30_000).toISOString(), replay: 'unsafe',
     });
     const [result] = await operations.bash!(dispatch, local, new AbortController().signal);
@@ -180,10 +180,12 @@ test('a command sent as its person carries their GH_TOKEN, redacted from its out
     expect(plain).toContain('token=none');
     expect(plain).toContain('password=installation-token');
     expect(asked).toEqual(['cache:1:as-person']);
-    // A dispatch with `github` the account answered no token for runs as one without it.
+    // A dispatch with `github` the account answered no token for (a turn no person started, on a team machine's
+    // uncovered origin) sets no GH_TOKEN, and git still asks only its attempt's helper, never the checkout's.
     const uncovered = await run('uncovered', { github: { mode: 'person' } });
     expect(uncovered).toContain('token=none');
-    expect(uncovered).toContain('password=installation-token');
+    expect(uncovered).toContain('refused by the attempt');
+    expect(uncovered).not.toContain('installation-token');
     expect(asked).toEqual(['cache:1:as-person', 'cache:1:uncovered']);
   } finally {
     await (await daemonClientForProject(repo)).request({ op: 'shutdown' }).catch(() => undefined);

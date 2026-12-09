@@ -17,6 +17,9 @@ import { originAccess } from './origin-access.js';
 import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspace-lifecycle.js';
 import { acrossRelease } from './release-worker.js';
 import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
+import { workspaceHolders } from './acting-person.js';
+import { personGitIdentity } from './turn-starters.js';
+import { deviceAuthority } from './device-authority.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -77,11 +80,14 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
 
 /** How this machine's checkout reaches the origin of one of its workspace's repositories (`repoId`, else the first), and
  * the tokens it uses there. Authorized like a checkout's repository lease: this machine's current attachment at its
- * generation, never a detached one; pushing (`write`) needs a ready one. Without `attemptId`, an origin no installation
- * covers is the account SSH key's and gets no token. With `attemptId`, a command this attachment runs with `github`
- * (`runtimeAttemptPerson`) gets a token for the GitHub origin git named (`repository`), else the one `repoId` names: its
- * person's, else the App's installation token, the only one for a command no person started
- * (`GitHubAppDO.personRepositoryToken`). */
+ * generation, never a detached one; pushing (`write`) needs a ready one. The access names the workspace's first
+ * holder's Git profile (`author`). Without `attemptId`, an origin no installation covers is the machine SSH key's and
+ * gets no token, except on a team machine, whose key only fetches: a push to a GitHub origin there goes as the person
+ * git runs for when they hold the workspace (`principalId`, or `deviceId`'s person, `gitPersonOf`), else as its first
+ * holder (`holderPush`, `GitHubAppDO.holderRepositoryToken`). With `attemptId`, a command this
+ * attachment runs with `github` (`runtimeAttemptPerson`) gets a token for the GitHub origin git named (`repository`),
+ * else the one `repoId` names: its person's, else the App's installation token, the only one for a command no person
+ * started; on a team machine, an origin no installation covers takes a holder's (`GitHubAppDO.personRepositoryToken`). */
 async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different team');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
@@ -100,6 +106,10 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
   if (!list.some(repo => repo.repoId === repoId)) throw new Error(`Repository ${repoId} is not in the workspace`);
   const urls = projectRepositories(project);
   const reference = urls.find(entry => entry.id === repoId)?.url ?? null;
+  // A team machine's SSH key only fetches (TEAMS-DESIGN §11): its pushes to an origin no installation covers go as a
+  // holder of the workspace.
+  const team = (await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).profileMachine(machine))?.personal !== true;
+  const holders = token === null || team ? await workspaceHolders(env, input.workspaceId) : [];
   const attemptId = token?.attemptId;
   if (token && attemptId !== undefined) {
     const principalId = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId }));
@@ -111,16 +121,35 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
     const asked = token.repository === undefined ? null : GitHubRepositoryNameSchema.parse(token.repository).toLowerCase();
     const repository = asked === null ? (reference === null ? null : githubRepositoryOf(reference)) : origins.find(origin => origin.toLowerCase() === asked) ?? null;
     if (repository === null) throw new Error(asked === null ? 'This workspace repository\'s origin is not on GitHub' : `${token.repository} is not the origin of a repository in this workspace`);
-    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access));
+    return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).personRepositoryToken(principalId, repository, token.access, team ? holders : null));
   }
   const origin = reference === null ? null : await originAccess(env, reference);
-  if (!token) return origin?.kind === 'github-app' ? { kind: 'github-app', repository: origin.repository } : { kind: 'ssh' };
+  if (!token) {
+    const holder = holders[0];
+    const author = holder === undefined ? null : await personGitIdentity(env, holder, true);
+    if (origin?.kind === 'github-app') return { kind: 'github-app', repository: origin.repository, author };
+    return { kind: 'ssh', author, ...team ? { holderPush: { repository: reference === null ? null : githubRepositoryOf(reference) } } : {} };
+  }
   if (origin?.kind !== 'github-app') {
     const repository = reference === null ? null : githubRepositoryOf(reference);
     if (repository === null) throw new Error('This project\'s origin is not on GitHub, so no GitHub App token reaches it');
+    if (team) {
+      const acting = await gitPersonOf(env, token);
+      return acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).holderRepositoryToken(acting, holders, repository));
+    }
     throw new Error(`A GitHub App token for ${repository} needs the GitSpace App on ${repository.slice(0, repository.indexOf('/'))}: install it from the project's page.`);
   }
   return accountObject(env.GITHUB_APP, env.ACCOUNT_ID).repositoryToken(origin.repository, token.access);
+}
+
+/** The person git runs for, as the machine names them: who asked for the lifecycle or script run (`principalId`), or
+ * the person of the browser or client that opened the terminal (`deviceId`), when that device is enrolled and valid.
+ * Undefined when neither names one, so the push goes as the workspace's first holder. */
+async function gitPersonOf(env: Env, named: { principalId?: string; deviceId?: string }): Promise<string | undefined> {
+  if (named.principalId !== undefined) return named.principalId;
+  if (named.deviceId === undefined) return undefined;
+  const view = await deviceAuthority(env).current();
+  return view?.device(named.deviceId, Date.now()) ? view.devicePrincipal(named.deviceId)?.principalId : undefined;
 }
 
 /** A runtime request this slow points at a cold or stuck workspace object; faster ones are not logged. */

@@ -45,6 +45,9 @@ it('shows the caller’s own SSH key, the one their own machines use, and says t
   expect(gitGet).toHaveBeenCalledWith({});
   // The team machines' key is never on this page.
   expect(document.body.textContent).not.toContain('Team machines’ SSH key');
+  // Your own key is your own machines'; on a team machine, holding a workspace pushes as your GitHub.
+  expect(document.body.textContent).toContain('The key your own machines use to reach Git hosts.');
+  expect(document.body.textContent).toContain('while you hold a workspace, its pushes from a team machine use your GitHub login or fine-grained token');
   await act(() => root.unmount());
   root = createRoot(container);
   gitGet.mockResolvedValue({ status: 'ok', value: null });

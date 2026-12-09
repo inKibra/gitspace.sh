@@ -7,7 +7,7 @@ import type { ControlOperation, GitIdentityDocument, UserSettings } from '@gitsp
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { checkpointRepositories, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { SharedGitIdentityCoordinator, type GitIdentityCloud } from '../src/shared-git-identity.js';
-import { createGitHubCredentialHelper, type GitHubCheckoutAccess } from '../src/github-credential-helper.js';
+import { createGitHubCredentialHelper, gitPersonEnvironment, type GitHubCheckoutAccess } from '../src/github-credential-helper.js';
 import { personGitHubEnvironment } from '../src/commit-attribution.js';
 import { CloudControlError } from '../src/cloud-runtime-client.js';
 
@@ -174,6 +174,10 @@ process.exit(await child.exited);
 const TOKEN = 'ghs_installationTokenForOwnerRepo';
 /** The person's own token, which the account answers a command's attempt with. */
 const PERSON_TOKEN = 'github_pat_personTokenForOwnerRepo';
+/** The workspace holder's own token, which the account answers a team machine's checkout helper with. */
+const HOLDER_TOKEN = 'github_pat_holderTokenForOwnerRepo';
+const NOBODY_HOLDS = 'Pushing to github.com/Owner/Repo needs a person\'s credentials: nobody holds this workspace.';
+const NO_PERSON = 'Pushing to github.com/Owner/Repo needs a person\'s credentials: no person started this turn.';
 const settings: UserSettings = {
   version: 1, revision: 1, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' },
   git: { authorName: 'Brad', authorEmail: 'brad@example.com' },
@@ -198,7 +202,9 @@ async function coveredFixture() {
   mkdirSync(repository);
   await run(repository, ['init', '-q']);
   await run(repository, ['remote', 'add', 'origin', 'git@github.com:Owner/Repo.git']);
-  const state = { covered: true, held: [checkout(repository)] };
+  /** `team`: a team machine, whose SSH key only fetches; `holder`: whether anyone holds the workspace; `author`: its first
+   * holder's Git profile. */
+  const state: { covered: boolean; held: LocalAttachment[]; team: boolean; holder: boolean; author: { name: string; email: string } | null } = { covered: true, held: [checkout(repository)], team: false, holder: true, author: null };
   const requests: Array<{ operation: ControlOperation; payload: Record<string, unknown> }> = [];
   const cloud = {
     async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
@@ -207,10 +213,23 @@ async function coveredFixture() {
       if (operation === 'runtime.repository.originAccess' && payload.workspaceId === 'paused') throw new CloudControlError('Storage quarantined since 2026-11-10T07:07:29.294Z: Runaway writes. Resume it to continue.', 'WORKSPACE_PAUSED');
       // A workspace's `lib` repository has its own origin, which the App covers.
       if (operation === 'runtime.repository.originAccess' && payload.repoId === 'lib') return schema.parse({ kind: 'github-app', repository: 'Owner/Lib' });
-      if (operation === 'runtime.repository.originAccess') return schema.parse(state.covered ? { kind: 'github-app', repository: 'Owner/Repo' } : { kind: 'ssh' });
+      // `offgithub`'s origin is not on GitHub.
+      if (operation === 'runtime.repository.originAccess' && payload.workspaceId === 'offgithub') return schema.parse({ kind: 'ssh', author: state.author, ...state.team ? { holderPush: { repository: null } } : {} });
+      if (operation === 'runtime.repository.originAccess') {
+        return schema.parse(state.covered ? { kind: 'github-app', repository: 'Owner/Repo', author: state.author } : { kind: 'ssh', author: state.author, ...state.team ? { holderPush: { repository: 'Owner/Repo' } } : {} });
+      }
       // By attempt: `attempt-team`'s holder connected nothing, so the account answers the installation token;
-      // `attempt-uncovered` has no token at all (the account refuses it); any other's holder has their own.
+      // `attempt-uncovered` has no token at all (the account refuses it), nor has `attempt-system`, a turn no person
+      // started, on a team machine's uncovered origin; any other's holder has their own.
       if (operation === 'runtime.repository.githubToken' && payload.attemptId === 'attempt-uncovered') throw new Error('A GitHub App token for someone/else needs the GitSpace App on someone');
+      if (operation === 'runtime.repository.githubToken' && payload.attemptId === 'attempt-system') throw new Error(NO_PERSON);
+      // Without an attempt on a team machine's uncovered origin: the holder's own token, refused when nobody holds it;
+      // for git a person's process runs (`deviceId`, `principalId`), that person's.
+      if (operation === 'runtime.repository.githubToken' && payload.attemptId === undefined && !state.covered && state.team) {
+        if (!state.holder) throw new Error(NOBODY_HOLDS);
+        const person = typeof payload.deviceId === 'string' ? payload.deviceId : typeof payload.principalId === 'string' ? payload.principalId : null;
+        return schema.parse({ token: person === null ? HOLDER_TOKEN : `github_pat_${person}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), source: 'fine-grained' });
+      }
       if (operation === 'runtime.repository.githubToken') {
         const own = payload.attemptId !== undefined && payload.attemptId !== 'attempt-team';
         return schema.parse({ token: own ? PERSON_TOKEN : TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), source: own ? 'fine-grained' : 'installation' });
@@ -260,7 +279,7 @@ describe('checkout origin routes', () => {
     expect(f.tokenRequests()).toHaveLength(2);
   });
 
-  it('gives a command whose holder has no token of their own the installation token, and one with no token at all its checkout\'s environment', async () => {
+  it('gives a command whose holder has no token of their own the installation token, and one with no token at all no GH_TOKEN', async () => {
     const f = await coveredFixture();
     await f.coordinator.apply(settings);
     const [held] = f.state.held;
@@ -269,7 +288,9 @@ describe('checkout origin routes', () => {
     if (!team) throw new Error('The account answered no token');
     expect(personGitHubEnvironment({}, team).GH_TOKEN).toBe(TOKEN);
     expect((await f.fill(f.repository, personGitHubEnvironment({}, team))).stdout).toContain(`password=${TOKEN}\n`);
-    expect(await f.github.attempt(held.attachment, 'attempt-uncovered')).toBeNull();
+    const none = await f.github.attempt(held.attachment, 'attempt-uncovered');
+    expect(none.token).toBeNull();
+    expect(personGitHubEnvironment({}, none).GH_TOKEN).toBeUndefined();
   });
 
   it('reaches a covered origin only with installation tokens and an uncovered one only with the account SSH key', async () => {
@@ -412,6 +433,189 @@ describe('checkout origin routes', () => {
     expect((await f.fill(lib, environment)).stdout).toContain(`password=${TOKEN}\n`);
     const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3, repoId: 'lib', access: 'write' };
     expect(f.tokenRequests()).toEqual([lease, lease]);
+  });
+});
+
+/** A fake `ssh` first on `PATH`: records each call's arguments, a line per call, and fails, so nothing leaves the
+ * machine. */
+function fakeSsh(root: string): { PATH: string; calls: () => string[] } {
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const log = join(root, 'ssh-calls');
+  writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, { mode: 0o755 });
+  return { PATH: `${bin}:${process.env.PATH ?? ''}`, calls: () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1) : [] };
+}
+
+const lease = { projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 3 };
+/** Pushes through a proxy nothing listens on, so a push over HTTPS fails before it leaves the machine. */
+const NO_NETWORK = ['-c', 'http.proxy=http://127.0.0.1:9'];
+
+describe('team machines\' fetch-only SSH key', () => {
+  it('fetches an uncovered GitHub origin with the team key, and pushes it over HTTPS with its holder\'s token', async () => {
+    const f = await coveredFixture();
+    f.state.covered = false;
+    f.state.team = true;
+    await f.coordinator.apply(settings);
+    await f.run(f.repository, ['commit', '-q', '--allow-empty', '-m', 'first']);
+    const ssh = fakeSsh(f.root);
+    // Fetching: the origin stays SSH, reached with the team key through the fetch-only command.
+    expect((await f.run(f.repository, ['remote', 'get-url', 'origin'])).stdout.trim()).toBe('git@github.com:Owner/Repo.git');
+    expect((await f.run(f.repository, ['fetch', 'origin'], { PATH: ssh.PATH })).code).not.toBe(0);
+    const [fetched, ...more] = ssh.calls();
+    expect(more).toEqual([]);
+    expect(fetched).toStartWith(`-i ${join(f.root, 'git-identity', 'id_ed25519')} `);
+    expect(fetched).toEndWith(' git@github.com git-upload-pack \'Owner/Repo.git\'');
+    // Pushing: over HTTPS, never through SSH, where the checkout's helper answers with the holder's own token.
+    expect((await f.run(f.repository, ['remote', 'get-url', '--push', 'origin'])).stdout.trim()).toBe('https://github.com/Owner/Repo.git');
+    const pushed = await f.run(f.repository, [...NO_NETWORK, 'push', 'origin', 'HEAD:main'], { PATH: ssh.PATH });
+    expect(pushed.code).not.toBe(0);
+    expect(pushed.stderr).toContain('https://github.com/Owner/Repo.git');
+    expect(ssh.calls()).toHaveLength(1);
+    const filled = await f.fill(f.repository);
+    expect(filled.stdout).toContain(`password=${HOLDER_TOKEN}\n`);
+    expect(f.tokenRequests()).toEqual([{ ...lease, access: 'write' }]);
+  });
+
+  it('asks for the token of the person git runs for: a terminal\'s device, a run\'s person, else no one', async () => {
+    const f = await coveredFixture();
+    f.state.covered = false;
+    f.state.team = true;
+    await f.coordinator.apply(settings);
+    // A terminal opened by Ada's browser, as `createShell` starts it.
+    expect((await f.fill(f.repository, gitPersonEnvironment({ deviceId: 'device-ada' }))).stdout).toContain('password=github_pat_device-ada\n');
+    expect(f.tokenRequests().at(-1)).toEqual({ ...lease, access: 'write', deviceId: 'device-ada' });
+    // A lifecycle or approved script run Bo asked for.
+    expect((await f.fill(f.repository, gitPersonEnvironment({ principalId: 'bo' }))).stdout).toContain('password=github_pat_bo\n');
+    expect(f.tokenRequests().at(-1)).toEqual({ ...lease, access: 'write', principalId: 'bo' });
+    // A process nobody's request started, or a malformed value: the first holder's.
+    for (const extra of [{ GITSPACE_GIT_PERSON: '' }, { GITSPACE_GIT_PERSON: 'someone' }]) {
+      expect((await f.fill(f.repository, extra)).stdout).toContain(`password=${HOLDER_TOKEN}\n`);
+      expect(f.tokenRequests().at(-1)).toEqual({ ...lease, access: 'write' });
+    }
+  });
+
+  it('refuses a push from a workspace nobody holds, naming why', async () => {
+    const f = await coveredFixture();
+    f.state.covered = false;
+    f.state.team = true;
+    f.state.holder = false;
+    await f.coordinator.apply(settings);
+    const refused = await f.fill(f.repository);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stdout).not.toContain('password=');
+    expect(refused.stderr).toContain(NOBODY_HOLDS);
+  });
+
+  it('refuses a push to an origin off GitHub, naming it, and still fetches it with the team key', async () => {
+    const f = await coveredFixture();
+    const off = join(f.root, 'off');
+    mkdirSync(off);
+    await f.run(off, ['init', '-q']);
+    await f.run(off, ['remote', 'add', 'origin', 'git@git.example.com:team/repo.git']);
+    f.state.held = [checkout(off, 'ready', 3, 'offgithub')];
+    f.state.team = true;
+    await f.coordinator.apply(settings);
+    await f.run(off, ['commit', '-q', '--allow-empty', '-m', 'first']);
+    const local = async (key: string) => (await f.run(off, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1);
+    expect(await local('url.https://github.com/.pushInsteadOf')).toEqual([]);
+    expect(await local('credential.https://github.com.helper')).toEqual([]);
+    const ssh = fakeSsh(f.root);
+    const pushed = await f.run(off, ['push', 'origin', 'HEAD:main'], { PATH: ssh.PATH });
+    expect(pushed.code).not.toBe(0);
+    expect(pushed.stderr).toContain('Pushing to git@git.example.com:team/repo.git needs a person\'s credentials: team machines\' SSH key only fetches.');
+    expect(ssh.calls()).toEqual([]);
+    await f.run(off, ['fetch', 'origin'], { PATH: ssh.PATH });
+    expect(ssh.calls()).toEqual([expect.stringMatching(/ git@git\.example\.com git-upload-pack 'team\/repo\.git'$/u)]);
+
+    // A person's own machine pushes with its owner's key.
+    f.state.team = false;
+    await f.coordinator.apply(settings);
+    await f.run(off, ['push', 'origin', 'HEAD:main'], { PATH: ssh.PATH });
+    expect(ssh.calls()).toEqual([expect.anything(), expect.stringMatching(/ git@git\.example\.com git-receive-pack 'team\/repo\.git'$/u)]);
+  });
+
+  it('keeps a covered origin on installation tokens over HTTPS', async () => {
+    const f = await coveredFixture();
+    f.state.team = true;
+    await f.coordinator.apply(settings);
+    expect(await f.local('core.sshCommand')).toEqual([]);
+    expect(await f.local('url.https://github.com/.pushInsteadOf')).toEqual([]);
+    expect((await f.run(f.repository, ['remote', 'get-url', '--push', 'origin'])).stdout.trim()).toBe('https://github.com/Owner/Repo.git');
+    expect((await f.fill(f.repository)).stdout).toContain(`password=${TOKEN}\n`);
+    // Coverage removed, then restored: the holder's route comes and goes with it.
+    f.state.covered = false;
+    await f.coordinator.apply(settings);
+    expect(await f.local('url.https://github.com/.pushInsteadOf')).toEqual(['git@github.com:', 'ssh://git@github.com/', 'https://github.com/']);
+    f.state.covered = true;
+    await f.coordinator.apply(settings);
+    expect(await f.local('url.https://github.com/.pushInsteadOf')).toEqual([]);
+    expect((await f.fill(f.repository)).stdout).toContain(`password=${TOKEN}\n`);
+  });
+
+  it('never lets a turn no person started push to an uncovered origin with the holder\'s token', async () => {
+    const f = await coveredFixture();
+    f.state.covered = false;
+    f.state.team = true;
+    await f.coordinator.apply(settings);
+    const [held] = f.state.held;
+    if (!held) throw new Error('The fixture holds no checkout');
+    const system = await f.github.attempt(held.attachment, 'attempt-system');
+    expect(system.token).toBeNull();
+    const environment = personGitHubEnvironment({}, system);
+    expect(environment.GH_TOKEN).toBeUndefined();
+    const refused = await f.fill(f.repository, environment);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stdout).not.toContain('password=');
+    expect(refused.stderr).toContain(NO_PERSON);
+    expect(f.tokenRequests().map(request => request.attemptId)).toEqual(['attempt-system', 'attempt-system']);
+  });
+
+  it('commits as the workspace\'s first holder, following each change of holder, and as the settings when nobody holds it', async () => {
+    const f = await coveredFixture();
+    f.state.covered = false;
+    f.state.team = true;
+    f.state.author = { name: 'Ada Lane', email: 'ada@example.com' };
+    await f.coordinator.apply(settings);
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([['Ada Lane'], ['ada@example.com']]);
+    f.state.author = { name: 'Bo Ruiz', email: 'bo@example.com' };
+    await f.coordinator.apply(settings, f.state.held);
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([['Bo Ruiz'], ['bo@example.com']]);
+    f.state.author = null;
+    await f.coordinator.apply(settings);
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([['Brad'], ['brad@example.com']]);
+    // Nobody holds it and the settings name no one: the previous holder's profile does not stay behind.
+    await f.coordinator.apply({ ...settings, git: { authorName: '', authorEmail: '' } });
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([[], []]);
+  });
+
+  it('keeps an author set by hand in the checkout, and replaces only what GitSpace wrote, in a checkout from before it recorded that too', async () => {
+    const f = await coveredFixture();
+    const none = { ...settings, git: { authorName: '', authorEmail: '' } };
+    // A person's own machine with empty settings: a name set by hand survives every apply, a holder's included.
+    await f.run(f.repository, ['config', 'user.name', 'Hand Set']);
+    await f.coordinator.apply(none);
+    expect(await f.local('user.name')).toEqual(['Hand Set']);
+    f.state.author = { name: 'Ada Lane', email: 'ada@example.com' };
+    await f.coordinator.apply(none);
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([['Hand Set'], ['ada@example.com']]);
+    f.state.author = null;
+    await f.coordinator.apply(none);
+    expect([await f.local('user.name'), await f.local('user.email')]).toEqual([['Hand Set'], []]);
+
+    // A checkout the earlier release wrote the settings into, with no record: those values count as GitSpace's.
+    const earlier = join(f.root, 'earlier');
+    mkdirSync(earlier);
+    await f.run(earlier, ['init', '-q']);
+    await f.run(earlier, ['config', 'user.name', 'Brad']);
+    await f.run(earlier, ['config', 'user.email', 'brad@example.com']);
+    f.state.held = [checkout(earlier, 'ready', 3, 'earlier')];
+    f.state.author = { name: 'Ada Lane', email: 'ada@example.com' };
+    await f.coordinator.apply(settings);
+    const local = async (key: string) => (await f.run(earlier, ['config', '--local', '--get-all', key])).stdout.split('\n').slice(0, -1);
+    expect([await local('user.name'), await local('user.email')]).toEqual([['Ada Lane'], ['ada@example.com']]);
+    f.state.author = null;
+    await f.coordinator.apply(none);
+    expect([await local('user.name'), await local('user.email'), await local('gitspace.appliedAuthorName')]).toEqual([[], [], []]);
   });
 });
 

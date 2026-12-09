@@ -345,6 +345,20 @@ that acts as the whole account): clean cutover, one concept.
   installation token. The chosen token also sets `GH_TOKEN` and the git credential helper.
 - **Bots:** the App by default, or the bot's own machine-user fine-grained token (section 10).
 - **Personal machines** use their owner's own SSH key and GitHub setup, never the team key.
+- **Team machines' SSH key is read-only.** It fetches origins the App does not cover and never pushes: Owners and
+  Admins register it as a read-only deploy key on each repository, or on a machine user that can only read, never on a
+  person's GitHub account. A team machine's push to such an origin goes as the workspace's holder: the acting person
+  when they hold the workspace, else its first holder, over HTTPS with their fine-grained token (`pushInsteadOf` on the
+  checkout, its credential helper asking the account). The acting person is the turn's starter for an agent command,
+  the person whose browser or client opened a terminal, and who asked for a lifecycle or approved script run
+  (`GITSPACE_GIT_PERSON` in its environment); services and runs the system started name no one and push as the first
+  holder. A turn no person started, a workspace nobody holds, and an origin off GitHub are refused, naming why; the SSH
+  command refuses `git-receive-pack` and LFS uploads. Origins the App covers keep the order above.
+- **Checkout identity:** each checkout's `user.name` and `user.email` are its workspace's first holder's Git identity
+  (else their GitSpace identity), re-applied when the holders change (a `settings` notice naming the workspace); the
+  machine's settings apply only while nobody holds it. GitSpace records what it wrote (`gitspace.appliedAuthorName`,
+  `gitspace.appliedAuthorEmail`) and only replaces or removes a value still equal to it: one set by hand stays.
+  Attributed commands still author as their turn's starter (section 9).
 
 ## 12. Secrets
 

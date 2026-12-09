@@ -133,7 +133,8 @@ it('copies an SSH origin off GitHub in through a machine, and warns only while i
   const sshOrigin: BridgedProjectAccess = { state: 'needs-machine', origin: 'git@git.example.org:octo-labs/portal.git', bridge: null, branches: ['main'], awaitsCopy: true };
   await act(() => root.render(<RepositoryAccessCard access={sshOrigin} copy={noCopy} onInstall={async () => '#'} onOpenSettings={() => undefined} onAttachMachine={() => undefined} />));
   expect(container.textContent).toContain('git@git.example.org:octo-labs/portal.git');
-  expect(container.textContent).toContain('GitSpace reads an SSH origin only through one of your machines, with your account SSH key.');
+  expect(container.textContent).toContain('GitSpace reads an SSH origin only through one of your machines, with that machine’s SSH key.');
+  expect(container.textContent).toContain('(with its SSH key: yours on your own machine, the team’s read-only key on a team machine)');
   expect(buttons(container)).toContain('Copy through studio-mac');
   expect(buttons(container).some((label) => label.startsWith('Install') || label === 'Attach a machine')).toBe(false);
 

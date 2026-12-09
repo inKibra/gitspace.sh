@@ -7,6 +7,9 @@ import { createBrowserClient, fetchTransport } from 'result-rpc/client';
 import { closeDaemonClients, daemonClientForProject } from '@gitspace/supervisor';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { createGitSpaceRpcHandler } from '../src/rpc-router.js';
+import { createSignedRpcHandler } from '../src/signed-rpc.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { createSignedRpcFetch, type VerifiedDevice } from '@gitspace/protocol';
 import { ProjectCopies, readProjectOriginBranches } from '../src/project-lifecycle.js';
 
 function git(cwd: string, ...args: string[]): string {
@@ -210,6 +213,51 @@ test('runs a shell in an explicit ready cache without a held workspace and fence
   } finally {
     const daemon = await daemonClientForProject(checkout);
     await daemon.request({ op: 'shutdown' });
+    await closeDaemonClients();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test('starts a person\'s shell with the device that signed for it, so git in it pushes as that device\'s person', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gitspace-rpc-device-'));
+  const checkout = join(root, 'workspace');
+  mkdirSync(checkout);
+  const devices: Array<string | null> = [];
+  class RecordingTerminals extends WorkspaceHubTerminalCoordinator {
+    override async createShell(spaceId: string, deviceId: string | null) {
+      devices.push(deviceId);
+      return super.createShell(spaceId, deviceId);
+    }
+  }
+  const terminals = new RecordingTerminals('machine-a', {
+    path: spaceId => spaceId === 'workspace-a' ? checkout : null,
+    rootFiles: spaceId => spaceId === 'workspace-a' ? checkout : null,
+    projectId: spaceId => spaceId === 'workspace-a' ? 'project-a' : null,
+    list: () => ['workspace-a'],
+    use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null,
+  });
+  const rpc = createGitSpaceRpcHandler({ machineId: 'machine-a', terminals });
+  const key = ed25519.utils.randomSecretKey();
+  const deviceId = crypto.randomUUID();
+  const signed = createSignedRpcHandler({
+    handler: rpc.handler,
+    lookupDevice: async () => ({ deviceId, kind: 'browser', label: 'Ada’s browser', scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, signingPublicKey: ed25519.getPublicKey(key), generation: 1, boundAt: Date.now(), expiresAt: null } satisfies VerifiedDevice),
+    procedureKind: rpc.procedureKind,
+    workspaceProject: () => 'project-a',
+  });
+  const client = createBrowserClient({ contract: gitspaceContract, transport: fetchTransport({
+    url: 'https://machine.test/rpc',
+    fetch: createSignedRpcFetch({ deviceId, signingPrivateKey: key, fetch: Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => signed(new Request(input, init)), { preconnect: fetch.preconnect }) }),
+  }) });
+  try {
+    const created = await client.terminals.create({ spaceId: 'workspace-a', machineId: 'machine-a' });
+    if (created.status === 'error') throw created.error;
+    expect(devices).toEqual([deviceId]);
+    const described = await (await daemonClientForProject(checkout)).request({ op: 'describe', name: created.value.name });
+    if (described.op !== 'describe') throw new Error('Expected Hub describe response');
+    expect(described.spec.envNames).toContain('GITSPACE_GIT_PERSON');
+  } finally {
+    await (await daemonClientForProject(checkout)).request({ op: 'shutdown' }).catch(() => undefined);
     await closeDaemonClients();
     rmSync(root, { recursive: true, force: true });
   }

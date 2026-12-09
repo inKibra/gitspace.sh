@@ -39,6 +39,7 @@ import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, withDeviceAuthority } fr
 import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceGoalHeadSchema, WorkspacePlanStepSchema, WorkspaceRelationsSchema, WorkspaceReportSchema, WorkspaceWaitingSchema, archiveRestack, disbandStack, emptyRelations, emptyWaiting, emptyWorkspaceStatus, leaveStack, leaveStackRefusal, normalizeRelations, openStackMembers, resolveWorkspaceRelations, stackBelow, type PhaseCarrier, type RestackItem, type StackMove, type StackRestack, type WorkspaceFailure, type GitLfsSnapshot, type GitLfsObject, type GitLfsConfirmedObject, type WorkspaceGoalHead, type WorkspacePhase, type WorkspacePlanStep, type WorkspaceRelations, type WorkspaceRelationsInput, type WorkspaceReport, type WorkspaceWaiting } from '@gitspace/protocol-workspace';
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { closeShellsOnLetGo } from './secret-shell.js';
+import { notifyMachines } from './machine-notices.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
 import { gitLfsObjectKey } from './git-lfs-store.js';
 import { tenantStore } from './tenant-store.js';
@@ -738,7 +739,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return gone ? this.dropHandles(principalId, projectId) : null;
     });
     if (released === null) return null;
-    for (const handle of released) this.sendStatus(handle.workspaceId);
+    for (const handle of released) this.sendHolders(handle.workspaceId);
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
     await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
@@ -750,7 +751,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * changes nothing. */
   async releaseHandles(principalIds: readonly string[]): Promise<{ principalId: string; workspaceId: string; projectId: string }[]> {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
-    for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendStatus(workspaceId);
+    for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendHolders(workspaceId);
     await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
     return released;
   }
@@ -911,6 +912,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.sendStatus(row.workspaceId);
   }
 
+  /** A workspace's holders changed: its status row goes to the tabs (`sendStatus`), and a `settings` notice naming it to
+   * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). */
+  private sendHolders(workspaceId: string): void {
+    this.sendStatus(workspaceId);
+    this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
+  }
+
   /** Sends a workspace's row, as the tabs read it, to every open tab whose person sees its project. A workspace with no
    * row (unreported, and its last holder let go) is sent as unreported with no holders, so tabs drop the holders they
    * showed; one the directory does not place sends nothing. A socket admitted under an earlier attachment version names
@@ -1048,7 +1056,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,'claim',NULL)", input.workspaceId, projectId, input.principalId, Date.now());
       return true;
     });
-    if (claimed) this.sendStatus(input.workspaceId);
+    if (claimed) this.sendHolders(input.workspaceId);
     return this.handleHolders(input.workspaceId).map((holder) => holder.principalId);
   }
 
@@ -1059,7 +1067,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const projectId = this.workspaceProject(input.workspaceId);
     if (this.handleHolders(input.workspaceId).length > 0) return { status: 'held', handle: this.handleOf(input.workspaceId, projectId) };
     this.ctx.storage.sql.exec('INSERT INTO workspace_handles(workspace_id,project_id,principal_id,since,via,by) VALUES(?,?,?,?,?,NULL)', input.workspaceId, projectId, input.principalId, Date.now(), input.via);
-    this.sendStatus(input.workspaceId);
+    this.sendHolders(input.workspaceId);
     return { status: 'claimed', handle: this.handleOf(input.workspaceId, projectId) };
   }
 
@@ -1076,7 +1084,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return gone;
     });
     if (released) {
-      this.sendStatus(input.workspaceId);
+      this.sendHolders(input.workspaceId);
       await closeShellsOnLetGo(this.env, [input]);
     }
     return { released, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1099,7 +1107,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       return { status: 'taken' as const, replaced: holders };
     });
     if (outcome.status === 'taken') {
-      this.sendStatus(input.workspaceId);
+      this.sendHolders(input.workspaceId);
       await closeShellsOnLetGo(this.env, outcome.replaced.map((principalId) => ({ principalId, workspaceId: input.workspaceId })));
     }
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
@@ -1117,7 +1125,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND requester=? AND state='open'", now, input.workspaceId, input.principalId);
       return 'assigned' as const;
     });
-    if (status === 'assigned') this.sendStatus(input.workspaceId);
+    if (status === 'assigned') this.sendHolders(input.workspaceId);
     return { status, handle: this.handleOf(input.workspaceId, projectId) };
   }
 
@@ -1161,7 +1169,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         input.mode === 'decline' ? 'declined' : 'accepted', input.mode === 'decline' ? null : input.mode, input.principalId, now, input.requestId);
       return { status: 'decided' as const, requester: request.requester };
     });
-    if (outcome.status === 'decided' && input.mode !== 'decline') this.sendStatus(input.workspaceId);
+    if (outcome.status === 'decided' && input.mode !== 'decline') this.sendHolders(input.workspaceId);
     return { ...outcome, handle: this.handleOf(input.workspaceId, projectId) };
   }
 

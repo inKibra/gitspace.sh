@@ -15,12 +15,13 @@ import { withGitConfig } from './git-hardening.js';
 
 /**
  * `environment` for a command sent with `github`: `GH_TOKEN`, the token the account answered for the checkout's first
- * repository (`gh` uses it), and, for git, a github.com credential helper that asks by the command's attempt for the
- * repository git names. An empty helper value first drops every helper configured before it, the checkout's
- * installation-token helper and any keychain or `gh` helper included.
+ * repository (`gh` uses it), when it answered one, and, for git, a github.com credential helper that asks by the
+ * command's attempt for the repository git names. An empty helper value first drops every helper configured before it,
+ * the checkout's own helper (installation token, or a team machine's holder's) and any keychain or `gh` helper
+ * included, so a command with no token of its own never pushes with them.
  */
 export function personGitHubEnvironment(environment: Record<string, string>, github: PersonGitHub): Record<string, string> {
-  return withGitConfig({ ...environment, GH_TOKEN: github.token }, [[GITHUB_HELPER, ''], [GITHUB_HELPER, github.helper], [GITHUB_HTTP_PATH, 'true']]);
+  return withGitConfig(github.token === null ? environment : { ...environment, GH_TOKEN: github.token }, [[GITHUB_HELPER, ''], [GITHUB_HELPER, github.helper], [GITHUB_HTTP_PATH, 'true']]);
 }
 
 /** The committer of every attributed commit. */

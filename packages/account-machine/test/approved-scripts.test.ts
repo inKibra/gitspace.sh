@@ -93,11 +93,13 @@ test('a run gets its secrets and inputs in its own process only, in the sessionâ
   const value = `value-${randomUUID()}`;
   const m = await machine({ DATABASE_URL: value });
   try {
-    const body = 'echo "target=$TARGET dir=${PWD##*/} script=$0"\necho "url=$DATABASE_URL"';
+    const body = 'echo "target=$TARGET dir=${PWD##*/} script=$0"\necho "url=$DATABASE_URL"\necho "git-person=$GITSPACE_GIT_PERSON"';
     const output = await m.send('script', 'attempt-run', await run(body, { TARGET: 'staging' }));
     expect(output).toStartWith(`Ran seed-staging-db v2 #${(await scriptContentHash(body)).slice(7, 14)}\nExit code: 0\n`);
     expect(output).toContain('target=staging dir=sub');
     expect(output).toContain('url=[redacted]');
+    // Git in the run pushes as the person it runs as, on a team machine.
+    expect(output).toContain('git-person=principal:p-rina');
     expect(output).not.toContain(value);
     expect(m.pulled).toEqual(['cache:1:attempt-run']);
     // The body ran from a file outside the working copy, removed once it ended.

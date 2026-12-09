@@ -16,11 +16,18 @@ export type GitHubRepositoryAccess = 'read' | 'write';
 /** A short-lived installation token narrowed to one repository. */
 export const GitHubRepositoryTokenSchema = z.object({ token: z.string().min(1), expiresAt: z.string().datetime() });
 export type GitHubRepositoryToken = z.infer<typeof GitHubRepositoryTokenSchema>;
+/** The Git profile a checkout commits as outside attributed commands (`user.name`, `user.email`): its workspace's first
+ * holder's personal Git identity, else their GitSpace identity. Null: nobody holds the workspace, so the machine's
+ * settings apply. Absent: an account from before holders' profiles, the same. */
+const CheckoutAuthorSchema = z.object({ name: z.string().min(1), email: z.string().min(1) }).nullable().optional();
 /** How a machine checkout reaches its project's origin: a repository an installation of the account's GitHub App
- * covers only over HTTPS with installation tokens, any other origin with the account SSH key. */
+ * covers only over HTTPS with installation tokens, any other origin with the machine's SSH key. `holderPush`: on a team
+ * machine, whose SSH key is read-only, the key only fetches and a push goes as the workspace's holder: over HTTPS with
+ * their GitHub token to `repository` (`owner/name`), or, null, the origin is not on GitHub and pushing is refused.
+ * Absent: the key pushes too (a person's or bot's own machine, or an account from before team keys were read-only). */
 export const MachineOriginAccessSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('github-app'), repository: GitHubRepositoryNameSchema }),
-  z.object({ kind: z.literal('ssh') }),
+  z.object({ kind: z.literal('github-app'), repository: GitHubRepositoryNameSchema, author: CheckoutAuthorSchema }),
+  z.object({ kind: z.literal('ssh'), holderPush: z.object({ repository: GitHubRepositoryNameSchema.nullable() }).optional(), author: CheckoutAuthorSchema }),
 ]);
 export type MachineOriginAccess = z.infer<typeof MachineOriginAccessSchema>;
 

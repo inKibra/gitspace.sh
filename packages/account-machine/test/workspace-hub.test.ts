@@ -120,7 +120,7 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     mkdirSync(workspacePath, { recursive: true });
 
     const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', workspacePath]])));
-    const terminal = await coordinator.createShell('workspace-a');
+    const terminal = await coordinator.createShell('workspace-a', null);
     expect(terminal.kind).toBe('user');
     expect(terminal.cwd).toBe(workspacePath);
     expect(terminal.owner).toBe('gitspace:workspace-a:user');
@@ -188,7 +188,7 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     // Only the workspace's ready cache checkout can host the shell.
     const used: string[] = [];
     const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]]), async (spaceId) => { used.push(spaceId); }));
-    const terminal = await coordinator.createShell('workspace-a');
+    const terminal = await coordinator.createShell('workspace-a', null);
     expect(used).toEqual(['workspace-a']);
     expect(terminal).toMatchObject({ kind: 'user', cwd: cachePath, machineId: 'machine-a' });
 
@@ -208,30 +208,30 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     writeFileSync(join(cachePath, '.gitspace', 'bundle.json'), JSON.stringify({ version: 1, profiles: { base: {} }, terminal: { path: [], env: { HUB_FIXTURE_GREETING: 'bundle-env' } } }));
     writeFileSync(join(cachePath, 'tools', 'bin', 'hub-fixture-tool'), "#!/bin/sh\nprintf 'revision-tool:%s\\n' \"$HUB_FIXTURE_GREETING\"\n", { mode: 0o755 });
     const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]]), async () => {}, { n: 5, terminal: { path: ['tools/bin'], env: { HUB_FIXTURE_GREETING: 'revision-env' } } }));
-    const terminal = await coordinator.createShell('workspace-a');
+    const terminal = await coordinator.createShell('workspace-a', null);
     await coordinator.send('workspace-a', terminal.name, 'hub-fixture-tool; exit\r');
     const hub = await daemonClientForProject(cachePath);
     expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
     expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain('revision-tool:revision-env');
   }, 20_000);
 
-  it('starts a user shell with the workspace command environment: the workspace ids and the machine platform over the project\'s terminal', async () => {
+  it('starts a user shell with the workspace command environment, the workspace ids and the machine platform over the project\'s terminal, and the device that opened it as whom git runs for', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-workspace-hub-'));
     roots.push(root);
     const cachePath = join(root, 'workspace');
     mkdirSync(cachePath, { recursive: true });
     const revision = { n: 6, terminal: { env: { HUB_FIXTURE_GREETING: 'revision-env' } } };
     const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]]), async () => {}, revision));
-    const terminal = await coordinator.createShell('workspace-a');
-    await coordinator.send('workspace-a', terminal.name, 'printf "seen:%s|%s|%s|%s|%s\\n" "$GITSPACE_PROJECT_ID" "$GITSPACE_WORKSPACE_ID" "$GITSPACE_MACHINE_PLATFORM" "$HUB_FIXTURE_GREETING" "${GITSPACE_MACHINE_TOOLS-unset}"; exit\r');
+    const terminal = await coordinator.createShell('workspace-a', 'device-ada');
+    await coordinator.send('workspace-a', terminal.name, 'printf "seen:%s|%s|%s|%s|%s|%s\\n" "$GITSPACE_PROJECT_ID" "$GITSPACE_WORKSPACE_ID" "$GITSPACE_MACHINE_PLATFORM" "$HUB_FIXTURE_GREETING" "${GITSPACE_MACHINE_TOOLS-unset}" "$GITSPACE_GIT_PERSON"; exit\r');
     const hub = await daemonClientForProject(cachePath);
     expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
-    expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain(`seen:project-a|workspace-a|${process.platform}-${process.arch}|revision-env|unset`);
-    // The shell's bindings are exactly the workspace command environment's.
+    expect((await coordinator.read('workspace-a', terminal.name, null)).data).toContain(`seen:project-a|workspace-a|${process.platform}-${process.arch}|revision-env|unset|device:device-ada`);
+    // The shell's bindings are exactly the workspace command environment's, and whom git runs for.
     const described = await hub.request({ op: 'describe', name: terminal.name });
     if (described.op !== 'describe') throw new Error('Expected Hub describe response');
     const expected = await workspaceCommandEnvironment({ roots: { workspace: cachePath, firstRepository: cachePath }, revision, projectId: 'project-a', workspaceId: 'workspace-a' });
-    expect(described.spec.envNames.toSorted()).toEqual(Object.keys(expected).toSorted());
+    expect(described.spec.envNames.toSorted()).toEqual([...Object.keys(expected), 'GITSPACE_GIT_PERSON'].toSorted());
   }, 20_000);
 
   it('starts a declared service with its composed environment alone: its workspace ids and own env, and no machine variable outside the allowlist', async () => {
@@ -263,7 +263,7 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     const socket = join(root, 'agent.sock');
     const coordinator = new WorkspaceHubTerminalCoordinator('machine-a', checkouts(new Map([['workspace-a', cachePath]])));
     await withAgentSocket(socket, async () => {
-      const terminal = await coordinator.createShell('workspace-a');
+      const terminal = await coordinator.createShell('workspace-a', null);
       await coordinator.send('workspace-a', terminal.name, 'printf "seen:%s|%s\\n" "$GITSPACE_WORKSPACE_ID" "${SSH_AUTH_SOCK-unset}"; exit\r');
       const hub = await daemonClientForProject(cachePath);
       expect(await hub.request({ op: 'wait', name: terminal.name, for: 'exit', timeoutMs: 10_000 })).toMatchObject({ op: 'wait', timedOut: false });
@@ -285,7 +285,7 @@ describe('WorkspaceHubTerminalCoordinator', () => {
     expect(log.notices).toEqual([{ workspace: 'workspace-a', resource: inventory, cursor: initial!.cursor }]);
     expect(await coordinator.events('workspace-a', null, initial!.cursor)).toEqual([]);
 
-    const terminal = await coordinator.createShell('workspace-a');
+    const terminal = await coordinator.createShell('workspace-a', null);
     const listed = await follow(coordinator, log, null, initial!.cursor, (snapshot) => snapshot.terminals.length > 0);
     expect(listed.snapshot.terminals.map((entry) => entry.name)).toEqual([terminal.name]);
     expect(log.cursors(inventory)).toContain(listed.cursor);
@@ -300,7 +300,7 @@ describe('WorkspaceHubTerminalCoordinator', () => {
       // Unwatched at a cursor a read has returned: its reader may be subscribing, so the observer keeps announcing.
       coordinator.unwatched(inventory, listed.cursor);
       const announced = Math.max(...log.cursors(inventory));
-      const second = await coordinator.createShell('workspace-a');
+      const second = await coordinator.createShell('workspace-a', null);
       await log.next(inventory, announced);
       // Unwatched at a change no read has returned: the observer stops, and changes go unannounced.
       const stoppedAt = Math.max(...log.cursors(inventory));

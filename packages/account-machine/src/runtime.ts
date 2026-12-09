@@ -263,7 +263,12 @@ export async function startMachineRuntime() {
     snapshot: async (workspaceId) => { await executorRuntime?.refreshWorkspace(workspaceId); },
     release: () => settled('release', releases.nudge()),
     devices: () => devices.invalidate(),
-    settings: () => settled('settings', settings.refresh()),
+    // A holder change names its workspace: only that workspace's checkouts apply their new holder's profile and route.
+    settings: async workspaceIds => {
+      if (workspaceIds === null) return settled('settings', settings.refresh());
+      const held = machineCheckouts().filter(local => local.attachment.state !== 'detached' && workspaceIds.has(local.attachment.workspaceId));
+      if (held.length > 0) await gitIdentity.apply(await settings.getUserSettings(), held);
+    },
     environment: (workspaceId) => { void environments.environmentChanged(workspaceId).catch((error: unknown) => noticeTargets.failed('environment', error)); },
     failed: (topic, error, workspace = null) => {
       console.error('[gitspace-notice]', topic, workspace?.workspaceId ?? null, error);

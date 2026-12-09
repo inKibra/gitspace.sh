@@ -460,8 +460,8 @@ export function GitSettings({ settings, onChange }: Pick<SettingsPageProps, 'set
   const update = (field: keyof UserSettings['git'], value: string) => onChange(replace(settings, 'git', { ...settings.git, [field]: value }));
   return <>
     <Group title="Commit identity"><SettingRows>
-      <SettingRow title="Author name" description="Applied to GitSpace repositories on every machine."><TextField label="Author name" value={settings.git.authorName} placeholder="Your name" onChange={(value) => update('authorName', value)} /></SettingRow>
-      <SettingRow title="Author email" description="Applied to GitSpace repositories on every machine."><TextField label="Author email" type="email" value={settings.git.authorEmail} placeholder="you@example.com" onChange={(value) => update('authorEmail', value)} /></SettingRow>
+      <SettingRow title="Author name" description="Authors commits from turns you start, and the checkouts of workspaces you hold."><TextField label="Author name" value={settings.git.authorName} placeholder="Your name" onChange={(value) => update('authorName', value)} /></SettingRow>
+      <SettingRow title="Author email" description="Authors commits from turns you start, and the checkouts of workspaces you hold."><TextField label="Author email" type="email" value={settings.git.authorEmail} placeholder="you@example.com" onChange={(value) => update('authorEmail', value)} /></SettingRow>
     </SettingRows></Group>
     <OwnSshKey />
     <PersonGitHubSettings />
@@ -469,7 +469,7 @@ export function GitSettings({ settings, onChange }: Pick<SettingsPageProps, 'set
 }
 
 /** The SSH key the viewer's own machines use (`settings.git.get`): their first own machine creates it. Team machines use
- * the team's, under Settings › GitHub. */
+ * the team's read-only key, under Settings › GitHub, and push with the GitHub login or token of the workspace's holder. */
 function OwnSshKey() {
   const [identity, setIdentity] = useState<{ generation: number; publicKey: string; fingerprint: string } | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -480,7 +480,7 @@ function OwnSshKey() {
     });
   }, []);
   return <Group title="Your SSH key">
-    <p className="text-caption text-muted-foreground">The key your own machines use to reach Git hosts. Team machines use the team’s key, under the team’s GitHub settings.</p>
+    <p className="text-caption text-muted-foreground">The key your own machines use to reach Git hosts. Team machines fetch with the team’s read-only key; while you hold a workspace, its pushes from a team machine use your GitHub login or fine-grained token, below.</p>
     {error ? <p role="alert" className="text-caption text-destructive">{error}</p>
       : identity === undefined ? <p role="status" className="text-caption text-muted-foreground">Loading your SSH key…</p>
       : identity === null ? <EmptyState icon={icon(GitBranch01, 20)} title="No SSH key of yours yet" description="Your first own machine creates it. Add a machine as yours under Settings › Machines." />
@@ -492,16 +492,17 @@ function OwnSshKey() {
   </Group>;
 }
 
-/** The SSH key team machines use: its public key and how to register it for those who manage team machines, its
- * fingerprint for everyone else. */
+/** The SSH key team machines use: read-only, it only fetches, and a push goes as the workspace's holder. Its public key
+ * and how to register it read-only for those who manage team machines, its fingerprint for everyone else. */
 function TeamSshKey({ identity }: { identity: SettingsPageProps['teamGitIdentity'] }) {
   return <Group title="Team machines’ SSH key">
     {identity === null ? <EmptyState icon={icon(GitBranch01, 20)} title="No team SSH key yet" description="The first team machine creates it." />
       : <div data-team-ssh-key={identity.fingerprint} className="flex flex-col gap-3">
-        <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{identity.fingerprint}</span> · <span className="tabular-nums">generation {identity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="gray">Team</Badge></CardFooter></Card></SettingRows>
+        <SettingRows><Card size="compact"><CardMedia icon={ICONS.git} /><CardHeader><CardTitle>GitSpace Ed25519</CardTitle><CardDescription><span className="font-mono">{identity.fingerprint}</span> · <span className="tabular-nums">generation {identity.generation}</span></CardDescription></CardHeader><CardFooter><Badge color="gray">Team</Badge><Badge color="gray">Read-only</Badge></CardFooter></Card></SettingRows>
+        <p className="text-caption text-muted-foreground">Team machines fetch with this key and never push with it: a push goes as the person holding the workspace, with their own GitHub login or fine-grained token, and a turn no person started can’t push where the team’s GitHub App isn’t installed.</p>
         {identity.publicKey === null ? <p className="text-caption text-muted-foreground">Owners and Admins see its public key and register it.</p> : <>
           <InputCopy value={identity.publicKey} label="Copy the team machines’ public key" />
-          <p className="text-caption text-muted-foreground">Add this public key to <a href="https://github.com/settings/ssh/new" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">GitHub as an authentication key</a>. GitHub imports use it even when you paste an HTTPS browser URL. The GitHub account it is added to still needs access to the repository.</p>
+          <p className="text-caption text-muted-foreground">Register it read-only: as a <a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">deploy key</a> on each repository, with write access left off, or on a machine user that can only read. Never add it to a person’s GitHub account.</p>
         </>}
       </div>}
   </Group>;

@@ -107,10 +107,11 @@ export function createGitSpaceRpcRouter(options: GitSpaceRpcRouterOptions) {
       return err(errors.OperationFailed({ operation: 'list workspace terminals', message: error instanceof Error ? error.message : 'Unable to list terminals' }));
     }
   });
-  const createTerminal = server.implement(createWorkspaceTerminalContract).handler(async ({ input, errors }) => {
+  const createTerminal = server.implement(createWorkspaceTerminalContract).handler(async ({ input, errors, context }) => {
     try {
       requireTerminalMachine(input.machineId);
-      return ok(await options.terminals.createShell(input.spaceId));
+      // The signed caller's device: git in the shell pushes as its person on a team machine.
+      return ok(await options.terminals.createShell(input.spaceId, context.caller?.deviceId ?? null));
     } catch (error) {
       if (error instanceof WorkspaceHubSpaceUnavailable) return err(errors.WorkspaceNotFound({ workspaceId: input.spaceId }));
       return err(errors.OperationFailed({ operation: 'create workspace terminal', message: error instanceof Error ? error.message : 'Unable to create terminal' }));

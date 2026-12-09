@@ -121,8 +121,9 @@ export function machineOperationalTools(options: { environments: Pick<WorkspaceE
       if ('command' in args) return runBashCommand(dispatch, local, signal, {
         runCommand: runSupervisorCommand, environmentRevision: options.environmentRevision,
         environment: async checkout => {
+          // Sent with `github`, git asks only the attempt's helper, even when the account answered no token now.
           const github = dispatch.github ? await options.github.attempt(local.attachment, dispatch.attemptId) : null;
-          if (github) delivered.add(github.token);
+          if (github?.token) delivered.add(github.token);
           // A cleared shell's secrets join this command's environment only (the supervisor writes their names to disk,
           // never their values), so the next command starts without them.
           const shell = dispatch.shells ? await options.shells(local.attachment, dispatch.attemptId) : {};

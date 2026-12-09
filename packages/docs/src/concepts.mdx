@@ -29,7 +29,7 @@ Browser grants are revocable. Enrolling a new browser does not require sharing a
 
 A machine is a physical computer or a cloud machine that materializes checkouts and runs authorized effects. A physical machine runs the runtime started by `gitspace machine start`. Pi sessions and inference run in the cloud, not in a machine child process.
 
-A machine is either personal or the team's. A personal machine joins only workspaces its owner holds and uses its owner's SSH key; a team machine joins any workspace and uses the team SSH key.
+A machine is either personal or the team's. A personal machine joins only workspaces its owner holds and uses its owner's SSH key; a team machine joins any workspace and uses the team SSH key, which is read-only: it fetches, and a push goes as the person holding the workspace, with their GitHub login or token.
 
 Machines expose capabilities such as available runtimes, isolation, hardware, services, and credential scopes. Placement uses those capabilities, and the project's approved [machine profiles](/environment#machine-profiles), to keep work on an eligible machine. GitSpace also reports machine state such as online, offline, starting, stopping, or error so the fleet view can direct attention.
 

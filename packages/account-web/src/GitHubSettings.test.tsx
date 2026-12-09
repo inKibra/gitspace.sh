@@ -72,7 +72,7 @@ async function click(label: string) {
   await act(async () => { target.click(); });
 }
 
-it('shows the team machines’ SSH key: its public key to those who manage team machines, its fingerprint to everyone else', async () => {
+it('shows the team machines’ read-only SSH key: its public key to those who manage team machines, its fingerprint to everyone else', async () => {
   const team = { generation: 3, publicKey: 'ssh-ed25519 AAAAteam', fingerprint: 'SHA256:team', updatedAt: '2026-12-01T00:00:00.000Z', updatedBy: 'machine-a' };
   await render({ github: installed, teamGitIdentity: team });
   const key = document.body.querySelector('[data-team-ssh-key="SHA256:team"]');
@@ -80,6 +80,11 @@ it('shows the team machines’ SSH key: its public key to those who manage team 
   expect(key?.textContent).toContain('Team');
   expect(key?.textContent).toContain('ssh-ed25519 AAAAteam');
   expect(document.body.textContent).toContain('Team machines’ SSH key');
+  // Read-only: it fetches, a push goes as the workspace's holder, and it is registered as a read-only deploy key.
+  expect(key?.textContent).toContain('Read-only');
+  expect(key?.textContent).toContain('Team machines fetch with this key and never push with it');
+  expect(key?.querySelector('a[href*="managing-deploy-keys"]')?.textContent).toBe('deploy key');
+  expect(key?.textContent).toContain('Never add it to a person’s GitHub account.');
   // A Member's settings send the fingerprint only.
   await render({ github: installed, teamGitIdentity: { ...team, publicKey: null } });
   expect(document.body.querySelector('[data-team-ssh-key="SHA256:team"]')?.textContent).toContain('Owners and Admins see its public key');

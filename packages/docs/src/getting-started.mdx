@@ -98,11 +98,11 @@ Other providers may ask you to paste a code, a complete callback URL, or a proje
 
 ## 4. Configure Git and finish setup
 
-In the **Git** step, set your commit author name and email. Copy the shared public key and [add it to GitHub as an authentication key](https://github.com/settings/ssh/new). Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too.
+In the **Git** step, set your commit author name and email. Copy your public key and [add it to your GitHub account as an authentication key](https://github.com/settings/ssh/new): your own machines use it. Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too. Team machines fetch with the team's read-only key, under **Settings › GitHub**; while you hold a workspace, their pushes use the GitHub login or fine-grained token you connect under **Settings › Git identity**.
 
-GitSpace uses this SSH identity for GitHub imports, including pasted HTTPS browser URLs. It configures the key before the first clone and keeps SSH host verification enabled.
+GitSpace uses the machine's SSH key for GitHub imports, including pasted HTTPS browser URLs. It configures the key before the first clone and keeps SSH host verification enabled.
 
-GitSpace reapplies your saved author name, email, and SSH configuration when it restores a workspace, before setup scripts or agents can run. These settings stay local to GitSpace repositories; they do not change your global Git configuration.
+GitSpace reapplies the author name and email of the person holding the workspace (the machine's settings while nobody holds it), and the SSH configuration, when it restores a workspace and whenever its holders change, before setup scripts or agents can run. These settings stay local to GitSpace repositories; they do not change your global Git configuration.
 
 Every team includes the GitSpace source project. Setup creates its cloud definition and base workspace without an online machine or GitHub authorization. There is no source-project opt-out. A **Cloud only** project remains available in the sidebar and **Projects**, including its saved workspaces, before its first runtime opens and while all machines are stopped. A machine checkout is not required to view these cloud records.
 

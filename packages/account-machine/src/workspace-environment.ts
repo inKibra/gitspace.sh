@@ -17,6 +17,7 @@ import type { WorkspaceCheckouts, WorkspaceLifecyclePlanResult, WorkspaceLifecyc
 import type { CloudSpaceCheckpointAuthority, SecretUse } from './cloud-space-authority.js';
 import { parseServiceDefinitions, readServicesJson, serviceUrlEnvironment, type WorkspaceServiceManager } from './workspace-services.js';
 import { checkpointRepository, machinePlatformEnvironment, type LocalAttachment } from '@gitspace/runtime-machine';
+import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 
 
@@ -400,6 +401,8 @@ export class WorkspaceEnvironmentManager {
         GITSPACE_WORKSPACE_SOURCE_COMMIT: definition?.sourceCommit ?? '',
         GITSPACE_LIFECYCLE_BINDINGS: JSON.stringify(state.bindings), GITSPACE_LIFECYCLE_OUTPUT: join(directory, 'output.json'),
         ...(ingressFile ? { GITSPACE_LIFECYCLE_INGRESS: ingressFile } : {}),
+        // Git in its scripts pushes as who asked for the run, on a team machine, while they hold the workspace.
+        ...(request?.principalId ? gitPersonEnvironment({ principalId: request.principalId }) : {}),
         ...serviceUrls,
       };
       await this.authority.mutateLifecycleState(current.projectId, spaceId, { op: 'start', runId });

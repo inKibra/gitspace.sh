@@ -15,7 +15,7 @@ import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
-import type { CheckoutLease } from './github-credential-helper.js';
+import { gitPersonEnvironment, type CheckoutLease } from './github-credential-helper.js';
 
 /** An approved script run's secrets, by name, which the account answers by the dispatch's attempt
  * (`runtime.script.secrets`); it refuses a run whose version was revoked or whose person may not use one. */
@@ -268,7 +268,8 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     try {
       content = await runCheckoutBash(dispatch, local, AbortSignal.any([signal, stopped.signal]), { args: ['--noprofile', '--norc', file], cwd: args.cwd, timeoutMs: undefined }, {
         runCommand: options.runCommand, environmentRevision: options.environmentRevision,
-        environment: async checkout => ({ ...checkout, ...args.inputs, ...secrets, PATH: `${bin}:${checkout.PATH ?? ''}`, GITSPACE_SCRIPT_PROMPT_SOCKET: socketPath }),
+        // Git in the script pushes as the person it runs as, on a team machine, while they hold the workspace.
+        environment: async checkout => ({ ...checkout, ...args.inputs, ...secrets, PATH: `${bin}:${checkout.PATH ?? ''}`, GITSPACE_SCRIPT_PROMPT_SOCKET: socketPath, ...dispatch.principal ? gitPersonEnvironment({ principalId: dispatch.principal.principalId }) : {} }),
         redact: output => redactKnown(output, options.delivered),
       });
     } catch (error) {

@@ -134,6 +134,15 @@ test('a release notice nudges the follower to read deployment status once; nothi
   expect(statuses).toHaveLength(2);
 });
 
+test('a settings notice naming workspaces (a change of their holders) re-applies only theirs; any other, every checkout', () => {
+  const applied: Array<string[] | null> = [];
+  const deliver = (notices: RelayNotice[]) => receiveMachineNotices(notices, targets({ settings: async workspaceIds => { applied.push(workspaceIds === null ? null : [...workspaceIds].sort()); } }));
+  deliver([{ topics: ['settings'], workspaceId: 'workspace-b' }, { topics: ['settings'], workspaceId: 'workspace-a' }]);
+  deliver([{ topics: ['settings'], workspaceId: 'workspace-a' }, { topics: ['settings'] }]);
+  deliver([{ topics: ['assignments'], workspaceId: 'workspace-a' }]);
+  expect(applied).toEqual([['workspace-a', 'workspace-b'], null]);
+});
+
 test('a read that keeps failing has one retry waiting at a time, however many notices fail meanwhile', () => {
   const timers: Array<{ run: () => void; delayMs: number }> = [];
   const reads: RelayNoticeTopic[] = [];

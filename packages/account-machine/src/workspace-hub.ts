@@ -9,6 +9,7 @@ import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, t
 import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
 import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
+import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
   daemonClientForProject,
@@ -268,8 +269,9 @@ export class WorkspaceHubTerminalCoordinator {
 
   /** A user shell in the space's ready checkout on this machine, with the workspace's command environment
    * (`workspaceCommandEnvironment`) over the rest of the machine's, which its supervisor adds: it is the person's own
-   * interactive shell, where their tools (`SSH_AUTH_SOCK`) belong. */
-  async createShell(spaceId: string): Promise<WorkspaceTerminalView> {
+   * interactive shell, where their tools (`SSH_AUTH_SOCK`) belong. `deviceId`: the browser or client that opened it,
+   * whose person git in it pushes as on a team machine (`gitPersonEnvironment`); null from a caller that names none. */
+  async createShell(spaceId: string, deviceId: string | null): Promise<WorkspaceTerminalView> {
     await this.checkouts.use(spaceId);
     const scope = await this.scope(spaceId);
     const projectId = this.checkouts.projectId(spaceId);
@@ -281,7 +283,10 @@ export class WorkspaceHubTerminalCoordinator {
       name: `gitspace-${spaceId.slice(0, 8)}-${crypto.randomUUID().slice(0, 8)}`,
       application: shell,
       args: [],
-      env: await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
+      env: {
+        ...await workspaceCommandEnvironment({ roots: { workspace: scope.space.rootPath, firstRepository: rootFiles }, revision, projectId, workspaceId: spaceId }),
+        ...deviceId === null ? {} : gitPersonEnvironment({ deviceId }),
+      },
       cwd: scope.space.rootPath,
       pty: true,
       restart: 'no',

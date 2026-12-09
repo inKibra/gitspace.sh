@@ -28,10 +28,16 @@ export const RuntimeRepositoryCredentialsSchema = z.object({ remote: z.url(), pl
 export const RuntimeOriginAccessInputSchema = RuntimeAttachmentLeaseSchema.extend({ repoId: z.string().min(1).optional() });
 /** A token for one of the checkout's GitHub origins. Git's credential protocol does not say whether it fetches or
  * pushes, so a ready checkout asks for `write` and any other for `read`. Without `attemptId` it is the App's
- * installation token for a covered origin. With `attemptId` (a dispatch of this checkout's with `github` set) it is the
- * dispatch's person's token (`GitHubAttemptToken`): `repository` (`owner/name`) names the origin when git named it,
- * else `repoId` or the first repository's. */
-export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.extend({ access: z.enum(['read', 'write']), attemptId: z.string().min(1).optional(), repository: z.string().min(3).max(141).optional() });
+ * installation token for a covered origin, or, on a team machine, a holder's own token for an uncovered one
+ * (`holderPush`): the person git runs for when they hold the workspace, else its first holder. That person is
+ * `deviceId`, the browser or client that opened the terminal git runs in, or `principalId`, who asked for the lifecycle
+ * run or approved script run it runs in; neither for git nobody's process started. With `attemptId` (a dispatch of
+ * this checkout's with `github` set) it is the dispatch's person's token (`GitHubAttemptToken`): `repository`
+ * (`owner/name`) names the origin when git named it, else `repoId` or the first repository's. */
+export const RuntimeGitHubTokenInputSchema = RuntimeOriginAccessInputSchema.extend({
+  access: z.enum(['read', 'write']), attemptId: z.string().min(1).optional(), repository: z.string().min(3).max(141).optional(),
+  deviceId: z.string().min(1).max(256).optional(), principalId: z.string().min(1).max(256).optional(),
+});
 /** The values of a dispatch's cleared shells (`runtime.dispatch.secrets`), or of an approved script run's secrets
  * (`runtime.script.secrets`, a `script` dispatch): the dispatch this checkout was sent as `attemptId`. The answer
  * (`RuntimeDispatchSecretsSchema`) maps each secret's name to its value. */

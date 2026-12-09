@@ -96,14 +96,18 @@ export async function turnCommitCredits(env: Env, storage: DurableObjectStorage,
     ) WHERE principal_id NOT IN (?, ?) GROUP BY principal_id ORDER BY MIN(at), MIN(row), MIN(part) LIMIT ?`,
     actor.turnId, actor.turnId, actor.principalId, SYSTEM_ACTOR, CO_AUTHORS,
   ).toArray();
-  const person = async (principalId: string, fallback: boolean): Promise<RuntimeTurnPerson> => {
-    const { git, profile } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');
-    const identity = RuntimeGitIdentitySchema.safeParse({ name: git.authorName, email: git.authorEmail });
-    if (identity.success) return { principalId, git: identity.data };
-    return { principalId, git: fallback ? gitSpaceIdentity(principalId, profile, new URL(env.ACCOUNT_URL).host) : null };
-  };
+  const person = async (principalId: string, fallback: boolean): Promise<RuntimeTurnPerson> => ({ principalId, git: await personGitIdentity(env, principalId, fallback) });
   const [principal, coAuthors] = await Promise.all([person(actor.principalId, true), Promise.all(prompters.map(row => person(row.principal_id, false)))]);
   return { principal, coAuthors };
+}
+
+/** `principalId`'s personal Git identity (`settings.git`); with none, their GitSpace identity (`gitSpaceIdentity`) when
+ * `fallback`, else null. */
+export async function personGitIdentity(env: Env, principalId: string, fallback: boolean): Promise<RuntimeTurnPerson['git']> {
+  const { git, profile } = await principalObject(env.USER_SETTINGS, principalId).get('commit-attribution');
+  const identity = RuntimeGitIdentitySchema.safeParse({ name: git.authorName, email: git.authorEmail });
+  if (identity.success) return identity.data;
+  return fallback ? gitSpaceIdentity(principalId, profile, new URL(env.ACCOUNT_URL).host) : null;
 }
 
 /** A person's GitSpace commit identity, for one with no personal Git identity: their profile name (else their handle,

@@ -12,7 +12,9 @@ export interface MachineNoticeTargets {
   snapshot(workspaceId: string): Promise<void>;
   release(): Promise<void>;
   devices(): void;
-  settings(): Promise<void>;
+  /** Re-applies the settings: every checkout's Git identity and origin route, or, given `workspaceIds` (a change of
+   * their holders), only their checkouts'. */
+  settings(workspaceIds: ReadonlySet<string> | null): Promise<void>;
   /** Lifecycle streams of the workspace, or of every workspace when null. */
   environment(workspaceId: string | null): void;
   /** A read failed; `workspace` names the workspace whose assignments it read, null for a machine-wide read. */
@@ -56,7 +58,8 @@ export function receiveMachineNotices(notices: readonly RelayNotice[], targets: 
   }
   if (topics.has('release')) void targets.release().catch(error => targets.failed('release', error));
   if (topics.has('devices')) targets.devices();
-  if (topics.has('settings')) void targets.settings().catch(error => targets.failed('settings', error));
+  const settings = workspaces('settings');
+  if (settings.size > 0) void targets.settings(settings.has(null) ? null : new Set([...settings].flatMap(workspaceId => workspaceId === null ? [] : [workspaceId]))).catch(error => targets.failed('settings', error));
   const environments = workspaces('environment');
   if (environments.has(null)) targets.environment(null);
   else for (const workspaceId of environments) if (workspaceId !== null) targets.environment(workspaceId);

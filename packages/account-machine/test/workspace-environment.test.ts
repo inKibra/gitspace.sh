@@ -206,8 +206,8 @@ describe('WorkspaceEnvironmentManager', () => {
     expect((await context.manager.runPhase('workspace-a', 'cloud/provision')).map((result) => result.stdout.trim())).toEqual(['3000:simulator', 'ios']);
   });
 
-  it('delivers a run’s secrets through the script channel as the person who asked for it, naming its phase; the account’s own run names no one', async () => {
-    const context = fixture('echo "$TOKEN" > token.txt\n');
+  it('delivers a run’s secrets through the script channel as the person who asked for it, naming its phase, and git in it runs for them; the account’s own run names no one', async () => {
+    const context = fixture('echo "$TOKEN" > token.txt\necho "${GITSPACE_GIT_PERSON:-none}" >> person.txt\n');
     await approveActive(context.manager, context.ledger);
     await context.manager.runPhase('workspace-a', 'cloud/provision');
     await context.manager.runPhase('workspace-a', 'cloud/provision', true, { runId: 'run-rina', principalId: 'p-rina', accepted: () => undefined });
@@ -216,6 +216,8 @@ describe('WorkspaceEnvironmentManager', () => {
       { principalId: null, channel: 'script', purpose: 'cloud/provision' },
       { principalId: 'p-rina', channel: 'script', purpose: 'cloud/provision' },
     ]);
+    // A team machine's push from the run goes as who asked for it (`gitPersonEnvironment`); the account's run, no one's.
+    expect(readFileSync(join(context.checkout, 'person.txt'), 'utf8')).toBe('none\nprincipal:p-rina\n');
   });
 
   it('refuses unapproved content before secret materialization and executes frozen approved bytes', async () => {

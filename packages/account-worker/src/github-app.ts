@@ -14,7 +14,7 @@ import { AutomationEventSchema, automationEvent, type AutomationEvent, type Watc
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
-import { personRepositoryToken } from './github-person.js';
+import { holderRepositoryToken, personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
@@ -479,8 +479,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** The token an agent command uses for `repository` (`personRepositoryToken`): its person's, else, and always for a
-   * command no person started (`principalId` null), the installation token. */
-  async personRepositoryToken(principalId: string | null, repository: string, access: GitHubRepositoryAccess): Promise<GitHubAttemptToken> {
+   * command no person started (`principalId` null), the installation token. `holders`: on a team machine, the
+   * workspace's handle holders, so a push to an origin no installation covers goes as a holder
+   * (`holderRepositoryToken`); null on a person's or bot's own machine. */
+  async personRepositoryToken(principalId: string | null, repository: string, access: GitHubRepositoryAccess, holders: readonly string[] | null = null): Promise<GitHubAttemptToken> {
+    if (holders !== null && this.coverage(repository) === null) return this.holderRepositoryToken(principalId, holders, repository);
     const clientId = this.app()?.client_id ?? null;
     return personRepositoryToken({
       repository, access, covered: this.coverage(repository) !== null,
@@ -488,6 +491,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
       reaches: token => this.reaches(repository, token.token),
       canWrite: login => this.canWrite(repository, login),
       installation: () => this.repositoryToken(repository, access),
+    });
+  }
+
+  /** A team machine's token for pushing to `repository`, which no installation covers (`holderRepositoryToken`):
+   * `acting`, the person of the command that pushes (null: no person started it; undefined: no command sent it), when
+   * they hold the workspace, else its first holder. */
+  async holderRepositoryToken(acting: string | null | undefined, holders: readonly string[], repository: string): Promise<GitHubAttemptToken> {
+    const clientId = this.app()?.client_id ?? null;
+    return holderRepositoryToken({
+      repository, acting, holders,
+      tokens: principalId => acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId)),
+      reaches: token => this.reaches(repository, token.token),
     });
   }
 
