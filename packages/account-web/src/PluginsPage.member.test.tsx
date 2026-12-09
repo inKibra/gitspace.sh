@@ -17,8 +17,11 @@ const teamPlugin: McpConnectionRpcView = {
 
 let container: HTMLDivElement;
 let root: Root;
+let animationDescriptor: PropertyDescriptor | undefined;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+  if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   window.history.replaceState(null, '', '/settings?page=plugins&whose=team');
   container = document.createElement('div');
   document.body.append(container);
@@ -27,6 +30,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount());
   container.remove();
+  if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
   vi.unstubAllGlobals();
 });
 
