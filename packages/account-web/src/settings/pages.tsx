@@ -83,7 +83,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   skills: { group: 'team', icon: glyph(BookOpen01), surface: 'skills' },
   secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
   'approved-scripts': { group: 'team', icon: glyph(Code02), description: 'Scripts approved for agents, each with its versions and who approved them. Team: the team’s, and the project and personal ones you can see. Yours: those approved for you, and the team and project ones your agents may also run.', Page: ({ projects }) => <ApprovedScriptsSettings projects={projects} />, Actions: NoActions },
-  machines: { group: 'team', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: SaveChanges },
+  machines: { group: 'team', icon: glyph(Server01), description: 'Live fleet state and placement notes from GitSpace Cloud.', Page: MachineSettings, Actions: NoActions },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
   github: { group: 'team', icon: glyph(GitPullRequest), staff: true, description: 'The team’s GitHub App, which GitHub installs on your repositories to link your projects and send their webhooks here, and the SSH key team machines use.', Page: GitHubSettings, Actions: SaveState },
   domains: { group: 'team', icon: glyph(Globe02), staff: true, description: 'Your globally reserved GitSpace namespace.', Page: HostnameSettings, Actions: SaveState },

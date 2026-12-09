@@ -2,17 +2,15 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { UserSettings } from '@gitspace/protocol';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import { failedUpdateFixture } from './App.js';
 import { MachineSettings } from './SettingsPage.js';
 
-const settings: UserSettings = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Brad', handle: 'brad' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: '2026-10-03T00:00:00.000Z', updatedBy: 'browser' };
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings settings={settings} onChange={vi.fn()} machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
+  return act(() => root.render(<MachineSettings machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
 }
 
 let container: HTMLDivElement;

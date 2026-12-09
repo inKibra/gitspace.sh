@@ -145,13 +145,12 @@ const HandleViaSchema = z.enum(['claim', 'takeover', 'assign', 'accept', 'create
 interface DirectoryView {
   key: string;
   projects: ReadonlyMap<string, DirectoryRole> | null;
-  machines: boolean;
   joinable: JoinableProject[] | null;
 }
-const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, machines: true, joinable: null };
+const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, joinable: null };
 
-/** The directory as one view shows it, each project with the viewer's role. Machines are shown to Owners and Admins
- * only until people have machines of their own (Teams step 6). */
+/** The directory as one view shows it, each project with the viewer's role. Everyone on the team sees the machines, as
+ * `machines` (`view`) lists them. */
 function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryView): AccountDirectorySnapshot {
   const shown = view.projects;
   if (shown === null) return { ...directory, projects: directory.projects.map((project) => ({ ...project, viewerRole: LEAD_ROLE })) };
@@ -162,7 +161,7 @@ function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryVi
     }),
     workspaces: directory.workspaces.filter((workspace) => shown.has(workspace.projectId)),
     placements: directory.placements.filter((placement) => shown.has(placement.projectId)),
-    machines: view.machines ? directory.machines : [],
+    machines: directory.machines,
     projectRevisions: Object.fromEntries(Object.entries(directory.projectRevisions).filter(([projectId]) => shown.has(projectId))),
     operations: directory.operations.filter((operation) => shown.has(operation.projectId)),
     ...(view.joinable ? { joinable: view.joinable } : {}),
@@ -696,7 +695,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       const { id, name, allowed } = this.projectRole(roleId);
       return [projectId, { id, name, allowed: [...allowed] }];
     }));
-    return { key: JSON.stringify([viewer.accountRole, [...memberOf].sort(([a], [b]) => a.localeCompare(b))]), projects, machines: admin, joinable: admin ? this.joinable(memberOf) : null };
+    return { key: JSON.stringify([viewer.accountRole, [...memberOf].sort(([a], [b]) => a.localeCompare(b))]), projects, joinable: admin ? this.joinable(memberOf) : null };
   }
 
   /** Puts a principal in a project as `roleId`, or changes their role there. The caller has decided who may

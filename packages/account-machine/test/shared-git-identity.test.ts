@@ -523,6 +523,9 @@ describe('team machines\' fetch-only SSH key', () => {
     const pushed = await f.run(off, ['push', 'origin', 'HEAD:main'], { PATH: ssh.PATH });
     expect(pushed.code).not.toBe(0);
     expect(pushed.stderr).toContain('Pushing to git@git.example.com:team/repo.git needs a person\'s credentials: team machines\' SSH key only fetches.');
+    // An ssh:// address passes its path with a leading slash; the message names the origin as the scp form does.
+    const byUrl = await f.run(off, ['push', 'ssh://git@git.example.com/team/repo.git', 'HEAD:main'], { PATH: ssh.PATH });
+    expect(byUrl.stderr).toContain('Pushing to git@git.example.com:team/repo.git needs a person\'s credentials');
     expect(ssh.calls()).toEqual([]);
     await f.run(off, ['fetch', 'origin'], { PATH: ssh.PATH });
     expect(ssh.calls()).toEqual([expect.stringMatching(/ git@git\.example\.com git-upload-pack 'team\/repo\.git'$/u)]);

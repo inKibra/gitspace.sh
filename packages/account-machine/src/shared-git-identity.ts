@@ -31,7 +31,7 @@ command=
 for argument; do host=$command; command=$argument; done
 case $command in
   git-receive-pack\\ *|git-lfs-authenticate\\ *\\ upload|git-lfs-transfer\\ *\\ upload)
-    path=\${command#* }; path=\${path% upload}; path=\${path#\\'}; path=\${path%\\'}
+    path=\${command#* }; path=\${path% upload}; path=\${path#\\'}; path=\${path%\\'}; path=\${path#/}
     printf '%s\\n' "Pushing to $host:$path needs a person's credentials: team machines' SSH key only fetches. GitSpace pushes as the workspace's holder, with their GitHub login or token, only to GitHub." >&2
     exit 128;;
 esac
