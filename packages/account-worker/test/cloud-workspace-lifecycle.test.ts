@@ -18,7 +18,7 @@ import { WORKER_VERSION } from '../src/storage-quarantine.js';
 import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-metadata.js';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
-import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
+import { MAX_CONCURRENT_WORKSPACE_OPERATIONS, ProjectAuthorityDO, selectRunnableOperations, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
@@ -1532,5 +1532,82 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('4') });
     expect((await authority.getProject())?.rewrite).toMatchObject({ grant: null, lastReset: { kind: 'confirmed', from: commit('2'), to: commit('4'), kept: keptRef } });
     expect(notices.mock.calls.at(-1)?.[1]).toContain(`The replaced head is kept as ${keptRef}`);
+  });
+
+  it('selectRunnableOperations enforces parallel cap, FIFO project barrier, same-workspace serialization, and symmetric stack exclusion', () => {
+    const makeOp = (id: string, workspaceId: string | null, kind = 'workspace.create') => ({
+      id, projectId: 'proj', workspaceId, kind, state: 'queued' as const, steps: [], error: null,
+      summary: null, revision: 1, createdBy: 'account', createdAt: '2026-12-09T00:00:00.000Z', updatedAt: '2026-12-09T00:00:00.000Z',
+      dismissedAt: null, restack: null,
+    });
+    const parents = new Map<string, string | null>([
+      ['w1', null], ['w2', null], ['w3', null], ['w4', 'w1'], ['w5', null],
+    ]);
+    const op1 = makeOp('op1', 'w1');
+    const op2 = makeOp('op2', 'w2');
+    const op3 = makeOp('op3', 'w3', 'workspace.archive');
+    const op4Stacked = makeOp('op4', 'w4');
+    const op5Same = makeOp('op5', 'w1', 'workspace.archive');
+    const op6Barrier = makeOp('op6', null, 'project.updateBase');
+    const op7AfterBarrier = makeOp('op7', 'w5');
+
+    // 1. Picks up to MAX_CONCURRENT (3) distinct independent workspace ops, skipping stacked w4 and same-ws w1.
+    expect(MAX_CONCURRENT_WORKSPACE_OPERATIONS).toBe(3);
+    const batch1 = selectRunnableOperations([op1, op4Stacked, op5Same, op2, op3, op6Barrier, op7AfterBarrier], new Map(), new Set(), parents, 3);
+    expect(batch1.map(op => op.id)).toEqual(['op1', 'op2', 'op3']);
+
+    // 2. Symmetric stack exclusion: if stacked child w4 is queued/running first, parent w1 cannot run concurrently.
+    const childFirst = selectRunnableOperations([op4Stacked, op1, op2], new Map(), new Set(), parents, 3);
+    expect(childFirst.map(op => op.id)).toEqual(['op4', 'op2']);
+
+    // 3. Strict FIFO project barrier: while w1 is in flight, project barrier waits AND op7AfterBarrier cannot leapfrog it.
+    const blockedByBarrier = selectRunnableOperations([op1, op6Barrier, op7AfterBarrier], new Map([['op1', op1]]), new Set(['op1']), parents, 3);
+    expect(blockedByBarrier).toEqual([]);
+
+    // 4. Once in-flight ops drain, project barrier runs solo.
+    const barrierSolo = selectRunnableOperations([op6Barrier, op7AfterBarrier], new Map(), new Set(), parents, 3);
+    expect(barrierSolo.map(op => op.id)).toEqual(['op6']);
+
+    // 5. While project barrier is running, nothing else dispatches.
+    expect(selectRunnableOperations([op6Barrier, op7AfterBarrier], new Map([['op6', op6Barrier]]), new Set(['op6']), parents, 3)).toEqual([]);
+  });
+
+  it('populates up to three independent workspaces concurrently inside one project alarm', async () => {
+    const { client, project, artifacts, authority, settle } = await cloudProject('Parallel creates');
+    const origCreateRepo = artifacts.createRepository.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    let arrived = 0;
+    const allThreeInFlight = Promise.withResolvers<void>();
+    artifacts.createRepository.mockImplementation(async (input) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      arrived += 1;
+      if (arrived === 3) allThreeInFlight.resolve();
+      // Rendezvous: only releases once all 3 creates are simultaneously inside createWorkspaceRepository.
+      await Promise.race([
+        allThreeInFlight.promise,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Expected 3 parallel creates, only saw ${arrived}`)), 5_000)),
+      ]);
+      try { return await origCreateRepo(input); }
+      finally { active -= 1; }
+    });
+
+    const [r1, r2, r3] = await Promise.all([
+      client.workspace.create({ projectId: project.id, name: 'Parallel 1', branch: 'feat/p1', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+      client.workspace.create({ projectId: project.id, name: 'Parallel 2', branch: 'feat/p2', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+      client.workspace.create({ projectId: project.id, name: 'Parallel 3', branch: 'feat/p3', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+    ]);
+    if (r1.status === 'error' || r2.status === 'error' || r3.status === 'error') throw new Error('Expected workspace creates to queue');
+
+    const settled = await Promise.all([
+      settle(r1.value.operation.id),
+      settle(r2.value.operation.id),
+      settle(r3.value.operation.id),
+    ]);
+    expect(peak).toBe(3);
+    expect(settled.map(op => op.state)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    const activeNames = (await authority.listWorkspaces()).filter(w => w.kind === 'worktree' && w.lifecycle === 'active').map(w => w.name).sort();
+    expect(activeNames).toEqual(['Parallel 1', 'Parallel 2', 'Parallel 3']);
   });
 });

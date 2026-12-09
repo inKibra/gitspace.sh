@@ -171,6 +171,20 @@ export async function runQueuedOperation(env: Env, operation: CloudProjectOperat
   }
 }
 
+/** Deduplicates concurrent origin ref imports into the same project repository when parallel workspace creations
+ * request the same unimported ref at once. */
+const inFlightRefImports = new Map<string, Promise<string | null>>();
+
+function singleFlightRefImport(key: string, run: () => Promise<string | null>): Promise<string | null> {
+  const existing = inFlightRefImports.get(key);
+  if (existing) return existing;
+  const promise = run().finally(() => {
+    if (inFlightRefImports.get(key) === promise) inFlightRefImports.delete(key);
+  });
+  inFlightRefImports.set(key, promise);
+  return promise;
+}
+
 /** A ref the project repository lacks, brought in from the origin: read with an installation token when an installation
  * covers the origin, read anonymously when it is public, and only for a public origin that refuses (a private one the
  * App does not cover) through a machine holding the project's base checkout, which reads the origin with its own git
@@ -179,17 +193,19 @@ export async function runQueuedOperation(env: Env, operation: CloudProjectOperat
 async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, ref: string): Promise<string | null> {
   const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
-  const access = await originAccess(env, project.repositoryReference);
-  if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
-  try {
-    return await code.importSourceRef(target, access.remote, ref, null);
-  } catch (error) {
-    if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
-  }
-  await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
-  const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
-  if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
-  return commit;
+  return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
+    const access = await originAccess(env, project.repositoryReference!);
+    if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+    try {
+      return await code.importSourceRef(target, access.remote, ref, null);
+    } catch (error) {
+      if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
+    }
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
+    const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
+    if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
+    return commit;
+  });
 }
 
 /** A ref the project-level copy of a repository other than the project's first lacks, read from its origin with an
@@ -197,8 +213,10 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
  * serves the project's first repository only. Null when the repository has no origin. */
 async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
   if (url === null) return null;
-  const access = await originAccess(env, url);
-  return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+  return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
+    const access = await originAccess(env, url);
+    return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+  });
 }
 
 /** Where each repository of a new workspace starts, read from the cloud repositories only. A workspace source gives

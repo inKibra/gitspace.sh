@@ -2014,22 +2014,54 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
 
   /** True while this instance's alarm runs background operations. */
   private drainingOperations = false;
+  /** Wakes an active alarm drain loop when a new operation arrives while slots are free. */
+  private wakeDrain: (() => void) | null = null;
 
   async alarm(): Promise<void> {
-    // Background operations first, one at a time, oldest first: a request only recorded them. One cut off by a release
-    // or reset is still `running` and runs again from its first step (every step is safe to repeat). An alarm runs at
-    // most 15 minutes, so a run stops starting operations after `OPERATION_SLICE_MS` and leaves the rest to the next.
-    // An alarm run directly (as a test does) while another drains would run the same operation twice at once.
+    // Background operations run up to `MAX_CONCURRENT_WORKSPACE_OPERATIONS` concurrently for distinct workspaces,
+    // while project-wide operations (`workspaceId === null`) act as strict FIFO barriers and same-workspace /
+    // stack-related operations stay serialized (verified in specs/project-operation-pool.qnt).
+    // One cut off by a release or reset is still `running` and runs again from its first step (every step is safe to
+    // repeat). An alarm runs at most 15 minutes, so a run stops starting operations after `OPERATION_SLICE_MS` and
+    // leaves the rest to the next.
     if (!this.drainingOperations) {
       this.drainingOperations = true;
+      const inFlight = new Map<string, { operation: CloudProjectOperation; done: Promise<void> }>();
       try {
         const sliceStarted = Date.now();
-        const ran = new Set<string>();
-        for (let next = this.nextQueuedOperation(); next && !ran.has(next.id) && Date.now() - sliceStarted < OPERATION_SLICE_MS; next = this.nextQueuedOperation()) {
-          ran.add(next.id);
-          await runQueuedOperation(this.env, next, this.operationRequest(next.id));
+        const attempted = new Set<string>();
+        while (Date.now() - sliceStarted < OPERATION_SLICE_MS) {
+          const activeOps = new Map<string, CloudProjectOperation>([...inFlight].map(([id, entry]) => [id, entry.operation]));
+          const runnable = selectRunnableOperations(
+            this.pendingOperations(),
+            activeOps,
+            attempted,
+            this.workspaceParentMap(),
+            MAX_CONCURRENT_WORKSPACE_OPERATIONS,
+          );
+          for (const next of runnable) {
+            attempted.add(next.id);
+            const done = runQueuedOperation(this.env, next, this.operationRequest(next.id))
+              .finally(() => { inFlight.delete(next.id); });
+            inFlight.set(next.id, { operation: next, done });
+          }
+          if (inFlight.size === 0) break;
+          const wake = Promise.withResolvers<void>();
+          this.wakeDrain = () => wake.resolve();
+          try {
+            const races: Promise<void>[] = [...inFlight.values()].map(entry => entry.done);
+            const projectRunning = [...inFlight.values()].some(entry => entry.operation.workspaceId === null);
+            if (!projectRunning && inFlight.size < MAX_CONCURRENT_WORKSPACE_OPERATIONS) races.push(wake.promise);
+            await Promise.race(races);
+          } finally {
+            this.wakeDrain = null;
+          }
         }
-      } finally { this.drainingOperations = false; }
+        if (inFlight.size > 0) await Promise.all([...inFlight.values()].map(entry => entry.done));
+      } finally {
+        this.wakeDrain = null;
+        this.drainingOperations = false;
+      }
     }
     let purgeAt: number | null = null;
     // Legacy machines mirrored every local fact (streamed transcript updates, agent activity, generations) into this
@@ -2862,6 +2894,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       return this.getOperation(id);
     });
     await this.armAlarm();
+    this.wakeDrain?.();
     return operation;
   }
 
@@ -2871,12 +2904,30 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return row?.input_json ? JSON.parse(row.input_json) : null;
   }
 
-  /** The oldest background operation still to run: queued, or running when its run was cut off (a release, a reset). */
-  nextQueuedOperation(): CloudProjectOperation | null {
-    const row = this.ctx.storage.sql.exec<OperationRow>("SELECT * FROM operations WHERE input_json IS NOT NULL AND state IN ('queued','running') ORDER BY created_at LIMIT 1").toArray()[0];
-    return row ? projectOperation(row) : null;
+  /** All background operations still to run in FIFO order: queued, or running when cut off by a release or reset. */
+  pendingOperations(): CloudProjectOperation[] {
+    return this.ctx.storage.sql.exec<OperationRow>(
+      "SELECT * FROM operations WHERE input_json IS NOT NULL AND state IN ('queued','running') ORDER BY created_at, rowid",
+    ).toArray().map(projectOperation);
   }
 
+  /** The oldest background operation still to run: queued, or running when its run was cut off (a release, a reset). */
+  nextQueuedOperation(): CloudProjectOperation | null {
+    return this.pendingOperations()[0] ?? null;
+  }
+
+  /** Each worktree's stack or source parent workspace id (null when independent). */
+  private workspaceParentMap(): Map<string, string | null> {
+    const relations = this.listWorkspaceRelations();
+    const parents = new Map<string, string | null>();
+    for (const workspace of this.listWorkspaces()) {
+      if (workspace.kind !== 'worktree') continue;
+      const stackedOn = relations[workspace.id]?.stackedOn ?? null;
+      const sourceParent = workspace.sourceKind === 'workspace' ? workspace.sourceRef : null;
+      parents.set(workspace.id, stackedOn ?? sourceParent);
+    }
+    return parents;
+  }
   /** The operations views show: queued or running, failed and not dismissed nor run again since, or finished within
    * `RECENT_OPERATION_MS`. Only background operations: ones a request ran itself ended with that request. A failure
    * that a later operation of its kind on its target followed is superseded, however long ago that one finished: it
@@ -3542,7 +3593,56 @@ const CURRENT_EVENT_ENTITIES = ['goal', 'workflow', 'rubric', 'journal', 'change
 const RECENT_OPERATION_MS = 10 * 60_000;
 /** How long one alarm keeps starting background operations; Cloudflare stops an alarm after 15 minutes. */
 const OPERATION_SLICE_MS = 10 * 60_000;
+/** Maximum workspace operations running concurrently inside one project alarm slice. */
+export const MAX_CONCURRENT_WORKSPACE_OPERATIONS = 3;
 
+/** Pure scheduler for `ProjectAuthorityDO.alarm()` (verified in `specs/project-operation-pool.qnt`):
+ * - Runs up to `maxConcurrent` workspace operations concurrently across distinct workspaces.
+ * - Project-wide operations (`workspaceId === null`) act as strict FIFO barriers: they run solo and
+ *   no later operation may leapfrog a queued project-wide operation.
+ * - Operations on the same workspace or between a workspace and its stack/source parent/child stay serialized. */
+export function selectRunnableOperations(
+  pending: readonly CloudProjectOperation[],
+  inFlight: ReadonlyMap<string, CloudProjectOperation>,
+  attempted: ReadonlySet<string>,
+  workspaceParents: ReadonlyMap<string, string | null>,
+  maxConcurrent = MAX_CONCURRENT_WORKSPACE_OPERATIONS,
+): CloudProjectOperation[] {
+  if ([...inFlight.values()].some(op => op.workspaceId === null)) return [];
+  const blockedWorkspaces = new Set<string>();
+  for (const op of inFlight.values()) {
+    if (op.workspaceId !== null) blockedWorkspaces.add(op.workspaceId);
+  }
+  const childrenByParent = new Map<string, Set<string>>();
+  for (const [ws, parent] of workspaceParents) {
+    if (parent === null) continue;
+    let children = childrenByParent.get(parent);
+    if (!children) { children = new Set(); childrenByParent.set(parent, children); }
+    children.add(ws);
+  }
+  const picked: CloudProjectOperation[] = [];
+  for (const op of pending) {
+    if (inFlight.has(op.id) || attempted.has(op.id)) continue;
+    if (op.workspaceId === null) {
+      if (inFlight.size === 0 && picked.length === 0) return [op];
+      break;
+    }
+    const ws = op.workspaceId;
+    const parent = workspaceParents.get(ws) ?? null;
+    const children = childrenByParent.get(ws);
+    const conflicts =
+      blockedWorkspaces.has(ws)
+      || (parent !== null && blockedWorkspaces.has(parent))
+      || (children !== undefined && [...children].some(child => blockedWorkspaces.has(child)));
+    // Mark `ws` blocked whether picked or deferred so no later op on `ws` or stacked on `ws` jumps ahead of it.
+    blockedWorkspaces.add(ws);
+    if (conflicts) continue;
+    if (inFlight.size + picked.length >= maxConcurrent) break;
+    picked.push(op);
+    if (inFlight.size + picked.length >= maxConcurrent) break;
+  }
+  return picked;
+}
 function projectEventRecord(row: ProjectEventRow): ProjectEvent {
   return {
     offset: row.offset,
