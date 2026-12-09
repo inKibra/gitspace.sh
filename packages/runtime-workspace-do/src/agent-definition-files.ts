@@ -27,7 +27,7 @@ export async function readAgentDefinitionFiles(source: CodeSearchSource, checkou
         .filter(entry => (entry.type === 'blob' || entry.type === 'exec') && /^[A-Za-z0-9._-]+\.md$/u.test(entry.name))
         .map(async entry => {
           const path = workspacePathOf(repo, `${directoryPath}/${entry.name}`);
-          const blob = await reader.readBlob(entry.hash);
+          const blob = await reader.readBlob(entry.hash, 262144);
           if (!blob) throw new Error(`Committed agent definition is missing: ${path}`);
           if (blob.size > 262144) throw new Error(`Agent definition exceeds 256 KiB: ${path}`);
           return { path, content: await blob.text() };

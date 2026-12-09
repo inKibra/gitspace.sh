@@ -465,7 +465,7 @@ export class CodeSearchIndex {
       try {
         await pooled(pending, this.limits.readConcurrency, async blob => {
           try {
-            const value = await bounded(reader.readBlob(blob.oid), this.limits.readTimeoutMs, `Reading blob ${blob.oid}`);
+            const value = await bounded(reader.readBlob(blob.oid, this.limits.blobBytes), this.limits.readTimeoutMs, `Reading blob ${blob.oid}`);
             if (!value) indexed.push({ id: blob.id, state: UNREADABLE, chunks: [] });
             // Settled from its size alone: the bytes of a blob over the limit are never read here.
             else if (value.size > this.limits.blobBytes) { over++; largest = Math.max(largest, value.size); indexed.push({ id: blob.id, state: TOO_LARGE, chunks: [] }); }

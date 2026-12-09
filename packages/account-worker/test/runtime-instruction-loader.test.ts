@@ -347,6 +347,38 @@ describe('every repository\'s instructions', () => {
       expect(text).not.toContain('no commit');
     }
   });
+
+  it('drains in-flight nested reads before closing the reader when a tree read fails', async () => {
+    const store = artifacts();
+    const files: Record<string, string> = { 'AGENTS.md': 'Root rules.' };
+    for (let index = 0; index < 4; index++) files[`pkg-${index}/AGENTS.md`] = `Rules ${index}.`;
+    store.commit('workspace', files);
+    const events: string[] = [];
+    const siblingGate = Promise.withResolvers<void>();
+    const baseReadTree = store.readTree.getMockImplementation()!;
+    let childCalls = 0;
+    store.readTree.mockImplementation(async (repository, hash) => {
+      const entries = await baseReadTree(repository, hash);
+      const isRoot = entries?.some(entry => entry.name === 'pkg-0');
+      if (isRoot) return entries;
+      const ordinal = childCalls++;
+      if (ordinal === 0) throw new Error('tree read failed');
+      if (ordinal === 1) {
+        await siblingGate.promise;
+        events.push('sibling-settled');
+      }
+      return entries;
+    });
+    store.close.mockImplementation(async () => { events.push('closed'); });
+    const loader = createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: '.', repository: 'workspace', ref: store.ref }] });
+    const loading = loader.loadInstructions();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // Sibling read is still pending, so the reader must not have closed yet.
+    expect(events).toEqual([]);
+    siblingGate.resolve();
+    await expect(loading).rejects.toThrow('tree read failed');
+    expect(events).toEqual(['sibling-settled', 'closed']);
+  });
 });
 
 describe('a directory\'s AGENTS.md chain', () => {

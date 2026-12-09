@@ -33,7 +33,7 @@ const SEED_CREATE_ATTEMPTS = 5;
 /** Forks of a new workspace's repository tried while an interrupted fork still holds its name, deleting it before each
  * retry and waiting 0.5 s, 1 s, 2 s and 4 s: Artifacts refuses a name for about 2 s after deleting it. */
 const WORKSPACE_FORK_ATTEMPTS = 5;
-type RepositoryReads = Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'info' | 'createToken' | 'revokeToken'>;
+type RepositoryReads = Omit<Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'info' | 'createToken' | 'revokeToken'>, 'readBlob'> & { readBlob(oid: string, maxBytes?: number): Promise<Blob | null> };
 /** One Artifacts read, tried up to READ_ATTEMPTS times; the error that stands names the call and the object, since the
  * provider's own message names neither. */
 async function attemptRead<T>(operation: string, oid: string, call: () => Promise<T>): Promise<T> {
@@ -51,7 +51,7 @@ const LOADED_BLOB_BYTES = 8 * 1024 * 1024;
 /** A blob's bytes arrive when it is read, not when the call returns; reading them inside the attempt retries and names
  * a failure to fetch them. A larger blob comes back unread: readers refuse it by its size, so its bytes are never
  * fetched (one that reads it anyway reads it outside the retry). */
-const loadedBlob = async (blob: Blob | null) => blob && blob.size <= LOADED_BLOB_BYTES ? new Blob([await blob.arrayBuffer()]) : blob;
+const loadedBlob = async (blob: Blob | null, maxBytes = LOADED_BLOB_BYTES) => blob && blob.size <= maxBytes ? new Blob([await blob.arrayBuffer()]) : blob;
 /** The repository handle as merges and listings use it: reads paced and retried, each tree read once (the versions a
  * merge compares share most of their directories), writes passed through. */
 function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
@@ -77,7 +77,7 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
       }
       return entries;
     },
-    readBlob: oid => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid))),
+    readBlob: (oid, maxBytes) => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid), maxBytes)),
     readCommit: oid => read('readCommit', oid, () => repo.readCommit(oid)),
     info: () => repo.info(),
     createToken: (scope, ttl) => repo.createToken(scope, ttl),
@@ -140,7 +140,7 @@ export function isSupportedBranchName(branch: string): boolean {
 /** Object reads through one repository handle, opened by the first read; `close` releases it. */
 export interface ArtifactsRepositoryReader {
   readTree(oid: string): Promise<ArtifactsTreeEntry[] | null>;
-  readBlob(oid: string): Promise<Blob | null>;
+  readBlob(oid: string, maxBytes?: number): Promise<Blob | null>;
   readCommit(oid: string): Promise<ArtifactsCommitMetadata | null>;
   log(commit: string, limit: number): Promise<ArtifactsCommitMetadata[]>;
   close(): Promise<void>;
