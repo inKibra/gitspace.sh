@@ -109,11 +109,25 @@ describe('Settings as a full page', () => {
 
   describe('legacy API clients on Passkeys and devices', () => {
     const revokesAt = '2026-12-31T12:00:00.000Z';
-    const device = (deviceId: string, kind: DeviceView['kind'], label: string, revokes: string | null): DeviceView => ({
-      deviceId, kind, label, scope: 'user', capabilities: ['rpc.read'], boundAt: stamp, expiresAt: null, revokedAt: null, active: true, current: kind === 'browser', revokesAt: revokes,
+    const device = (deviceId: string, kind: DeviceView['kind'], label: string, revokes: string | null, principalId = 'robin'): DeviceView => ({
+      deviceId, principalId, kind, label, scope: 'user', capabilities: ['rpc.read'], boundAt: stamp, expiresAt: null, revokedAt: null, active: true, current: kind === 'browser' && principalId === 'robin', revokesAt: revokes,
     });
     // A browser, a legacy API client, and an MCP client, which is no API client.
     const devices = [device('d-browser', 'browser', 'Studio laptop', null), device('d-release', 'client', 'release-ci', revokesAt), device('d-mcp', 'client', 'Claude Code', null)];
+
+    it('shows an Owner only their own signed-in browsers and API clients, under Signed-in browsers, scoped Whole team', () => {
+      session.role = 'owner';
+      const root = document.createElement('div');
+      // `devices.list` gives an Owner everyone's: Ana's browser and legacy client come with Robin's.
+      root.innerHTML = renderToStaticMarkup(frame('passkeys', { devices: [...devices, device('d-ana', 'browser', 'Ana laptop', null, 'ana'), device('d-ana-ci', 'client', 'ana-ci', revokesAt, 'ana')] }));
+      expect(root.textContent).toContain('Studio laptop');
+      expect(root.textContent).not.toContain('Ana laptop');
+      expect(root.textContent).not.toContain('ana-ci');
+      expect([...root.querySelectorAll('h2')].map((heading) => heading.textContent)).toContain('Signed-in browsers');
+      expect(root.textContent).toContain('Browsers signed in to GitSpace with a passkey or a link, each with its own key. The paired Chromes agents use are under Settings › Browsers.');
+      expect(root.textContent).toContain('Whole team · enrolled');
+      expect(root.textContent).not.toContain('Whole account');
+    });
 
     it('lists only the legacy API clients, each with the date it is revoked, offers no way to make one, and goes when none is left', () => {
       const root = document.createElement('div');

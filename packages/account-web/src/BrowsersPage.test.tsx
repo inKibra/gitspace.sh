@@ -65,10 +65,10 @@ it('with no Chrome paired, says how to pair one and still counts the cloud brows
   expect(container.querySelector('[data-browser]')).toBeNull();
 });
 
-it('shows why the browsers could not be read in place of the loading line', async () => {
-  await act(() => root.render(<BrowsersPage status={undefined} error="Read your browsers: relay unavailable" now={NOW} onConfigure={() => undefined} />));
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Read your browsers: relay unavailable');
-  expect(container.textContent).not.toContain('Loading browsers');
+it('shows why the paired Chromes could not be read in place of the loading line', async () => {
+  await act(() => root.render(<BrowsersPage status={undefined} error="Read your paired Chromes: relay unavailable" now={NOW} onConfigure={() => undefined} />));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Read your paired Chromes: relay unavailable');
+  expect(container.textContent).not.toContain('Loading paired Chromes');
 });
 
 const office: Pairing = { ...studio, pairingId: '44444444-4444-4444-8444-444444444444', name: 'Office Chrome', owner: null, yours: false, canManage: false, canUnpair: false };

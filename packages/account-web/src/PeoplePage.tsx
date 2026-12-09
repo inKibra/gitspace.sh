@@ -176,9 +176,9 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
     <Act reason={current ? 'This is the browser you’re using: sign out here instead' : refusal} variant="tertiary" size="compact" aria-label={`Revoke ${target.label}`} onClick={() => onRevoke(target)}>Revoke</Act>
   </Row>;
   const groups: ReadonlyArray<{ key: string; title: string; icon: ReactNode; empty: string; rows: readonly ReactElement[] }> = connections ? [
-    { key: 'devices', title: 'Devices', icon: <Monitor01 width={16} height={16} strokeWidth={1.5} />, empty: 'No device is signed in.',
+    { key: 'devices', title: 'Signed-in browsers and clients', icon: <Monitor01 width={16} height={16} strokeWidth={1.5} />, empty: 'No signed-in browser or client.',
       rows: connections.devices.map((device) => row(device.deviceId, <span className="inline-flex flex-wrap items-center gap-2">{device.label}{device.current ? <Pill tone="blue">This browser</Pill> : null}</span>,
-        `${device.kind === 'browser' ? 'Browser' : 'Client'} · signed in ${formatRelativeTime(new Date(device.boundAt), now)}${device.lastUsed ? ` · last connected ${formatRelativeTime(new Date(device.lastUsed), now)}` : ''}`,
+        `${device.kind === 'browser' ? 'Signed-in browser' : 'API client'} · signed in ${formatRelativeTime(new Date(device.boundAt), now)}${device.lastUsed ? ` · last connected ${formatRelativeTime(new Date(device.lastUsed), now)}` : ''}`,
         { kind: 'device', id: device.deviceId, label: device.label }, device.current)) },
     { key: 'passkeys', title: 'Passkeys', icon: <Key01 width={16} height={16} strokeWidth={1.5} />, empty: 'No passkey.',
       rows: connections.passkeys.map((passkey) => row(passkey.credentialId, passkey.label,

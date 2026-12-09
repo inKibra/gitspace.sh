@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rpcErrors, type AllowedDomain, type DeviceView, type PersonView, type ProjectRoleView, type TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { BROWSER_GRANT_CAPABILITIES, decodeDeviceInviteToken } from '@gitspace/protocol/device-grant';
-import { DEFAULT_PROJECT_ROLES, TEAM_INVITE_TTL_MS, type AccountRole } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, TEAM_INVITE_TTL_MS, whyRevokeCredential, type AccountRole } from '@gitspace/protocol/teams';
 import type { BrowserDevice } from '../device.js';
 import type { Viewer } from '../SynchronizationProvider.js';
 import { InvitePeopleAction, PeopleAndRoles } from './team.js';
@@ -13,7 +13,7 @@ const rpc = vi.hoisted(() => ({
   people: vi.fn(), domains: vi.fn(), roles: vi.fn(), setAccountRole: vi.fn(), remove: vi.fn(), addDomain: vi.fn(), removeDomain: vi.fn(),
   createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(), steppedSetAccountRole: vi.fn(), steppedRemove: vi.fn(), stepUpRpcClient: vi.fn(),
   requestStepUp: vi.fn(), withPasskey: vi.fn(), getPerson: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), resendInvite: vi.fn(), revokeInvite: vi.fn(),
-  steppedCreateInvite: vi.fn(), steppedResendInvite: vi.fn(),
+  steppedCreateInvite: vi.fn(), steppedResendInvite: vi.fn(), revokeDevice: vi.fn(),
 }));
 /** The viewer `useViewer` answers and the browser device `currentDevice` answers. */
 const session = vi.hoisted(() => {
@@ -40,7 +40,7 @@ const device: BrowserDevice = {
   deviceId: '00000000-0000-4000-8000-0000000000b1', label: 'Browser', publicKey: '', keyPair, enrolledAt: 0, userId: `u-${'a'.repeat(32)}`, enrollUrl: window.location.origin, canDelegate: true,
 };
 const view: DeviceView = {
-  deviceId: device.deviceId, kind: 'browser', label: 'Browser', scope: 'user', capabilities: [...BROWSER_GRANT_CAPABILITIES], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true, revokesAt: null,
+  deviceId: device.deviceId, principalId: 'ada', kind: 'browser', label: 'Browser', scope: 'user', capabilities: [...BROWSER_GRANT_CAPABILITIES], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true, revokesAt: null,
 };
 const projects = [{ id: 'crumb', name: 'Crumb' }, { id: 'docs', name: 'Docs' }];
 
@@ -86,10 +86,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function open(viewerId: string, role: AccountRole, people: readonly PersonView[], tab = 'people') {
+async function open(viewerId: string, role: AccountRole, people: readonly PersonView[], tab = 'people', devices: readonly DeviceView[] = [view]) {
   window.history.replaceState(null, '', `/settings?page=people&tab=${tab}`);
   rpc.people.mockResolvedValue(ok(people));
-  await act(() => root.render(<PeopleAndRoles viewerId={viewerId} role={role} projects={projects} view={view} />));
+  await act(() => root.render(<PeopleAndRoles viewerId={viewerId} role={role} projects={projects} view={view} devices={devices} onRevokeDevice={rpc.revokeDevice} />));
   await act(async () => {});
 }
 const byLabel = (label: string) => document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
@@ -333,7 +333,7 @@ it('invites someone: refuses a public provider, signs a 7-day delegating link, s
   const link = 'https://example.gitspace.sh/#join=the-link';
   rpc.steppedCreateInvite.mockImplementation(async (input: { email: string }) => ok({ invite: invitation('inv-kim', input.email, 'member'), link }));
   window.history.replaceState(null, '', '/settings?page=people&tab=invites');
-  await act(() => root.render(<><InvitePeopleAction devices={[view]} projects={projects} /><PeopleAndRoles viewerId="ben" role="admin" projects={projects} view={view} /></>));
+  await act(() => root.render(<><InvitePeopleAction devices={[view]} projects={projects} /><PeopleAndRoles viewerId="ben" role="admin" projects={projects} view={view} devices={[view]} onRevokeDevice={rpc.revokeDevice} /></>));
   await settle();
   expect(rpc.invites).toHaveBeenCalledTimes(1);
 
@@ -418,4 +418,63 @@ it('lists open invitations: resend signs a new 7-day link with a step-up and sho
   await click(button('Revoke invitation'));
   expect(rpc.revokeInvite).toHaveBeenCalledWith({ inviteId: 'inv-kim' });
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('kim@studio.example.com can’t join with it');
+});
+
+describe('signed-in browsers on People', () => {
+  const browser = (deviceId: string, principalId: string, label: string, extra: Partial<DeviceView> = {}): DeviceView => ({ ...view, deviceId, principalId, label, current: false, ...extra });
+  // `devices.list` gives an Owner or Admin everyone's: Ben's current one, Ada's, and Cleo's.
+  const everyone = [{ ...view, principalId: 'ben' }, browser('d-ada', 'ada', 'Ada desk'), browser('d-cleo', 'cleo', 'Cleo phone', { scope: 'project:crumb' })];
+  const row = (deviceId: string) => {
+    let node = document.body.querySelector(`[data-signed-in-browser="${deviceId}"]`)?.parentElement ?? null;
+    while (node && !node.textContent?.includes('enrolled')) node = node.parentElement;
+    return node?.textContent ?? null;
+  };
+  const section = () => document.body.querySelector('section[aria-label="Signed-in browsers"]');
+
+  it('shows an Owner every person’s signed-in browser with whose it is, its scope, enrollment and state', async () => {
+    await open('ada', 'owner', [ada, ben, cleo], 'people', [view, browser('d-ben', 'ben', 'Ben laptop'), browser('d-cleo', 'cleo', 'Cleo phone', { scope: 'project:crumb', active: false })]);
+    expect(section()?.textContent).toContain('Paired Chromes, which agents use, are under Browsers.');
+    expect(row('d-ben')).toContain('Ben Ortiz');
+    expect(row('d-ben')).toContain('Ben laptop');
+    expect(row('d-ben')).toContain('Whole team · enrolled');
+    expect(row('d-ben')).toContain('· active');
+    expect(row('d-cleo')).toContain('Cleo Park');
+    expect(row('d-cleo')).toContain('project:crumb · enrolled');
+    expect(row('d-cleo')).toContain('· inactive');
+    expect(row(view.deviceId)).toContain('Ada Vance');
+    expect(row(view.deviceId)).toContain('This browser');
+    expect(section()?.textContent).not.toContain('Whole account');
+  });
+
+  it('gives a Member no team list of signed-in browsers', async () => {
+    await open('cleo', 'member', [ada, ben, cleo], 'people', [browser('d-cleo', 'cleo', 'Cleo phone')]);
+    expect(document.body.querySelector('[data-person-row="cleo"]')).not.toBeNull();
+    expect(section()).toBeNull();
+    expect(document.body.textContent).not.toContain('Cleo phone');
+  });
+
+  it('revokes per role: an Admin is refused an Owner’s browser and their own current one, and revokes a Member’s', async () => {
+    vi.stubGlobal('confirm', () => true);
+    rpc.revokeDevice.mockResolvedValue(undefined);
+    await open('ben', 'admin', [ada, ben, cleo], 'people', everyone);
+    expect(refusal('Revoke Ada desk')).toBe(whyRevokeCredential({ actor: 'admin', target: 'owner', own: false }));
+    expect(refusal('Revoke Ada desk')).not.toBeNull();
+    expect(refusal('Revoke Browser')).toBe('This is the browser you’re using: sign out under You › Passkeys and devices');
+    expect(refusal('Revoke Cleo phone')).toBeNull();
+    await click(byLabel('Revoke Cleo phone'));
+    expect(rpc.revokeDevice).toHaveBeenCalledWith('d-cleo');
+    await act(() => root.unmount());
+    root = createRoot(container);
+    // An Owner revokes another Owner's.
+    await open('ada', 'owner', [ada, ben, cleo, person('dana', 'Dana Hill', 'owner')], 'people', [view, browser('d-dana', 'dana', 'Dana desk')]);
+    expect(refusal('Revoke Dana desk')).toBeNull();
+  });
+
+  it('shows the server’s refusal of a revoke', async () => {
+    vi.stubGlobal('confirm', () => true);
+    rpc.revokeDevice.mockRejectedValue(rpcErrors.operationFailed({ operation: 'revoke device', message: 'Device authority is unavailable' }));
+    await open('ada', 'owner', [ada, ben, cleo], 'people', everyone);
+    await click(byLabel('Revoke Cleo phone'));
+    expect(alert()).toBe('Device authority is unavailable');
+  });
 });

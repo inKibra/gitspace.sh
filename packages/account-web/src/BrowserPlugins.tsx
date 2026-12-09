@@ -66,7 +66,7 @@ export function BrowsersSettings({ kicker, projects, browsers }: { kicker: strin
   const { manage, pairing, setPairing } = useLinkedPairing();
   const [query, setQuery] = useState('');
   return <PageCanvas>
-    <PageHeader kicker={kicker} title="Browsers" description="The team’s paired Chromes and your own, and the built-in cloud browser."
+    <PageHeader kicker={kicker} title="Browsers" description="The team’s paired Chromes and your own, which agents use, and the built-in cloud browser. Browsers you signed in to GitSpace are under You › Passkeys and devices."
       actions={<><Button variant="ghost" leadingIcon={RefreshGlyph} disabled={browsers.loading} onClick={() => void browsers.refresh()}>Refresh</Button><Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setPairing({ projectId: null })}>Pair a Chrome</Button></>} />
     <InputGroup className="w-full max-w-xs pb-4"><InputField index={0} label="Filter Chromes" labelHidden icon={SearchGlyph} placeholder="Search Chromes" value={query} onChange={setQuery} /></InputGroup>
     <BrowserPlugins projects={projects} browsers={browsers} query={query} onPair={setPairing} manage={manage} />

@@ -127,7 +127,8 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   machinePeople: readonly { principalId: string; name: string }[];
   /** Gives a machine to a person or bot, or to the team (null). */
   onSetMachineOwner: (machineId: string, owner: string | null) => Promise<void>;
-  /** Enrolled browsers and clients; null while loading. */
+  /** Enrolled browsers and clients, each with its principal: every person's for an Owner or Admin, else the viewer's
+   * own; null while loading. */
   devices: readonly DeviceView[] | null;
   onRevokeDevice: (deviceId: string) => Promise<void>;
   /** Revoke this browser's own device and return to the enrollment screen. */
@@ -582,14 +583,20 @@ function ComposioSetupDialog({ open, onOpenChange, setup, onPut, onDelete }: {
   </Dialog>;
 }
 
+/** A device's scope as Settings names it: `user` is the whole team; a project or workspace scope shows as stored. */
+export function deviceScopeName(scope: string): string {
+  return scope === 'user' ? 'Whole team' : scope;
+}
+
+/** The viewer's own signed-in browsers: `devices` holds only theirs. */
 function BrowserRows({ devices, onRevokeDevice, onSignOut }: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut'>) {
-  if (devices === null) return <EmptyState icon={icon(Monitor01)} title="Loading devices…" />;
+  if (devices === null) return <EmptyState icon={icon(Monitor01)} title="Loading signed-in browsers…" />;
   const browsers = devices.filter(device => device.kind === 'browser');
-  if (browsers.length === 0) return <EmptyState icon={icon(Monitor01)} title="No browsers connected" description="Connected browsers each have their own revocable key." />;
-  return <SettingRows>{browsers.map(device => <SettingRow key={device.deviceId} title={<>{device.label}{device.current ? <Badge color="green">This browser</Badge> : null}</>} description={<>{device.scope === 'user' ? 'Whole account' : device.scope} · enrolled {new Date(device.boundAt).toLocaleString()}{device.expiresAt ? ` · expires ${new Date(device.expiresAt).toLocaleString()}` : ''}{device.revokedAt ? ` · revoked ${new Date(device.revokedAt).toLocaleString()}` : ''}</>}>
+  if (browsers.length === 0) return <EmptyState icon={icon(Monitor01)} title="No signed-in browser" description="Each browser you sign in to GitSpace has its own revocable key." />;
+  return <SettingRows>{browsers.map(device => <SettingRow key={device.deviceId} title={<>{device.label}{device.current ? <Badge color="green">This browser</Badge> : null}</>} description={<>{deviceScopeName(device.scope)} · enrolled {new Date(device.boundAt).toLocaleString()}{device.expiresAt ? ` · expires ${new Date(device.expiresAt).toLocaleString()}` : ''}{device.revokedAt ? ` · revoked ${new Date(device.revokedAt).toLocaleString()}` : ''}</>}>
     {device.revokedAt ? <Badge color="gray">Revoked</Badge> : !device.active ? <Badge color="amber">Inactive</Badge> : device.current
-      ? <Button variant="ghost" size="compact" onClick={() => { if (window.confirm('Sign out this browser? Browsers and clients it authorized also lose access. Use your recovery key to reconnect independently.')) settle(onSignOut()); }}>Sign out</Button>
-      : <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It and the browsers or clients it authorized will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>}
+      ? <Button variant="ghost" size="compact" onClick={() => { if (window.confirm('Sign out this browser? Signed-in browsers and clients it authorized also lose access. Use your recovery key to reconnect independently.')) settle(onSignOut()); }}>Sign out</Button>
+      : <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It and the signed-in browsers or clients it authorized will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>}
   </SettingRow>)}</SettingRows>;
 }
 
@@ -604,7 +611,7 @@ function LegacyApiClients({ clients, onRevokeDevice }: { clients: readonly Devic
   return <Group title="API clients (legacy)">
     <p className="text-caption text-muted-foreground">GitSpace no longer creates API clients. Each keeps working until the date shown, then is revoked. {makesBots ? 'Make a bot for each script or service: it signs in with its own client secret, with its own roles.' : 'An Owner or Admin can make a bot to replace one: it signs in with its own client secret.'}</p>
     <SettingRows>{clients.map(device => <SettingRow key={device.deviceId} title={<span data-legacy-client={device.deviceId}>{device.label}</span>}
-      description={<>{device.scope === 'user' ? 'Whole account' : device.scope} · enrolled {new Date(device.boundAt).toLocaleString()} · <span className="text-foreground">revoked {new Date(device.revokesAt ?? '').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>{device.active ? '' : ' · inactive'}</>}>
+      description={<>{deviceScopeName(device.scope)} · enrolled {new Date(device.boundAt).toLocaleString()} · <span className="text-foreground">revoked {new Date(device.revokesAt ?? '').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>{device.active ? '' : ' · inactive'}</>}>
       {makesBots ? <Button variant="secondary" size="compact" data-make-bot={device.deviceId} onClick={() => navigateProductUrl(newBotUrl(device.label))}>Make a bot for this</Button> : null}
       <Button variant="ghost" size="compact" onClick={() => { if (window.confirm(`Revoke ${device.label}? It will lose access within seconds.`)) settle(onRevokeDevice(device.deviceId)); }}>Revoke</Button>
     </SettingRow>)}</SettingRows>
@@ -908,7 +915,7 @@ function RevokePasskeyDialog({ passkey, onClose, onRevoked }: { passkey: Passkey
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Revoke {passkey.label || 'this passkey'}?</DialogTitle>
-        <DialogDescription>Revoking stops this passkey from signing in, confirming actions and connecting browsers. Browsers it already connected keep working until you revoke them under Browsers.</DialogDescription>
+        <DialogDescription>Revoking stops this passkey from signing in, confirming actions and connecting browsers. Signed-in browsers it already connected keep working until you revoke them under Signed-in browsers.</DialogDescription>
       </DialogHeader>
       {stepUp.error ? <p role="alert" className="text-caption text-destructive">{stepUp.error}</p> : null}
       <StepUpPrompt stepUp={stepUp.value} onProof={revoke} />
@@ -970,17 +977,23 @@ export function ComposioSettings({ composioSetup, onPutComposioSetup, onDeleteCo
   </Group>;
 }
 
-/** Passkeys, connected browsers and, while any is left, the legacy API clients. */
+/**
+ * The viewer's passkeys, signed-in browsers and, while any is left, legacy API clients: only their own, whatever their
+ * role. `devices.list` gives an Owner or Admin everyone's; People & roles shows those with whose each one is.
+ */
 export function PasskeysAndDevicesSettings({
   devices, onRevokeDevice, onSignOut,
   canConnectBrowser, onPrepareBrowserInvitation, onCreateBrowserInvitation, onBrowserInvitationStatus, onCancelBrowserInvitation, onBrowserConnected,
 }: Pick<SettingsPageProps, 'devices' | 'onRevokeDevice' | 'onSignOut'> & BrowserConnectionActions) {
   const [browserOpen, setBrowserOpen] = useState(false);
-  const legacy = devices?.filter(device => device.revokesAt !== null) ?? [];
+  const viewer = useViewer();
+  const own = devices === null || viewer === null ? null : devices.filter(device => device.principalId === viewer.principalId);
+  const legacy = own?.filter(device => device.revokesAt !== null) ?? [];
   return <>
-    <PasskeySettings devices={devices} />
-    <Group title="Browsers">
-      <BrowserRows devices={devices} onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
+    <PasskeySettings devices={own} />
+    <Group title="Signed-in browsers">
+      <p className="text-caption text-muted-foreground">Browsers signed in to GitSpace with a passkey or a link, each with its own key. The paired Chromes agents use are under Settings › Browsers.</p>
+      <BrowserRows devices={own} onRevokeDevice={onRevokeDevice} onSignOut={onSignOut} />
       <div className="pt-3"><Button variant="secondary" size="compact" disabled={!canConnectBrowser} onClick={() => setBrowserOpen(true)} leadingIcon={glyph(Monitor01)}>Connect another browser</Button></div>
       {!canConnectBrowser && devices !== null ? <p className="text-caption text-muted-foreground">This browser cannot grant full account access. Use your recovery key on the other browser instead.</p> : null}
       {browserOpen ? <ConnectBrowserDialog open={browserOpen} onOpenChange={setBrowserOpen} canConnectBrowser={canConnectBrowser} onPrepareBrowserInvitation={onPrepareBrowserInvitation} onCreateBrowserInvitation={onCreateBrowserInvitation} onBrowserInvitationStatus={onBrowserInvitationStatus} onCancelBrowserInvitation={onCancelBrowserInvitation} onBrowserConnected={onBrowserConnected} /> : null}

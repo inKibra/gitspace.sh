@@ -505,8 +505,12 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       const [records, view, cutover] = await Promise.all([deviceRecords(), currentView(), acrossRelease(() => vault.apiClientCutover())]);
       const legacy = new Set(cutover.clients.map((client) => client.deviceId));
       const revokesAt = new Date(cutover.revokesAt).toISOString();
-      return ok(records.filter(({ record }) => managesEveryone || view.devicePrincipal(record.binding.deviceId)?.principalId === principalId).map(({ record, verified }) => ({
-        deviceId: record.binding.deviceId, kind: record.invite.invite.kind, label: record.binding.label,
+      // A device resolves to no principal only on a vault not yet configured, which holds no device grant to list.
+      return ok(records.flatMap(({ record, verified }) => {
+        const holder = view.devicePrincipal(record.binding.deviceId);
+        return holder !== null && (managesEveryone || holder.principalId === principalId) ? [{ record, verified, holder: holder.principalId }] : [];
+      }).map(({ record, verified, holder }) => ({
+        deviceId: record.binding.deviceId, principalId: holder, kind: record.invite.invite.kind, label: record.binding.label,
         scope: record.invite.invite.scope.kind === 'user' ? 'user' : record.invite.invite.scope.kind === 'project' ? `project:${record.invite.invite.scope.projectId}`
           : record.invite.invite.scope.kind === 'projects' ? `projects:${record.invite.invite.scope.projectIds.join(',')}` : `workspace:${record.invite.invite.scope.workspaceId}`,
         capabilities: [...record.invite.invite.capabilities], boundAt: new Date(record.binding.boundAt).toISOString(),

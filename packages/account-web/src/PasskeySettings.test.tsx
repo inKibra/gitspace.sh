@@ -20,7 +20,7 @@ vi.mock('./passkeys.js', () => ({
 }));
 
 const browserId = '00000000-0000-4000-8000-0000000000d1';
-const devices: DeviceView[] = [{ deviceId: browserId, kind: 'browser', label: 'Studio laptop', scope: 'user', capabilities: [], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true, revokesAt: null }];
+const devices: DeviceView[] = [{ deviceId: browserId, principalId: 'robin', kind: 'browser', label: 'Studio laptop', scope: 'user', capabilities: [], boundAt: '2026-11-01T00:00:00.000Z', expiresAt: null, revokedAt: null, active: true, current: true, revokesAt: null }];
 const synced: PasskeyView = { credentialId: 'c'.repeat(22), label: 'Laptop', algorithm: -7, backupEligible: true, transports: ['internal', 'hybrid'], createdAt: Date.parse('2026-11-02T10:00:00.000Z'), enrolledBy: browserId, lastUsedAt: null, revokedAt: null };
 const securityKey: PasskeyView = { ...synced, credentialId: 'k'.repeat(22), label: 'Desk key', backupEligible: false, transports: ['usb', 'nfc'], revokedAt: Date.parse('2026-11-10T10:00:00.000Z') };
 let challenge: StepUp;
@@ -73,7 +73,7 @@ it('revoking asks for a passkey.revoke step-up and passes its proof to revokePas
   await render();
   await click('Revoke');
   expect(passkeys.requestStepUp).toHaveBeenCalledWith({ purpose: 'passkey.revoke', targets: [synced.credentialId] });
-  expect(document.body.textContent).toContain('Browsers it already connected keep working until you revoke them under Browsers.');
+  expect(document.body.textContent).toContain('Signed-in browsers it already connected keep working until you revoke them under Signed-in browsers.');
   expect(passkeys.revokePasskey).not.toHaveBeenCalled();
   await click('Confirm with passkey');
   expect(challenge.withPasskey).toHaveBeenCalledTimes(1);

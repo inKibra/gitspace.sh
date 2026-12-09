@@ -51,12 +51,18 @@ Settings and Project settings; their live state moved to the dashboards and Need
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
 - **The personal section**, "You · <name>": Profile, Git identity (author, the SSH key your own machines use, your
-  GitHub), Defaults, Agent preferences, Passkeys and devices, MCP clients, Slack (your Slack links). For a bot, see
+  GitHub), Defaults, Agent preferences, Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy
+  API clients of yours: only your own, whatever your role), MCP clients, Slack (your Slack links). For a bot, see
   section 10.
-- **The team section**, titled with the team's name ("Crumb & Co"): People & roles (with Bots), Inference, Plugins,
-  Browsers, Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the App and the team
-  machines' SSH key, whose public key Owners and Admins see), Domains, Source, Runtime, Audit log (Owners and Admins
-  only).
+- **The team section**, titled with the team's name ("Crumb & Co"): People & roles (with Bots, and for Owners and
+  Admins everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential` allows), Inference,
+  Plugins, Browsers (paired Chromes, which agents use, and the cloud browser), Skills, Secrets & values, Approved
+  scripts, Machines, Machine profiles, GitHub (the App and the team machines' SSH key, whose public key Owners and
+  Admins see), Domains, Source, Runtime, Audit log (Owners and Admins only).
+- **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
+  GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
+  every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents
+  drive (section 7, Browsers).
 - **One page per resource, with Team | Yours**, as Settings › Machines has it. A resource that can be the team's or a
   person's (Inference, Plugins, Browsers, Skills, Secrets & values, Approved scripts, Machines) has one page in the team
   section with a **Team | Yours** toggle: it opens on Team for Owners and Admins and on Yours for everyone else, and

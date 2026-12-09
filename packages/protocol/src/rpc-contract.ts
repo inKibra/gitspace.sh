@@ -2289,6 +2289,9 @@ export type AvailableModel = InputOf<typeof AvailableModelCodec>;
 /** Models the machine can run right now (authenticated providers only). */
 export const DeviceViewCodec = wire.object({
   deviceId: wire.string,
+  /** The person or bot the device acts as. `devices.list` returns every person's devices to an Owner or Admin and
+   * only the caller's own to anyone else, so each page picks whose it shows by this. */
+  principalId: wire.string,
   kind: wire.enum(['browser', 'client']),
   label: wire.string,
   scope: wire.string,

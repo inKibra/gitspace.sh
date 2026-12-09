@@ -1,20 +1,21 @@
 // Settings › People & roles: the account's people with their account role, passkeys and last passkey use, and its
-// bots (`bots.tsx`); the email domains invitations may go to and the open invitations; and the role editor (fixed
-// account roles; Lead fixed, the other project roles editable, custom roles added). Every role sees the page; Owners
-// and Admins invite and change people and domains and create bots, Owners change and invite Owners, and a Member
-// reads, each refused action saying which role refuses it.
+// bots (`bots.tsx`); for Owners and Admins, everyone's signed-in browsers with whose each one is; the email domains
+// invitations may go to and the open invitations; and the role editor (fixed account roles; Lead fixed, the other
+// project roles editable, custom roles added). Every role sees the page; Owners and Admins invite and change people
+// and domains and create bots, Owners change and invite Owners, and a Member reads, each refused action saying which
+// role refuses it.
 import { Badge, Button, Select, SelectContent, SelectItem, SelectTrigger, TabsSubtle, TabsSubtleItem, Tooltip } from '@gitspace/ui';
 import { Check, Mail01, Plus, RefreshCw01, Trash01, UserPlus01, XClose } from '@untitledui/icons';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { DeviceView } from '@gitspace/protocol';
 import type { AllowedDomain, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import {
-  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountRoleName, isAccountRole, lastOwnerRefusal, whyAccount, whyChangeAccountRole, type AccountRole,
+  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountRoleName, isAccountRole, lastOwnerRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole,
 } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import { deviceScopeName, type SettingsPageProps } from '../SettingsPage.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AllowDomainDialog, DeleteRoleDialog, InviteActionDialog, InviteFlow, NewRoleFlow, RemoveDomainDialog, RemovePersonFlow, RoleChangeDialog, personName, type InviteProject } from './team-flows.js';
 import { BotsSection } from './bots.js';
@@ -37,18 +38,22 @@ export function InvitePeopleAction({ devices, projects }: Pick<SettingsPageProps
   </>;
 }
 
-export function PeopleAndRolesPage({ devices, projects }: Pick<SettingsPageProps, 'devices' | 'projects'>) {
+export function PeopleAndRolesPage({ devices, projects, onRevokeDevice }: Pick<SettingsPageProps, 'devices' | 'projects' | 'onRevokeDevice'>) {
   const viewer = useViewer();
   if (!viewer) return <Note>Loading people…</Note>;
-  return <PeopleAndRoles viewerId={viewer.principalId} role={viewer.accountRole} projects={projects} view={devices?.find((device) => device.current)} />;
+  return <PeopleAndRoles viewerId={viewer.principalId} role={viewer.accountRole} projects={projects} view={devices?.find((device) => device.current)} devices={devices} onRevokeDevice={onRevokeDevice} />;
 }
 
 /** `invites`: null for a viewer who can't manage the team, who doesn't read them. */
 interface TeamState { people: readonly PersonView[]; domains: readonly AllowedDomain[]; roles: readonly ProjectRoleView[]; invites: readonly TeamInvite[] | null }
 
 /** The page for the viewer `viewerId`, whose account role is `role`; `projects`, the projects they see, and `view`, this
- * browser's device, which signs a resent invitation's link. */
-export function PeopleAndRoles({ viewerId, role, projects, view }: { viewerId: string; role: AccountRole; projects: readonly InviteProject[]; view: DeviceView | undefined }) {
+ * browser's device, which signs a resent invitation's link. `devices` is what `devices.list` gave the viewer: everyone's
+ * for an Owner or Admin, shown on People with whose each one is; a Member's own, not shown here. */
+export function PeopleAndRoles({ viewerId, role, projects, view, devices, onRevokeDevice }: {
+  viewerId: string; role: AccountRole; projects: readonly InviteProject[]; view: DeviceView | undefined;
+  devices: readonly DeviceView[] | null; onRevokeDevice(deviceId: string): Promise<void>;
+}) {
   const [tab, setTab] = useState<Tab>(() => TABS.find((entry) => entry === new URLSearchParams(window.location.search).get('tab')) ?? 'people');
   const [state, setState] = useState<TeamState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +86,7 @@ export function PeopleAndRoles({ viewerId, role, projects, view }: { viewerId: s
       {tab === 'people' ? <div className="flex flex-col gap-8">
         <PeopleTab people={persons} everyone={state.people} viewerId={viewerId} role={role} onChanged={reload} />
         <BotsSection people={state.people} viewerId={viewerId} role={role} projects={projects} onChanged={reload} />
+        {whyAccount(role, 'account.team') === null ? <SignedInBrowsers devices={devices} people={state.people} viewerId={viewerId} role={role} onRevokeDevice={onRevokeDevice} /> : null}
       </div> : null}
       {tab === 'invites' ? <InvitesTab domains={state.domains} invites={state.invites} roles={state.roles} projects={projects} view={view} role={role} onChanged={reload} /> : null}
       {tab === 'roles' ? <RolesTab people={persons} roles={state.roles} role={role} onChanged={reload} /> : null}
@@ -123,6 +129,44 @@ function PeopleTab({ people, everyone, viewerId, role, onChanged }: { people: re
     })}</Rows>
     {changing ? <RoleChangeDialog person={changing.person} to={changing.to} people={everyone} viewerId={viewerId} onClose={() => setChanging(null)} onChanged={onChanged} /> : null}
     {removing ? <RemovePersonFlow person={removing} people={everyone} viewerId={viewerId} onClose={() => setRemoving(null)} onChanged={onChanged} /> : null}
+  </Section>;
+}
+
+/** Everyone's signed-in browsers, for Owners and Admins: whose each one is, its label, scope, when it was enrolled and
+ * its state. Revoke follows `whyRevokeCredential`; the viewer's current browser signs out from Passkeys and devices. */
+function SignedInBrowsers({ devices, people, viewerId, role, onRevokeDevice }: {
+  devices: readonly DeviceView[] | null; people: readonly PersonView[]; viewerId: string; role: AccountRole; onRevokeDevice(deviceId: string): Promise<void>;
+}) {
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const byId = new Map(people.map((person) => [person.principalId, person]));
+  const browsers = devices?.filter((device) => device.kind === 'browser') ?? null;
+  const revoke = async (device: DeviceView, subject: string) => {
+    if (!window.confirm(`Revoke ${subject} ${device.label}? It and the signed-in browsers or clients it authorized lose access within seconds.`)) return;
+    setPending(device.deviceId);
+    try { await onRevokeDevice(device.deviceId); setError(null); }
+    catch (cause) { setError(refusalOf(cause, 'Revoke the signed-in browser')); }
+    finally { setPending(null); }
+  };
+  return <Section title="Signed-in browsers" scope="Team"
+    description="Each person’s browsers signed in to GitSpace with a passkey or a link, each with its own key. Paired Chromes, which agents use, are under Browsers.">
+    {error ? <FlowError>{error}</FlowError> : null}
+    <Rows label="Signed-in browsers">{browsers === null ? <Row title="Loading signed-in browsers…" /> : browsers.length === 0 ? <Row title="No signed-in browser" /> : browsers.map((device, index) => {
+      const owner = byId.get(device.principalId);
+      const own = device.principalId === viewerId;
+      const name = owner ? personName(owner) : 'Someone no longer on the team';
+      const subject = own ? 'your signed-in browser' : `${name}’s signed-in browser`;
+      // A principal missing from the people list is refused as an Owner's would be; the server decides by its role.
+      const reason = device.current ? 'This is the browser you’re using: sign out under You › Passkeys and devices'
+        : whyRevokeCredential({ actor: role, target: owner?.accountRole ?? 'owner', own });
+      const state = device.revokedAt ? `revoked ${formatRelativeTime(new Date(device.revokedAt))}` : device.active ? 'active' : 'inactive';
+      return <Row key={device.deviceId} index={index}
+        title={<span data-signed-in-browser={device.deviceId} className="flex flex-wrap items-center gap-2"><Initials name={name} />{name}{own ? <Pill tone="blue">You</Pill> : null}<span className="text-muted-foreground">·</span>{device.label}{device.current ? <Pill tone="blue">This browser</Pill> : null}</span>}
+        description={`${deviceScopeName(device.scope)} · enrolled ${formatRelativeTime(new Date(device.boundAt))} · ${state}`}>
+        {device.revokedAt ? <Pill>Revoked</Pill> : <Act reason={reason} variant="tertiary" size="compact" aria-label={`Revoke ${device.label}`} loading={pending === device.deviceId}
+          disabled={pending !== null} onClick={() => void revoke(device, subject)}>Revoke</Act>}
+      </Row>;
+    })}</Rows>
   </Section>;
 }
 

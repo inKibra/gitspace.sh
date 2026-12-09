@@ -1769,7 +1769,7 @@ function AccountBrowsers() {
   const [status, setStatus] = useState<RuntimeAccountBrowserRelayStatus | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const read = () => {
-    accountBrowserStatus().then((value) => { setStatus(value); setError(null); }, (cause: unknown) => setError(rpcErrorMessage(cause, 'Read your browsers')));
+    accountBrowserStatus().then((value) => { setStatus(value); setError(null); }, (cause: unknown) => setError(rpcErrorMessage(cause, 'Read your paired Chromes')));
   };
   useEffect(read, []);
   useVisibleInterval(read, BROWSER_REFRESH_MS);

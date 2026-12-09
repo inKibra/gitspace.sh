@@ -2332,13 +2332,15 @@ describe('the account policy by account role', () => {
     const owner = await account();
     const admin = await person('admin');
     const member = await person('member');
+    // Each device as `deviceId → principalId`: whose it is goes with it, so a page shows only its viewer's.
     const listed = async (fixture: { request: (envelope: unknown) => Request }) => {
-      const result = z.object({ status: z.literal('ok'), value: z.array(z.object({ deviceId: z.string() })) }).parse(parse((await call(fixture, 'devices.list')).text));
-      return result.value.map((device) => device.deviceId);
+      const result = z.object({ status: z.literal('ok'), value: z.array(z.object({ deviceId: z.string(), principalId: z.string() })) }).parse(parse((await call(fixture, 'devices.list')).text));
+      return result.value.map((device) => `${device.deviceId} → ${device.principalId}`);
     };
-    expect(await listed(member)).toEqual([member.deviceId]);
-    expect(await listed(admin)).toEqual(expect.arrayContaining([owner.deviceId, admin.deviceId, member.deviceId]));
-    expect(await listed(owner)).toEqual(expect.arrayContaining([owner.deviceId, admin.deviceId, member.deviceId]));
+    const ownerDevice = `${owner.deviceId} → ${env.ACCOUNT_ID}`, adminDevice = `${admin.deviceId} → ${admin.principalId}`, memberDevice = `${member.deviceId} → ${member.principalId}`;
+    expect(await listed(member)).toEqual([memberDevice]);
+    expect(await listed(admin)).toEqual(expect.arrayContaining([ownerDevice, adminDevice, memberDevice]));
+    expect(await listed(owner)).toEqual(expect.arrayContaining([ownerDevice, adminDevice, memberDevice]));
 
     const revoke = async (fixture: { request: (envelope: unknown) => Request }, deviceId: string) => (await call(fixture, 'devices.revoke', { deviceId })).text;
     expect(await revoke(member, admin.deviceId)).toContain('Your account role (Member) can\'t manage the team');
