@@ -592,18 +592,12 @@ before execution; there is no silent legacy alias.
   release flow; an OMP-only release does not. This is the last revision before
   [the incompatible packfile migration](https://github.com/tobi/walgit/pull/53);
   moving the stock pin requires a coordinated storage migration.
-- Native compilation needs Bun 1.4.4, rustup toolchain 1.97.1, Git, C/C++ build
-  tools, protobuf compiler/development headers, cmake, clang, pkg-config,
-  OpenSSL development headers, and binutils on Linux. Docker installs them on
-  Ubuntu 22.04 to match the sandbox ABI; native distribution CI uses one runner
-  per target. The helper caches successful verified builds under
-  `GITSPACE_NATIVE_CACHE` or `~/.cache/gitspace/native`, keyed by source, patch,
-  toolchain, OS and architecture. An ordinary source deployment on a managed
-  machine first reuses the selected generation only if its authenticated tree,
-  exact pin and patch provenance, payload bytes and patch snapshot all match.
-  This path needs no compiler or published native-download service. A changed
-  patch/pin or a different custom binary needs its declared payload or the real
-  compilation prerequisites; an installed older binary is never substituted.
+- Native packaging compiles nothing: it downloads hash-pinned official binaries
+  (Bun, git-lfs, ripgrep) and unpacks them with `unzip` and `tar`; on Linux it
+  needs binutils (`readelf`, `strip`) to record the shipped ELFs' glibc floor.
+  Release CI installs only those on its Linux runners and nothing on macOS.
+  The helper caches verified downloads under `GITSPACE_NATIVE_CACHE` or
+  `~/.cache/gitspace/native`; an installed older binary is never substituted.
 - `machine-native.json` binds the selection to its immutable generation.
   Release-managed tools live at `<generation>/native/walgit`; environment tools
   remain at their declared path. The host verifies and executes `--version`
