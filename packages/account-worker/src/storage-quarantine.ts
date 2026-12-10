@@ -51,11 +51,12 @@ export abstract class BudgetedDurableObject extends DurableObject<Env> {
   readonly #breaker: StorageBreaker;
   readonly #identity: { objectId: string; className: string; name: string | null };
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: Env, options?: { storageBreakerRows?: number }) {
     super(ctx, env);
     const object = { objectId: ctx.id.toString(), className: new.target.name, name: ctx.id.name ?? null };
     this.#identity = object;
     this.#breaker = installDurableObjectBreaker(ctx, {
+      ...(options?.storageBreakerRows === undefined ? {} : { limit: options.storageBreakerRows }),
       onTrip: status => {
         console.error(JSON.stringify({ event: 'storage_quarantined', ...object, ...status }));
         this.#recordQuarantine(status);

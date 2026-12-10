@@ -949,6 +949,9 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (targets.some((other) => other?.kind !== 'terminal' || other.spaceId !== target.spaceId || other.machineId !== target.machineId)) {
       return reject(400, 'RPC_MIXED_TERMINAL_BATCH', 'Terminal operations for different workspaces or machines require separate signed batches');
     }
+    if (caller.accountRole !== 'owner' && !await accountObject(env.USER_PROJECTS, userId).locateWorkspace(target.spaceId, { principalId: caller.principalId, accountRole: caller.accountRole })) {
+      return reject(403, 'RPC_FORBIDDEN', 'You do not have access to this workspace');
+    }
     const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${target.spaceId}`);
     if (!await authority.runtimeTerminalMachine(target.machineId)) {
       return reject(409, 'TERMINAL_MACHINE_NOT_ATTACHED', `Machine ${target.machineId} is not a ready cache of this workspace; attach it to open terminals there`);

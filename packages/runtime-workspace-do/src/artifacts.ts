@@ -525,17 +525,26 @@ export class ArtifactsCodeStore {
    * checkpoint ref holds `start`, so no commit the workspace starts from is left unreferenced. */
   async createWorkspaceRepository(input: { workspaceId: string; name: string; donor: string; source: string; start: string | null }): Promise<ArtifactsRepoInfo> {
     const { workspaceId, name, source, start } = input;
-    if (!await this.find(name)) {
+    const existed = await this.find(name);
+    const forkFromDonor = async () => {
       const donor = await this.find(input.donor) ? input.donor : source;
       try { await this.forkDefaultBranch(donor, name); }
       catch (error) { throw new Error(`Forking the default branch of ${donor} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
-    }
+    };
+    if (!existed) await forkFromDonor();
     const checkpointRef = `refs/gitspace/spaces/${workspaceId}/checkpoints`;
     if (start !== null) {
       try { await this.copyCommit(source, name, checkpointRef, start, 'replace'); }
-      catch (error) { throw new Error(`Copying ${start} from ${source} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+      catch (error) {
+        // A retried creation may hold a stale fork from before the donor base updated: re-fork from the current donor once.
+        if (!existed) throw new Error(`Copying ${start} from ${source} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        await this.deleteRepository(name);
+        await forkFromDonor();
+        try { await this.copyCommit(source, name, checkpointRef, start, 'replace'); }
+        catch (retryError) { throw new Error(`Copying ${start} from ${source} into ${name} failed: ${retryError instanceof Error ? retryError.message : String(retryError)}`, { cause: retryError }); }
+      }
     }
-    const repo = await this.binding.get(name);
+    const repo = await this.binding.get(repositorySchema.parse(name));
     try {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
       try { await deleteRefsExcept({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, keep: ref => ref.startsWith('refs/heads/') || ref.startsWith(`refs/gitspace/spaces/${workspaceId}/`) }); }

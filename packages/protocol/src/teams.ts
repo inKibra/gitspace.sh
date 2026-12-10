@@ -774,13 +774,15 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.dismiss': visible,
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
-  'terminals.events': resources,
-  'terminals.live': resources,
-  'terminals.list': resources,
-  'terminals.create': resources,
-  'terminals.read': resources,
-  'terminals.send': resources,
-  'terminals.stop': resources,
+  // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any
+  // project member's (`visible`), and opening, typing into or stopping one is the handle holder's (`drive`).
+  'terminals.events': visible,
+  'terminals.live': visible,
+  'terminals.list': visible,
+  'terminals.create': drive,
+  'terminals.read': visible,
+  'terminals.send': drive,
+  'terminals.stop': drive,
   'people.list': view,
   'people.get': personal,
   // Presence is filtered per viewer. Connections and revocations are anyone's own; another person's take the handler's

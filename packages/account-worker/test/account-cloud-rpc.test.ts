@@ -2159,7 +2159,6 @@ describe('the account policy by account role', () => {
       ['machine.sleep', { machineId: 'no-such-machine' }, 'manage team machines and browsers', true],
       ['github.app.rotateKey', {}, 'manage source, releases and the GitHub App', false],
       // Machine-routed: refused in the cloud before the batch is forwarded.
-      ['terminals.list', { spaceId: 'any-workspace' }, 'manage team machines and browsers', true],
       ['deployment.launch', launch, 'manage source, releases and the GitHub App', false],
     ];
     for (const [path, input, phrase, adminMay] of cases) {
@@ -2170,7 +2169,7 @@ describe('the account policy by account role', () => {
     }
     // Past the policy, machine work meets its routing checks.
     expect(await call(owner, 'deployment.launch', launch)).toMatchObject({ status: 400, text: expect.stringContaining('LAUNCH_MACHINE_REQUIRED') });
-    expect(await call(admin, 'terminals.list', { spaceId: 'any-workspace' })).toMatchObject({ status: 400, text: expect.stringContaining('TERMINAL_MACHINE_REQUIRED') });
+    expect(await call(member, 'terminals.list', { spaceId: 'any-workspace' })).toMatchObject({ status: 400, text: expect.stringContaining('TERMINAL_MACHINE_REQUIRED') });
     // Account pages stay readable to a Member.
     expect(parse((await call(member, 'machines')).text)).toMatchObject({ status: 'ok' });
     // The Admin's and the Owner's inference profile writes ran; the Member's did not.

@@ -131,7 +131,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** GitSpace settles of this workspace's requests the platform has not taken yet; alarm owner `credit-settles`. */
   private readonly creditSettles: CreditSettleOutbox;
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+    // Large monorepos (~45k+ files) write >2M FTS5 shadow-table rows during initial code-search indexing.
+    super(ctx, env, { storageBreakerRows: 15_000_000 });
     this.changes = new LiveChanges(ctx.storage, this.liveNotify);
     this.environment = new SpaceEnvironmentStore(ctx.storage, this.changes);
     this.createTables();
@@ -664,7 +665,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
           step('copied');
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
-          if (!/too_large|413|stalled for/iu.test(msg)) throw error;
+          if (!/too_large|413|stalled for|agent:\s*(?:409|500)|body is gone/iu.test(msg)) throw error;
           await refork();
         }
       },
