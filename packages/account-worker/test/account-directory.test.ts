@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, credentialProtocolBase64, DEVICE_SOCKET_PROTOCOL, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, type CloudProjectSummary, type CloudWorkspaceDefinition, type DeviceInvite } from '@gitspace/protocol';
+import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { accountDirectoryMessageSchema, workspaceStatusMessageSchema, type AccountDirectoryMessage } from '@gitspace/protocol/account-directory';
 import { http, HttpResponse } from 'msw';
 import { UserProjectIndexDO, ProjectAuthorityDO } from '../src/project-authority.js';
@@ -144,6 +145,22 @@ describe('account directory projection', () => {
       expect(publisher.version()).toBe(7);
       expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name='directory_outbox'").toArray()).toEqual([]);
     });
+  });
+
+  it('exposes attachedMachineIds for cloud workspaces without adding legacy placements', async () => {
+    const index = env.USER_PROJECTS.getByName('attached-machines-test');
+    expect(await index.publishDirectory({ ...source, cursor: 1 })).toBe(true);
+    expect(await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine] })).toBe(true);
+    expect(await index.publishDirectory({
+      source: 'space', cursor: 1, state: null,
+      runtime: RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: workspace.id }),
+      attachedMachineIds: [machine.id],
+    })).toBe(true);
+    const snapshot = await index.directorySnapshot();
+    expect(snapshot.placements).toEqual([]);
+    expect(snapshot.workspaces).toEqual([
+      expect.objectContaining({ id: workspace.id, cloudRuntime: true, attachedMachineIds: [machine.id] }),
+    ]);
   });
 });
 

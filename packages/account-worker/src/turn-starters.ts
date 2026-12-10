@@ -77,6 +77,24 @@ export function turnStartersSince(storage: DurableObjectStorage, since: number):
     .map((row) => ({ principalId: row.principal_id, at: row.at }));
 }
 
+/** The most recent non-system person who prompted this workspace, or null if none recorded yet. */
+export function lastHumanPrompter(storage: DurableObjectStorage): string | null {
+  const row = storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM turn_prompts WHERE principal_id <> ? ORDER BY at DESC, rowid DESC LIMIT 1', SYSTEM_ACTOR).toArray()[0];
+  return row?.principal_id ?? null;
+}
+
+/** One-line header prepended to a user prompt when the prompter changes (or starts on a shared handle). */
+export function formatPrompterHeader(actorName: string, previousName: string | null): string {
+  return `[Prompter changed: now ${actorName}${previousName ? ` (was ${previousName})` : ''}.]`;
+}
+
+/** Conversation notice emitted when a workspace's handle holders change. */
+export function formatHandleChangeNotice(holders: readonly { name: string }[]): string {
+  if (holders.length === 0) return 'Workspace handle is now free (no current holders).';
+  if (holders.length === 1) return `Workspace handle changed: ${holders[0]!.name} now holds this workspace.`;
+  return `Workspace handle changed: ${holders.map((holder) => holder.name).join(', ')} now share this workspace's handle.`;
+}
+
 /** Most co-authors a turn's commits name (`RuntimeToolDispatchSchema`). */
 const CO_AUTHORS = 64;
 

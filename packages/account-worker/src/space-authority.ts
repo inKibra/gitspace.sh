@@ -46,7 +46,7 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
-import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
   replyToNote, takeBackNote,
@@ -117,6 +117,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Loaded before any request; set once the space has cloud runtime state (see `hasCloudRuntime`). */
   private cloudRuntime: z.infer<typeof RuntimeIdentitySchema> | null = null;
   private cloudRuntimePublished = false;
+  private publishedAttachedMachines: string | null = null;
   private alarmLine: Promise<void> = Promise.resolve();
   /** Fleet catalog writes of this workspace's assignments, run one at a time (`publishMachineAssignments`). */
   private assignmentsLine: Promise<void> = Promise.resolve();
@@ -169,9 +170,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     createWorkspaceMetadataTables(this.ctx.storage);
   }
 
+  private attachedMachineIds(): string[] {
+    return [...new Set(this.attachmentRows().filter(item => item.state !== 'detached').map(item => item.machineId))].sort();
+  }
+
   directoryPublication(): Extract<DirectoryPublication, { source: 'space' }> | null {
     const state = this.get();
-    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime } : null;
+    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() } : null;
   }
 
   /** The account directory learns once that this space is a cloud workspace; it then ignores the legacy placement. */
@@ -179,7 +184,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.cloudRuntime = identity;
     if (this.cloudRuntimePublished) return;
     this.cloudRuntimePublished = true;
-    this.directory.publish({ source: 'space', state: this.get(), runtime: identity });
+    const attached = this.attachedMachineIds();
+    this.publishedAttachedMachines = JSON.stringify(attached);
+    this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
     void this.ctx.storage.put('directory.runtimePublished', true);
   }
 
@@ -1218,11 +1225,34 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
   /** Submits `input` as `actor`'s prompt. */
+  /** Prepends a one-line prompter header when a different person prompts (or on the first human prompt of a shared handle). */
+  private async withPrompterNotice(input: RuntimeIdentity, text: string, actor: TurnActor): Promise<string> {
+    if (actor.principalId === SYSTEM_TURN_ACTOR.principalId) return text;
+    const previous = lastHumanPrompter(this.ctx.storage);
+    let notify = previous !== null && previous !== actor.principalId;
+    if (!notify && previous === null) {
+      const holders = await workspaceHolders(this.env, input.workspaceId).catch(() => [] as string[]);
+      notify = holders.length > 1;
+    }
+    if (!notify) return text;
+    const people = new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople().catch(() => [])).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const actorName = people.get(actor.principalId) ?? actor.principalId;
+    const previousName = previous === null ? null : (people.get(previous) ?? previous);
+    return `${formatPrompterHeader(actorName, previousName)}\n\n${text}`;
+  }
+  /** Notifies an already-started workspace conversation when its handle holders change. */
+  async runtimeHandleChanged(raw: { projectId: string; workspaceId: string; holders: readonly { principalId: string; name: string }[] }): Promise<void> {
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    const runtime = await this.getRuntime({ projectId: raw.projectId, workspaceId: raw.workspaceId });
+    await runtime.notice(formatHandleChangeNotice(raw.holders));
+  }
+  /** Submits `input` as `actor`'s prompt. */
   private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor) {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
+    const promptText = await this.withPrompterNotice(input, input.text, actor);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
-      async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
+      async () => runtime.submit({ ...input, text: await withCaptureSummaries(promptText, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
     this.auditPrompt(audit, input);
     return result;
   }
@@ -1393,9 +1423,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
     const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
-    const command = { ...prompt, text, requestId: prompt.requestId ?? crypto.randomUUID() };
+    const deliveredText = await this.withPrompterNotice(input, text, by);
+    const command = { ...prompt, text: deliveredText, requestId: prompt.requestId ?? crypto.randomUUID() };
     const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
     if (notes.length) {
       markNotesSent(this.ctx.storage, { noteIds: notes.map((note) => note.noteId), requestId: command.requestId });
@@ -1628,6 +1659,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ])));
     if (sourceFailure) throw sourceFailure.error;
     this.assignmentsWritten = written;
+    const attached = [...new Set(live.map(row => row.attachment.machineId))].sort();
+    const attachedKey = JSON.stringify(attached);
+    if (attachedKey !== this.publishedAttachedMachines) {
+      this.publishedAttachedMachines = attachedKey;
+      this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
+    }
     if (this.ctx.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='assignments'").toArray().length) await this.scheduleAlarm('assignments', null);
   }
 
@@ -1826,7 +1863,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         return value;
       });
       const state = this.get();
-      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime });
+      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() });
       this.changes.wake();
       return { status: 'ok', value };
     } catch (error) {

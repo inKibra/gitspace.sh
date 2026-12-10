@@ -12,7 +12,7 @@ export const directoryPublicationSchema = z.discriminatedUnion('source', [
     /** Each workspace's relations by workspace id; a workspace without a row has none. */
     relations: z.record(z.string(), WorkspaceRelationsSchema) }),
   /** `runtime` is set once the space has cloud runtime state; such a workspace lives in the cloud and its legacy placement is ignored. */
-  z.object({ source: z.literal('space'), cursor: streamCursorSchema, state: SpaceAuthorityRecordSchema.nullable(), runtime: RuntimeIdentitySchema.nullable().default(null) }),
+  z.object({ source: z.literal('space'), cursor: streamCursorSchema, state: SpaceAuthorityRecordSchema.nullable(), runtime: RuntimeIdentitySchema.nullable().default(null), attachedMachineIds: z.array(z.string()).default([]) }),
   z.object({ source: z.literal('fleet'), cursor: streamCursorSchema, machines: accountDirectorySnapshotSchema.shape.machines }),
 ]);
 export type DirectoryPublication = z.infer<typeof directoryPublicationSchema>;
@@ -93,7 +93,14 @@ export class AccountDirectoryProjection {
     }
     // Rows stored before `runtime` existed decode without it.
     const cloud = new Set<string>(sources.flatMap((source) => source.source === 'space' && source.runtime ? [source.runtime.workspaceId] : []));
-    const workspaces = definitions.map((workspace) => ({ ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null }));
+    const attachedBySpace = new Map<string, string[]>();
+    for (const source of sources) {
+      if (source.source === 'space' && source.runtime && (source.attachedMachineIds?.length ?? 0) > 0) attachedBySpace.set(source.runtime.workspaceId, source.attachedMachineIds!);
+    }
+    const workspaces = definitions.map((workspace) => {
+      const attached = attachedBySpace.get(workspace.id);
+      return { ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null, ...(attached ? { attachedMachineIds: attached } : {}) };
+    });
     const bySpace = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
     const byMachine = new Map(machines.map((machine) => [machine.id, machine]));
     const placements: AccountDirectorySnapshot['placements'] = [];
