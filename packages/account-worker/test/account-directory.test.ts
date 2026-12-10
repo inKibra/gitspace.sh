@@ -162,6 +162,17 @@ describe('account directory projection', () => {
       expect.objectContaining({ id: workspace.id, cloudRuntime: true, attachedMachineIds: [machine.id] }),
     ]);
   });
+
+  it('populates attachedMachineIds from FleetCatalog machineWorkspaces even before a space republishes', async () => {
+    const index = env.USER_PROJECTS.getByName('fleet-attached-machines-test');
+    expect(await index.publishDirectory({ ...source, cursor: 1 })).toBe(true);
+    expect(await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine], machineWorkspaces: { [workspace.id]: [machine.id] } })).toBe(true);
+    const snapshot = await index.directorySnapshot();
+    expect(snapshot.placements).toEqual([]);
+    expect(snapshot.workspaces).toEqual([
+      expect.objectContaining({ id: workspace.id, attachedMachineIds: [machine.id] }),
+    ]);
+  });
 });
 
 describe('directory WebSocket authentication', () => {

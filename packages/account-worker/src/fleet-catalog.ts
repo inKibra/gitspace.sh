@@ -176,6 +176,10 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         await this.ctx.storage.put(STOP_TIMEOUTS_RESETTLED, true);
       }
       this.ctx.storage.sql.exec("DELETE FROM fleet_alarms WHERE owner='directory'");
+      if (await this.ctx.storage.get('directory.machineWorkspacesPublished') !== true) {
+        if (Object.keys(this.storedMachineWorkspaces()).length > 0) this.publishFleetDirectory();
+        await this.ctx.storage.put('directory.machineWorkspacesPublished', true);
+      }
       await this.armProvisioning();
       await this.armImageDeadlines();
       await this.armOperations();
@@ -200,9 +204,21 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.ctx.storage.delete(`machine-discard:${machineId}`);
   }
 
+  private storedMachineWorkspaces(): Record<string, string[]> {
+    const byWorkspace: Record<string, string[]> = {};
+    for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; machine_id: string }>('SELECT workspace_id, machine_id FROM machine_workspaces ORDER BY workspace_id, machine_id').toArray()) {
+      (byWorkspace[row.workspace_id] ??= []).push(row.machine_id);
+    }
+    return byWorkspace;
+  }
+
+  private publishFleetDirectory(): void {
+    this.directory.publish({ source: 'fleet', machines: this.storedMachines(), machineWorkspaces: this.storedMachineWorkspaces() });
+  }
+
   async directoryPublication(): Promise<Extract<DirectoryPublication, { source: 'fleet' }>> {
     await this.confirmPresence(null);
-    return { source: 'fleet', cursor: this.directory.version(), machines: this.storedMachines() };
+    return { source: 'fleet', cursor: this.directory.version(), machines: this.storedMachines(), machineWorkspaces: this.storedMachineWorkspaces() };
   }
 
   private scheduleAlarm(owner: 'provisioning' | 'images' | 'idle' | 'operations' | 'sweeps', timestamp: number | null): Promise<void> {
@@ -749,12 +765,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.confirmPresence(machineId);
     const machine = this.storedMachine(machineId);
     if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled account machine');
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, workspace.workspaceId, workspace.projectId);
+    const inserted = this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, workspace.workspaceId, workspace.projectId).rowsWritten;
+    if (inserted > 0) this.publishFleetDirectory();
     return { connected: this.presenceConnected(machineId) };
   }
 
   detachMachineWorkspace(machineId: string, workspaceId: string): void {
-    this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId);
+    const deleted = this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId).rowsWritten;
+    if (deleted > 0) this.publishFleetDirectory();
   }
 
   /** The workspaces holding a non-detached attachment of this machine: machine-wide assignment reads and presence
@@ -1076,7 +1094,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       else this.ctx.storage.sql.exec('INSERT INTO machine_operations(machine_id,operation_id,deadline_at) VALUES(?,?,?) ON CONFLICT(machine_id) DO UPDATE SET operation_id=excluded.operation_id,deadline_at=excluded.deadline_at WHERE operation_id<>excluded.operation_id', input.id, input.operationId, Date.now() + MACHINE_OPERATION_LEASE_MS);
       this.changes.mark('machines');
     });
-    this.directory.publish({ source: 'fleet', machines: this.storedMachines() });
+    this.publishFleetDirectory();
     this.changes.wake();
     this.ctx.waitUntil(this.armOperations());
     if (input.provider === 'cloudflare-sandbox' && input.state === 'online' && input.desiredState === 'online'
@@ -1118,7 +1136,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       return removed;
     });
     if (removed) {
-      this.directory.publish({ source: 'fleet', machines: this.storedMachines() });
+      this.publishFleetDirectory();
       this.changes.wake();
     }
     return removed;

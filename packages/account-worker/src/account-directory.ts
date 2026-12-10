@@ -13,7 +13,7 @@ export const directoryPublicationSchema = z.discriminatedUnion('source', [
     relations: z.record(z.string(), WorkspaceRelationsSchema) }),
   /** `runtime` is set once the space has cloud runtime state; such a workspace lives in the cloud and its legacy placement is ignored. */
   z.object({ source: z.literal('space'), cursor: streamCursorSchema, state: SpaceAuthorityRecordSchema.nullable(), runtime: RuntimeIdentitySchema.nullable().default(null), attachedMachineIds: z.array(z.string()).default([]) }),
-  z.object({ source: z.literal('fleet'), cursor: streamCursorSchema, machines: accountDirectorySnapshotSchema.shape.machines }),
+  z.object({ source: z.literal('fleet'), cursor: streamCursorSchema, machines: accountDirectorySnapshotSchema.shape.machines, machineWorkspaces: z.record(z.string(), z.array(z.string())).optional() }),
 ]);
 export type DirectoryPublication = z.infer<typeof directoryPublicationSchema>;
 export type DirectorySource = DirectoryPublication extends infer P ? P extends DirectoryPublication ? Omit<P, 'cursor'> : never : never;
@@ -78,8 +78,12 @@ export class AccountDirectoryProjection {
     const relations: Record<string, WorkspaceRelations | null> = {};
     const projectRevisions: Record<string, number> = Object.fromEntries(visible.map((project) => [project.id, 0]));
     let machines: AccountDirectorySnapshot['machines'] = [];
+    let fleetWorkspaces: Record<string, string[]> = {};
     for (const source of sources) {
-      if (source.source === 'fleet') machines = source.machines;
+      if (source.source === 'fleet') {
+        machines = source.machines;
+        fleetWorkspaces = source.machineWorkspaces ?? {};
+      }
       if (source.source === 'project' && ids.has(source.project.id)) {
         projectRevisions[source.project.id] = source.cursor;
         definitions.push(...source.workspaces.filter((workspace) => workspace.projectId === source.project.id));
@@ -93,13 +97,20 @@ export class AccountDirectoryProjection {
     }
     // Rows stored before `runtime` existed decode without it.
     const cloud = new Set<string>(sources.flatMap((source) => source.source === 'space' && source.runtime ? [source.runtime.workspaceId] : []));
-    const attachedBySpace = new Map<string, string[]>();
+    const attachedBySpace = new Map<string, Set<string>>();
+    for (const [workspaceId, idsForWorkspace] of Object.entries(fleetWorkspaces)) {
+      if (idsForWorkspace.length > 0) attachedBySpace.set(workspaceId, new Set(idsForWorkspace));
+    }
     for (const source of sources) {
-      if (source.source === 'space' && source.runtime && (source.attachedMachineIds?.length ?? 0) > 0) attachedBySpace.set(source.runtime.workspaceId, source.attachedMachineIds!);
+      if (source.source === 'space' && source.runtime && (source.attachedMachineIds?.length ?? 0) > 0) {
+        const set = attachedBySpace.get(source.runtime.workspaceId) ?? new Set<string>();
+        for (const machineId of source.attachedMachineIds!) set.add(machineId);
+        attachedBySpace.set(source.runtime.workspaceId, set);
+      }
     }
     const workspaces = definitions.map((workspace) => {
       const attached = attachedBySpace.get(workspace.id);
-      return { ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null, ...(attached ? { attachedMachineIds: attached } : {}) };
+      return { ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null, ...(attached && attached.size > 0 ? { attachedMachineIds: [...attached].sort() } : {}) };
     });
     const bySpace = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
     const byMachine = new Map(machines.map((machine) => [machine.id, machine]));
