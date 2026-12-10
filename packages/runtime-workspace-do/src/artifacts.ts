@@ -243,36 +243,58 @@ export class ArtifactsCodeStore {
 
   /** The first checkpoint of a workspace: its branch tip, or `source`, another workspace's checkpoint (uncommitted
    * edits included) whose objects its fork holds. */
-  async initialCheckpoint(repository: string, workspaceId: string, branch: string, source: RuntimeGitCheckpoint | null = null) {
-    const commit = await this.resolveRef(repository, `refs/heads/${branch}`);
+  async initialCheckpoint(
+    repository: string,
+    workspaceId: string,
+    branch: string,
+    source: RuntimeGitCheckpoint | null = null,
+    recovery: { fallbackCommit?: string | null; recoverFromCheckpointRef?: boolean } | null = null,
+  ) {
+    let commit = await this.resolveRef(repository, `refs/heads/${branch}`);
     const repo = await this.binding.get(repositorySchema.parse(repository));
     const checkpointRef = `refs/gitspace/spaces/${workspaceId}/checkpoints`;
     // Creation is replayable at the same tip (a concurrent first read creates it too), but never rewinds an advanced ref.
-    const createCheckpointRef = async (target: string) => {
+    const createRef = async (ref: string, target: string) => {
       const info = await repo.info();
       const token = await repo.createToken('write', 60);
-      try { await publishRef({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref: checkpointRef, previous: null, commit: target }); }
-      catch (error) { if (await this.resolveRef(repository, checkpointRef) !== target) throw error; }
+      try { await publishRef({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref, previous: null, commit: target }); }
+      catch (error) {
+        const current = ref.startsWith('refs/heads/') ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
+        if (current !== target) throw error;
+      }
       finally { await repo.revokeToken(token.id); }
     };
     try {
       if (source) {
         if (!await repo.readCommit(source.worktreeCommit)) throw new Error(`The source workspace's working copy ${source.worktreeCommit} is not in ${repository}`);
-        await createCheckpointRef(source.worktreeCommit);
+        await createRef(checkpointRef, source.worktreeCommit);
         return { ...source, checkpointRef, branch };
       }
       if (commit === null) {
         // A missing destination branch in a populated fork is not an empty import.
         // HEAD is represented by omitting ref, not by the literal string "HEAD".
-        if ((await repo.log({ limit: 1 })).length > 0) return null;
-        const initial = await initializeArtifactsRepository(repo, { workspaceId, branch });
-        return { checkpointRef, headCommit: null, branch, indexCommit: initial.indexCommit, trackedWorktreeCommit: initial.trackedWorktreeCommit, worktreeCommit: initial.worktreeCommit, indexTree: initial.tree, worktreeTree: initial.tree };
+        if ((await repo.log({ limit: 1 })).length > 0) {
+          if (!recovery) return null;
+          // Self-heal a populated workspace fork whose branch ref was not published (or lost)
+          // if the workspace's own checkpoint ref or recorded source commit is already present.
+          const checkpointTip = recovery.recoverFromCheckpointRef ? await this.resolveAdvertisedRef(repository, checkpointRef) : null;
+          const fallback = recovery.fallbackCommit ?? null;
+          const recovered = checkpointTip && await repo.readCommit(checkpointTip)
+            ? checkpointTip
+            : (fallback && await repo.readCommit(fallback) ? fallback : null);
+          if (!recovered) return null;
+          await createRef(`refs/heads/${branch}`, recovered);
+          commit = recovered;
+        } else {
+          const initial = await initializeArtifactsRepository(repo, { workspaceId, branch });
+          return { checkpointRef, headCommit: null, branch, indexCommit: initial.indexCommit, trackedWorktreeCommit: initial.trackedWorktreeCommit, worktreeCommit: initial.worktreeCommit, indexTree: initial.tree, worktreeTree: initial.tree };
+        }
       }
       const metadata = await repo.readCommit(commit);
       if (!metadata) throw new Error('Initial workspace commit is unavailable');
       // A fork holds the source's default branch, and this workspace's checkpoint ref only where creation copied the
       // commit it starts from there. Publish that ref before the runtime can persist or hand out its checkpoint.
-      await createCheckpointRef(commit);
+      await createRef(checkpointRef, commit);
       return { checkpointRef, headCommit: commit, branch, indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: metadata.treeHash, worktreeTree: metadata.treeHash };
     } finally { await disposeArtifactsRepository(repo); }
   }
@@ -710,9 +732,9 @@ export class ArtifactsCodeStore {
     return head;
   }
 
-  /** Resolve imported tags and PR heads from advertised refs, peeling annotated tags through the binding. */
+  /** Resolve imported tags, PR heads, and workspace checkpoint refs from advertised refs, peeling annotated tags through the binding. */
   async resolveAdvertisedRef(repository: string, ref: string): Promise<string | null> {
-    if (!/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head)$/u.test(ref)) throw new Error('Unsupported advertised ref');
+    if (!/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head|gitspace\/.+)$/u.test(ref)) throw new Error('Unsupported advertised ref');
     const repo = await this.binding.get(repositorySchema.parse(repository));
     try {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('read', 60)]);

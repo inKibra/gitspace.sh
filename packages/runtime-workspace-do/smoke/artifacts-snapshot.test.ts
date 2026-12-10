@@ -518,6 +518,28 @@ test('binding fake resolves omitted refs through actual HEAD without accepting f
   } finally { await f.close(); }
 });
 
+test('initialCheckpoint self-heals a missing branch ref on a populated fork from checkpointRef or fallbackCommit', async () => {
+  const f = await fixture('trunk');
+  const request = spyOn(globalThis, 'fetch').mockImplementation(Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => f.request(String(input), init), { preconnect: fetch.preconnect }));
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected repository operation'); };
+  const repo: ArtifactsRepo = { ...f.repo, [Symbol.dispose]() {}, listTokens: unsupported, readBlob: unsupported, readFile: unsupported, fork: unsupported };
+  const code = new ArtifactsCodeStore({ get: async () => repo, list: unsupported, create: unsupported, import: unsupported, delete: unsupported });
+  try {
+    const tip = f.previous.worktreeCommit;
+    // 1. Populated fork missing refs/heads/pr-298, but holding its own checkpoint ref -> self-heals branch ref.
+    await git.writeRef({ fs, dir: f.dir, ref: 'refs/gitspace/spaces/ws-298/checkpoints', value: tip, force: true });
+    const fromCheckpoint = await code.initialCheckpoint('fixture', 'ws-298', 'pr-298', null, { recoverFromCheckpointRef: true });
+    expect(fromCheckpoint).toMatchObject({ branch: 'pr-298', headCommit: tip, worktreeCommit: tip });
+    expect(await code.resolveRef('fixture', 'refs/heads/pr-298')).toBe(tip);
+
+    // 2. Populated fork missing both refs/heads/pr-299 and checkpoint ref, with fallbackCommit present -> self-heals both.
+    const fromFallback = await code.initialCheckpoint('fixture', 'ws-299', 'pr-299', null, { recoverFromCheckpointRef: true, fallbackCommit: tip });
+    expect(fromFallback).toMatchObject({ branch: 'pr-299', headCommit: tip, worktreeCommit: tip });
+    expect(await code.resolveRef('fixture', 'refs/heads/pr-299')).toBe(tip);
+    expect(await code.resolveAdvertisedRef('fixture', 'refs/gitspace/spaces/ws-299/checkpoints')).toBe(tip);
+  } finally { request.mockRestore(); await f.close(); }
+});
+
 test('machine deltas merge onto cloud files and index with clean text merges, explicit conflicts and deterministic retry', async () => {
   const f = await fixture();
   try {

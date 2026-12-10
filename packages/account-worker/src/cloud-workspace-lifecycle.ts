@@ -394,7 +394,13 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
       await code.createWorkspaceRepository({ workspaceId: resolved.id, name, donor: artifactsRepositoryOf(layout, project.id, source.repo.repoId), source: source.repository, start: source.checkpoint?.worktreeCommit ?? source.sourceCommit });
       await advance();
       // The fork's default branch can share the workspace branch's name; the workspace branch starts at its own source commit.
-      if (source.sourceCommit !== null) await code.setBranch(name, resolved.branch, source.sourceCommit);
+      if (source.sourceCommit !== null) {
+        await code.setBranch(name, resolved.branch, source.sourceCommit);
+        const verified = await code.resolveRef(name, `refs/heads/${resolved.branch}`);
+        if (verified !== source.sourceCommit) {
+          throw new Error(`Workspace branch refs/heads/${resolved.branch} in ${name} did not settle at ${source.sourceCommit} (resolved ${verified ?? 'null'})`);
+        }
+      }
       await advance();
     }
     const workspace = await authority.putWorkspace(revise(resolved, { lifecycle: 'active' }));

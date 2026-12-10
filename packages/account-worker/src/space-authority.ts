@@ -630,6 +630,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     });
     let previous: z.infer<typeof RuntimeGitCheckpointSchema> | undefined;
     let previousBranchTip: string | null = null;
+    let previousCheckpointTip: string | null = null;
     const result = await runtime.cloudFiles.changeBranch({
       checkpoint: target,
       validate: async current => {
@@ -645,6 +646,24 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         previousBranchTip = await code.resolveRef(repository, `refs/heads/${branch}`);
         // The workspace's branch never loses commits it holds beyond its checkout either.
         if (refresh && previousBranchTip !== null && previousBranchTip !== current.headCommit && await baseCheckoutHolds(code, repositories, previousBranchTip, head, kept)) throw new Error(`The base workspace's ${branch} already holds ${head.slice(0, 7)}`);
+        // Self-heal a split-brain where an earlier base update advanced checkpointRef in Artifacts
+        // and then failed before SpaceAuthorityDO persisted the new snapshot to SQLite. Only adopt
+        // the live checkpoint tip when it is verified to be a clean commit on the base line, so a
+        // concurrent uncommitted/local edit on checkpointRef is never clobbered.
+        const liveCheckpointTip = await code.resolveAdvertisedRef(repository, target.checkpointRef);
+        if (liveCheckpointTip !== null && liveCheckpointTip !== current.worktreeCommit) {
+          if (refresh) {
+            const holds = await baseCheckoutHolds(code, repositories, liveCheckpointTip, head, kept);
+            if (holds && liveCheckpointTip !== head) throw new Error(`The base workspace's checkpoint already holds ${head.slice(0, 7)}`);
+            previousCheckpointTip = liveCheckpointTip;
+          } else if (liveCheckpointTip === previousBranchTip || await code.readCommit(source, liveCheckpointTip) !== null) {
+            previousCheckpointTip = liveCheckpointTip;
+          } else {
+            previousCheckpointTip = current.worktreeCommit;
+          }
+        } else {
+          previousCheckpointTip = current.worktreeCommit;
+        }
       },
       publish: async () => {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
@@ -661,7 +680,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
           step('copy-branch');
           await code.copyCommit(source, repository, `refs/heads/${branch}`, head, previousBranchTip);
           step('copy-checkpoint');
-          await code.copyCommit(source, repository, target.checkpointRef, head, previous.worktreeCommit);
+          if (previousCheckpointTip !== head) {
+            await code.copyCommit(source, repository, target.checkpointRef, head, previousCheckpointTip);
+          }
           step('copied');
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);

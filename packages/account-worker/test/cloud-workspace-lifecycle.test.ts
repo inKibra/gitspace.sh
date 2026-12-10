@@ -1650,4 +1650,55 @@ describe('cloud workspace lifecycle with no machines', () => {
     const activeNames = (await authority.listWorkspaces()).filter(w => w.kind === 'worktree' && w.lifecycle === 'active').map(w => w.name).sort();
     expect(activeNames).toEqual(['Parallel 1', 'Parallel 2', 'Parallel 3']);
   });
+
+  it('self-heals a base checkpoint split-brain when checkpointRef holds an earlier clean main commit, but refuses a diverged checkpoint', async () => {
+    const { userId, project, artifacts } = await cloudProject('Base checkpoint split-brain');
+    const c1 = commit('1'), c2 = commit('2'), c3 = commit('3'), diverged = commit('d');
+    cloudHistory({ [c1]: [], [c2]: [c1], [c3]: [c2], [diverged]: [c1] });
+    const projectRepo = `project-${project.id}`;
+    const baseRepo = `workspace-${project.id}`;
+    const checkpointRef = `refs/gitspace/spaces/${project.id}/checkpoints`;
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c1);
+    artifacts.refs.set(`${baseRepo} refs/heads/main`, c1);
+
+    // Open base workspace at c1 so DO SQLite persists runtime_code_snapshot = c1.
+    const space = env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
+    const identity = { projectId: project.id, workspaceId: project.id };
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: c1, worktreeCommit: c1 });
+
+    // Simulate crash after an earlier base update pushed c2 to Artifacts checkpointRef before DO SQLite persisted it,
+    // while origin/main has now advanced to c3.
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c3);
+    artifacts.refs.set(`${baseRepo} refs/heads/main`, c2);
+    artifacts.refs.set(`${baseRepo} ${checkpointRef}`, c2);
+
+    await space.runtimeSetBaseBranch(identity, project.revision, 'main');
+    expect(artifacts.refs.get(`${baseRepo} refs/heads/main`)).toBe(c3);
+    expect(artifacts.refs.get(`${baseRepo} ${checkpointRef}`)).toBe(c3);
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: c3, worktreeCommit: c3 });
+
+    // Now simulate a genuine concurrent diverged commit on checkpointRef — Update base MUST refuse without clobbering it.
+    const c4 = commit('4');
+    cloudHistory({ [c1]: [], [c2]: [c1], [c3]: [c2], [c4]: [c3], [diverged]: [c1] });
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c4);
+    artifacts.refs.set(`${baseRepo} ${checkpointRef}`, diverged);
+    await runInDurableObject(space, async instance => {
+      await expect(instance.runtimeSetBaseBranch(identity, project.revision, 'main')).rejects.toThrow(/lacks, so it was not moved/);
+    });
+    expect(artifacts.refs.get(`${baseRepo} ${checkpointRef}`)).toBe(diverged);
+  });
+
+  it('fails workspace creation instead of activating when refs/heads/<branch> does not settle in Artifacts', async () => {
+    const { client, project, artifacts, authority, settle } = await cloudProject('Unsettled branch ref');
+    // Simulate setBranch returning without publishing refs/heads/<branch>.
+    artifacts.setBranch.mockImplementation(async () => {});
+
+    const queued = await client.workspace.create({ projectId: project.id, name: 'PR 298', branch: 'parth/pde-11976', phase: 'review', sourceKind: 'base', sourceRef: '' });
+    if (queued.status === 'error') throw queued.error;
+    const op = await settle(queued.value.operation.id);
+    expect(op.state).toBe('failed');
+    expect(op.error).toContain('did not settle');
+    const ws = await authority.getWorkspace(queued.value.workspace.id);
+    expect(ws?.lifecycle).toBe('failed');
+  });
 });

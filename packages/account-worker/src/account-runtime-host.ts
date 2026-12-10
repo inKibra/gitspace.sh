@@ -5,7 +5,7 @@ import { createDocumentMarkdown } from './document-markdown.js';
 import { createChatAttachmentRenditions } from './chat-attachments.js';
 import { InspectorCloudArtifacts, readInspectorContext } from './account-inspector-data.js';
 import { workersAiRecording } from './dictation.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import type { RuntimeAttachment, RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { forwardTunnelRequest } from './relay-request.js';
 import { createRuntimeServices, type RuntimeIdentity } from './runtime-services.js';
@@ -273,7 +273,22 @@ export async function createAccountWorkspaceRuntime(
         await ensureProjectCodeRepository(env, code, project, entry.id);
         return code.initialCheckpoint(name, identity.workspaceId, entry.baseBranch);
       }
-      return code.initialCheckpoint(name, identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage, repositoryKey(list, repo)));
+      const branch = branchRef.slice('refs/heads/'.length);
+      const sourceCheckpoint = readSourceCheckpoint(ctx.storage, repositoryKey(list, repo));
+      const checkpoint = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint);
+      if (checkpoint !== null || current.kind !== 'worktree' || repo.repoId !== list[0]?.repoId) return checkpoint;
+      // If refs/heads/<branch> was absent on a populated worktree fork, self-heal from its checkpointRef
+      // or recorded sourceCommit (and re-seed from the project repository if needed).
+      const definition = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId);
+      const recovery = { recoverFromCheckpointRef: true, fallbackCommit: definition?.sourceCommit ?? null };
+      const recovered = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint, recovery);
+      if (recovered !== null) return recovered;
+      if (!definition?.sourceCommit) return null;
+      const projectRepo = artifactsProjectRepository(identity.projectId);
+      if (await code.readCommit(projectRepo, definition.sourceCommit) === null) return null;
+      await code.createWorkspaceRepository({ workspaceId: identity.workspaceId, name, donor: artifactsWorkspaceRepository(identity.projectId), source: projectRepo, start: definition.sourceCommit });
+      await code.setBranch(name, branch, definition.sourceCommit);
+      return code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint, recovery);
     },
     settings,
     retainedRules: createRuntimeRuleServices({ code, repository, ref }),
