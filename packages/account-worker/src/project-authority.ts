@@ -2669,7 +2669,9 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM canonical_sessions WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM artifact_scope_history WHERE scope_id IN (SELECT scope_id FROM artifact_scopes WHERE workspace_id=?)', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM artifact_scopes WHERE workspace_id=?', workspaceId);
-    this.ctx.storage.sql.exec('UPDATE artifact_shares SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL', new Date().toISOString(), workspaceId);
+    const removedAt = new Date().toISOString();
+    this.ctx.storage.sql.exec('UPDATE artifact_shares SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL', removedAt, workspaceId);
+    this.ctx.storage.sql.exec("UPDATE operations SET dismissed_at=?,revision=revision+1,updated_at=? WHERE workspace_id=? AND state='failed' AND dismissed_at IS NULL", removedAt, removedAt, workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM hosted_routes WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspaces WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_relations WHERE workspace_id=?', workspaceId);
@@ -2938,6 +2940,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       `SELECT * FROM operations AS failure WHERE input_json IS NOT NULL AND dismissed_at IS NULL AND (state != 'succeeded' OR updated_at >= ?)
         AND NOT (state = 'failed' AND EXISTS (SELECT 1 FROM operations AS later WHERE later.input_json IS NOT NULL AND later.kind = failure.kind
           AND later.workspace_id IS failure.workspace_id AND later.created_at > failure.created_at))
+        AND NOT (state = 'failed' AND workspace_id IS NOT NULL AND EXISTS (SELECT 1 FROM deleted_workspaces AS deleted WHERE deleted.workspace_id = failure.workspace_id))
         ORDER BY created_at DESC LIMIT 100`, recent,
     ).toArray().map(projectOperation);
   }

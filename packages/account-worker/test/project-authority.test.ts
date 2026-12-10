@@ -473,6 +473,30 @@ describe('ProjectAuthorityDO', () => {
       expect(restarted.getProject()).toMatchObject({ revision: rebased.revision, repositories: [{ id: 'origin', url: 'https://github.com/meadowlark/site-v2.git', path: '.', baseBranch: 'develop' }] });
     });
   });
+
+  it('auto-dismisses failed operations when removing a workspace and hides orphaned failed operations of deleted workspaces', async () => {
+    const stub = projectEnv.PROJECT_AUTHORITY.getByName('deleted-workspace-ops');
+    const project = await stub.bootstrap({ id: 'deleted-workspace-ops', name: 'Cleanup', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+    await stub.putWorkspace({ id: 'ws-broken', projectId: project.id, kind: 'worktree', name: 'Broken', branch: 'broken', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'failed', goalId: null, expectedRevision: 0 });
+    await runInDurableObject(stub, (_instance, state) => {
+      const now = new Date().toISOString();
+      state.storage.sql.exec(
+        "INSERT INTO operations(operation_id,project_id,workspace_id,kind,state,steps_json,error,revision,created_by,created_at,updated_at,input_json) VALUES('op-ws-failed',?,?,'workspace.create','failed','[]','copy failed',1,'user',?,?, '{}')",
+        project.id, 'ws-broken', now, now,
+      );
+      state.storage.sql.exec("INSERT INTO deleted_workspaces(workspace_id) VALUES('ws-already-deleted')");
+      state.storage.sql.exec(
+        "INSERT INTO operations(operation_id,project_id,workspace_id,kind,state,steps_json,error,revision,created_by,created_at,updated_at,input_json) VALUES('op-orphan-failed',?,?,'workspace.create','failed','[]','stale orphan',1,'user',?,?, '{}')",
+        project.id, 'ws-already-deleted', now, now,
+      );
+    });
+    // Orphaned failed op for already-deleted workspace is already excluded; live workspace's failed op is still visible.
+    expect((await stub.visibleOperations()).map((op) => op.id)).toEqual(['op-ws-failed']);
+    // Removing the workspace dismisses its failed op too.
+    expect(await stub.removeWorkspace('ws-broken')).toBe(true);
+    expect(await stub.visibleOperations()).toEqual([]);
+    expect(await stub.getOperation('op-ws-failed')).toMatchObject({ dismissedAt: expect.any(String) });
+  });
 });
 
 describe('UserProjectIndexDO', () => {
