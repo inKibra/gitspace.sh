@@ -83,9 +83,9 @@ export function lastHumanPrompter(storage: DurableObjectStorage): string | null 
   return row?.principal_id ?? null;
 }
 
-/** One-line header prepended to a user prompt when the prompter changes (or starts on a shared handle). */
+/** Standalone conversation notice emitted before a user prompt when the prompter changes (or starts on a shared handle). */
 export function formatPrompterHeader(actorName: string, previousName: string | null): string {
-  return `[Prompter changed: now ${actorName}${previousName ? ` (was ${previousName})` : ''}.]`;
+  return previousName ? `Prompter changed: now ${actorName} (was ${previousName}).` : `Prompter: ${actorName}.`;
 }
 
 /** Conversation notice emitted when a workspace's handle holders change. */

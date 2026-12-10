@@ -1241,34 +1241,34 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
   /** Submits `input` as `actor`'s prompt. */
-  /** Prepends a one-line prompter header when a different person prompts (or on the first human prompt of a shared handle). */
-  private async withPrompterNotice(input: RuntimeIdentity, text: string, actor: TurnActor): Promise<string> {
-    if (actor.principalId === SYSTEM_TURN_ACTOR.principalId) return text;
+  /** Emits a standalone Handle notice before a user prompt when a different person prompts (or on the first human prompt of a shared handle). */
+  private async emitPrompterNotice(runtime: WorkspaceRuntime, identity: RuntimeIdentity, requestId: string, actor: TurnActor): Promise<void> {
+    if (actor.principalId === SYSTEM_TURN_ACTOR.principalId) return;
     const previous = lastHumanPrompter(this.ctx.storage);
     let notify = previous !== null && previous !== actor.principalId;
     if (!notify && previous === null) {
-      const holders = await workspaceHolders(this.env, input.workspaceId).catch(() => [] as string[]);
+      const holders = await workspaceHolders(this.env, identity.workspaceId).catch(() => [] as string[]);
       notify = holders.length > 1;
     }
-    if (!notify) return text;
+    if (!notify) return;
     const people = new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople().catch(() => [])).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
     const actorName = people.get(actor.principalId) ?? actor.principalId;
     const previousName = previous === null ? null : (people.get(previous) ?? previous);
-    return `${formatPrompterHeader(actorName, previousName)}\n\n${text}`;
+    await runtime.notice(formatPrompterHeader(actorName, previousName), `prompter:${requestId}`, 'Handle');
   }
   /** Notifies an already-started workspace conversation when its handle holders change. */
   async runtimeHandleChanged(raw: { projectId: string; workspaceId: string; holders: readonly { principalId: string; name: string }[] }): Promise<void> {
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
     const runtime = await this.getRuntime({ projectId: raw.projectId, workspaceId: raw.workspaceId });
-    await runtime.notice(formatHandleChangeNotice(raw.holders));
+    await runtime.notice(formatHandleChangeNotice(raw.holders), undefined, 'Handle');
   }
   /** Submits `input` as `actor`'s prompt. */
   private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor) {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
-    const promptText = await this.withPrompterNotice(input, input.text, actor);
+    await this.emitPrompterNotice(runtime, input, input.requestId, actor);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
-      async () => runtime.submit({ ...input, text: await withCaptureSummaries(promptText, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
+      async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
     this.auditPrompt(audit, input);
     return result;
   }
@@ -1439,8 +1439,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
     const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
-    const deliveredText = await this.withPrompterNotice(input, text, by);
-    const command = { ...prompt, text: deliveredText, requestId: prompt.requestId ?? crypto.randomUUID() };
+    const requestId = prompt.requestId ?? crypto.randomUUID();
+    await this.emitPrompterNotice(runtime, input, requestId, by);
+    const command = { ...prompt, text, requestId };
     const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
