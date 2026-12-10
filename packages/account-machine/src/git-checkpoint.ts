@@ -176,7 +176,30 @@ export async function createGitIntermediateCheckpoint(input: {
       const ignored = Bun.spawn(['git', 'check-ignore', '-q', '--', path], { cwd: input.repositoryPath, env: hardenedGitEnvironment(Bun.env), stdout: 'ignore', stderr: 'ignore' });
       if (await ignored.exited === 0) throw new GitCheckpointError('portable path', `${path} is ignored and may contain machine-local or secret state`);
     }
-    if (portablePaths.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...portablePaths], { env: indexEnvironment, signal });
+    const existingPaths = async (paths: string[]): Promise<string[]> => {
+      const kept: string[] = [];
+      for (const path of paths) {
+        signal?.throwIfAborted();
+        try {
+          await lstat(resolve(input.repositoryPath, path));
+          kept.push(path);
+        } catch (error) {
+          if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
+          throw error;
+        }
+      }
+      return kept;
+    };
+    const toAdd = await existingPaths(portablePaths);
+    if (toAdd.length > 0) {
+      try {
+        await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...toAdd], { env: indexEnvironment, signal });
+      } catch (error) {
+        if (!(error instanceof GitCheckpointError) || !error.message.includes('did not match any files')) throw error;
+        const remaining = await existingPaths(toAdd);
+        if (remaining.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...remaining], { env: indexEnvironment, signal });
+      }
+    }
     await lfs.sanitize(temporaryIndex, 'added');
     const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const worktreeCommit = await commitTree(

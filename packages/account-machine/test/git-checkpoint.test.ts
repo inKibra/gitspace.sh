@@ -550,6 +550,20 @@ describe('Git intermediate checkpoint', () => {
     await expect(createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'space-a', revision: 2, portableUntrackedPaths: ['../outside'] })).rejects.toThrow('outside');
   });
 
+  it('skips vanished untracked portable paths instead of failing git add', async () => {
+    const { source } = fixture();
+    writeFileSync(join(source, 'still-here.txt'), 'present\n');
+    const checkpoint = await createGitIntermediateCheckpoint({
+      repositoryPath: source,
+      spaceId: 'vanished',
+      revision: 1,
+      portableUntrackedPaths: ['zz-probe.test.ts', 'still-here.txt'],
+    });
+    const paths = git(source, 'ls-tree', '-r', '--name-only', checkpoint.worktreeCommit).split('\n');
+    expect(paths).toContain('still-here.txt');
+    expect(paths).not.toContain('zz-probe.test.ts');
+  });
+
   it('runs nothing a checkout plants in .git during a checkpoint and its LFS capture, and an agent\'s commit still runs its hooks through GitSpace\'s', async () => {
     const { root, source } = fixture();
     const ran = join(root, 'planted.log');
