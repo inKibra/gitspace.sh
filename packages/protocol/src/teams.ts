@@ -736,6 +736,7 @@ export const PROCEDURE_POLICY = {
   'project.remote.checkInterval': visible,
   'project.remote.setCheckInterval': settings,
   'project.remote.setFollowRewrites': settings,
+  'project.remote.setAutoUpdateBase': settings,
   'project.delete': settings,
   'project.operation': visible,
   'project.operations.retry': settings,

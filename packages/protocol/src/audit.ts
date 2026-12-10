@@ -497,6 +497,7 @@ export const PROCEDURE_AUDIT = {
   'project.remote.checkInterval': null,
   'project.remote.setCheckInterval': setting,
   'project.remote.setFollowRewrites': setting,
+  'project.remote.setAutoUpdateBase': setting,
   'project.delete': setting,
   'project.operation': null,
   'project.operations.retry': setting,

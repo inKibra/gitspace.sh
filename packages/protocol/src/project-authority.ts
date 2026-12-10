@@ -162,13 +162,14 @@ export type BaseResetGrant = z.infer<typeof baseResetGrantSchema>;
  * the account's project list keeps the newest. */
 export const baseRewriteSchema = z.object({
   follow: z.boolean(),
+  autoUpdate: z.boolean().default(false),
   diverged: baseDivergenceSchema.nullable(),
   lastReset: baseResetSchema.nullable(),
   grant: baseResetGrantSchema.nullable(),
   version: z.number().int().nonnegative(),
 });
 export type BaseRewrite = z.infer<typeof baseRewriteSchema>;
-export const NO_BASE_REWRITE: BaseRewrite = { follow: false, diverged: null, lastReset: null, grant: null, version: 0 };
+export const NO_BASE_REWRITE: BaseRewrite = { follow: false, autoUpdate: false, diverged: null, lastReset: null, grant: null, version: 0 };
 
 /** Where a reset at `at` (epoch ms) keeps the head of `branch` it replaced. */
 export function replacedBaseRef(branch: string, at: number): string {

@@ -345,6 +345,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'project.remote.checkInterval': 'cloud',
   'project.remote.setCheckInterval': 'cloud',
   'project.remote.setFollowRewrites': 'cloud',
+  'project.remote.setAutoUpdateBase': 'cloud',
   'project.delete': 'cloud',
   'project.operation': 'cloud',
   'project.operations.retry': 'cloud',

@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Result } from 'better-result';
 import { tenantRootPrivateKey } from './setup.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
-import { changeAgentWorkspace, queueBaseRewriteCheck, updateCloudProjectBase } from '../src/cloud-workspace-lifecycle.js';
+import { changeAgentWorkspace, queueAutoBaseUpdate, queueBaseRewriteCheck, updateCloudProjectBase } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { WORKER_VERSION } from '../src/storage-quarantine.js';
@@ -1532,6 +1532,33 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('4') });
     expect((await authority.getProject())?.rewrite).toMatchObject({ grant: null, lastReset: { kind: 'confirmed', from: commit('2'), to: commit('4'), kept: keptRef } });
     expect(notices.mock.calls.at(-1)?.[1]).toContain(`The replaced head is kept as ${keptRef}`);
+  });
+
+  it('auto-updates base when enabled and prompts the project agent to repair or explain on failure', async () => {
+    const { client, project, authority, settle } = await rewrittenProject('Auto-updated base');
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false } as never);
+
+    // Off by default: queueAutoBaseUpdate is a no-op.
+    expect(await queueAutoBaseUpdate(env, project.id, 'main', 'push')).toBeNull();
+    expect(submitted).not.toHaveBeenCalled();
+
+    // Enable auto-update via RPC.
+    expect(await client.project.remote.setAutoUpdateBase({ projectId: project.id, enabled: true })).toMatchObject({ status: 'ok', value: { enabled: true } });
+    expect((await authority.getProject())?.rewrite?.autoUpdate).toBe(true);
+
+    // Origin diverged while follow=false: the auto-update fails AND prompts the project agent to repair or explain.
+    const queued = await queueAutoBaseUpdate(env, project.id, 'main', 'push');
+    expect(queued).not.toBeNull();
+    expect(await settle(queued?.id ?? '')).toMatchObject({ state: 'failed' });
+    expect(submitted).toHaveBeenCalledTimes(1);
+    expect(submitted.mock.calls[0]?.[0]).toMatchObject({
+      projectId: project.id,
+      workspaceId: project.id,
+      requestId: `auto-update-base:${queued?.id}`,
+      whenBusy: 'followUp',
+      text: expect.stringContaining('Automatic Update base for branch `main` from origin failed (triggered by push'),
+    });
+    expect((submitted.mock.calls[0]?.[0] as { text: string }).text).toContain('repair it if you can safely do so');
   });
 
   it('selectRunnableOperations enforces parallel cap, FIFO project barrier, same-workspace serialization, and symmetric stack exclusion', () => {

@@ -681,6 +681,9 @@ const UpdateBaseRequestSchema = z.object({
    * origin): a copy that diverged is recorded, and reset only when the project follows rewrites; one that would
    * fast-forward is left for Update base. */
   detect: z.enum(['push', 'check']).optional(),
+  /** Queued automatically because the project's `autoUpdate` setting is on (from a push webhook or scheduled Check
+   * origin). On failure, prompts the project agent to repair it or explain what went wrong. */
+  auto: z.enum(['push', 'check']).optional(),
 });
 /** How long a confirmed reset to origin waits for the machine copy that makes it. */
 const MACHINE_RESET_GRANT_MS = 15 * 60_000;
@@ -770,6 +773,34 @@ export async function queueBaseRewriteCheck(env: Env, projectId: string, branch:
   });
 }
 
+/** Queues an automatic Update base when the project's `autoUpdate` setting is enabled and `branch` is its base branch.
+ * Coalesces safely if another project operation is already queued or running. */
+export async function queueAutoBaseUpdate(env: Env, projectId: string, branch: string, source: 'push' | 'check'): Promise<CloudProjectOperation | null> {
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.getProject();
+  if (!project || project.lifecycle !== 'active' || project.baseBranch !== branch || project.repositoryReference === null || !(project.rewrite?.autoUpdate ?? false)) return null;
+  if (!isSupportedBranchName(branch)) return null;
+  return queueOperation(authority, {
+    projectId, workspaceId: null, kind: 'project.updateBase',
+    steps: labelled(['Fast-forward the project base branch from origin', 'Move the clean base checkout']),
+    summary: `${branch} from origin (auto)`,
+    request: { auto: source },
+  }).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'auto_base_update_not_queued', projectId, message: failureMessage(error) }));
+    return null;
+  });
+}
+
+function autoBaseUpdateFailurePrompt(branch: string, source: 'push' | 'check', operationId: string, reason: string): string {
+  return [
+    `Automatic Update base for branch \`${branch}\` from origin failed (triggered by ${source}, operation ${operationId}):`,
+    '',
+    reason,
+    '',
+    'Please diagnose why the automatic base update failed and repair it if you can safely do so (for example, finish or clean up uncommitted state in the base checkout and retry updating the base branch). If it cannot be repaired safely on your own (such as a force-pushed/diverged branch or missing credentials), do not force anything—explain clearly what failed and what a person needs to do.',
+  ].join('\n');
+}
+
 /**
  * Update base: the project's copy of its base branch moves to the origin's head as a fast-forward, then the clean idle
  * base checkout follows through the base-branch change's same-branch refresh. A copy a machine already moved or reset
@@ -784,15 +815,18 @@ export async function queueBaseRewriteCheck(env: Env, projectId: string, branch:
  */
 async function runProjectUpdateBase({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const { projectId } = operation;
-  const { copied, reset, detect } = UpdateBaseRequestSchema.parse(request ?? {});
-  const project = await requireActiveProject(authority, projectId);
-  const reference = project.repositoryReference;
-  if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
-  const branch = project.baseBranch;
-  const rewrite = project.rewrite ?? NO_BASE_REWRITE;
+  const { copied, reset, detect, auto } = UpdateBaseRequestSchema.parse(request ?? {});
   const identity = { projectId, workspaceId: projectId };
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`);
-  const code = new ArtifactsCodeStore(env.ARTIFACTS);
+  let branchForError = 'base';
+  try {
+    const project = await requireActiveProject(authority, projectId);
+    const reference = project.repositoryReference;
+    if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
+    const branch = project.baseBranch;
+    branchForError = branch;
+    const rewrite = project.rewrite ?? NO_BASE_REWRITE;
+    const code = new ArtifactsCodeStore(env.ARTIFACTS);
   await ensureProjectCodeRepository(env, code, project);
   const repository = artifactsProjectRepository(projectId);
   const ref = `refs/heads/${branch}`;
@@ -868,7 +902,22 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   const outcome = done !== null ? resetNoticeText(done) : moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
   const text = left === null ? outcome : `${outcome} The base workspace was left for later: ${left}`;
   await space.runtimeProjectNotice(identity, text);
-  if (left !== null) throw new Error(text);
+    if (left !== null) throw new Error(text);
+  } catch (error) {
+    if (auto !== undefined) {
+      const reason = failureMessage(error);
+      await space.runtimeSubmit({
+        projectId,
+        workspaceId: projectId,
+        requestId: `auto-update-base:${operation.id}`,
+        text: autoBaseUpdateFailurePrompt(branchForError, auto, operation.id, reason),
+        whenBusy: 'followUp',
+      }).catch((promptError: unknown) => {
+        console.warn(JSON.stringify({ event: 'auto_base_update_prompt_failed', projectId, operationId: operation.id, message: failureMessage(promptError) }));
+      });
+    }
+    throw error;
+  }
 }
 
 /** Queues permanently deleting a project in any state. */

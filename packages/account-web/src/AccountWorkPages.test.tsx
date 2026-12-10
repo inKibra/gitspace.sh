@@ -13,13 +13,13 @@ import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShel
 import type { Directory } from './useAccountDirectory.js';
 import { Toasts } from './toasts.js';
 const rpc = vi.hoisted(() => ({
-  updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })),
+  updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })), setAutoUpdateBase: vi.fn(async ({ enabled }: { enabled: boolean }) => ({ status: 'ok', value: { enabled } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
   repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(), resetBase: vi.fn(), proofs: new Array<string>(),
 }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: {
   github: { projectAccess: rpc.projectAccess, repositoryAccess: rpc.repositoryAccess, install: { start: rpc.installStart } },
-  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
+  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval, setAutoUpdateBase: rpc.setAutoUpdateBase }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
   runtime: { attachment: { cache: { request: rpc.attach } } },
 },
 // A call confirmed with the passkey carries its proof.
@@ -169,7 +169,7 @@ it('shows a base branch origin rewrote with its three counts, resets it only wit
   const origin = '4'.repeat(40);
   const diverged: BaseDivergence = { branch: 'main', copy, origin, source: 'push', seenAt: checkedAt, added: 1654, replaced: 207, onlyInGitSpace: 3 };
   const rewritten: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/inKibra/alpha.git', remote: { head: origin, checkedAt, behind: true },
-    rewrite: { follow: false, diverged, lastReset: null, grant: null, version: 1 } };
+    rewrite: { follow: false, autoUpdate: false, diverged, lastReset: null, grant: null, version: 1 } };
   rpc.proofs = [];
   rpc.resetBase.mockResolvedValueOnce({ status: 'ok', value: { operation: { id: 'reset-1' }, machine: null } });
   await render({}, [rewritten]);
@@ -193,7 +193,7 @@ it('shows a base branch origin rewrote with its three counts, resets it only wit
   // Once reset, its line names the kept ref and offers Restore, confirmed with the passkey from the head it holds now.
   const kept = 'refs/gitspace/replaced/main/1765108800000';
   const lastReset: BaseReset = { branch: 'main', from: copy, to: origin, kept, kind: 'confirmed', at: checkedAt, added: 1654, replaced: 207, onlyInGitSpace: 3 };
-  await render({}, [{ ...rewritten, remote: { head: origin, checkedAt, behind: false }, rewrite: { follow: false, diverged: null, lastReset, grant: null, version: 2 } }]);
+  await render({}, [{ ...rewritten, remote: { head: origin, checkedAt, behind: false }, rewrite: { follow: false, autoUpdate: false, diverged: null, lastReset, grant: null, version: 2 } }]);
   expect(container.querySelector('[aria-label="Origin rewrote main"]')).toBeNull();
   expect(container.querySelector('[aria-label="Last reset of main"]')?.textContent).toContain(kept);
   await act(() => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Restore previous main')?.click());

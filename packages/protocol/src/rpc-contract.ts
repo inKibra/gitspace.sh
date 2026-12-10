@@ -865,6 +865,15 @@ export const setProjectFollowRewritesContract = gitspaceRpc
   .output(wire.object({ follow: wire.boolean }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Auto-update the base branch: when on, pushes to the origin's base branch and scheduled origin checks queue Update
+ * base automatically; if an auto-update fails, the project agent is prompted to repair it or explain what went wrong.
+ * Off by default. Returns the setting now in force. */
+export const setProjectAutoUpdateBaseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, enabled: wire.boolean }))
+  .output(wire.object({ enabled: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** One branch on a project's origin and the commit it names, as a machine read it (`project.remote.branches`). */
 const OriginBranchCodec = wire.object({ branch: wire.string, commit: wire.string });
 
@@ -4360,7 +4369,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     resetBase: resetProjectBaseContract,
     seed: projectSeedContract,
     seedOperation: projectSeedOperationContract,
-    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract },
+    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract, setAutoUpdateBase: setProjectAutoUpdateBaseContract },
     delete: deleteProjectContract,
     operation: projectOperationContract,
     operations: { retry: retryProjectOperationContract, dismiss: dismissProjectOperationContract },

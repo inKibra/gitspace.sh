@@ -417,10 +417,10 @@ describe('ProjectAuthorityDO', () => {
 
     // The record starts once something is recorded, and the account's list takes it.
     const followed = await stub.updateBaseRewrite({ follow: true });
-    expect(followed.rewrite).toEqual({ follow: true, diverged: null, lastReset: null, grant: null, version: 1 });
+    expect(followed.rewrite).toEqual({ follow: true, autoUpdate: false, diverged: null, lastReset: null, grant: null, version: 1 });
     expect((await index.list()).find(entry => entry.id === project.id)?.rewrite).toEqual(followed.rewrite);
     // A copy saved earlier, with an older record or none, never replaces it.
-    await index.put({ ...project, rewrite: { follow: false, diverged: null, lastReset: null, grant: null, version: 0 } });
+    await index.put({ ...project, rewrite: { follow: false, autoUpdate: false, diverged: null, lastReset: null, grant: null, version: 0 } });
     await index.put(project);
     expect((await index.list()).find(entry => entry.id === project.id)?.rewrite?.follow).toBe(true);
   });

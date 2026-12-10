@@ -641,6 +641,35 @@ describe('GitHub App', () => {
     expect(await authority.operationRequest(queued?.id ?? '')).toEqual({ detect: 'push' });
   });
 
+  it('queues automatic Update base on ordinary pushes to base branch only when autoUpdate is enabled', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    const pantry = await project('Pantry auto', 'https://github.com/inkibra/pantry');
+    installationApi(key, 92, 'inKibra', { names: ['inKibra/pantry'] });
+    expect(outcome(await setupCallback(92, 'install', await installState())).get('github')).toBe('installed');
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${pantry.id}`);
+    const history = artifactsHistory();
+    const root = history.commit([], `project-${pantry.id}`);
+    history.ref(`project-${pantry.id}`, 'refs/heads/main', root);
+    const next = history.commit([root]);
+    const push = async (deliveryId: string, change: { ref: string; after: string; forced: boolean }) => {
+      const body = JSON.stringify({ installation: { id: 92 }, repository: { full_name: 'inKibra/pantry' }, deleted: false, ...change });
+      expect((await deliver('push', deliveryId, body, await signature(body))).status).toBe(202);
+      return (await github().state()).deliveries.find((delivery) => delivery.id === deliveryId)?.outcome;
+    };
+    const ops = async () => (await authority.visibleOperations()).filter((operation) => operation.kind === 'project.updateBase');
+
+    await authority.updateBaseRewrite({ autoUpdate: true });
+    expect(await push('push-other-branch', { ref: 'refs/heads/feature', after: next, forced: false })).toBe(`feature → ${next.slice(0, 7)} for 1 project`);
+    expect(await ops()).toEqual([]);
+
+    expect(await push('push-main-auto', { ref: 'refs/heads/main', after: next, forced: false })).toBe(`main → ${next.slice(0, 7)} for 1 project; base update queued in 1 project`);
+    const [queued] = await ops();
+    expect(queued).toMatchObject({ kind: 'project.updateBase', summary: 'main from origin (auto)' });
+    expect(await authority.operationRequest(queued?.id ?? '')).toEqual({ auto: 'push' });
+  });
+
   it('checks a covered origin only with an installation token, recording tracked branches it lacks as absent', async () => {
     const key = await rsaKey('pkcs1');
     await createApp(key);

@@ -18,7 +18,7 @@ import { personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
-import { queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
+import { queueAutoBaseUpdate, queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
 import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
 import { acrossRelease } from './release-worker.js';
@@ -1140,8 +1140,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason.message : String(result.reason)] : []);
     const moved = `${branch} → ${head === null ? 'deleted' : head.slice(0, 7)} for ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}`;
     const queued = payload.forced && head !== null ? await Promise.allSettled(projects.map((project) => queueBaseRewriteCheck(this.env, project.id, branch, 'push'))) : [];
+    const autoQueued = !payload.forced && head !== null ? await Promise.allSettled(projects.map((project) => queueAutoBaseUpdate(this.env, project.id, branch, 'push'))) : [];
     const checks = queued.filter((result) => result.status === 'fulfilled' && result.value !== null).length;
-    const recorded = checks === 0 ? moved : `${moved}; rewrite checked in ${checks} ${checks === 1 ? 'project' : 'projects'}`;
+    const autoUpdates = autoQueued.filter((result) => result.status === 'fulfilled' && result.value !== null).length;
+    const parts = [moved];
+    if (checks > 0) parts.push(`rewrite checked in ${checks} ${checks === 1 ? 'project' : 'projects'}`);
+    if (autoUpdates > 0) parts.push(`base update queued in ${autoUpdates} ${autoUpdates === 1 ? 'project' : 'projects'}`);
+    const recorded = parts.join('; ');
     return failures.length === 0 ? recorded : `${recorded}; ${failures.length} failed: ${failures[0]}`;
   }
 
