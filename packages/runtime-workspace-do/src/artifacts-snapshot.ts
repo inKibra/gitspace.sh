@@ -421,20 +421,37 @@ function packStream(reader: PacketReader, chunks: AsyncGenerator<Uint8Array>, ve
 /** What a copy tells the source the destination holds: `haves`, and the `boundaries` below which it may hold nothing.
  * `disjoint`: the destination's history continues below the window, and the source holds none of where it does. */
 export type CopyNegotiation = { haves: readonly string[]; boundaries: readonly string[]; disjoint: boolean };
-/** Destination commits a copy reads to negotiate, newest first. */
-export const NEGOTIATION_WINDOW = 256;
-const NEGOTIATION_HAVES = 32;
+/** Destination commits a copy reads to negotiate, newest first (capped at Artifacts' 1000-entry log page). */
+export const NEGOTIATION_WINDOW = 1000;
+const NEGOTIATION_HAVES = 64;
 
-/** What a copy tells the source from the destination's newest commits (`log` order, at most `NEGOTIATION_WINDOW`): the
- * newest `NEGOTIATION_HAVES` are haves, and each commit whose parent is outside the window is a boundary. That is where
- * the destination's history stops (a machine seed's base, a shallow copy's cut; Artifacts advertises none), or the
- * window's edge, which costs at most objects the destination already holds. Without boundaries a source omits every
- * object older history holds (SIMPLIFICATION 55). Declaring each have a boundary instead made GitHub ignore the haves
- * unless one was in the copied commit's history, so a switch to a diverged branch sent its whole history (139). A
- * boundary is declared only where `sourceHolds` one of its parents outside the window: below a commit the source holds
- * no parent of, it has no history to omit objects from. Artifacts drops a have declared shallow from a request that
- * deepens, which a copy falls back to (`transferCommit`): measured 2026-11-28 on an 870 MB monorepo, a destination
- * holding only the source's shallow root got 173 MB with the root declared and 39 MB without. */
+/** Pick up to `NEGOTIATION_HAVES` commits spanning the full window: the newest 16 consecutively, then exponentially
+ * strided commits across the rest (always including the window's tail) so PRs branched hundreds of commits back still
+ * hit a common have instead of forcing a full-history pack. */
+function selectNegotiationHaves(window: readonly { hash: string }[]): string[] {
+  if (window.length <= NEGOTIATION_HAVES) return window.map(entry => entry.hash);
+  const indices = new Set<number>();
+  for (let i = 0; i < 16; i++) indices.add(i);
+  indices.add(window.length - 1);
+  const remaining = NEGOTIATION_HAVES - indices.size;
+  const span = window.length - 1 - 16;
+  for (let step = 1; step <= remaining; step++) {
+    const idx = 16 + Math.floor((span * (step * step)) / (remaining * remaining));
+    indices.add(Math.min(idx, window.length - 1));
+  }
+  return [...indices].sort((a, b) => a - b).map(i => window[i]!.hash);
+}
+
+/** What a copy tells the source from the destination's newest commits (`log` order, at most `NEGOTIATION_WINDOW`): up to
+ * `NEGOTIATION_HAVES` commits spanning the window are haves, and each commit whose parent is outside the window is a
+ * boundary. That is where the destination's history stops (a machine seed's base, a shallow copy's cut; Artifacts
+ * advertises none), or the window's edge, which costs at most objects the destination already holds. Without boundaries
+ * a source omits every object older history holds (SIMPLIFICATION 55). Declaring each have a boundary instead made
+ * GitHub ignore the haves unless one was in the copied commit's history, so a switch to a diverged branch sent its
+ * whole history (139). A boundary is declared only where `sourceHolds` one of its parents outside the window: below a
+ * commit the source holds no parent of, it has no history to omit objects from. Artifacts drops a have declared shallow
+ * from a request that deepens, which a copy falls back to (`transferCommit`): measured 2026-11-28 on an 870 MB
+ * monorepo, a destination holding only the source's shallow root got 173 MB with the root declared and 39 MB without. */
 export async function copyNegotiation(window: readonly { hash: string; parents: readonly string[] }[], sourceHolds: (commit: string) => Promise<boolean>): Promise<CopyNegotiation> {
   const listed = new Set(window.map(entry => entry.hash));
   const edges = (await Promise.all(window.map(async entry => {
@@ -442,7 +459,7 @@ export async function copyNegotiation(window: readonly { hash: string; parents: 
     return outside.length ? [{ hash: entry.hash, held: (await Promise.all(outside.map(sourceHolds))).some(Boolean) }] : [];
   }))).flat();
   const boundaries = edges.filter(edge => edge.held).map(edge => edge.hash);
-  return { haves: window.slice(0, NEGOTIATION_HAVES).map(entry => entry.hash), boundaries, disjoint: edges.length > 0 && boundaries.length === 0 };
+  return { haves: selectNegotiationHaves(window), boundaries, disjoint: edges.length > 0 && boundaries.length === 0 };
 }
 
 /** A source's upload-pack refused a pack request. `limitable`: it answered 5xx to a request carrying haves without a
