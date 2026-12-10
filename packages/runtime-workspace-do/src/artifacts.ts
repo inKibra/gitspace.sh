@@ -628,6 +628,43 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(target); }
   }
 
+  /** Whether `destination`'s recent history at `from` shares no commit with `source` (including shallow roots whose
+   * commits are absent from `source`, or deeper windows with `negotiation.disjoint`). */
+  async isDisjoint(source: string, destination: string, from: string | null): Promise<boolean> {
+    const [origin, target] = await Promise.all([
+      this.binding.get(repositorySchema.parse(source)),
+      this.binding.get(repositorySchema.parse(destination)),
+    ]);
+    try {
+      const window = await target.log({ ...(from === null ? {} : { ref: from }), limit: NEGOTIATION_WINDOW });
+      if (window.length === 0) return true;
+      for (const entry of window) {
+        if (await origin.readCommit(entry.hash) !== null) return false;
+      }
+      return true;
+    } finally {
+      await Promise.all([disposeArtifactsRepository(origin), disposeArtifactsRepository(target)]);
+    }
+  }
+
+  /** Replaces a clean base workspace's repository by re-forking `source`'s default branch and pointing `refs/heads/<branch>`
+   * and `checkpointRef` at `commit`. Avoids a full-tree HTTP git-receive-pack transfer when the base checkout is disjoint
+   * from `source` (for example after a rewritten/force-pushed base branch). */
+  async reforkBaseRepository(input: { workspaceId: string; source: string; destination: string; branch: string; checkpointRef: string; commit: string }): Promise<void> {
+    const { workspaceId, source, destination, branch, checkpointRef, commit } = input;
+    commitSchema.parse(commit);
+    await this.deleteRepository(destination);
+    await this.forkDefaultBranch(source, destination);
+    await this.copyCommit(source, destination, `refs/heads/${branch}`, commit, 'replace');
+    await this.copyCommit(source, destination, checkpointRef, commit, 'replace');
+    const repo = await this.binding.get(repositorySchema.parse(destination));
+    try {
+      const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
+      try { await deleteRefsExcept({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, keep: ref => ref.startsWith('refs/heads/') || ref.startsWith(`refs/gitspace/spaces/${workspaceId}/`) }); }
+      finally { await repo.revokeToken(token.id); }
+    } finally { await disposeArtifactsRepository(repo); }
+  }
+
   /** Fetch an origin ref omitted by the initial import. Keep its objects and exact ref in Artifacts so creation retries
    * no longer depend on the origin. Origin redirects are refused. */
   async importSourceRef(project: ProjectCode, url: string, ref: string, credentials: OriginCredentials): Promise<string> {

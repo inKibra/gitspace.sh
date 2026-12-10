@@ -647,11 +647,26 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       },
       publish: async () => {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
-        step('copy-branch');
-        await code.copyCommit(source, repository, `refs/heads/${branch}`, head, previousBranchTip);
-        step('copy-checkpoint');
-        await code.copyCommit(source, repository, target.checkpointRef, head, previous.worktreeCommit);
-        step('copied');
+        const refork = async () => {
+          step('refork-base');
+          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          step('copied');
+        };
+        if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
+          await refork();
+          return;
+        }
+        try {
+          step('copy-branch');
+          await code.copyCommit(source, repository, `refs/heads/${branch}`, head, previousBranchTip);
+          step('copy-checkpoint');
+          await code.copyCommit(source, repository, target.checkpointRef, head, previous.worktreeCommit);
+          step('copied');
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!/too_large|413|stalled for/iu.test(msg)) throw error;
+          await refork();
+        }
       },
       commit: async () => {
         const latest = await authority.getProject();
