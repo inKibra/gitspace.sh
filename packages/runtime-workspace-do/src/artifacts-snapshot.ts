@@ -515,7 +515,7 @@ async function openCommitPack(input: { remote: string; auth: GitHttpAuth | null;
  * ceiling so a slow or retrying transfer cannot wedge the project operation queue. */
 export const TRANSFER_TIMEOUT_MS = 8 * 60_000;
 /** Maximum silence without network progress or pack bytes before aborting a stalled transfer attempt. */
-export const TRANSFER_IDLE_TIMEOUT_MS = 60_000;
+export const TRANSFER_IDLE_TIMEOUT_MS = 180_000;
 /** History a cloud copy into a destination holding none of it carries, in commits from the copied commit: Artifacts
  * holds recent history only, checkouts read depth 1, and older history stays on the origin. A copy onto history the
  * destination holds sends what it lacks instead, however deep (GitHub ignores haves in a limited request), unless the
