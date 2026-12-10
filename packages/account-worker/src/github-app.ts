@@ -59,7 +59,7 @@ const REPOSITORY_PAGES = 100;
 /** GitHub caps webhook payloads at 25 MB. */
 const WEBHOOK_MAX_BYTES = 25 * 1024 * 1024;
 const DEFAULT_PERMISSIONS: Record<string, 'read' | 'write'> = {
-  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read',
+  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read', actions: 'write',
 };
 /** Installation events reach every App without subscribing, so they are not listed. `release` and `deployment_status`
  * reach watch automations (docs/AUTOMATIONS-DESIGN.md §4a). */
@@ -784,9 +784,36 @@ export class GitHubAppDO extends BudgetedDurableObject {
     ).toArray()[0]?.installation_id ?? null;
   }
 
-  /** A token for one covered repository, narrowed to it and to reading or writing its contents (and workflow files). */
+  /** A token for one covered repository, narrowed to it and to reading or writing its contents, workflows,
+   * plus any Actions / checks / PR / issue scopes the covering installation actually holds. */
   async repositoryToken(repository: string, access: GitHubRepositoryAccess): Promise<GitHubRepositoryToken> {
-    return this.installationToken(repository, access === 'write' ? { contents: 'write', workflows: 'write', metadata: 'read' } : { contents: 'read', metadata: 'read' }, `Reaching ${repository} from the cloud`);
+    const permissions: Record<string, 'read' | 'write'> = access === 'write'
+      ? { contents: 'write', workflows: 'write', metadata: 'read' }
+      : { contents: 'read', metadata: 'read' };
+    const installationId = this.coverage(repository);
+    const row = installationId === null ? undefined : this.installation(installationId);
+    if (row) {
+      const granted = z.record(z.string(), z.string()).safeParse(JSON.parse(row.permissions_json));
+      if (granted.success) {
+        const g = granted.data;
+        const grant = (key: string, wantWrite: boolean): 'read' | 'write' | null => {
+          if (wantWrite && g[key] === 'write') return 'write';
+          if (g[key] === 'read' || g[key] === 'write') return 'read';
+          return null;
+        };
+        for (const [key, wantWrite] of [
+          ['actions', access === 'write'],
+          ['checks', false],
+          ['statuses', false],
+          ['pull_requests', access === 'write'],
+          ['issues', access === 'write'],
+        ] as const) {
+          const level = grant(key, wantWrite);
+          if (level) permissions[key] = level;
+        }
+      }
+    }
+    return this.installationToken(repository, permissions, `Reaching ${repository} from the cloud`);
   }
 
   /** Whether anyone may read `repository`. A private repository must be covered by an installation: a reader's user

@@ -116,13 +116,13 @@ async function createApp(key: RsaKey): Promise<void> {
 }
 
 /** GitHub's side of one installation: it answers only JWTs the App key signed and the token it issued. */
-function installationApi(key: RsaKey, installationId: number, account: string, repositories: { names: string[] }): void {
+function installationApi(key: RsaKey, installationId: number, account: string, repositories: { names: string[]; permissions?: Record<string, string> }): void {
   network.use(
     http.get(`${API}/app/installations/${installationId}`, async ({ request }) => {
       if (!await verifiedClaims(bearer(request), key.publicKey)) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
       return HttpResponse.json({
         id: installationId, account: { login: account, type: 'Organization' }, repository_selection: 'selected',
-        permissions: { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
+        permissions: repositories.permissions ?? { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
       });
     }),
     http.post(`${API}/app/installations/${installationId}/access_tokens`, async ({ request }) => {
@@ -791,6 +791,26 @@ describe('GitHub App', () => {
     await deliver('installation_repositories', 'coverage-changed-again', body, await signature(body));
     expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-4');
     expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-5');
+  });
+
+  it('includes actions, checks, pull_requests, and issues in repositoryToken only when granted on the installation', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    installationApi(key, 92, 'inKibra', {
+      names: ['inKibra/pantry'],
+      permissions: { metadata: 'read', contents: 'write', workflows: 'write', actions: 'write', checks: 'write', statuses: 'write', pull_requests: 'write', issues: 'write' },
+    });
+    expect(outcome(await setupCallback(92, 'install', await installState())).get('github')).toBe('installed');
+    const minted: Array<Record<string, unknown>> = [];
+    network.use(http.post(`${API}/app/installations/92/access_tokens`, async ({ request }) => {
+      minted.push(await request.json() as Record<string, unknown>);
+      return HttpResponse.json({ token: `tok-${minted.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    }));
+    await github().repositoryToken('inKibra/pantry', 'read');
+    await github().repositoryToken('inKibra/pantry', 'write');
+    expect(minted[0]?.permissions).toEqual({ contents: 'read', metadata: 'read', actions: 'read', checks: 'read', statuses: 'read', pull_requests: 'read', issues: 'read' });
+    expect(minted[1]?.permissions).toEqual({ contents: 'write', workflows: 'write', metadata: 'read', actions: 'write', checks: 'read', statuses: 'read', pull_requests: 'write', issues: 'write' });
   });
 
   const read = (url: string, cookie?: string) => SELF.fetch(`${env.ACCOUNT_URL}/v1${url}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
