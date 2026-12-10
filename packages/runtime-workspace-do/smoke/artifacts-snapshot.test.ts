@@ -1058,6 +1058,10 @@ for (const protocolVersion of [0, 2] as const) test(`cloud transfer imports publ
     concurrentBranch = 'refs/heads/racing';
     await expect(code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', concurrentBranch, null)).rejects.toThrow('ref has advanced');
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/racing' })).toBe(target.previous.worktreeCommit);
+    await git.writeRef({ fs, dir: source.dir, ref: 'refs/pull/99/head', value: next });
+    concurrentBranch = 'refs/pull/99/head';
+    expect(await code.importSourceRef(projectCode('test'), 'https://source.invalid/repo.git', 'refs/pull/99/head', null)).toBe(next);
+    expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/pull/99/head' })).toBe(next);
     await code.copyCommit('source', 'target', 'refs/heads/develop', next, head);
     expect(await git.resolveRef({ fs, dir: target.dir, ref: 'refs/heads/develop' })).toBe(next);
     expect((await git.readCommit({ fs, dir: target.dir, oid: next })).commit.parent).toEqual([head]);

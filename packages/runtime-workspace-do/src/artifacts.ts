@@ -424,8 +424,7 @@ export class ArtifactsCodeStore {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('write', TRANSFER_LEASE_SECONDS)]);
       const auth: GitHttpAuth = { kind: 'bearer', token: token.plaintext };
       try {
-        const from = previous === 'replace' ? (await readAdvertisedRefs({ remote: info.remote, auth, refPrefix: ref })).get(ref) ?? null : previous;
-        await transferCommit({ source: origin, destination: { remote: info.remote, auth }, ref, previous: from, commit, negotiation, held: async held => await repo.readCommit(held) !== null });
+        await transferCommit({ source: origin, destination: { remote: info.remote, auth }, ref, previous, commit, negotiation, held: async held => await repo.readCommit(held) !== null });
       } finally { await repo.revokeToken(token.id); }
     } finally { await disposeArtifactsRepository(repo); }
   }
@@ -680,7 +679,8 @@ export class ArtifactsCodeStore {
     const origin = new URL(url);
     if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash) throw new Error('Source import requires a credential-free HTTPS repository root without redirects');
     const branch = ref.startsWith('refs/heads/') && isSupportedBranchName(ref.slice('refs/heads/'.length));
-    if (!branch && !/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head)$/u.test(ref)) throw new Error('Unsupported source ref');
+    const pull = /^refs\/pull\/[1-9][0-9]*\/head$/u.test(ref);
+    if (!branch && !pull && !/^refs\/tags\/.+$/u.test(ref)) throw new Error('Unsupported source ref');
     const { repository } = project;
     const existing = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (existing !== null) return existing;
@@ -688,7 +688,7 @@ export class ArtifactsCodeStore {
     const advertised = await readAdvertisedRefs({ remote: origin.href, auth, refPrefix: ref });
     const object = advertised.get(ref);
     if (!object) throw new SourceRefMissingError({ ref, message: `Source ref ${ref} is not advertised by the ${auth === null ? 'public ' : ''}origin` });
-    await this.fetchIntoRepository(repository, { remote: origin.href, auth }, ref, object, null);
+    await this.fetchIntoRepository(repository, { remote: origin.href, auth }, ref, object, pull ? 'replace' : null);
     const commit = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (!commit) throw new Error(`Imported source ref ${ref} does not resolve to a commit`);
     return commit;
@@ -717,7 +717,7 @@ export class ArtifactsCodeStore {
     try {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('read', 60)]);
       try {
-        const refs = await readAdvertisedRefs({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext } });
+        const refs = await readAdvertisedRefs({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, refPrefix: ref });
         const peeled = refs.get(`${ref}^{}`);
         if (peeled) return peeled;
         const value = refs.get(ref);

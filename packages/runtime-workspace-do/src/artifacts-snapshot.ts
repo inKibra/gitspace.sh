@@ -165,7 +165,7 @@ function createIdleWatchdog(controller: AbortController, idleTimeoutMs: number, 
 
 /** Only newly written objects are packed. Existing objects remain on the server. A streamed pack (a transfer from
  * another repository) is sent as it arrives, never held. */
-export async function publishSnapshotPack(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string; commit: string; pack: Uint8Array | ReadableStream<Uint8Array>; shallow?: readonly string[]; signal?: AbortSignal; onPublicationState?: (certainty: ArtifactsSnapshotError['certainty']) => void; onProgress?: () => void }, request: ArtifactsFetch = fetch): Promise<void> {
+export async function publishSnapshotPack(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string | 'replace'; commit: string; pack: Uint8Array | ReadableStream<Uint8Array>; shallow?: readonly string[]; signal?: AbortSignal; onPublicationState?: (certainty: ArtifactsSnapshotError['certainty']) => void; onProgress?: () => void }, request: ArtifactsFetch = fetch): Promise<void> {
   const remote = gitRemote(input.remote);
   const headers = gitAuthorizationHeaders(input.auth);
   const base = remote.href.replace(/\/$/u, '');
@@ -183,7 +183,7 @@ export async function publishSnapshotPack(input: { remote: string; auth: GitHttp
     if (ref === input.ref && oid && /^[0-9a-f]{40}$/u.test(oid)) old = oid;
   }
   if (old === input.commit) { input.onPublicationState?.('unknown'); return; }
-  if (old !== zero && old !== input.previous) throw new Error(`Snapshot conflict: checkpoint ref has advanced (${input.ref} is at ${old}; this write starts from ${input.previous} and publishes ${input.commit})`);
+  if (input.previous !== 'replace' && old !== zero && old !== input.previous) throw new Error(`Snapshot conflict: checkpoint ref has advanced (${input.ref} is at ${old}; this write starts from ${input.previous} and publishes ${input.commit})`);
   if (!capabilities.includes('report-status')) throw new Error('Git server does not support report-status');
   const shallow = [...new Set(input.shallow)];
   if (shallow.some(oid => !/^[0-9a-f]{40}$/u.test(oid))) throw new Error('Invalid Git shallow boundary');
@@ -540,7 +540,7 @@ export async function transferCommit(
     source: { remote: string; auth: GitHttpAuth | null };
     destination: { remote: string; auth: GitHttpAuth };
     ref: string;
-    previous: string | null;
+    previous: string | null | 'replace';
     commit: string;
     negotiation: CopyNegotiation;
     held: (commit: string) => Promise<boolean>;
