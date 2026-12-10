@@ -801,6 +801,10 @@ function autoBaseUpdateFailurePrompt(branch: string, source: 'push' | 'check', o
   ].join('\n');
 }
 
+function isBaseAgentBusyError(message: string): boolean {
+  return message.includes('Stop the base workspace agent before');
+}
+
 /**
  * Update base: the project's copy of its base branch moves to the origin's head as a fast-forward, then the clean idle
  * base checkout follows through the base-branch change's same-branch refresh. A copy a machine already moved or reset
@@ -902,19 +906,24 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   const outcome = done !== null ? resetNoticeText(done) : moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
   const text = left === null ? outcome : `${outcome} The base workspace was left for later: ${left}`;
   await space.runtimeProjectNotice(identity, text);
-    if (left !== null) throw new Error(text);
+  // For an automatic update, the project copy already fast-forwarded cleanly; if the base checkout only waited
+  // because the base agent is currently running, leave it for the next idle update instead of failing or prompting
+  // the busy agent in a loop.
+  if (left !== null && !(auto !== undefined && isBaseAgentBusyError(left))) throw new Error(text);
   } catch (error) {
     if (auto !== undefined) {
       const reason = failureMessage(error);
-      await space.runtimeSubmit({
-        projectId,
-        workspaceId: projectId,
-        requestId: `auto-update-base:${operation.id}`,
-        text: autoBaseUpdateFailurePrompt(branchForError, auto, operation.id, reason),
-        whenBusy: 'followUp',
-      }).catch((promptError: unknown) => {
-        console.warn(JSON.stringify({ event: 'auto_base_update_prompt_failed', projectId, operationId: operation.id, message: failureMessage(promptError) }));
-      });
+      if (!isBaseAgentBusyError(reason)) {
+        await space.runtimeSubmit({
+          projectId,
+          workspaceId: projectId,
+          requestId: `auto-update-base:${operation.id}`,
+          text: autoBaseUpdateFailurePrompt(branchForError, auto, operation.id, reason),
+          whenBusy: 'followUp',
+        }).catch((promptError: unknown) => {
+          console.warn(JSON.stringify({ event: 'auto_base_update_prompt_failed', projectId, operationId: operation.id, message: failureMessage(promptError) }));
+        });
+      }
     }
     throw error;
   }

@@ -1561,6 +1561,19 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect((submitted.mock.calls[0]?.[0] as { text: string }).text).toContain('repair it if you can safely do so');
   });
 
+  it('does not fail or prompt the project agent when auto-update defers only because the base agent is busy', async () => {
+    const { client, project, authority, settle } = await rewrittenProject('Auto-updated busy base');
+    await authority.updateBaseRewrite({ follow: true });
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false } as never);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSetBaseBranch').mockRejectedValue(new Error('Stop the base workspace agent before moving it forward'));
+
+    expect(await client.project.remote.setAutoUpdateBase({ projectId: project.id, enabled: true })).toMatchObject({ status: 'ok', value: { enabled: true } });
+    const queued = await queueAutoBaseUpdate(env, project.id, 'main', 'push');
+    expect(queued).not.toBeNull();
+    expect(await settle(queued?.id ?? '')).toMatchObject({ state: 'succeeded' });
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
   it('selectRunnableOperations enforces parallel cap, FIFO project barrier, same-workspace serialization, and symmetric stack exclusion', () => {
     const makeOp = (id: string, workspaceId: string | null, kind = 'workspace.create') => ({
       id, projectId: 'proj', workspaceId, kind, state: 'queued' as const, steps: [], error: null,
