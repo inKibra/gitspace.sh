@@ -82,6 +82,30 @@ export function applyProviderCatalog(provider: Provider): Provider {
         }
       }
     }
+    if (provider.id === 'google-vertex') {
+      const anchor = source.find(model => model.id === 'gemini-4-argon') ?? source.find(model => model.api === 'google-vertex');
+      if (anchor) {
+        const ids = new Set(models.map(model => model.id));
+        const extras: Array<{ id: string; name: string; cost: ModelCost; maxTokens: number }> = [
+          { id: 'gemini-4-neon', name: 'Gemini 4 Neon', cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 }, maxTokens: 262_144 },
+          { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 }, maxTokens: 262_144 },
+          { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 }, maxTokens: 262_144 },
+        ];
+        for (const extra of extras) {
+          if (ids.has(extra.id)) continue;
+          models.push({
+            ...anchor,
+            id: extra.id,
+            name: extra.name,
+            reasoning: true,
+            input: ['text', 'image'],
+            contextWindow: 1_048_576,
+            maxTokens: extra.maxTokens,
+            cost: extra.cost,
+          });
+        }
+      }
+    }
     return models;
   };
   return {

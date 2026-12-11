@@ -7,7 +7,7 @@ import { limitContextWindows } from './catalog.js';
 import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution, type CreditMeter } from './selection.js';
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
 import { contextWindowLimits } from './admission.js';
-import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, requestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
+import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, resolveRequestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
 import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { estimatedInputTokens, holdMicros, settlement, type ReportedUsage } from './metering.js';
@@ -192,7 +192,6 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
         ? provider.filterAllModels([known], undefined).length > 0
         : !isModelType(known, 'chat') || !provider.filterModels || provider.filterModels([known], undefined).length > 0;
       if (!allowed) throw new Error(`Model ${model.provider}/${model.id} is disabled in the inference profile`);
-      if (model.provider === 'google-vertex') throw new Error('Ambient Google Vertex credentials are not admitted by inference profiles');
       if (model.headers && Object.keys(model.headers).some(name => credentialHeader.test(name))) throw new Error('Profile catalog contains credential headers');
     }
     /** Where an account is kept: a person's own under `personal:<owner>`, the profile's under the profile. */
@@ -207,9 +206,8 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     function bind(resolved: ResolvedCredential) {
       const provider = providerById.get(resolved.provider);
       if (!provider) throw new Error(`Unknown provider ${resolved.provider}`);
-      const resolvedAuth = requestAuth(resolved);
       const models = createModels({ authContext: noAmbientAuth, modelsStore: options.modelsStore });
-      models.setProvider({ ...(fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal }) => { signal.throwIfAborted(); return { ...resolvedAuth, source: 'Profile vault' }; } } } });
+      models.setProvider({ ...(fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal }) => { signal.throwIfAborted(); return { ...(await resolveRequestAuth(resolved, signal)), source: 'Profile vault' }; } } } });
       return models;
     }
     /** Models bound to `account`; a person's own account binds only while its owner may still pay. */

@@ -13,6 +13,7 @@ import { admitProfileProviders } from './admission.js';
 import { applyProviderCatalog } from './catalog.js';
 import { claudeCode, type ClaudeCodeTransport } from './claude-code-request.js';
 import { fastServingProvider } from './fast.js';
+import { resolveVertexAuth } from './google-vertex-auth.js';
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 import { expandedLength, requestImages, type ImageRequestTransport } from './image-requests.js';
 import { GATEWAY_METADATA_HEADER, GITSPACE_GATEWAY_HOST, gatewayMetadata, gitspaceAuth, gitspaceProvider, type GatewayTags } from './gitspace.js';
@@ -101,6 +102,14 @@ export function requestAuth(resolved: ResolvedCredential): AuthResult {
       return { auth: { apiKey: credential.access, headers: { 'ChatGPT-Account-ID': credential.accountId } } };
     default: return { auth: { apiKey: credential.access, ...(credential.baseUrl ? { baseUrl: credential.baseUrl } : {}), ...(credential.headers ? { headers: credential.headers } : {}) } };
   }
+}
+
+/** Async auth resolution: mints/caches OAuth tokens for vaulted Google Vertex service-account JSONs. */
+export async function resolveRequestAuth(resolved: ResolvedCredential, signal?: AbortSignal): Promise<AuthResult> {
+  if (resolved.provider === 'google-vertex' && resolved.credential.type === 'api_key') {
+    return resolveVertexAuth(resolved.credential.key, signal ? { signal } : {});
+  }
+  return requestAuth(resolved);
 }
 
 export const noAmbientAuth = { env: async () => undefined, fileExists: async () => false };
@@ -206,7 +215,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     };
     if (attempt.method === 'webSearch') {
       // A GitSpace row's endpoint names `{CLOUDFLARE_GATEWAY_ID}`, which the auth's env fills in.
-      const auth = requestAuth(attempt.credential);
+      const auth = await resolveRequestAuth(attempt.credential, signal);
       const outcome = await searchWithModel(resolveCloudflareModel(attempt.model, auth.env), auth.auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
       yield* reports.splice(0);
       yield outcome;
@@ -217,7 +226,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     if (attempt.model.api === 'bedrock-converse-stream') context = await replaceImages(context, async part => { const token = standIn(part.data); tokens.push(token); return token; });
     try {
       const models = createModels({ authContext: noAmbientAuth, modelsStore: new InMemoryModelsStore() });
-      const auth = requestAuth(attempt.credential);
+      const auth = await resolveRequestAuth(attempt.credential, signal);
       models.setProvider({ ...(attempt.fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal: resolving }) => { resolving.throwIfAborted(); return { ...auth, source: 'Profile vault' }; } } } });
       const request = {
         ...attempt.options, ...(signal ? { signal } : {}), ...(GLOBAL_FETCH_APIS[attempt.model.api] ? {} : { fetch }),

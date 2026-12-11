@@ -269,17 +269,26 @@ function ApiKeyDialog({ provider, vault, onOpenChange, onSubmit }: { provider: P
   useEffect(() => { setKey(''); setAccountId(''); setError(null); }, [provider?.id]);
   // Workers AI needs the Cloudflare account id in its URL; the vault stores both as {"token","accountId"}.
   const workersAi = provider?.id === 'cloudflare-workers-ai';
+  // Google Vertex AI accepts either a Vertex API key or a GCP service account JSON (optional location, default global).
+  const vertexAi = provider?.id === 'google-vertex';
   const complete = key.trim().length > 0 && (!workersAi || accountId.trim().length > 0);
   const submit = async (): Promise<void> => {
     if (!provider || !complete) return;
     setPending(true);
     setError(null);
     try {
-      await onSubmit(provider.id, workersAi ? JSON.stringify({ token: key.trim(), accountId: accountId.trim() }) : key.trim());
+      let submitted = key.trim();
+      if (workersAi) {
+        submitted = JSON.stringify({ token: submitted, accountId: accountId.trim() });
+      } else if (vertexAi && submitted.startsWith('{')) {
+        const parsed = JSON.parse(submitted) as Record<string, unknown>;
+        const loc = accountId.trim();
+        submitted = JSON.stringify(loc ? { ...parsed, location: loc } : parsed);
+      }
+      await onSubmit(provider.id, submitted);
       onOpenChange(false);
     } catch (cause) {
       setError(errorMessage(cause));
-    } finally {
       setPending(false);
     }
   };
@@ -287,8 +296,9 @@ function ApiKeyDialog({ provider, vault, onOpenChange, onSubmit }: { provider: P
     {provider ? <DialogContent>
       <DialogHeader><DialogTitle>{provider.name} API key</DialogTitle><DialogDescription>{vault} Machines do not receive provider credentials.</DialogDescription></DialogHeader>
       <form id="provider-api-key-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <InputGroup className="w-full"><InputField index={0} label={workersAi ? 'API token' : 'API key'} type="password" value={key} onChange={setKey} autoComplete="off" autoFocus required /></InputGroup>
+        <InputGroup className="w-full"><InputField index={0} label={workersAi ? 'API token' : vertexAi ? 'Service account JSON or API key' : 'API key'} type="password" value={key} onChange={setKey} autoComplete="off" autoFocus required /></InputGroup>
         {workersAi ? <InputGroup className="w-full"><InputField index={1} label="Cloudflare account ID" value={accountId} onChange={setAccountId} autoComplete="off" required /></InputGroup> : null}
+        {vertexAi ? <InputGroup className="w-full"><InputField index={1} label="Vertex location (optional, default: global)" value={accountId} onChange={setAccountId} placeholder="global" autoComplete="off" /></InputGroup> : null}
         {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       </form>
       <DialogFooter>
