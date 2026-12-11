@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { ResourceNavigation } from './ResourceNavigation.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
+import { BlockReferences } from './blocks/references.js';
 import { Inspector } from './inspector/Inspector.js';
 import type { DriveFileView } from './inspector/DriveSurface.js';
 import type { InspectorArtifactContent } from './inspector/inspector-shared.js';
@@ -141,5 +142,57 @@ describe('Markdown resource navigation', () => {
     expect(external).toBeDefined();
     await act(async () => { external!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
     expect(document.querySelector('[data-streamdown="link-safety-modal"]')).not.toBeNull();
+  });
+
+  it('renders workspace:// links (Markdown and bare) with real copyable URLs, opens in-app on click, and lets Cmd-click open a new tab', async () => {
+    const opened: string[] = [];
+    const targets = {
+      projectId: 'proj-a',
+      workspaces: { 'ws-784': { name: 'PR #784', color: 'green' as const, label: 'Working' } },
+      pullRequests: {},
+      repositoryUrl: null,
+      openWorkspace: null,
+      openProject: null,
+    };
+    await act(async () => root.render(
+      <BlockReferences.Provider value={targets}>
+        <ResourceNavigation.Provider value={(req) => opened.push(req.uri)}>
+          <GitSpaceMarkdown>{'See [PR #784](workspace://ws-784), [project agent](workspace://project), [Other](workspace://proj-b/ws-2), and bare workspace://ws-784.'}</GitSpaceMarkdown>
+        </ResourceNavigation.Provider>
+      </BlockReferences.Provider>,
+    ));
+    const links = [...container.querySelectorAll('a')];
+    const prLink = links.find((node) => node.textContent === 'PR #784');
+    const projLink = links.find((node) => node.textContent === 'project agent');
+    const crossLink = links.find((node) => node.textContent === 'Other');
+    const bareLink = links.find((node) => node.textContent === 'workspace://ws-784');
+    expect(prLink?.getAttribute('href')).toBe('/?project=proj-a&workspace=ws-784');
+    expect(projLink?.getAttribute('href')).toBe('/?project=proj-a');
+    expect(crossLink?.getAttribute('href')).toBe('/?project=proj-b&workspace=ws-2');
+    expect(bareLink?.getAttribute('href')).toBe('/?project=proj-a&workspace=ws-784');
+
+    // Plain left-click triggers in-app navigation and prevents full reload.
+    let prevented = false;
+    await act(async () => {
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      prLink!.dispatchEvent(ev);
+      prevented = ev.defaultPrevented;
+    });
+    expect(prevented).toBe(true);
+    expect(opened).toEqual(['workspace://ws-784']);
+
+    // Cmd+click does NOT prevent default and does NOT fire in-app open, so browser opens a new tab.
+    let metaPrevented = false;
+    await act(async () => {
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, metaKey: true });
+      projLink!.dispatchEvent(ev);
+      metaPrevented = ev.defaultPrevented;
+    });
+    expect(metaPrevented).toBe(false);
+    expect(opened).toEqual(['workspace://ws-784']);
+
+    await clickLink('project agent');
+    await clickLink('Other');
+    expect(opened).toEqual(['workspace://ws-784', 'workspace://project', 'workspace://proj-b/ws-2']);
   });
 });

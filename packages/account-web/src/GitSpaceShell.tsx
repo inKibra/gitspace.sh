@@ -75,7 +75,8 @@ import { composeInWorkspace, finishGhostRequest, summonGhost, useGhostRequest, u
 import { QuestionCardsContext } from './QuestionCards.js';
 import { RemoteReachPanel, rememberGitHubInstall } from './GitHubAccess.js';
 import { rpcClient } from './rpc-client.js';
-import { navigateProductUrl, settingsUrl, type SettingsPageId } from './routes.js';
+import { parseResourceUri } from '@gitspace/protocol/resource-uri';
+import { navigateProductUrl, selectInspection, settingsUrl, type SettingsPageId } from './routes.js';
 import { PayerLine } from './PayerLine.js';
 
 /**
@@ -952,12 +953,14 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const referenceTargets = useMemo((): BlockReferenceTargets => {
     const repository = githubRepositoryOf(project.repository);
     return {
+      projectId: workspace.projectId,
       workspaces: Object.fromEntries(workspaces.filter((item) => item.projectId === workspace.projectId).map((item) => [item.id, { name: item.name, color: workspaceStatusColor(item), label: workspaceStatusLabel(item) }])),
       pullRequests: Object.fromEntries(Object.values(projectGraph?.pullRequests ?? {}).flat().map((pr) => [pr.number, pr])),
       repositoryUrl: repository ? `https://github.com/${repository}` : null,
       openWorkspace: onSelectWorkspace ?? null,
+      openProject: onSelectProject ?? null,
     };
-  }, [project.repository, workspaces, workspace.projectId, projectGraph, onSelectWorkspace]);
+  }, [project.repository, workspaces, workspace.projectId, projectGraph, onSelectWorkspace, onSelectProject]);
   const recovering = selectedSummary.detail === 'Agent is recovering';
   const inferenceState = useInference()?.state;
   const assignedProfileId = inferenceState?.assignments.find((entry) => entry.projectId === workspace.projectId)?.profileId;
@@ -1073,7 +1076,23 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     setLinkedQuestion(null);
     transcript.jumpToOrdinal(row.ordinal);
   }, [linkedQuestion, pendingAskId, questionCards, transcript, transcriptReady]);
-  const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector ? (request) => { setResourceRequest({ spaceId: workspace.id, request }); setInspectorSection(undefined); setInspectorOpen(true); } : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}>
+  const openResource = (request: ResourceRequest): void => {
+    const parsed = parseResourceUri(request.uri);
+    if (parsed?.kind === 'workspace') {
+      const targetProject = parsed.projectId ?? workspace.projectId;
+      if (parsed.workspaceId === 'project' || parsed.workspaceId === targetProject) {
+        if (onSelectProject) onSelectProject(targetProject);
+        else selectInspection(targetProject, null);
+      } else if (targetProject === workspace.projectId && onSelectWorkspace) {
+        onSelectWorkspace(parsed.workspaceId);
+      } else {
+        selectInspection(targetProject, parsed.workspaceId);
+      }
+      return;
+    }
+    if (renderInspector) { setResourceRequest({ spaceId: workspace.id, request }); setInspectorSection(undefined); setInspectorOpen(true); }
+  };
+  const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector || onSelectWorkspace || onSelectProject ? openResource : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}>
     {/* Beside the board, the header's sidebar toggle folds the board back to the list instead of hiding the sidebar. */}
     <div data-workspace-panel className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" onClickCapture={beside ? (event) => {
       if (!(event.target instanceof Element) || !event.target.closest('[data-sidebar="trigger"]')) return;

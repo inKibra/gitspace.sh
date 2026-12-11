@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { parseResourceUri, resolveResourceReference, resourceMediaType, resourceUriFromHref } from '@gitspace/protocol/resource-uri';
 import { Dialog, DialogContent, DialogTitle, Tooltip, useShape } from '@gitspace/ui';
 import { Download01, File06, PlayCircle } from '@untitledui/icons';
 import { formatBytes } from './inspector/artifact-upload.js';
 import { useMediaPin, useResourceFile } from './resource-files.js';
 import { MarkdownResourceLink, ResourceLink } from './ResourceNavigation.js';
+import { BlockReferences } from './blocks/references.js';
 
 /** An image as a thumbnail that opens full size. */
 export function TranscriptImage({ alt, label, src }: { alt: string; label: string; src: string }) {
@@ -144,10 +145,24 @@ export function MarkdownResourceMedia(props: Record<string, unknown>) {
   return typeof props.uri === 'string' ? <ResourceMedia uri={props.uri} alt={typeof props.alt === 'string' ? props.alt : undefined} /> : null;
 }
 
-/** A resource link in Markdown; a link to an image previews it on hover. */
+/** A resource link in Markdown; image links preview on hover and `workspace://` links carry a real copyable URL. */
 export function MarkdownResourceAnchor(props: Record<string, unknown> & { href?: string; children?: ReactNode }) {
+  const targets = useContext(BlockReferences);
   const uri = props.href ? resourceUriFromHref(props.href) : null;
   const resource = uri ? parseResourceUri(uri) : null;
+  if (uri && resource?.kind === 'workspace') {
+    const targetProject = resource.projectId ?? targets?.projectId ?? null;
+    const isProject = resource.workspaceId === 'project' || (targetProject !== null && resource.workspaceId === targetProject);
+    const realHref = targetProject
+      ? isProject
+        ? `/?project=${encodeURIComponent(targetProject)}`
+        : `/?project=${encodeURIComponent(targetProject)}&workspace=${encodeURIComponent(resource.workspaceId)}`
+      : props.href!;
+    const known = !isProject && (!resource.projectId || resource.projectId === targets?.projectId) ? targets?.workspaces[resource.workspaceId] : undefined;
+    const anchor = <a href={realHref} data-gitspace-resource={uri}>{props.children}</a>;
+    const tip = isProject ? 'Open project agent' : known ? `${known.name} · ${known.label}` : null;
+    return tip ? <Tooltip content={tip} delayDuration={300}><span className="inline">{anchor}</span></Tooltip> : anchor;
+  }
   const mediaType = resource?.kind === 'drive' || resource?.kind === 'repo' ? resourceMediaType(resource.path) : null;
   const link = <MarkdownResourceLink {...props} />;
   return uri && mediaType?.startsWith('image/') ? <Tooltip content={<ImageHoverPreview uri={uri} />} delayDuration={300}><span className="inline">{link}</span></Tooltip> : link;
@@ -192,7 +207,7 @@ export function rehypeResourceMedia(origin: string) {
 }
 
 /** A resource address as written in prose; trailing sentence punctuation is not part of it. */
-const ADDRESS = /(?:drive|repo):\/\/[^\s<>()[\]{}`'"]+/gu;
+const ADDRESS = /(?:drive|repo|workspace):\/\/[^\s<>()[\]{}`'"]+/gu;
 
 function addressOf(text: string): string | null {
   const trimmed = text.replace(/[.,;:!?]+$/u, '');
@@ -207,7 +222,7 @@ export function rehypeResourceAddresses() {
       if (!node.children) return;
       const children: MarkdownNode[] = [];
       for (const child of node.children) {
-        if (child.type === 'text' && (child.value?.includes('drive://') || child.value?.includes('repo://'))) {
+        if (child.type === 'text' && (child.value?.includes('drive://') || child.value?.includes('repo://') || child.value?.includes('workspace://'))) {
           let last = 0;
           for (const match of child.value.matchAll(ADDRESS)) {
             const address = addressOf(match[0]);

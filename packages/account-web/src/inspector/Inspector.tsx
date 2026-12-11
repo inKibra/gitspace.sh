@@ -293,8 +293,15 @@ export function Inspector(props: InspectorProps) {
   const showDocument = (id: string): void => { setOpenFiles((current) => ({ ...current, active: id, viewing: true })); closeThread(); };
   const closeDocument = (id: string): void => { setOpenFiles((current) => closeInStrip(current, id)); closeThread(); };
   const openProduct = (kind: ProductKind): void => { if (kind === 'workflow' ? props.overview.workflow : props.overview.rubric) setProduct(kind); };
+  const parentOpenResource = useContext(ResourceNavigation);
   const openResource = ({ uri, diff, hash }: ResourceRequest): void => {
-    const resource = diff ? parseResourceUri(uri) : null;
+    const parsed = parseResourceUri(uri);
+    if (parsed?.kind === 'workspace') {
+      if (parentOpenResource) parentOpenResource({ uri });
+      else if (parsed.workspaceId !== 'project' && (!parsed.projectId || parsed.projectId === props.overview.projectId)) props.onSelectWorkspace(parsed.workspaceId);
+      return;
+    }
+    const resource = diff ? parsed : null;
     // A ChangeSet file opens its diff against the base in Files, where the workspace's runtime serves it.
     if (resource?.kind === 'repo' && runtimeAvailable) openFile(resource.path, 'base');
     else if (hash !== undefined) openDocument({ id: `resource:${uri}@${hash}`, kind: 'resource', label: `${fileName(uri)} · as read`, target: uri, hash });

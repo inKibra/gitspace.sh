@@ -9,6 +9,8 @@ import { PrChip } from '../sidebar/parts.js';
 import type { LinkedPullRequest } from '../sidebar/project-graph.js';
 
 export interface BlockReferenceTargets {
+  /** The open project's id, used to build real copyable URLs for `workspace://` links. */
+  projectId?: string;
   /** The project's workspaces by id, with their status. */
   workspaces: Readonly<Record<string, { name: string; color: WorkspaceStatusColor; label: string }>>;
   /** Pull requests linked to the project's workspaces, by number. */
@@ -16,6 +18,7 @@ export interface BlockReferenceTargets {
   /** `https://github.com/<owner>/<name>` when the project's origin is on GitHub. */
   repositoryUrl: string | null;
   openWorkspace: ((workspaceId: string) => void) | null;
+  openProject?: ((projectId: string) => void) | null;
 }
 
 export const BlockReferences = createContext<BlockReferenceTargets | null>(null);

@@ -24,7 +24,7 @@ import { ConversationLifecycleDoc, createConversationLifecycle, type Conversatio
 import type { WorkspacePhase } from '@gitspace/protocol-runtime/session-controls';
 import { MODEL_ROLE_LABELS, type ModelRoleSelector } from '@gitspace/protocol/inference';
 import { fitRequestImages, imageLimits, SUBAGENT_REQUEST_IMAGE_BYTES, SUBAGENT_REQUEST_IMAGES } from './inference/image-limits.js';
-import { boardAfterCompaction, boardForTurn, PROJECT_BOARD_INSTRUCTION, ProjectBoardDoc, STACK_BOARD_INSTRUCTION, type TurnBoard } from './project-board.js';
+import { boardAfterCompaction, boardForTurn, PROJECT_BOARD_INSTRUCTION, ProjectBoardDoc, STACK_BOARD_INSTRUCTION, WORKSPACE_LINKS_INSTRUCTION, type TurnBoard } from './project-board.js';
 import { baseAfterCompaction, baseForTurn, WORKSPACE_BASE_INSTRUCTION } from './workspace-base.js';
 import { CHATTER_DIGEST_INSTRUCTION, chatterForTurn } from './chatter-digest.js';
 import { messageAttachments, withAttachmentRenditions, type AttachmentRendition } from './inference/attachments.js';
@@ -207,7 +207,7 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
   } }, { key: 'gitspace', async render(input, context) {
     // Only what holds for the whole conversation: what changes during it is an addendum.
     const child = (await input.read.snapshot(AgentDefinitionContextDoc, input.conversationId, context))?.child;
-    return [!child && projectBoard ? PROJECT_BOARD_INSTRUCTION : '', !child && options.tools.workspaceBase ? WORKSPACE_BASE_INSTRUCTION : '', !child && options.tools.chatterDigest ? CHATTER_DIGEST_INSTRUCTION : ''].filter(Boolean).join('\n\n');
+    return [!child && projectBoard ? PROJECT_BOARD_INSTRUCTION : '', !child && options.tools.workspaceBase ? WORKSPACE_BASE_INSTRUCTION : '', !child && options.tools.chatterDigest ? CHATTER_DIGEST_INSTRUCTION : '', !child ? WORKSPACE_LINKS_INSTRUCTION : ''].filter(Boolean).join('\n\n');
   } }], hooks: [hook(GenerationTask, { async beforeRequest(input, runtime, context) {
     const signal = context.abortSignal;
     if (!signal) throw new Error('Generation hook requires an invocation abort signal');

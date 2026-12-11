@@ -8,12 +8,14 @@ export type ResourceUri = (
   | { kind: 'repo'; path: string; commit: string | null }
   | { kind: 'artifact'; id: string }
   | { kind: 'browser-artifact'; machineId: string; id: string }
+  /** Another workspace (in the current project when `projectId` is null), or the project agent when `workspaceId === 'project'`. */
+  | { kind: 'workspace'; projectId: string | null; workspaceId: string }
 ) & { url: string; selector: ResourceSelector; suffix: string };
 
 /** Parse OMP resources without URL's dot-segment normalization or hostname lowercasing. */
 export function parseResourceUri(input: string): ResourceUri | null {
   if (input.length > 8_192 || /[\u0000-\u0020\u007f\\?#]/u.test(input)) return null;
-  const match = /^(drive|repo|artifact|browser-artifact):\/\/(.*)$/iu.exec(input);
+  const match = /^(drive|repo|artifact|browser-artifact|workspace):\/\/(.*)$/iu.exec(input);
   if (!match) return null;
   const scheme = match[1]!.toLowerCase();
   let target = match[2]!;
@@ -46,6 +48,20 @@ export function parseResourceUri(input: string): ResourceUri | null {
     try { machineId = decodeURIComponent(parts[0]!); id = decodeURIComponent(parts[1]!); } catch { return null; }
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}$/u.test(machineId) || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}$/u.test(id)) return null;
     return { kind: 'browser-artifact', machineId, id, url: `browser-artifact://${encodeURIComponent(machineId)}/${encodeURIComponent(id)}`, selector, suffix };
+  }
+  if (scheme === 'workspace') {
+    if (raw || ranges.length) return null;
+    const parts = target.split('/');
+    if (parts.length !== 1 && parts.length !== 2) return null;
+    let decoded: string[];
+    try { decoded = parts.map((part) => decodeURIComponent(part)); } catch { return null; }
+    if (decoded.some((part) => !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}$/u.test(part))) return null;
+    if (decoded.length === 1) {
+      const workspaceId = decoded[0]!;
+      return { kind: 'workspace', projectId: null, workspaceId, url: `workspace://${encodeURIComponent(workspaceId)}`, selector, suffix };
+    }
+    const [projectId, workspaceId] = decoded as [string, string];
+    return { kind: 'workspace', projectId, workspaceId, url: `workspace://${encodeURIComponent(projectId)}/${encodeURIComponent(workspaceId)}`, selector, suffix };
   }
   const pinned = scheme === 'repo' ? /^(.*)@([a-f0-9]{40}|[a-f0-9]{64})$/u.exec(target) : null;
   let parts: string[];

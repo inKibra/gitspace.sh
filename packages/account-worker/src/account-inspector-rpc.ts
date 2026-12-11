@@ -87,6 +87,7 @@ async function readCloudResource(env: Env, userId: string, source: InspectorClou
   }
   if (resource.kind === 'artifact') throw new InspectorStateError('This tool output was retained only in its originating machine session, not in cloud artifacts.');
   if (resource.kind === 'browser-artifact') throw new InspectorStateError('Read browser artifacts through the authorized cloud browser control.');
+  if (resource.kind === 'workspace') throw new InspectorStateError('A workspace:// address opens another workspace, not a resource file.');
   // Published local artifacts are workspace-scoped, not session-scoped. An old
   // session ID must neither prevent reading them nor grant access to another scope.
   const canonicalUrl = canonicalDriveResourceUrl(resource, source.workspace.kind === 'base' ? 'base' : 'workspace');
