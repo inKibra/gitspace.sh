@@ -13,7 +13,7 @@ import { admitProfileProviders } from './admission.js';
 import { applyProviderCatalog } from './catalog.js';
 import { claudeCode, type ClaudeCodeTransport } from './claude-code-request.js';
 import { fastServingProvider } from './fast.js';
-import { resolveVertexAuth } from './google-vertex-auth.js';
+import { resolveVertexAuth, withGoogleToolSchemaFix } from './google-vertex-auth.js';
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 import { expandedLength, requestImages, type ImageRequestTransport } from './image-requests.js';
 import { GATEWAY_METADATA_HEADER, GITSPACE_GATEWAY_HOST, gatewayMetadata, gitspaceAuth, gitspaceProvider, type GatewayTags } from './gitspace.js';
@@ -231,7 +231,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
       const request = {
         ...attempt.options, ...(signal ? { signal } : {}), ...(GLOBAL_FETCH_APIS[attempt.model.api] ? {} : { fetch }),
         // A Claude subscription body is shaped last; any other comes back undefined and is sent as the Bedrock step left it.
-        onPayload: async (payload: unknown, selected: Model<Api>) => { const streamed = withBedrockToolStreaming(selected, payload); return await shape.onPayload(streamed, selected) ?? streamed; },
+        onPayload: async (payload: unknown, selected: Model<Api>) => { const streamed = withGoogleToolSchemaFix(selected, withBedrockToolStreaming(selected, payload)); return await shape.onPayload(streamed, selected) ?? streamed; },
         // A provider that sends without our fetch (Bedrock's and Google's SDKs) reports its answer here.
         onResponse: async (response: { status: number; headers: Record<string, string> }) => { if (!observed) reports.push({ type: 'response', status: response.status, headers: response.headers }); },
       };

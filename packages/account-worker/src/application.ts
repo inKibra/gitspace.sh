@@ -3749,34 +3749,52 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
-  cloudInferenceCatalog(projectId: string): CloudInferenceCatalog | null {
+  cloudInferenceCatalog(projectId: string, people: readonly string[] = []): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
     if (!assignment) return null;
     const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', assignment.profile_id).toArray()[0];
     if (!row) return null;
-    const accounts = this.ctx.storage.sql.exec<{ row_id: number; provider: string; revision: number; expires_at: number }>("SELECT rowid AS row_id, provider, revision, expires_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", assignment.profile_id).toArray();
+    const profile = JSON.parse(row.profile_json) as InferenceProfile;
     // The profile's last built catalog and each account's stored list and health, read only where they were recorded:
     // a passive read creates no table.
-    const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs')").toArray().map(table => table.name));
-    const listed = recorded.has('credential_models') ? this.storedAccountModels(assignment.profile_id) : new Map<string, AccountModel[]>();
+    const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs', 'principals')").toArray().map(table => table.name));
     const stored = recorded.has('profile_catalogs') ? this.ctx.storage.sql.exec<{ rows_json: string }>('SELECT rows_json FROM profile_catalogs WHERE profile_id = ?', assignment.profile_id).toArray()[0] : undefined;
     const now = Date.now();
-    return {
-      profile: JSON.parse(row.profile_json) as InferenceProfile,
-      assignmentRevision: assignment.revision,
-      catalogJson: stored?.rows_json ?? null,
-      accounts: accounts.map(account => {
+    const readStoreAccounts = (store: string, owner?: string): CredentialAccount[] => {
+      const rows = this.ctx.storage.sql.exec<{ row_id: number; provider: string; revision: number; expires_at: number }>("SELECT rowid AS row_id, provider, revision, expires_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", store).toArray();
+      const listed = recorded.has('credential_models') ? this.storedAccountModels(store) : new Map<string, AccountModel[]>();
+      return rows.map(account => {
         // `SELECT *`: a passive read never migrates, so the table may predate a column.
-        const { usage, out, signIn } = recorded.has('cloud_account_health') ? accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT * FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', assignment.profile_id, String(account.row_id)).toArray()[0], now) : { usage: undefined, out: null, signIn: null };
+        const { usage, out, signIn } = recorded.has('cloud_account_health') ? accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT * FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', store, String(account.row_id)).toArray()[0], now) : { usage: undefined, out: null, signIn: null };
         const models = listed.get(String(account.row_id))?.map(model => model.id);
         return {
           id: String(account.row_id), provider: account.provider, revision: account.revision,
           type: account.expires_at === 0 ? 'api_key' : 'oauth',
           expiresAt: account.expires_at === 0 ? null : account.expires_at, identity: null,
+          ...(owner === undefined ? {} : { owner }),
           ...(out ? { cooldownUntil: out.until } : {}), ...(usage ? { usage } : {}), ...(models ? { models } : {}), ...(signIn ? { signIn } : {}),
         };
-      }),
+      });
+    };
+    const accounts = readStoreAccounts(assignment.profile_id);
+    const kinds = people.length && recorded.has('principals')
+      ? z.array(z.string()).catch([]).parse(profile.settings['providers.personal'] ?? [])
+      : [];
+    if (kinds.length) {
+      for (const owner of new Set(people)) {
+        const activeMember = this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
+        if (!activeMember) continue;
+        for (const account of readStoreAccounts(personalCredentialsId(owner), owner)) {
+          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) accounts.push(account);
+        }
+      }
+    }
+    return {
+      profile,
+      assignmentRevision: assignment.revision,
+      catalogJson: stored?.rows_json ?? null,
+      accounts,
     };
   }
 

@@ -1,4 +1,4 @@
-import type { AuthResult } from '@earendil-works/pi-ai';
+import type { Api, AuthResult, Model } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
@@ -165,4 +165,75 @@ export async function resolveVertexAuth(rawKey: string, options: VertexTokenOpti
 export function clearVertexTokenCacheForTests(): void {
   tokenCache.clear();
   inflightMints.clear();
+}
+
+function breakJsonSchemaCycles(node: unknown, defs: Record<string, unknown> | undefined, visiting: ReadonlySet<string>): unknown {
+  if (Array.isArray(node)) return node.map(item => breakJsonSchemaCycles(item, defs, visiting));
+  if (node === null || typeof node !== 'object') return node;
+  const record = node as Record<string, unknown>;
+  if (typeof record.$ref === 'string' && record.$ref.startsWith('#/$defs/')) {
+    const name = record.$ref.slice('#/$defs/'.length);
+    if (visiting.has(name)) return {};
+    const target = defs?.[name];
+    if (target !== undefined && typeof target === 'object' && target !== null) {
+      const next = new Set(visiting);
+      next.add(name);
+      return breakJsonSchemaCycles(target, defs, next);
+    }
+    return {};
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === '$defs' || key === '$schema') continue;
+    out[key] = breakJsonSchemaCycles(value, defs, visiting);
+  }
+  return out;
+}
+
+function sanitizeToolSchema(schema: unknown): unknown {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+  const record = schema as Record<string, unknown>;
+  const defs = record.$defs && typeof record.$defs === 'object' && !Array.isArray(record.$defs)
+    ? (record.$defs as Record<string, unknown>)
+    : undefined;
+  if (!defs && !('$schema' in record)) return schema;
+  return breakJsonSchemaCycles(record, defs, new Set());
+}
+
+/**
+ * Gemini / Vertex AI rejects cyclic `$ref` loops inside tool JSON Schemas (such as Zod's recursive JsonValue
+ * `$defs.__schema0.anyOf[5].additionalProperties.$ref`). Inline `$defs` and replace cyclic back-references with `{}`
+ * so all GitSpace tools pass Vertex validation.
+ */
+export function withGoogleToolSchemaFix(model: Model<Api>, payload: unknown): unknown {
+  if (model.api !== 'google-vertex' && model.api !== 'google-generative-ai') return payload;
+  if (payload === null || typeof payload !== 'object') return payload;
+  const body = payload as Record<string, unknown>;
+  const config = body.config;
+  if (config === null || typeof config !== 'object') return payload;
+  const cfg = config as Record<string, unknown>;
+  if (!Array.isArray(cfg.tools)) return payload;
+  return {
+    ...body,
+    config: {
+      ...cfg,
+      tools: cfg.tools.map((group: unknown) => {
+        if (group === null || typeof group !== 'object') return group;
+        const g = group as Record<string, unknown>;
+        if (!Array.isArray(g.functionDeclarations)) return group;
+        return {
+          ...g,
+          functionDeclarations: g.functionDeclarations.map((decl: unknown) => {
+            if (decl === null || typeof decl !== 'object') return decl;
+            const d = decl as Record<string, unknown>;
+            return {
+              ...d,
+              ...(d.parametersJsonSchema !== undefined ? { parametersJsonSchema: sanitizeToolSchema(d.parametersJsonSchema) } : {}),
+              ...(d.parameters !== undefined ? { parameters: sanitizeToolSchema(d.parameters) } : {}),
+            };
+          }),
+        };
+      }),
+    },
+  };
 }

@@ -434,7 +434,8 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       return { stopReason: 'error', errorMessage: 'The inference worker ended the web search without an answer' };
     }
     async function available(providerId?: string): Promise<AnyModel[]> {
-      const accounts = await options.vault.list(options.profileId, providerId);
+      const payers = await rotation?.payers(providerId ?? '*');
+      const accounts = await options.vault.list(options.profileId, providerId, payers?.people);
       const kinds = new Map<string, Set<CredentialAccount['type']>>();
       for (const account of accounts) kinds.set(account.provider, (kinds.get(account.provider) ?? new Set()).add(account.type));
       // A model is available when one of the profile's accounts offers it: an account whose provider lists its models

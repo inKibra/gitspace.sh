@@ -5,6 +5,7 @@ import {
   resolveVertexAuth,
   VERTEX_OAUTH_API_KEY_MARKER,
   vertexBaseUrl,
+  withGoogleToolSchemaFix,
 } from './google-vertex-auth.js';
 import { profileProviders, resolveRequestAuth } from './attempts.js';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
@@ -183,5 +184,79 @@ describe('google-vertex service-account auth and Gemini 4 Neon catalog', () => {
     const stream = vaultModels.streamSimple(neon!, { messages: [{ role: 'user', content: 'hi', timestamp: Date.now() }] });
     const result = await stream.result();
     expect(result.stopReason).toBe('stop');
+  });
+
+  it('breaks recursive $defs/$ref cycles in Google Vertex tool schemas while leaving non-Google payloads untouched', () => {
+    const cyclicSchema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        state: { $ref: '#/$defs/__schema0' },
+      },
+      $defs: {
+        __schema0: {
+          anyOf: [
+            { type: 'string' },
+            { type: 'number' },
+            { type: 'boolean' },
+            { type: 'null' },
+            { type: 'array', items: { $ref: '#/$defs/__schema0' } },
+            { type: 'object', additionalProperties: { $ref: '#/$defs/__schema0' } },
+          ],
+        },
+      },
+    };
+    const payload = {
+      model: 'gemini-4-neon',
+      config: { tools: [{ functionDeclarations: [{ name: 'decide', parametersJsonSchema: cyclicSchema }] }] },
+    };
+    const vertexModel = profileProviders({}).find(p => p.id === 'google-vertex')!.getModels().find(m => m.id === 'gemini-4-neon')!;
+    const fixed = withGoogleToolSchemaFix(vertexModel, payload) as typeof payload;
+    const serialized = JSON.stringify(fixed);
+    expect(serialized).not.toContain('$defs');
+    expect(serialized).not.toContain('$ref');
+    expect(serialized).not.toContain('$schema');
+    const stateAnyOf = (fixed.config.tools[0]!.functionDeclarations[0]!.parametersJsonSchema as unknown as { properties: { state: { anyOf: unknown[] } } }).properties.state.anyOf;
+    expect(stateAnyOf[5]).toEqual({ type: 'object', additionalProperties: {} });
+
+    const anthropicModel = profileProviders({}).find(p => p.id === 'anthropic')!.getModels()[0]!;
+    expect(withGoogleToolSchemaFix(anthropicModel, payload)).toBe(payload);
+  });
+
+  it('includes personal-only providers in scoped getAvailable() when rotation names payers', async () => {
+    const vaultModels = await createVaultModels({
+      profileId: 'default',
+      workspaceId: 'ws-1',
+      modelsStore: new InMemoryModelsStore(),
+      gate: createRequestGate(),
+      pins: { read: async () => null, write: async () => {} },
+      vault: {
+        list: async (_profileId, _provider, people) => [
+          { id: '1', provider: 'google-vertex', type: 'api_key', revision: 1, expiresAt: null, identity: null },
+          ...(people?.includes('u-brad')
+            ? [{ id: '2', provider: 'anthropic', type: 'oauth' as const, revision: 1, expiresAt: 4_102_444_800_000, identity: 'brad', owner: 'u-brad' }]
+            : []),
+        ],
+        resolve: async () => ({ id: '2', provider: 'anthropic', revision: 1, credential: { type: 'oauth', access: 'tok', refresh: 'ref', expires: 4_102_444_800_000 } }),
+        recordFailure: async () => ({ label: '2', until: 0 }),
+        recordSpend: async () => {},
+        catalog: async () => ({}),
+      },
+    });
+
+    const teamOnly = await vaultModels.getAvailable();
+    expect(teamOnly.some(m => m.provider === 'google-vertex')).toBe(true);
+    expect(teamOnly.some(m => m.provider === 'anthropic')).toBe(false);
+
+    const withBrad = await vaultModels.scope({
+      pins: { read: async () => null, write: async () => {} },
+      rotation: {
+        async payers() { return { actor: 'u-brad', people: ['u-brad'], sticky: null }; },
+        async paid() {},
+      },
+    });
+    const scoped = await withBrad.getAvailable();
+    expect(scoped.some(m => m.provider === 'anthropic')).toBe(true);
+    expect(scoped.some(m => m.provider === 'google-vertex')).toBe(true);
   });
 });

@@ -15,7 +15,7 @@ import { workersAiImage } from './workers-ai-images.js';
 import { workersAiDecisionService } from './workers-ai-decisions.js';
 import { aiOffers } from './ai-offer.js';
 import { acrossRelease } from './release-worker.js';
-import { AdmissionActorSchema, holdersOf, inferenceKey as key, type AdmissionActor } from './acting-person.js';
+import { AdmissionActorSchema, holdersOf, inferenceKey as key, workspaceHolders, type AdmissionActor } from './acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { creditMeter, type CreditSettleOutbox } from './gitspace-credits.js';
 
@@ -255,11 +255,23 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         const models = await catalog(resolved.profile);
         // Published catalog refresh is credential-free data, not a provider request.
         if (!inherited) await models.refresh({ allowNetwork: true });
+        // Include the turn starter's and handle holders' permitted personal accounts when checking model availability
+        // (a provider connected only in My inference still works when the profile's providers.personal allows it).
+        const safeHolders = async () => env.USER_PROJECTS ? await holders() : [];
+        const admissionModels = actor && actor.principalId !== SYSTEM_ACTOR
+          ? await models.scope({
+            pins: pinsFor(resolved.profile.id, input.conversationId),
+            rotation: {
+              async payers() { return { actor: actor.principalId, people: [...new Set([actor.principalId, ...await safeHolders()])], sticky: null }; },
+              async paid() {},
+            },
+          })
+          : models;
         // A configured default is authority, not permission to fall back to a
         // different provider merely because it still has a usable credential.
         const selected = inherited && !input.selection ? { model: inherited.model, thinking: inherited.thinking, role: inherited.role }
-          : selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, models), role: 'default' }
-          : await resolveModelSelection(resolved.profile.settings, models, selection);
+          : selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, admissionModels), role: 'default' }
+          : await resolveModelSelection(resolved.profile.settings, admissionModels, selection);
         admission = admissionSchema.parse({ requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, assignmentRevision: resolved.assignmentRevision, selection, ...selected, ...(actor === undefined ? {} : { actor }) });
         await ctx.storage.put(admissionKey, admission);
       }
@@ -357,7 +369,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     },
     session: {
       async catalog() {
-        const resolved = await vault().cloudInferenceCatalog(identity.projectId);
+        const resolved = await vault().cloudInferenceCatalog(identity.projectId, env.USER_PROJECTS ? await workspaceHolders(env, identity.workspaceId) : []);
         if (!resolved) { router.unregister('catalog'); return { models: [], roles: [] }; }
         const currentProfile = resolved.profile;
         const currentAssignment = resolved.assignmentRevision;
