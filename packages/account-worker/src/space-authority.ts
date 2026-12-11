@@ -1463,7 +1463,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const requestId = prompt.requestId ?? crypto.randomUUID();
     await this.emitPrompterNotice(runtime, input, requestId, by);
     const command = { ...prompt, text, requestId };
-    const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
+    const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
     if (notes.length) {

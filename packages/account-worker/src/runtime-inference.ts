@@ -368,8 +368,10 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       return { query: input.args.query, provider: selector, answer: found.answer, results: found.results.slice(0, limit).map(result => result.description ? { ...result, description: result.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : result) };
     },
     session: {
-      async catalog() {
-        const resolved = await vault().cloudInferenceCatalog(identity.projectId, env.USER_PROJECTS ? await workspaceHolders(env, identity.workspaceId) : []);
+      async catalog(viewer?: string) {
+        const currentHolders = env.USER_PROJECTS ? await workspaceHolders(env, identity.workspaceId) : [];
+        const people = viewer && viewer !== SYSTEM_ACTOR ? [...new Set([viewer, ...currentHolders])] : currentHolders;
+        const resolved = await vault().cloudInferenceCatalog(identity.projectId, people);
         if (!resolved) { router.unregister('catalog'); return { models: [], roles: [] }; }
         const currentProfile = resolved.profile;
         const currentAssignment = resolved.assignmentRevision;
