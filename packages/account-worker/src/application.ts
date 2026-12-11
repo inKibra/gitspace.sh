@@ -84,7 +84,7 @@ import {
   TENANT_OBJECT_PART_BYTES,
 } from '@gitspace/protocol';
 import {
-  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
+  DEFAULT_INFERENCE_PROFILE_ID, applyInferenceSettings, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
   inferenceDeleteInputSchema, inferenceAssignInputSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
@@ -3748,6 +3748,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return openVaultText(ciphertext, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['runtime-grant/v1', config.user_id, scope.projectId, scope.workspaceId, scope.attachmentId, scope.generation]));
   }
 
+  /** Personal provider kinds (`<provider>:subscription` or `<provider>:api_key`) admitted by a profile's settings,
+   * whether stored flat (`'providers.personal'`) or nested (`providers: { personal }`, as `extractInferenceSettings` writes). */
+  private personalProviderKinds(settings: InferenceProfile['settings']): string[] {
+    const providers = applyInferenceSettings({}, settings).providers;
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return [];
+    return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
+  }
+
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
   cloudInferenceCatalog(projectId: string, people: readonly string[] = []): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;
@@ -3778,9 +3786,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     };
     const accounts = readStoreAccounts(assignment.profile_id);
-    const kinds = people.length && recorded.has('principals')
-      ? z.array(z.string()).catch([]).parse(profile.settings['providers.personal'] ?? [])
-      : [];
+    const kinds = people.length && recorded.has('principals') ? this.personalProviderKinds(profile.settings) : [];
     if (kinds.length) {
       for (const owner of new Set(people)) {
         const activeMember = this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
@@ -3832,7 +3838,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }));
     };
     const result: CredentialAccount[] = await accounts(profileId);
-    const kinds = personalCredentialsOwner(profileId) === null ? z.array(z.string()).catch([]).parse(this.requireInferenceProfile(profileId).settings['providers.personal'] ?? []) : [];
+    const kinds = personalCredentialsOwner(profileId) === null ? this.personalProviderKinds(this.requireInferenceProfile(profileId).settings) : [];
     if (kinds.length) {
       this.#credentialSpendTable();
       const today = new Date(now).toISOString().slice(0, 10);
