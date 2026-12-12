@@ -10,6 +10,7 @@ import { ConversationLifecycleDoc, type ConversationLifecycle } from './conversa
 import { BUILT_IN_MODEL_ROLES, modelRoleThinkingSchema } from '@gitspace/protocol/inference';
 import { ContextAddendaDoc, type Addendum } from './addenda.js';
 import { WorkingDirectoryDoc, chainAddenda, cwdChain, entering, markTold, nextEntry, resolveCwd, type DirectoryChain, type DirectoryState } from './working-directory.js';
+import { SELECTED_CONTEXT_ENTRY, buildSelectedContext, type DriveTextReader } from './context-handoff.js';
 /** `entries` and `children` by the attempt that made them. `states` holds, by checkpoint entry, the directory and told
  * set before it (restored by `rewind`) and the checkpoint's output (returned again on a replay); `open` the checkpoints
  * still in context, oldest first. Both are absent from anchors stored before checkpoints had a directory. */
@@ -21,7 +22,7 @@ function described(cwd: string | null, entered: DirectoryChain, told: readonly A
   const note = entered.missing && cwd !== null ? `\nNote: ${cwd} isn't in the committed tree (fine if you created it since the last commit); check the path if not.` : '';
   return [`${working}${note}`, ...told.map(item => item.text)].join('\n\n');
 }
-export type ConversationToolOptions = { harness: Harness; storage: Storage; lifecycle: ConversationLifecycle; backgroundAgentTask: BackgroundAgentTask; refreshDefinitions?(target: Conversation): Promise<void>; tools?: Pick<ToolServices, 'directoryChain'> } & Pick<SessionControlServices, 'admitInference' | 'configureModel' | 'catalog'>;
+export type ConversationToolOptions = { harness: Harness; storage: Storage; lifecycle: ConversationLifecycle; backgroundAgentTask: BackgroundAgentTask; workspaceId?: string; readDrive?: DriveTextReader; refreshDefinitions?(target: Conversation): Promise<void>; tools?: Pick<ToolServices, 'directoryChain'> } & Pick<SessionControlServices, 'admitInference' | 'configureModel' | 'catalog'>;
 export function createConversationTools(options: ConversationToolOptions) {
   const { harness, storage } = options;
   const directoryOf = (cwd: string | null) => cwdChain(options.tools?.directoryChain, cwd, context);
@@ -99,6 +100,9 @@ export function createConversationTools(options: ConversationToolOptions) {
         }
         const name = previous?.name ?? args.name ?? `${definition?.name ?? 'worker'}-${input.attemptId}`;
         if (name === 'parent') throw new Error('The parent address is reserved');
+        const selectedContext = !previous && args.select
+          ? await buildSelectedContext({ storage, conversationId: target.id, selection: args.select, ...(options.workspaceId ? { sourceWorkspaceId: options.workspaceId } : {}), isRootConversation: !group.self, ...(options.readDrive ? { readDrive: options.readDrive } : {}), context })
+          : null;
         const childId = await target.commit(async tx => {
           if ((await tx.doc(ConversationLifecycleDoc, target.id)).stopped) throw new Error('Conversation is stopped; only an explicit user message may resume it');
           const anchors = await tx.doc(Anchors, target.id);
@@ -130,6 +134,13 @@ export function createConversationTools(options: ConversationToolOptions) {
           if (childCwd !== undefined && childDirectory) {
             Object.assign(await tx.doc(WorkingDirectoryDoc, created.id), { cwd: childCwd, folder: childDirectory.folder, lastCd: null });
             markTold(await tx.doc(ContextAddendaDoc, created.id), chainAddenda(childDirectory.chain), Number.MAX_SAFE_INTEGER);
+          }
+          if (selectedContext) {
+            await tx.appendEntry(created.id, {
+              kind: SELECTED_CONTEXT_ENTRY,
+              data: { parentConversationId: input.conversationId, untilEntryId: selectedContext.untilEntryId, entryCount: selectedContext.entryCount, driveCount: selectedContext.driveCount },
+              model: [{ role: 'user', content: selectedContext.text, timestamp: Date.now() }],
+            });
           }
           return String(created.id);
         }, context);

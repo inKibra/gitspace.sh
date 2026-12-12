@@ -33,7 +33,8 @@ import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/prot
 import { HistorySearchRequestSchema, RuntimeTranscriptRangeSchema, type HistoryWorkspaceHits } from '@gitspace/runtime-core/history';
 import { RuntimeDraftSaveInputSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema } from '@gitspace/protocol-runtime/services';
-import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime/tool-arguments';
+import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema, type RuntimeSyncRequestResult, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime/tool-arguments';
+import type { ExportedWorkspaceContext } from '@gitspace/runtime-core';
 import { runtimeServiceControl } from './runtime-service-control.js';
 import { ensureGuideCommits, importRefThroughBaseMachine } from './runtime-ref-import.js';
 import { RuntimeGitCheckpointSchema, RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
@@ -1874,6 +1875,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeHistorySearch(raw: unknown, request: unknown): Promise<HistoryWorkspaceHits> {
     const input = RuntimeIdentitySchema.parse(raw);
     return (await this.getRuntime(input)).historySearch(HistorySearchRequestSchema.parse(request));
+  }
+  /** Exports the workspace's main conversation context (`clone` or `select`) as JSON for seeding a workspace forked from it. */
+  async runtimeExportContext(raw: unknown, request: { sourceWorkspaceName: string; handoff: unknown }): Promise<string> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    const handoff = WorkspaceContextHandoffSchema.parse(request.handoff);
+    if (handoff.mode === 'none') throw new Error('Context export requires mode clone or select');
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(await (await this.getRuntime(identity)).exportContext({ sourceWorkspaceName: request.sourceWorkspaceName, handoff }));
+  }
+
+  /** Idempotently imports a JSON-serialized `clone` or `select` context into a freshly created workspace's main conversation. */
+  async runtimeImportContext(raw: unknown, payloadJson: string): Promise<{ imported: boolean; entriesWritten: number }> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    const payload = JSON.parse(payloadJson) as ExportedWorkspaceContext;
+    return (await this.getRuntime(identity)).importContext(payload);
   }
 
   /** A `read` or `grep` of a tool output this workspace kept, for a conversation of another workspace in the project

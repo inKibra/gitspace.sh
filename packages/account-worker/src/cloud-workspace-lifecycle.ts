@@ -4,7 +4,7 @@ import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperatio
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import type { RuntimeGitCheckpoint, RuntimeSnapshot, WorkspaceState } from '@gitspace/protocol-runtime';
+import { WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName, projectCode, SourceRefMissingError, type ProjectCode } from '@gitspace/runtime-workspace-do';
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -55,6 +55,8 @@ export interface CloudWorkspaceRequest {
   dependsOn?: readonly string[];
   /** The project repositories it checks out, by id (`workspaceLayoutOf`); every project repository when omitted. */
   repositories?: readonly string[];
+  /** Optional conversation context handoff when `sourceKind` is `'workspace'`. */
+  context?: WorkspaceContextHandoff;
 }
 
 /** Where one of a new workspace's repositories starts. */
@@ -373,7 +375,7 @@ async function operationWorkspace(authority: ProjectAuthority, operation: CloudP
  * object with its definition, and a source workspace's checkpoints, so it never reads its project to learn what it is.
  * Completed steps stay in place on failure; Retry resumes, Delete discards. A recorded source commit is reused, except
  * that a workspace source is read again so a retry starts from that workspace's current state. */
-async function runWorkspaceCreation({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
+async function runWorkspaceCreation({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle !== 'provisioning') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an unfinished creation runs`);
   try {
@@ -405,7 +407,19 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
     }
     const workspace = await authority.putWorkspace(revise(resolved, { lifecycle: 'active' }));
     const sourceCheckpoints = Object.fromEntries(sources.flatMap(source => source.checkpoint ? [[source.repo.repoId, source.checkpoint]] : []));
-    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).seedWorkspace(workspace, project, sourceCheckpoints);
+    const targetSpace = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`);
+    await targetSpace.seedWorkspace(workspace, project, sourceCheckpoints);
+    const rawContext = request && typeof request === 'object' ? (request as Record<string, unknown>).context : undefined;
+    if (rawContext !== undefined && sourceWorkspace) {
+      const parsedContext = WorkspaceContextHandoffSchema.safeParse(rawContext);
+      if (parsedContext.success && parsedContext.data.mode !== 'none') {
+        const exportedJson = await accountObject(env.SPACE_AUTHORITY, `${userId}:${sourceWorkspace.id}`).runtimeExportContext(
+          { projectId: project.id, workspaceId: sourceWorkspace.id },
+          { sourceWorkspaceName: sourceWorkspace.name, handoff: parsedContext.data },
+        );
+        await targetSpace.runtimeImportContext({ projectId: project.id, workspaceId: workspace.id }, exportedJson);
+      }
+    }
   } catch (error) {
     await markCreationFailed(authority, definition.id);
     throw error;
@@ -427,6 +441,10 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const repositories = workspaceLayoutOf(available, input.repositories);
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
+  const contextHandoff = input.context ? WorkspaceContextHandoffSchema.parse(input.context) : undefined;
+  if (contextHandoff && contextHandoff.mode !== 'none' && !sourceWorkspace) {
+    throw new Error('Workspace context handoff (clone or select) requires sourceKind "workspace"');
+  }
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);
   const dependsOn = [...new Set(input.dependsOn ?? [])].filter(id => id !== sourceWorkspace?.id);
   for (const id of dependsOn) {
@@ -451,7 +469,7 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
   }
-  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}` });
+  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}`, ...(contextHandoff && contextHandoff.mode !== 'none' ? { request: { context: contextHandoff } } : {}) });
   return { workspace: definition, operation };
 }
 

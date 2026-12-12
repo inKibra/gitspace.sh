@@ -196,6 +196,14 @@ export async function createAccountWorkspaceRuntime(
   runtime = await createWorkspaceRuntime({
     ...inference,
     statusOwed: () => status.owed(),
+    async readDrive(url) {
+      const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, identity.workspaceId, identity.projectId));
+      const { bytes } = await artifacts.bytes(url, null);
+      const name = url.split('/').at(-1) ?? url;
+      const markdown = await documentMarkdown(decodeURIComponent(name), bytes);
+      if (markdown !== null) return markdown;
+      try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
+    },
     workspacePhase,
     async setWorkspacePhase(phase, expected) { await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, expected); },
     /** A plan's approval or rejection becomes a `decision` entry of the workspace journal, naming the principal the

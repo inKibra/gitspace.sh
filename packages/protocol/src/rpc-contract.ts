@@ -9,7 +9,7 @@ import { RuntimeSessionInputSchema, RuntimeSessionResultSchema, AgentDefinitionD
 import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema, RuntimeServiceResultSchema } from '@gitspace/protocol-runtime/services';
-import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema } from '@gitspace/protocol-runtime/tool-arguments';
+import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema } from '@gitspace/protocol-runtime/tool-arguments';
 import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, MachineProfileDecisionInputSchema, MachineProfilesViewSchema, MachineProfileSaveSchema, ProfileProposalInputSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
 import {
   AgentHealthStateSchema, AgentLifecycleStateSchema, AgentSessionRenderStateSchema, SessionActivitySchema,
@@ -1036,6 +1036,8 @@ export const createWorkspaceContract = gitspaceRpc
     dependsOn: wire.optional(wire.array(wire.string)),
     /** The project repositories it checks out, by id, fixed at creation; every project repository when omitted. */
     repositories: wire.optional(wire.array(wire.string)),
+    /** Conversation context to inherit when `sourceKind` is `workspace`: none (default), clone (cache-warm from latest compaction + ghost_ask pointer), or select. */
+    context: wire.optional(runtimeWire(WorkspaceContextHandoffSchema, 'gitspace/workspace-context-handoff/v1')),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })

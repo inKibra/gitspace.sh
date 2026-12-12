@@ -98,10 +98,33 @@ const agentMessagingOptions = [
   z.strictObject({ op: z.literal('wait').describe('Wait for the next event: a reply, a finished job or an exited process; a message from the user also ends it.'), timeoutMs: z.number().int().min(1).max(300_000).default(30_000).describe('Longest to wait, at most 5 minutes (default 30 seconds).') }),
   z.strictObject({ op: z.enum(['list', 'status']).describe('list: every agent of this family; status: one.'), id: path.optional().describe('One agent to report; all when omitted.') }),
 ] as const;
+/** One entry ID or inclusive `[start, end]` entry ID range to copy verbatim from a source conversation. */
+export const RuntimeContextSelectionEntrySchema = z.union([
+  z.number().int().positive(),
+  z.tuple([z.number().int().positive(), z.number().int().positive()]),
+]);
+/** Declarative context picker for subagent spawns and workspace creation: the host assembles the selected
+ * compaction summary, recent turns, exact transcript entries, drive documents, and optional `ghost_ask` pointer
+ * verbatim without the calling agent re-typing context. */
+export const RuntimeContextSelectionSchema = z.strictObject({
+  compaction: z.boolean().optional().describe('Include the latest compaction summary from the source conversation, if any.'),
+  lastTurns: z.number().int().min(1).max(50).optional().describe('Include the last N completed turns from the source conversation.'),
+  entries: z.array(RuntimeContextSelectionEntrySchema).max(64).optional().describe('Exact entry IDs or inclusive [start, end] entry ID ranges to include verbatim.'),
+  drive: z.array(z.string().min(1)).max(32).optional().describe('Drive document URLs (drive://workspace/..., drive://base/..., drive://workspaces/<id>/...) to include verbatim.'),
+  ghostRef: z.boolean().optional().describe('Include a ghost_ask pointer back to the source conversation at the fork point (default true).'),
+});
+export type RuntimeContextSelection = z.infer<typeof RuntimeContextSelectionSchema>;
+/** How a workspace created from another workspace inherits conversation context. */
+export const WorkspaceContextHandoffSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('none').describe('Start with an empty conversation (default).') }),
+  z.strictObject({ mode: z.literal('clone').describe('Clone the source workspace conversation from its latest compaction entry through its latest completed entry (prompt-cache warm prefix), with a ghost_ask pointer for earlier history.') }),
+  RuntimeContextSelectionSchema.extend({ mode: z.literal('select').describe('Seed the new workspace conversation with selected compaction summary, recent turns, exact entries, and/or drive documents from the source workspace, plus a ghost_ask pointer.') }),
+]);
+export type WorkspaceContextHandoff = z.infer<typeof WorkspaceContextHandoffSchema>;
 export const RuntimeChildAgentsArgumentsSchema = z.discriminatedUnion('op', agentMessagingOptions);
 export const RuntimeAgentsArgumentsSchema = z.union([
   /** `agent` names a definition (omitted: a worker); `role` overrides the definition's model roles. */
-  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste, or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.'), cwd: path.optional().describe('Directory the agent works in, as cd takes it: its instructions carry that directory\'s AGENTS.md files and its commands run there.') }),
+  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.'), cwd: path.optional().describe('Directory the agent works in, as cd takes it: its instructions carry that directory\'s AGENTS.md files and its commands run there.'), select: RuntimeContextSelectionSchema.optional().describe('Declarative context to copy verbatim from this conversation into the child before its task: compaction summary, lastTurns, exact entry IDs/ranges, drive:// documents, and a ghost_ask pointer back to the fork point.') }),
   z.strictObject({ op: z.literal('stop').describe('Stop a child agent.'), id: path.describe('The child to stop.') }),
   RuntimeChildAgentsArgumentsSchema,
 ]);

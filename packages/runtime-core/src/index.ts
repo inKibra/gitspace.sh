@@ -22,3 +22,15 @@ export { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION } from '.
 export type { Addendum, AddendumInput, AddendumSource } from './addenda.js';
 export { addendaAfterCompaction } from './addenda.js';
 export type { DirectoryChain, DirectoryChainService } from './working-directory.js';
+export {
+  FORK_CONTEXT_ENTRY,
+  CLONED_COMPACTION_ENTRY,
+  SELECTED_CONTEXT_ENTRY,
+  findLatestCompletedEntryId,
+  exportCloneContext,
+  buildSelectedContext,
+  importWorkspaceContext,
+  type ExportedCloneEntry,
+  type ExportedWorkspaceContext,
+  type DriveTextReader,
+} from './context-handoff.js';

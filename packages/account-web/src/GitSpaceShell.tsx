@@ -172,7 +172,7 @@ export interface SessionControlsProps {
 }
 
 export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null; /** The project's other repositories, each in its own folder beside the first; absent for a project of one. */ extraRepositoryUrls?: string[] }
-export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[] }
+export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[]; /** Conversation context handoff when `sourceKind` is `'workspace'`. */ context?: { mode: 'none' } | { mode: 'clone' } | { mode: 'select'; compaction?: boolean; lastTurns?: number; entries?: Array<number | [number, number]>; drive?: string[]; ghostRef?: boolean } }
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
 
 export interface GitSpaceShellProps {
@@ -731,6 +731,7 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
   const [form, setForm] = useState<Record<'name' | 'branch' | 'sourceRef', string>>({ name: '', branch: '', sourceRef: '' });
   const [sourceKind, setSourceKind] = useState<CreateWorkspaceInput['sourceKind']>('base');
   const [phase, setPhase] = useState<WorkspaceView['phase']>(initialPhase);
+  const [contextChoice, setContextChoice] = useState<'none' | 'clone' | 'select-recent'>('none');
   const [dependsOn, setDependsOn] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>(() => repositories.map((entry) => entry.id));
   const checklist = repositories.length > 1;
@@ -751,7 +752,7 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
     <DialogContent>
       <DialogHeader><DialogTitle>Create from source</DialogTitle><DialogDescription>Start a workspace from a branch, pull request, tag, commit, or another workspace.</DialogDescription></DialogHeader>
       {note ? <p role="note" className="text-caption text-muted-foreground">{note}</p> : null}
-      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (projectId && canCreate) void onSubmit({ projectId, name: form.name, branch: form.branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id), ...checklist ? { repositories: selected } : {} }); }}>
+      <form id="create-workspace-form" className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (projectId && canCreate) { const context: CreateWorkspaceInput['context'] = sourceKind !== 'workspace' || contextChoice === 'none' ? undefined : contextChoice === 'clone' ? { mode: 'clone' } : { mode: 'select', compaction: true, lastTurns: 5, ghostRef: true }; void onSubmit({ projectId, name: form.name, branch: form.branch, phase, sourceKind, sourceRef: sourceKind === 'base' ? '' : form.sourceRef, dependsOn: dependsOn.filter((id) => id !== source?.id), ...checklist ? { repositories: selected } : {}, ...context ? { context } : {} }); } }}>
         <InputGroup>
           <InputField index={0} label="Name" value={form.name} onChange={set('name')} required autoFocus />
           <InputField index={1} label="Branch" placeholder="feature/my-change" value={form.branch} onChange={set('branch')} required />
@@ -779,6 +780,24 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
         {sourceKind === 'workspace' ? <section className="flex flex-col gap-2">
           <span className="text-caption font-medium text-muted-foreground">{source ? <>Stacked on <strong className="text-foreground">{source.name}</strong> · <span className="font-mono">{source.branch}</span></> : 'Stacked on'}</span>
           {source ? null : <WorkspacePicker workspaces={candidates} onPick={set('sourceRef')} label="Pick the source workspace" placeholder="Search for the workspace to stack on" empty="No open workspaces to stack on." />}
+          <div className="flex flex-col gap-1.5 pt-1">
+            <span className="text-caption font-medium text-muted-foreground">Conversation context</span>
+            <Select value={contextChoice} onValueChange={(value) => setContextChoice(value as 'none' | 'clone' | 'select-recent')}>
+              <SelectTrigger aria-label="Conversation context" />
+              {selectOptions([
+                { value: 'none', label: 'Blank (new conversation)' },
+                { value: 'clone', label: 'Clone from last compaction (cache-warm)' },
+                { value: 'select-recent', label: 'Last 5 turns + compaction summary' },
+              ])}
+            </Select>
+            <p className="text-caption text-muted-foreground">
+              {contextChoice === 'clone'
+                ? 'Copies the verbatim post-compaction prefix for a Turn-1 prompt-cache hit and links earlier history via ghost_ask.'
+                : contextChoice === 'select-recent'
+                  ? 'Seeds the new workspace with the latest compaction summary, last 5 turns, and a ghost_ask pointer.'
+                  : 'Starts with an empty conversation while branching from the source workspace’s code.'}
+            </p>
+          </div>
         </section> : null}
         <section className="flex flex-col gap-2">
           <span className="flex flex-wrap items-center gap-1 text-caption font-medium text-muted-foreground">Waits on{waitsOn.length ? null : <span className="font-normal"> · nothing</span>}
