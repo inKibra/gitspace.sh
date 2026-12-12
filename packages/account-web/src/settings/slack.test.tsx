@@ -6,9 +6,12 @@ import type { SlackState } from '@gitspace/protocol/slack';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { SlackAppSettings } from './slack.js';
 
-const rpc = vi.hoisted(() => ({ get: vi.fn(), setCredentials: vi.fn(), install: vi.fn(), disconnect: vi.fn(), setChannel: vi.fn(), removeChannel: vi.fn(), setAssistantView: vi.fn(), assign: vi.fn() }));
+const rpc = vi.hoisted(() => ({ get: vi.fn(), setCredentials: vi.fn(), install: vi.fn(), disconnect: vi.fn(), setChannel: vi.fn(), removeChannel: vi.fn(), setAssistantView: vi.fn(), setModel: vi.fn(), models: vi.fn(), assign: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
-  rpcClient: { slack: { get: rpc.get, credentials: { set: rpc.setCredentials }, install: rpc.install, disconnect: rpc.disconnect, channels: { set: rpc.setChannel, remove: rpc.removeChannel }, assistantView: { set: rpc.setAssistantView } } },
+  rpcClient: {
+    slack: { get: rpc.get, credentials: { set: rpc.setCredentials }, install: rpc.install, disconnect: rpc.disconnect, channels: { set: rpc.setChannel, remove: rpc.removeChannel }, assistantView: { set: rpc.setAssistantView }, model: { set: rpc.setModel } },
+    providers: { models: rpc.models },
+  },
   stepUpRpcClient: vi.fn(),
 }));
 
@@ -35,6 +38,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   for (const mock of Object.values(rpc)) mock.mockReset();
+  rpc.models.mockResolvedValue({ status: 'ok', value: { models: [], imageModels: [], decisionModels: [] } });
   vi.spyOn(window.location, 'assign').mockImplementation(rpc.assign);
 });
 afterEach(async () => {

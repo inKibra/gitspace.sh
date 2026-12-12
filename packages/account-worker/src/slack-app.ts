@@ -16,7 +16,7 @@ import { PHASE_LABEL, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
   SLACK_ASSISTANT_EVENTS, SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_LINK_PARAM, SLACK_LINK_TTL_MS, SLACK_POST_KINDS,
-  SlackAssistantViewSetSchema, SlackChannelSetSchema, SlackCredentialsSchema, SlackPostKindSchema,
+  SlackAssistantModelSetSchema, SlackAssistantViewSetSchema, SlackChannelSetSchema, SlackCredentialsSchema, SlackPostKindSchema,
   type SlackChannelView, type SlackLinkOffer, type SlackLinks, type SlackState,
 } from '@gitspace/protocol/slack';
 import type { AuditChange } from '@gitspace/protocol/audit';
@@ -108,6 +108,7 @@ export function migrateSlackTables(sql: SqlStorage): void {
   if (!columns.includes('scopes_json')) sql.exec('ALTER TABLE slack_app ADD COLUMN scopes_json TEXT');
   if (!columns.includes('bot_user_id')) sql.exec('ALTER TABLE slack_app ADD COLUMN bot_user_id TEXT');
   if (!columns.includes('assistant_view')) sql.exec('ALTER TABLE slack_app ADD COLUMN assistant_view INTEGER NOT NULL DEFAULT 0');
+  if (!columns.includes('assistant_model')) sql.exec('ALTER TABLE slack_app ADD COLUMN assistant_model TEXT');
   const channelColumns = sql.exec<{ name: string }>('PRAGMA table_info(slack_channels)').toArray().map((column) => column.name);
   if (!channelColumns.includes('description')) sql.exec("ALTER TABLE slack_channels ADD COLUMN description TEXT NOT NULL DEFAULT ''");
 }
@@ -267,7 +268,7 @@ export interface SlackInstallFacts { teamId: string; botUserId: string | null; r
 interface AppRow extends Record<string, SqlStorageValue> {
   client_id: string; sealed_json: string; revision: number; credentials_by: string; credentials_at: number;
   app_id: string | null; team_id: string | null; team_name: string | null; installed_by: string | null; installed_at: number | null;
-  scopes_json: string | null; bot_user_id: string | null; assistant_view: number;
+  scopes_json: string | null; bot_user_id: string | null; assistant_view: number; assistant_model: string | null;
 }
 interface ChannelRow extends Record<string, SqlStorageValue> {
   channel_id: string; name: string; projects_json: string; kinds_json: string; description: string | null; added_by: string; added_at: number;
@@ -310,6 +311,7 @@ export class SlackApp {
       manifest: JSON.stringify(slackManifest(this.vault.env.ACCOUNT_URL, assistantView), null, 2),
       app: row === undefined ? null : {
         clientId: row.client_id, credentialsBy: this.vault.personName(row.credentials_by), credentialsAt: at(row.credentials_at), assistantView,
+        ...(row.assistant_model ? { assistantModel: row.assistant_model } : {}),
         installation: row.team_id === null || row.app_id === null || row.installed_by === null || row.installed_at === null ? null : {
           teamName: row.team_name ?? row.team_id, appId: row.app_id, installedBy: this.vault.personName(row.installed_by), installedAt: at(row.installed_at),
           scopes, update: missing.length === 0 ? null : { scopes: missing, events },
@@ -339,6 +341,20 @@ export class SlackApp {
     if (row === undefined) throw new Error('Save the Slack app’s credentials first');
     this.vault.sql.exec('UPDATE slack_app SET assistant_view = ? WHERE id = 1', enabled ? 1 : 0);
     if (row.team_id !== null && row.scopes_json !== null) this.vault.updateNeeded(missingSlackScopes(ScopesSchema.parse(JSON.parse(row.scopes_json)), enabled), principalId);
+    return this.state();
+  }
+
+  /** Explicit team-provider model override for Slack's @GitSpace assistant, or null for Default profile roles. */
+  assistantModel(): string | null {
+    return this.row()?.assistant_model ?? null;
+  }
+
+  /** Sets (or clears with null) the explicit team model for Slack's @GitSpace assistant. */
+  setAssistantModel(input: unknown): SlackState {
+    const { model } = SlackAssistantModelSetSchema.parse(input);
+    const row = this.row();
+    if (row === undefined) throw new Error('Save the Slack app’s credentials first');
+    this.vault.sql.exec('UPDATE slack_app SET assistant_model = ? WHERE id = 1', model);
     return this.state();
   }
 

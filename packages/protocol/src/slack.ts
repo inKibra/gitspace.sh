@@ -61,6 +61,10 @@ export const SLACK_ASSISTANT_VIEW_EVENTS = ['assistant_thread_started', 'assista
 export const SlackAssistantViewSetSchema = z.object({ enabled: z.boolean() }).strict();
 export type SlackAssistantViewSet = z.infer<typeof SlackAssistantViewSetSchema>;
 
+/** Selects an explicit model for Slack's @GitSpace assistant from the team's Default inference providers (null: use Default profile roles). */
+export const SlackAssistantModelSetSchema = z.object({ model: z.string().trim().min(1).max(200).nullable() }).strict();
+export type SlackAssistantModelSet = z.infer<typeof SlackAssistantModelSetSchema>;
+
 /** The account's Slack app. `manifestUrl` opens Slack's Create app page with GitSpace's manifest filled in; `manifest`
  * is that manifest as JSON, to paste into an existing app. `app` is null until credentials are saved; its
  * `installation` is null until the install finishes. `assistantView`: whether an Admin turned on Slack's Agents & AI
@@ -72,6 +76,7 @@ export const SlackStateSchema = z.object({
   manifest: z.string(),
   app: z.object({
     clientId: z.string(), credentialsBy: z.string(), credentialsAt: z.string(), assistantView: z.boolean(),
+    assistantModel: z.string().nullable().optional(),
     installation: z.object({
       teamName: z.string(), appId: z.string(), installedBy: z.string(), installedAt: z.string(),
       scopes: z.array(z.string()).nullable(), update: z.object({ scopes: z.array(z.string()), events: z.array(z.string()) }).nullable(),
@@ -85,6 +90,7 @@ export const SlackStateCodec = wire.serializable((value): value is SlackState =>
 export const SlackCredentialsCodec = wire.serializable((value): value is SlackCredentials => SlackCredentialsSchema.safeParse(value).success, { id: 'gitspace/slack-credentials/v1', jsonSchema: SlackCredentialsSchema });
 export const SlackChannelSetCodec = wire.serializable((value): value is SlackChannelSet => SlackChannelSetSchema.safeParse(value).success, { id: 'gitspace/slack-channel-set/v1', jsonSchema: SlackChannelSetSchema });
 export const SlackAssistantViewSetCodec = wire.serializable((value): value is SlackAssistantViewSet => SlackAssistantViewSetSchema.safeParse(value).success, { id: 'gitspace/slack-assistant-view-set/v1', jsonSchema: SlackAssistantViewSetSchema });
+export const SlackAssistantModelSetCodec = wire.serializable((value): value is SlackAssistantModelSet => SlackAssistantModelSetSchema.safeParse(value).success, { id: 'gitspace/slack-assistant-model-set/v1', jsonSchema: SlackAssistantModelSetSchema });
 
 /** The settings URL parameter carrying the one-time token of a link an @GitSpace reply offers. */
 export const SLACK_LINK_PARAM = 'slack-link';

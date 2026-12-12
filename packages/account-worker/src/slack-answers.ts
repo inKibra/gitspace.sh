@@ -77,6 +77,11 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
         channelProject: channelProjects.length === 1 ? channelProjects[0] ?? null : null,
         context: conversation === null ? null : conversationContext(conversation, direct, message.kind === 'mpim'),
         agent: install.ready,
+        ...(!direct && install.ready ? {
+          onProgress: async (statusText: string) => {
+            await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text: `${statusText}\n_Checking details…_`, blocks: null });
+          },
+        } : {}),
       });
     } finally {
       if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: '' } });

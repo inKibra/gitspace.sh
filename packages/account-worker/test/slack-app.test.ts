@@ -574,6 +574,18 @@ describe('@GitSpace answers (K2)', () => {
     const limited = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'eng-v6', text: 'Too many' });
     expect(limited.status).toBe('rate_limited');
   });
+
+  it('persists and clears an explicit Slack assistant model override', async () => {
+    slackApi(200);
+    await install();
+    expect(await vault().slackAssistantModel()).toBeNull();
+    const set = await vault().setSlackAssistantModel({ model: 'google-vertex/gemini-4-neon:medium' });
+    expect(set.app?.assistantModel).toBe('google-vertex/gemini-4-neon:medium');
+    expect(await vault().slackAssistantModel()).toBe('google-vertex/gemini-4-neon:medium');
+    const cleared = await vault().setSlackAssistantModel({ model: null });
+    expect(cleared.app?.assistantModel).toBeUndefined();
+    expect(await vault().slackAssistantModel()).toBeNull();
+  });
 });
 
 /** Maya, a Member of Crumb and Ledger, matched by her confirmed email as U0MAYA, and the worktrees each project

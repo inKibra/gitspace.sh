@@ -236,6 +236,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'slack.channels.set': 'cloud',
   'slack.channels.remove': 'cloud',
   'slack.assistantView.set': 'cloud',
+  'slack.model.set': 'cloud',
   'slack.links.get': 'cloud',
   'slack.link.preview': 'cloud',
   'slack.link.confirm': 'cloud',

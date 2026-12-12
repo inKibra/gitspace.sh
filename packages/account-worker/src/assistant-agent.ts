@@ -140,8 +140,21 @@ export async function prepareAssistantModel(env: Env): Promise<AssistantModel | 
     },
   });
   await catalog.refresh({ allowNetwork: true });
-  if ((await catalog.getAvailable()).length === 0) return null;
-  const selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
+  const available = await catalog.getAvailable();
+  if (available.length === 0) return null;
+  const configuredModel = await vault.slackAssistantModel().catch(() => null);
+  let selected;
+  if (configuredModel) {
+    selected = await resolveModelSelection({ ...profile.settings, modelRoles: { default: configuredModel } }, catalog, { kind: 'role', role: 'default' });
+  } else {
+    try {
+      selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Inference profile has no admitted model for role ')) {
+        selected = { model: available[0]!, thinking: null };
+      } else throw error;
+    }
+  }
   const models = await catalog.scope({ pins, pinnedModels: [selected.model] });
   const reasoning = selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking };
   return {

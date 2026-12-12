@@ -98,7 +98,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
+import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -1814,6 +1814,14 @@ export const slackChannelsRemoveContract = gitspaceRpc
 export const slackAssistantViewSetContract = gitspaceRpc
   .procedure()
   .input(SlackAssistantViewSetCodec)
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Picks a specific team model for Slack's @GitSpace assistant (null: fall back to the Default inference profile). */
+export const slackModelSetContract = gitspaceRpc
+  .procedure()
+  .input(SlackAssistantModelSetCodec)
   .output(SlackStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4237,6 +4245,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     disconnect: slackDisconnectContract,
     channels: { set: slackChannelsSetContract, remove: slackChannelsRemoveContract },
     assistantView: { set: slackAssistantViewSetContract },
+    model: { set: slackModelSetContract },
     links: { get: slackLinksGetContract },
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },

@@ -3469,6 +3469,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
   setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
+  slackAssistantModel() { return this.slack.assistantModel(); }
+  setSlackAssistantModel(input: unknown) { return this.slack.setAssistantModel(input); }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
   slackUpdateChannels(projectId: string) { return this.slack.updateChannels(projectId); }

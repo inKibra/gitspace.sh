@@ -62,11 +62,18 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     window.location.assign(result.value.url);
     return null;
   });
+  const [teamModels, setTeamModels] = useState<readonly string[]>([]);
+  const [modelProblem, setModelProblem] = useState<string | null>(null);
   const load = () => rpcClient.slack.get({}).then((result) => {
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Read the Slack app'));
     else { setProblem(null); setState(result.value); }
   });
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    void rpcClient.providers.models({ profileId: 'default' }).then((result) => {
+      if (result.status === 'ok') setTeamModels(result.value.models.map((m) => `${m.provider}/${m.id}`));
+    }).catch(() => undefined);
+  }, []);
   const installation = state?.app?.installation ?? null;
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? 'A project you cannot see';
   const update = installation?.update ?? null;
@@ -74,10 +81,15 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
   const updatesAssistant = update !== null && SLACK_ASSISTANT_SCOPES.some((scope) => update.scopes.includes(scope));
   const updatesView = update !== null && SLACK_ASSISTANT_VIEW_SCOPES.some((scope) => update.scopes.includes(scope));
   const assistantView = state?.app?.assistantView ?? false;
+  const assistantModel = state?.app?.assistantModel ?? '';
   const [viewProblem, setViewProblem] = useState<string | null>(null);
   const toggleView = () => void rpcClient.slack.assistantView.set({ enabled: !assistantView }).then((result) => {
     if (result.status === 'error') setViewProblem(refusalOf(result.error, 'Change Slack’s Agents & AI Apps surface'));
     else { setViewProblem(null); setState(result.value); }
+  });
+  const pickModel = (next: string) => void rpcClient.slack.model.set({ model: next === '' ? null : next }).then((result) => {
+    if (result.status === 'error') setModelProblem(refusalOf(result.error, 'Change Slack’s assistant model'));
+    else { setModelProblem(null); setState(result.value); }
   });
   const status = state === null ? 'Loading…'
     : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}${update ? '' : ' · answers mentions and direct messages'}`
@@ -105,6 +117,26 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
         </Row>
       </Rows>
       {viewProblem ? <FlowError>{viewProblem}</FlowError> : null}
+    </div> : null}
+    {state?.app ? <div className="flex flex-col gap-2 pt-2" data-slack-assistant-model="">
+      <Rows label="Assistant model">
+        <Row index={0} title={<span className="flex flex-wrap items-center gap-2">Assistant model<Pill tone={assistantModel ? 'blue' : 'gray'}>{assistantModel || 'Auto'}</Pill></span>}
+          description={assistantModel
+            ? `Using ${assistantModel} from the team’s connected inference providers.`
+            : 'Auto: uses the team’s Default inference profile roles, or the first connected team model.'}>
+          <select
+            aria-label="Assistant model"
+            className="h-8 max-w-64 rounded-md border border-border bg-background px-2 text-caption text-foreground"
+            disabled={refusal !== null}
+            value={assistantModel}
+            onChange={(event) => pickModel(event.target.value)}>
+            <option value="">Auto (team default)</option>
+            {assistantModel && !teamModels.includes(assistantModel) ? <option value={assistantModel}>{assistantModel}</option> : null}
+            {teamModels.map((id) => <option key={id} value={id}>{id}</option>)}
+          </select>
+        </Row>
+      </Rows>
+      {modelProblem ? <FlowError>{modelProblem}</FlowError> : null}
     </div> : null}
     {update && state ? <div className="flex flex-col gap-2 pt-2" data-slack-update="">
       <Rows label="Slack app update">
