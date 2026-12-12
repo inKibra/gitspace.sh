@@ -113,6 +113,9 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private readonly assignmentRequests = new Map<string, Promise<void>>();
   /** Monotonic round-robin cursor for equal-load automatic machine placement (`placementLoad`). */
   private placementCursor = 0;
+  /** Single-flight presence confirmations and last-confirmed timestamps per machine (prevents 128-call stampedes on deploy/reconnect). */
+  private readonly presenceConfirmInFlight = new Map<string, Promise<void>>();
+  private readonly presenceConfirmedAt = new Map<string, number>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
@@ -870,6 +873,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
    * stay provider-owned. Returns the workspaces whose attachments must learn it. */
   async machinePresence(machineId: string, connected: boolean): Promise<MachineWorkspace[]> {
     validateId(machineId);
+    this.presenceConfirmedAt.set(machineId, Date.now());
     this.ctx.storage.sql.exec('INSERT INTO machine_presence(machine_id,connected) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET connected=excluded.connected WHERE connected<>excluded.connected', machineId, connected ? 1 : 0);
     const machine = this.storedMachine(machineId);
     if (machine?.provider === 'physical' && machine.desiredState !== 'removed' && (machine.state === 'online' || machine.state === 'offline')) {
@@ -884,12 +888,32 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   /** Before presence is read: the relay reports offline any machine reported connected (all, or `machineId`) whose
-   * heartbeat lapsed, which updates its state here before the read returns. */
+   * heartbeat lapsed, which updates its state here before the read returns. Coalesced per machine with a short TTL and
+   * bounded read wait so concurrent reads never pile up to the DO in-flight limit or deadlock on RELAY->Fleet callbacks. */
   private async confirmPresence(machineId: string | null): Promise<void> {
+    const now = Date.now();
     const connected = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM machine_presence WHERE connected=1').toArray().map(row => row.machine_id);
-    await confirmMachinePresence(this.env, machineId === null ? connected : connected.filter(id => id === machineId));
+    const targets = (machineId === null ? connected : connected.filter(id => id === machineId))
+      .filter(id => now - (this.presenceConfirmedAt.get(id) ?? 0) >= 1_000);
+    if (targets.length === 0) return;
+    const runs = targets.map(id => {
+      let run = this.presenceConfirmInFlight.get(id);
+      if (!run) {
+        run = confirmMachinePresence(this.env, [id]).finally(() => {
+          this.presenceConfirmedAt.set(id, Date.now());
+          if (this.presenceConfirmInFlight.get(id) === run) this.presenceConfirmInFlight.delete(id);
+        });
+        this.presenceConfirmInFlight.set(id, run);
+        this.ctx.waitUntil(run.catch(() => {}));
+      }
+      return run;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(runs),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 2_000); }),
+    ]).finally(() => clearTimeout(timer));
   }
-
   /** Whether the machine's relay connection is up now. */
   async machineConnected(machineId: string): Promise<boolean> {
     await this.confirmPresence(machineId);
