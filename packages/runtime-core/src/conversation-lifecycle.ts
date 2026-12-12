@@ -392,12 +392,14 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
           void aborting.catch(() => undefined);
           options.report(new Error(`Stop grace period (${graceMs} ms) exceeded waiting for conversation ${id} to abort`));
         }
-        // Background work (process watches, jobs, background subagents) is only marked: its abort ends it, and a process
-        // stop waits for its machine to confirm, which a detached or offline machine may never do. A message sent after
-        // Stop waits for these marks, not for that confirmation.
+        // Background work (process watches, jobs, background subagents) is marked; if the stop grace period timed out,
+        // also force-abort any still-unfinished foreground tasks so a wedged generation or tool cannot leave the
+        // conversation stuck in "Working" indefinitely after Stop returns.
         const stopped = new Set(records.map(record => String(record.id)));
         const { tasks } = await harness.inspect(context);
-        await Promise.all(tasks.filter(({ record }) => record.background && record.owner === undefined && stopped.has(String(record.conversationId))).map(({ record }) => harness.abortTask(record.id, context)));
+        await Promise.all(tasks
+          .filter(({ record }) => stopped.has(String(record.conversationId)) && ((record.background && record.owner === undefined) || (outcome === 'timed-out' && !record.background)))
+          .map(({ record }) => harness.abortTask(record.id, context)));
         await harness.commit(tx => closeConversationQuestions(tx, new Map(records.map(record => [String(record.id), record.id]))), context);
       } finally { pendingStops.delete(settled.promise); settled.resolve(); }
     },

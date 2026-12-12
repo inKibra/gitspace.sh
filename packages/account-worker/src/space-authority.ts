@@ -216,10 +216,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     const wake = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
     if (wake && wake.timestamp <= Date.now()) {
-      await this.scheduleAlarm('runtime', null);
+      // Push the runtime alarm forward as a safety net BEFORE calling getRuntime().wake() so a crash or DO eviction
+      // mid-wake cannot silently drop recovery and leave the sidebar stuck on "Working". Clear it only after wake()
+      // completes without scheduling its own wake.
+      const safetyAt = Date.now() + 60_000;
+      this.ctx.storage.sql.exec("INSERT INTO runtime_alarms(owner,timestamp) VALUES('runtime',?) ON CONFLICT(owner) DO UPDATE SET timestamp=excluded.timestamp", safetyAt);
+      await this.scheduleAlarm('runtime', safetyAt);
       const identity = await this.ctx.storage.get<Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>>('runtime.identity');
       // A start waiting out an earlier failure has moved this wake to its retry time.
       if (identity) await this.getRuntime(identity).then(runtime => runtime.wake(), (error: unknown) => { if (!(error instanceof RuntimeStartWaiting)) throw error; });
+      const after = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
+      if (after && after.timestamp === safetyAt) await this.scheduleAlarm('runtime', null);
     }
   }
 

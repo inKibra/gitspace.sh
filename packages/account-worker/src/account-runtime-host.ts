@@ -187,12 +187,15 @@ export async function createAccountWorkspaceRuntime(
     const sent = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).setWorkspaceStatus(payload);
     waitUntil('workspace status', sent.catch(() => {}));
     return sent;
-  }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }));
+  }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }),
+  undefined,
+  () => { void schedule(Date.now() + 60_000).catch(() => {}); });
   // The sidebar's preview of the main agent's latest message, made once per message, and the one this instance last sent.
   let preview: { reply: string | null; text: string | null } = { reply: null, text: null };
   let sentPreview: string | null | undefined;
   runtime = await createWorkspaceRuntime({
     ...inference,
+    statusOwed: () => status.owed(),
     workspacePhase,
     async setWorkspacePhase(phase, expected) { await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, expected); },
     /** A plan's approval or rejection becomes a `decision` entry of the workspace journal, naming the principal the

@@ -343,3 +343,29 @@ test('Stop resolves after stopGraceMs instead of deadlocking when target.abort n
     expect(reported.map(String).join('\n')).toContain('Stop grace period (40 ms) exceeded');
   } finally { await f.harness.close(context); }
 }, 5000);
+
+test('Stop force-aborts unfinished foreground tasks when stopGraceMs is exceeded so status never sticks Working', async () => {
+  const f = await fixture();
+  try {
+    const reported: unknown[] = [];
+    vi.spyOn(f.root, 'abort').mockImplementation(() => new Promise<void>(() => {}));
+    const origConv = f.harness.conversation.bind(f.harness);
+    vi.spyOn(f.harness, 'conversation').mockImplementation(async (id, ctx) => String(id) === String(f.root.id) ? f.root : origConv(id, ctx));
+    const fakeFgId = 99999 as unknown as Awaited<ReturnType<typeof f.harness.inspect>>['tasks'][number]['record']['id'];
+    vi.spyOn(f.harness, 'inspect').mockResolvedValue({
+      tasks: [{ record: { id: fakeFgId, conversationId: f.root.id, background: false, owner: undefined }, state: { kind: 'running' } }],
+    } as unknown as Awaited<ReturnType<typeof f.harness.inspect>>);
+    const abortTask = vi.spyOn(f.harness, 'abortTask').mockResolvedValue(undefined as never);
+    const lifecycle = createConversationLifecycle({
+      harness: f.harness,
+      storage: f.storage,
+      admitInference: async () => ({ provider: 'test', modelId: model.id }),
+      configureModel: async () => {},
+      report: error => { reported.push(error); },
+      stopGraceMs: 25,
+    });
+    await lifecycle.stop(String(f.root.id));
+    expect(abortTask).toHaveBeenCalledWith(fakeFgId, context);
+    expect(reported.map(String).join('\n')).toContain('Stop grace period (25 ms) exceeded');
+  } finally { await f.harness.close(context); }
+}, 5000);

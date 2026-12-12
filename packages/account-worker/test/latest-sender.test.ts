@@ -57,3 +57,20 @@ it('stops retrying after five, but keeps the status owed so the next publication
   expect(s.sender.owed()).toBe(false);
   expect(s.failures).toHaveLength(1);
 });
+
+it('fires onExhausted once in-memory retries give up so the host can arm a durable alarm', async () => {
+  let exhausted = 0;
+  const timers: Array<{ run: () => void; delayMs: number }> = [];
+  const sender = createLatestSender<string>(
+    async () => { throw new Error('transient'); },
+    () => {},
+    (run, delayMs) => { timers.push({ run, delayMs }); },
+    () => { exhausted += 1; },
+  );
+  sender.send('idle');
+  await settle();
+  expect(exhausted).toBe(0);
+  for (let retry = 0; retry < 5; retry++) { timers.at(-1)!.run(); await settle(); }
+  expect(exhausted).toBe(1);
+  expect(sender.owed()).toBe(true);
+});
