@@ -620,6 +620,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const workspaceId = location.searchParams.get('workspace');
   const projectValues = useRetainedQueryValue(projects, 'projects');
   const account = useContext(AccountDirectoryContext);
+  const workActions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
@@ -637,7 +638,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
       {workspaceId ? <Button variant="ghost" onClick={() => selectInspection(projectId, null)}>Back to {selectedProject?.name ?? 'the project'}</Button> : null}
       <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
     </div>} /></PageCanvas>;
-  return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
+  return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} onCreateWorkspace={workActions?.onCreateWorkspace} projects={projectValues} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
     projectOperation={projectOperation && projectOperation.state !== 'succeeded' ? projectOperation : null}
     notFound={notFound}
     onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(projectId, 'repositories'))} />;
