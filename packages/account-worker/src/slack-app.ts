@@ -170,10 +170,9 @@ export function slackDeviceUser(deviceId: string): { teamId: string; slackUserId
 
 /** One post: what happened, in a project. Each kind names only GitSpace's records, never message text. */
 export type SlackPost =
-  | { kind: 'phase'; projectId: string; workspace: string; to: WorkspacePhase }
+  | { kind: 'phase'; projectId: string; workspace: string; workspaceId?: string; to: WorkspacePhase }
   | { kind: 'merged'; projectId: string; repository: string; number: number }
   | { kind: 'failed'; projectId: string; automation: string };
-
 /** Slack refused a call with `error` (its error code). */
 export class SlackApiError extends Error {
   constructor(readonly method: string, readonly code: string) {
@@ -199,10 +198,19 @@ export function escaped(text: string): string {
 }
 
 /** The sentence a post says, after the project's name. */
-function postText(post: SlackPost, project: string): string {
+function postText(post: SlackPost, project: string, accountUrl?: string): string {
   const head = `*${escaped(project)}* · `;
   switch (post.kind) {
-    case 'phase': return `${head}${escaped(post.workspace)} moved into ${PHASE_LABEL[post.to]}`;
+    case 'phase': {
+      const label = escaped(post.workspace);
+      if (post.workspaceId && accountUrl) {
+        const url = new URL('/', accountUrl);
+        url.searchParams.set('project', post.projectId);
+        url.searchParams.set('workspace', post.workspaceId);
+        return `${head}<${escaped(url.href)}|${label}> moved into ${PHASE_LABEL[post.to]}`;
+      }
+      return `${head}${label} moved into ${PHASE_LABEL[post.to]}`;
+    }
     case 'merged': return `${head}<https://github.com/${post.repository}/pull/${post.number}|${escaped(post.repository)}#${post.number}> merged`;
     case 'failed': return `${head}automation “${escaped(post.automation)}” failed`;
   }
@@ -484,7 +492,7 @@ export class SlackApp {
     if (token === null) return 0;
     const project = (await accountObject(this.vault.env.USER_PROJECTS, this.vault.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === post.projectId);
     if (project === undefined) return 0;
-    const text = postText(post, project.name);
+    const text = postText(post, project.name, this.vault.env.ACCOUNT_URL);
     const sent = await Promise.allSettled(channels.map((channel) => slackCall('chat.postMessage', `Bearer ${token}`, { channel: channel.channelId, text, unfurl_links: 'false' }, AnswerSchema)));
     sent.forEach((result, index) => {
       if (result.status === 'rejected') console.error(JSON.stringify({ event: 'slack_post_failed', channel: channels[index]?.channelId, kind: post.kind, message: result.reason instanceof Error ? result.reason.message : String(result.reason) }));
@@ -675,6 +683,21 @@ export class SlackApp {
   }
 
   private async findChannel(token: string, name: string): Promise<z.infer<typeof ChannelPageSchema>['channels'][number] | null> {
+    // Prefer users.conversations: it lists only channels the bot is already in, avoiding 20-page scans across large orgs.
+    try {
+      let cursor = '';
+      for (let page = 0; page < CHANNEL_PAGES; page++) {
+        const listed = await slackCall('users.conversations', `Bearer ${token}`,
+          { types: 'public_channel,private_channel', exclude_archived: 'true', limit: '200', ...(cursor ? { cursor } : {}) }, ChannelPageSchema);
+        const found = listed.channels.find((channel) => channel.name === name);
+        if (found) return { ...found, is_member: true };
+        cursor = listed.response_metadata?.next_cursor ?? '';
+        if (!cursor) return null;
+      }
+      return null;
+    } catch {
+      // Fall back to conversations.list if users.conversations fails.
+    }
     let cursor = '';
     for (let page = 0; page < CHANNEL_PAGES; page++) {
       const listed = await slackCall('conversations.list', `Bearer ${token}`,

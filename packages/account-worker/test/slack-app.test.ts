@@ -198,7 +198,7 @@ describe('Slack channels and posts (K1)', () => {
     expect(listed.channels.map((channel) => [channel.name, channel.kinds])).toEqual([['kitchen-dev', ['phase']], ['kitchen-merges', ['merged']], ['ledger-dev', ['phase']]]);
     expect(await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).append([phaseMove('move-1', ids.crumb)])).toBe(1);
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
-    expect(seen.posts).toEqual([{ channel: 'C0KITCHEN', text: '*Crumb* · slot-holds moved into Review' }]);
+    expect(seen.posts).toEqual([{ channel: 'C0KITCHEN', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-slot-holds|slot-holds> moved into Review` }]);
     // The same post sent directly says how many channels took it: Ledger's and the merges channel did not.
     expect(await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'slot-holds', to: 'review' })).toBe(1);
   });
@@ -503,6 +503,20 @@ describe('@GitSpace answers (K2)', () => {
     const manifest = slackManifest('https://work.infspace.dev', true);
     expect(manifest.display_information.description.length).toBeLessThanOrEqual(140);
     expect((manifest.features as { assistant_view?: { assistant_description: string } }).assistant_view?.assistant_description.length).toBeLessThanOrEqual(140);
+  });
+
+  it('finds bot channels via users.conversations even when conversations.list does not return them', async () => {
+    const seen = slackApi(200);
+    network.use(
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({ ok: true, channels: [{ id: 'C0DEEP', name: 'banking-ai-core' }], response_metadata: { next_cursor: '' } })),
+      http.post(`${API}/conversations.list`, () => HttpResponse.json({ ok: true, channels: [], response_metadata: { next_cursor: '' } })),
+    );
+    const ids = await projects();
+    await install();
+    const state = await vault().setSlackChannel(env.ACCOUNT_ID, { channel: '#banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] });
+    expect(state.channels).toEqual([expect.objectContaining({ channelId: 'C0DEEP', name: 'banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] })]);
+    await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'PR #42', workspaceId: 'w-42', to: 'review' });
+    expect(seen.posts).toEqual([{ channel: 'C0DEEP', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-42|PR #42> moved into Review` }]);
   });
 });
 

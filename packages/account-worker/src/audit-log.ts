@@ -85,7 +85,7 @@ export class AccountAuditDO extends BudgetedDurableObject {
       const to = WorkspacePhaseSchema.safeParse(move.detail.to);
       const workspace = move.detail.workspace;
       if (move.projectId === null || !to.success || typeof workspace !== 'string') continue;
-      this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'phase', projectId: move.projectId, workspace, to: to.data }));
+      this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'phase', projectId: move.projectId, workspace, ...(move.workspaceId ? { workspaceId: move.workspaceId } : {}), to: to.data }));
     }
     return added;
   }
