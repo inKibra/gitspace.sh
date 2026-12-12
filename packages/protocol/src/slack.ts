@@ -9,11 +9,11 @@ import { wire } from './json-wire.js';
 
 /** What a channel can receive: a workspace moving phase, a pull request merging in a project's repository, and an
  * automation run failing. */
-export const SLACK_POST_KINDS = ['phase', 'merged', 'failed'] as const;
+export const SLACK_POST_KINDS = ['phase', 'merged', 'failed', 'updates'] as const;
 export const SlackPostKindSchema = z.enum(SLACK_POST_KINDS);
 export type SlackPostKind = z.infer<typeof SlackPostKindSchema>;
 export const SLACK_POST_LABEL: Readonly<Record<SlackPostKind, string>> = {
-  phase: 'Phase moves', merged: 'Merged pull requests', failed: 'Failed automation runs',
+  phase: 'Phase moves', merged: 'Merged pull requests', failed: 'Failed automation runs', updates: 'Workspace updates',
 };
 
 /** A Slack channel name as Slack allows it: lowercase letters, digits, hyphens and underscores, at most 80; a leading
@@ -33,12 +33,14 @@ export const SlackChannelSetSchema = z.object({
   channel: SlackChannelNameSchema,
   projectIds: z.array(z.string().min(1)).min(1, 'Pick at least one project'),
   kinds: z.array(SlackPostKindSchema).min(1, 'Pick at least one kind of post'),
+  description: z.string().trim().max(300).optional(),
 }).strict();
 export type SlackChannelSet = z.infer<typeof SlackChannelSetSchema>;
 
-/** A channel the bot posts to, for `projectIds`, the `kinds` it receives. */
+/** A channel the bot posts to, for `projectIds`, the `kinds` it receives, and an optional description of what it is for. */
 export const SlackChannelViewSchema = z.object({
   channelId: z.string().min(1), name: z.string().min(1), projectIds: z.array(z.string()), kinds: z.array(SlackPostKindSchema),
+  description: z.string().optional(),
   addedBy: z.string(), addedAt: z.string(),
 });
 export type SlackChannelView = z.infer<typeof SlackChannelViewSchema>;

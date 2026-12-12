@@ -15,7 +15,7 @@ import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
+import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeSlackPostArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
 import { isSubagentToolCallAllowed, runtimeOperationIsReadOnly, workspaceActivity, workspaceBoard, RuntimeBashCommandArgumentsSchema, RuntimeSyncArgumentsSchema, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema } from '@gitspace/protocol-runtime';
@@ -829,6 +829,29 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     ];
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: lines.join('\n') }] };
   }
+  /** `slack_post`: list Slack channels opted into Workspace updates for this project (with descriptions), or post a
+   * short workspace update/link to one of them through the account's Slack app (bot token stays in the vault). */
+  async function slackPost(input: Invocation): Promise<RuntimeToolResult> {
+    const args = RuntimeSlackPostArgumentsSchema.parse(input.args);
+    const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+    if (args.action === 'channels') {
+      const channels = await acrossRelease(() => vault.slackUpdateChannels(identity.projectId));
+      return completed(input, { channels });
+    }
+    const base = identity.workspaceId === baseWorkspaceId;
+    const workspaceName = base
+      ? 'Project agent'
+      : (await acrossRelease(() => authority().getWorkspace(identity.workspaceId)))?.name ?? identity.workspaceId;
+    const result = await acrossRelease(() => vault.slackPostUpdate({
+      projectId: identity.projectId,
+      workspaceId: base ? null : identity.workspaceId,
+      workspaceName,
+      text: args.text ?? '',
+      ...(args.channel === undefined ? {} : { channel: args.channel }),
+      ...(args.threadTs === undefined ? {} : { threadTs: args.threadTs }),
+    }));
+    return completed(input, result);
+  }
   /** `chatter_read`: posts trimmed to what an agent reads, marked as untrusted material. The project agent also sees
    * each topic's sameness suggestion and whether it is marked for filing. */
   async function chatterRead(input: Invocation): Promise<RuntimeToolResult> {
@@ -1191,6 +1214,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'chatter_post') return await chatterPost(input);
       if (input.tool === 'chatter_read') return await chatterRead(input);
       if (input.tool === 'chatter_topic') return await chatterTopic(input);
+      if (input.tool === 'slack_post') return await slackPost(input);
       if (input.tool === 'ghost_ask') return await ghostAsk(input);
       if (input.tool === 'script') {
         const args = RuntimeScriptArgumentsSchema.parse(input.args);

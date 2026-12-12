@@ -147,7 +147,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
       </div>
       <Rows label="Slack channels">{state?.channels.length ? state.channels.map((channel, index) => <Row key={channel.channelId} index={index}
         title={<span data-slack-channel={channel.name}>#{channel.name}</span>}
-        description={`${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
+        description={`${channel.description ? `${channel.description} · ` : ''}${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
         extra={<span className="mt-1 flex flex-wrap gap-1">{channel.kinds.map((kind) => <Pill key={kind}>{SLACK_POST_LABEL[kind]}</Pill>)}</span>}>
         <Act reason={refusal} variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Act>
         <Act reason={refusal} variant="ghost" size="compact" onClick={() => void rpcClient.slack.channels.remove({ channelId: channel.channelId }).then((result) => {
@@ -216,8 +216,9 @@ function SlackSetupFlow({ state, done, onChanged, onClose }: { state: SlackState
 /** Adds a channel, or changes an added one's projects and kinds of posts. */
 function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: SlackChannelView | null; projects: readonly SlackProject[]; onChanged(state: SlackState): void; onClose(): void }) {
   const [name, setName] = useState(channel ? `#${channel.name}` : '');
+  const [description, setDescription] = useState(channel?.description ?? '');
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(channel?.projectIds ?? []));
-  const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(channel?.kinds ?? SLACK_POST_KINDS));
+  const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(channel?.kinds ?? ['phase', 'merged', 'failed']));
   const [saved, setSaved] = useState<string | null>(null);
   const change = useConfirmedChange(null, async () => {
     const parsed = SlackChannelNameSchema.safeParse(name);
@@ -225,7 +226,8 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
     if (picked.size === 0) return 'Pick at least one project.';
     const chosen: SlackPostKind[] = SLACK_POST_KINDS.filter((kind) => kinds.has(kind));
     if (chosen.length === 0) return 'Pick at least one kind of post.';
-    const result = await rpcClient.slack.channels.set({ channel: parsed.data, projectIds: [...picked], kinds: chosen });
+    const trimmed = description.trim();
+    const result = await rpcClient.slack.channels.set({ channel: parsed.data, projectIds: [...picked], kinds: chosen, ...(trimmed ? { description: trimmed } : {}) });
     if (result.status === 'error') return refusalOf(result.error, 'Add the channel');
     onChanged(result.value);
     setSaved(parsed.data);
@@ -236,6 +238,8 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
     {saved ? <FlowSuccess title={`GitSpace posts to #${saved}`}>Only the kinds picked, for the projects picked.</FlowSuccess> : <>
       {channel ? null : <Field label="Channel" placeholder="#kitchen-dev" value={name} onChange={(value) => { setName(value); change.setError(null); }} onEnter={change.confirm}
         hint="Run /invite @GitSpace in the channel first; GitSpace refuses a channel it is not in." />}
+      <Field label="Description" placeholder="What this channel is for (e.g. PR change guides, deploy announcements)" value={description} onChange={(value) => { setDescription(value); change.setError(null); }}
+        hint="Optional. Agents read this when choosing which channel to post an update to." />
       <span className="text-body font-medium text-foreground">Projects</span>
       {projects.length ? <ChipPicker label="Projects" options={projects.map((project) => ({ id: project.id, label: project.name }))} picked={picked} onChange={setPicked} /> : <Hint>No projects yet.</Hint>}
       <span className="text-body font-medium text-foreground">Posts</span>

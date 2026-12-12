@@ -243,6 +243,19 @@ export const RuntimeChatterTopicArgumentsSchema = z.object({
   if (value.fixedIn !== undefined && value.action !== 'resolve') context.addIssue({ code: 'custom', path: ['fixedIn'], message: 'fixedIn goes with resolve' });
 });
 export type RuntimeChatterTopicArguments = z.infer<typeof RuntimeChatterTopicArgumentsSchema>;
+/** `slack_post`: list this project's Slack channels opted into Workspace updates (with their descriptions), or post a
+ * short update/link from this workspace to one of them (optionally replying in a thread via `threadTs`). */
+export const RuntimeSlackPostArgumentsSchema = z.object({
+  action: z.enum(['post', 'channels']).optional().describe('post (default) sends text to Slack; channels lists the Slack channels opted into Workspace updates for this project, with their descriptions.'),
+  text: z.string().trim().min(1).max(1_500).optional().describe('The Slack mrkdwn message to post (up to 1,500 characters). GitSpace automatically prefixes the project and clickable workspace link. Never include secrets or raw logs.'),
+  channel: z.string().trim().min(1).max(80).optional().describe('Channel name (with or without #) when multiple channels accept updates for this project, or "all" to post to every opted-in channel. Optional when only one channel accepts updates.'),
+  threadTs: z.string().trim().min(1).max(64).optional().describe('Optional Slack thread timestamp returned by an earlier slack_post call to reply in that thread.'),
+}).strict().superRefine((value, context) => {
+  if ((value.action ?? 'post') === 'post' && (value.text === undefined || value.text.trim() === '')) {
+    context.addIssue({ code: 'custom', path: ['text'], message: 'text is required when posting to Slack (or pass action: "channels" to list channels)' });
+  }
+});
+export type RuntimeSlackPostArguments = z.infer<typeof RuntimeSlackPostArgumentsSchema>;
 /** `ghost_ask` (docs/GHOSTS-DESIGN.md §5.1): a new ghost of one session of the project (this conversation when both ids
  * are left out; a workspace's main conversation when only `conversationId` is), reading up to entry `until` when given,
  * or with `ghostId` alone a follow-up to a live ghost this conversation started. */

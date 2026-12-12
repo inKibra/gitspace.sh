@@ -518,6 +518,62 @@ describe('@GitSpace answers (K2)', () => {
     await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'PR #42', workspaceId: 'w-42', to: 'review' });
     expect(seen.posts).toEqual([{ channel: 'C0DEEP', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-42|PR #42> moved into Review` }]);
   });
+
+  it('posts workspace updates with channel descriptions, disambiguates multiple channels, supports threadTs, and rate-limits', async () => {
+    const posted: Array<{ channel: string; text: string; threadTs: string | null }> = [];
+    slackApi(200);
+    network.use(
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({
+        ok: true,
+        channels: [{ id: 'C0ENG', name: 'eng-v6' }, { id: 'C0REL', name: 'v6-releases' }],
+        response_metadata: { next_cursor: '' },
+      })),
+      http.post(`${API}/chat.postMessage`, async ({ request }) => {
+        const form = await request.formData();
+        posted.push({ channel: String(form.get('channel')), text: String(form.get('text')), threadTs: form.get('thread_ts') === null ? null : String(form.get('thread_ts')) });
+        return HttpResponse.json({ ok: true, ts: `1700000000.00${posted.length}` });
+      }),
+    );
+    const ids = await projects();
+    await install();
+    // No channels opted into updates yet
+    const none = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Ready' });
+    expect(none.status).toBe('none');
+
+    // One opted-in channel with description: omitting channel posts directly
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'eng-v6', projectIds: [ids.crumb], kinds: ['phase', 'updates'], description: 'PR change guides and dev notes' });
+    const single = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Change guide ready.' });
+    expect(single.status).toBe('posted');
+    expect(posted).toEqual([{ channel: 'C0ENG', threadTs: null, text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-1|PR #1>\nChange guide ready.` }]);
+
+    // Add a second opted-in channel: omitting channel returns ambiguous with both descriptions
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'v6-releases', projectIds: [ids.crumb], kinds: ['updates'], description: 'Deploy announcements only' });
+    const ambig = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Shipped!' });
+    expect(ambig.status).toBe('ambiguous');
+    expect(ambig.channels).toEqual([
+      { channelId: 'C0ENG', name: 'eng-v6', description: 'PR change guides and dev notes' },
+      { channelId: 'C0REL', name: 'v6-releases', description: 'Deploy announcements only' },
+    ]);
+    expect(ambig.message).toContain('#eng-v6 (PR change guides and dev notes)');
+    expect(ambig.message).toContain('#v6-releases (Deploy announcements only)');
+
+    // Picking a specific channel + threadTs posts there cleanly
+    const targeted = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: '#v6-releases', threadTs: '1700000000.001', text: 'Rollout green.' });
+    expect(targeted.status).toBe('posted');
+    expect(posted[1]).toMatchObject({ channel: 'C0REL', threadTs: '1700000000.001' });
+
+    // Unknown/unsubscribed channel is refused with allowed list
+    const refused = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'random', text: 'Hi' });
+    expect(refused.status).toBe('not_allowed');
+
+    // Rate limit: 3 more posts hit 5 total, 6th is rate_limited
+    for (let i = 0; i < 3; i++) {
+      const ok = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'eng-v6', text: `Update ${i}` });
+      expect(ok.status).toBe('posted');
+    }
+    const limited = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'eng-v6', text: 'Too many' });
+    expect(limited.status).toBe('rate_limited');
+  });
 });
 
 /** Maya, a Member of Crumb and Ledger, matched by her confirmed email as U0MAYA, and the worktrees each project

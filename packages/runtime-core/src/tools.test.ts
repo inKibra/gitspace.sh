@@ -51,7 +51,7 @@ const samples: Record<string, ToolCall['arguments']> = {
   space_workflow: { method: 'get' }, space_rubric: { method: 'get' }, space_journal: { method: 'list' }, space_guide: { method: 'get' }, space_review: { method: 'list' },
   web_search: { query: 'TypeScript documentation' }, web_fetch: { url: 'https://www.typescriptlang.org/docs/' }, generate_image: { prompt: 'A blue square' }, decide: { state: 'A one-line fix', questions: { risky: { type: 'bool', instructions: 'Is it risky?' } } }, ast_grep: { pattern: 'foo($A)', path: 'src', language: 'typescript' },
   ast_edit: { ops: [{ pat: 'foo($A)', out: 'bar($A)' }], paths: ['src/main.ts'], language: 'typescript' }, ast_resolve: { proposalId: 'proposal', action: 'reject' },
-  history_search: { query: 'decision' }, history_read: { conversationId: 'conversation' }, chatter_post: { topic: 'bun test hang', kind: 'workaround', text: 'A longer timeout gets past it.' }, chatter_read: { topic: 'bun test hang' }, chatter_topic: { topic: 'bun test hang', action: 'resolve', fixedIn: '4f2a9c1' }, blocks: { op: 'changeSet' },
+  history_search: { query: 'decision' }, history_read: { conversationId: 'conversation' }, chatter_post: { topic: 'bun test hang', kind: 'workaround', text: 'A longer timeout gets past it.' }, chatter_read: { topic: 'bun test hang' }, chatter_topic: { topic: 'bun test hang', action: 'resolve', fixedIn: '4f2a9c1' }, slack_post: { text: 'Change guide ready.' }, blocks: { op: 'changeSet' },
   ghost_ask: { question: 'Why did it choose the archive bucket?', workspaceId: 'billing' },
   script: { method: 'list' },
   checkpoint: { goal: 'Inspect implementation' }, rewind: { checkpoint: 'checkpoint', report: 'Findings' }, cd: { path: 'src' }, wait: { timeoutMs: 1000 },

@@ -108,6 +108,8 @@ export function migrateSlackTables(sql: SqlStorage): void {
   if (!columns.includes('scopes_json')) sql.exec('ALTER TABLE slack_app ADD COLUMN scopes_json TEXT');
   if (!columns.includes('bot_user_id')) sql.exec('ALTER TABLE slack_app ADD COLUMN bot_user_id TEXT');
   if (!columns.includes('assistant_view')) sql.exec('ALTER TABLE slack_app ADD COLUMN assistant_view INTEGER NOT NULL DEFAULT 0');
+  const channelColumns = sql.exec<{ name: string }>('PRAGMA table_info(slack_channels)').toArray().map((column) => column.name);
+  if (!channelColumns.includes('description')) sql.exec("ALTER TABLE slack_channels ADD COLUMN description TEXT NOT NULL DEFAULT ''");
 }
 
 /** `actionKey`: the key Do it buttons are signed with (`actionValue`), minted on first use; absent in older rows. */
@@ -173,7 +175,13 @@ export type SlackPost =
   | { kind: 'phase'; projectId: string; workspace: string; workspaceId?: string; to: WorkspacePhase }
   | { kind: 'merged'; projectId: string; repository: string; number: number }
   | { kind: 'failed'; projectId: string; automation: string };
-/** Slack refused a call with `error` (its error code). */
+export interface SlackUpdateChannel { channelId: string; name: string; description: string }
+export interface SlackUpdatePostResult {
+  status: 'posted' | 'none' | 'ambiguous' | 'not_allowed' | 'rate_limited';
+  posted?: Array<{ channelId: string; channel: string; ts: string }>;
+  channels: SlackUpdateChannel[];
+  message: string;
+}
 export class SlackApiError extends Error {
   constructor(readonly method: string, readonly code: string) {
     super(`Slack refused ${method}: ${code}`);
@@ -262,7 +270,7 @@ interface AppRow extends Record<string, SqlStorageValue> {
   scopes_json: string | null; bot_user_id: string | null; assistant_view: number;
 }
 interface ChannelRow extends Record<string, SqlStorageValue> {
-  channel_id: string; name: string; projects_json: string; kinds_json: string; added_by: string; added_at: number;
+  channel_id: string; name: string; projects_json: string; kinds_json: string; description: string | null; added_by: string; added_at: number;
 }
 
 /** What the vault lends the Slack app: its storage, sealing under the vault key, people's names, its audit log, and
@@ -465,10 +473,11 @@ export class SlackApp {
     const invite = `Invite GitSpace in Slack first: run /invite @GitSpace in #${wanted.channel}, then add it again.`;
     const channel = await this.findChannel(token, wanted.channel);
     if (channel === null || channel.is_member !== true) throw new Error(`GitSpace is not in #${wanted.channel}. ${invite}`);
+    const description = wanted.description?.trim() ?? '';
     this.vault.sql.exec(`
-      INSERT INTO slack_channels(channel_id, name, projects_json, kinds_json, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(channel_id) DO UPDATE SET name = excluded.name, projects_json = excluded.projects_json, kinds_json = excluded.kinds_json
-    `, channel.id, channel.name, JSON.stringify([...new Set(wanted.projectIds)]), JSON.stringify(SLACK_POST_KINDS.filter((kind) => wanted.kinds.includes(kind))), principalId, Date.now());
+      INSERT INTO slack_channels(channel_id, name, projects_json, kinds_json, description, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(channel_id) DO UPDATE SET name = excluded.name, projects_json = excluded.projects_json, kinds_json = excluded.kinds_json, description = excluded.description
+    `, channel.id, channel.name, JSON.stringify([...new Set(wanted.projectIds)]), JSON.stringify(SLACK_POST_KINDS.filter((kind) => wanted.kinds.includes(kind))), description, principalId, Date.now());
     return this.state();
   }
 
@@ -498,6 +507,65 @@ export class SlackApp {
       if (result.status === 'rejected') console.error(JSON.stringify({ event: 'slack_post_failed', channel: channels[index]?.channelId, kind: post.kind, message: result.reason instanceof Error ? result.reason.message : String(result.reason) }));
     });
     return sent.filter((result) => result.status === 'fulfilled').length;
+  }
+
+  /** Channels opted into Workspace updates (`updates`) for `projectId`, with their descriptions. */
+  updateChannels(projectId: string): SlackUpdateChannel[] {
+    return this.channels()
+      .filter((channel) => channel.projectIds.includes(projectId) && channel.kinds.includes('updates'))
+      .map((channel) => ({ channelId: channel.channelId, name: channel.name, description: channel.description ?? '' }));
+  }
+
+  /** Posts a workspace-authored update to opted-in channel(s) for `input.projectId`, rate-limited per workspace. */
+  async postUpdate(input: { projectId: string; workspaceId: string | null; workspaceName: string; text: string; channel?: string; threadTs?: string }): Promise<SlackUpdatePostResult> {
+    const channels = this.updateChannels(input.projectId);
+    const describe = (list: readonly SlackUpdateChannel[]) => list.map((ch) => ch.description ? `#${ch.name} (${ch.description})` : `#${ch.name}`).join(', ');
+    if (channels.length === 0) {
+      return { status: 'none', channels, message: 'No Slack channels have Workspace updates enabled for this project. Turn on Workspace updates on a channel in Settings › Plugins › Slack app.' };
+    }
+    let targets: SlackUpdateChannel[];
+    const wanted = input.channel?.trim().replace(/^#/u, '').toLowerCase();
+    if (!wanted) {
+      if (channels.length === 1) targets = channels;
+      else return { status: 'ambiguous', channels, message: `Multiple Slack channels accept Workspace updates for this project: ${describe(channels)}. Pass channel to pick one (or channel: "all").` };
+    } else if (wanted === 'all') {
+      targets = channels;
+    } else {
+      const match = channels.find((ch) => ch.name.toLowerCase() === wanted || ch.channelId.toLowerCase() === wanted);
+      if (!match) return { status: 'not_allowed', channels, message: `Channel #${wanted} is not enabled for Workspace updates in this project. Allowed channels: ${describe(channels)}.` };
+      targets = [match];
+    }
+    const token = await this.botToken();
+    if (token === null) return { status: 'none', channels: [], message: 'Install the Slack app first.' };
+    // Rate limit: at most 5 workspace Slack posts per 10 minutes.
+    const now = Date.now();
+    const windowMs = 10 * 60_000;
+    const bucket = `update:${input.workspaceId ?? input.projectId}:`;
+    this.vault.sql.exec("DELETE FROM slack_seen WHERE key LIKE 'update:%' AND at <= ?", now - windowMs);
+    const recent = this.vault.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM slack_seen WHERE key LIKE ? AND at > ?', `${bucket}%`, now - windowMs).one().n;
+    if (recent >= 5) {
+      return { status: 'rate_limited', channels, message: 'Rate limit reached: a workspace can post at most 5 Slack updates per 10 minutes.' };
+    }
+    const project = (await accountObject(this.vault.env.USER_PROJECTS, this.vault.env.ACCOUNT_ID).list('active')).find((candidate) => candidate.id === input.projectId);
+    const projectLabel = escaped(project?.name ?? input.projectId);
+    const wsLabel = escaped(input.workspaceName);
+    let actor = wsLabel;
+    if (input.workspaceId) {
+      const url = new URL('/', this.vault.env.ACCOUNT_URL);
+      url.searchParams.set('project', input.projectId);
+      url.searchParams.set('workspace', input.workspaceId);
+      actor = `<${escaped(url.href)}|${wsLabel}>`;
+    }
+    const body = `*${projectLabel}* · ${actor}\n${input.text.trim().slice(0, 1_500)}`;
+    const posted: Array<{ channelId: string; channel: string; ts: string }> = [];
+    for (const target of targets) {
+      const res = await slackCall('chat.postMessage', `Bearer ${token}`, {
+        channel: target.channelId, text: body, unfurl_links: 'false', ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
+      }, PostedSchema);
+      posted.push({ channelId: target.channelId, channel: target.name, ts: res.ts });
+    }
+    this.vault.sql.exec('INSERT OR REPLACE INTO slack_seen(key, at) VALUES (?, ?)', `${bucket}${now}:${crypto.randomUUID().slice(0, 8)}`, now);
+    return { status: 'posted', posted, channels, message: `Posted to ${posted.map((p) => `#${p.channel}`).join(', ')}.` };
   }
 
   /** Whether a delivery to `/slack/events` is Slack's: `signature` is `v0=` and the HMAC-SHA256 of
@@ -713,6 +781,7 @@ export class SlackApp {
   private channels(): SlackChannelView[] {
     return this.vault.sql.exec<ChannelRow>('SELECT * FROM slack_channels ORDER BY name').toArray().map((row) => ({
       channelId: row.channel_id, name: row.name, projectIds: ProjectsSchema.parse(JSON.parse(row.projects_json)), kinds: KindsSchema.parse(JSON.parse(row.kinds_json)),
+      ...(row.description ? { description: row.description } : {}),
       addedBy: row.added_by, addedAt: new Date(row.added_at).toISOString(),
     }));
   }

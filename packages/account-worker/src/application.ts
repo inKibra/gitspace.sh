@@ -3471,6 +3471,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
+  slackUpdateChannels(projectId: string) { return this.slack.updateChannels(projectId); }
+  slackPostUpdate(input: { projectId: string; workspaceId: string | null; workspaceName: string; text: string; channel?: string; threadTs?: string }) { return this.slack.postUpdate(input); }
   /** Whether a delivery to `/slack/events` carries the app's signature, sent within five minutes. */
   verifySlackEvent(body: Uint8Array<ArrayBuffer>, timestamp: string, signature: string) { return this.slack.verifyEvent(body, timestamp, signature); }
   /** Who a Slack user who mentioned the bot is in GitSpace, or the one-time link to offer them. */
