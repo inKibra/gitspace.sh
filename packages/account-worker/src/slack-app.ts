@@ -46,7 +46,7 @@ const botScopes = (assistantView: boolean): string[] => [
  * Agents & AI Apps surface on, an assistant thread opening and changing the channel it is about. */
 const botEvents = (assistantView: boolean): string[] => ['app_mention', ...SLACK_ASSISTANT_EVENTS, ...assistantView ? SLACK_ASSISTANT_VIEW_EVENTS : []];
 /** What Slack shows about GitSpace in its Agents & AI Apps surface. */
-const ASSISTANT_DESCRIPTION = 'Answers with what you can see in GitSpace: what is waiting on you, and how your projects and workspaces are going. It changes nothing itself; a change it suggests is made only when you confirm it.';
+const ASSISTANT_DESCRIPTION = 'Answers with what you can see in GitSpace and suggests changes that only run when you confirm them.';
 /** How long a delivery's event id and message are remembered, so a retry or the same message's second event is not
  * answered again. Slack retries within minutes. */
 const SEEN_TTL_MS = 60 * 60_000;
@@ -213,7 +213,7 @@ function postText(post: SlackPost, project: string): string {
  * Apps surface. */
 export function slackManifest(accountUrl: string, assistantView: boolean) {
   return {
-    display_information: { name: 'GitSpace', description: 'Posts GitSpace project updates to the channels it is added to, and answers people who mention it or message it with what they can see in GitSpace.' },
+    display_information: { name: 'GitSpace', description: 'Posts GitSpace project updates to channels and answers mentions or DMs with what you can see in GitSpace.' },
     features: {
       bot_user: { display_name: 'GitSpace', always_online: true },
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },

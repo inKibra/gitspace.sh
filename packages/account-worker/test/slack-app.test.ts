@@ -10,7 +10,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
 import { assistantThread } from '../src/assistant-thread.js';
-import { migrateSlackTables } from '../src/slack-app.js';
+import { migrateSlackTables, slackManifest } from '../src/slack-app.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -495,6 +495,12 @@ describe('@GitSpace answers (K2)', () => {
       expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_seen', 'slack_states', 'slack_users']);
       expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id, assistant_view FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null, assistant_view: 0 }]);
     });
+  });
+
+  it('keeps Slack manifest descriptions within Slack’s 140-character limit', () => {
+    const manifest = slackManifest('https://work.infspace.dev', true);
+    expect(manifest.display_information.description.length).toBeLessThanOrEqual(140);
+    expect((manifest.features as { assistant_view?: { assistant_description: string } }).assistant_view?.assistant_description.length).toBeLessThanOrEqual(140);
   });
 });
 
