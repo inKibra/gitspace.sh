@@ -64,7 +64,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
       install.ready ? vault.slackConversation({ channel: message.channel, threadTs: message.threadTs, ts: message.ts }) : null,
     ]);
     const place = { channel: message.channel, threadTs };
-    const reactInChannel = !direct && install.canReact;
+    const reactInChannel = !direct && install.ready;
     if (reactInChannel) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'eyes' });
     if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: THINKING } });
     let reply: AssistantReply;
@@ -100,7 +100,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
   if (direct) await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
   else {
     await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text, blocks });
-    if (install.canReact) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'white_check_mark' });
+    if (install.ready) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'white_check_mark' });
   }
 }
 

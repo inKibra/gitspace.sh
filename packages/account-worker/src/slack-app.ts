@@ -246,7 +246,7 @@ export interface SlackConversation { channelName: string | null; thread: boolean
 /** What the event intake needs of the install: its team, the bot's own Slack user, whether it holds every assistant
  * scope (`ready`), and whether an Admin turned on the Agents & AI Apps surface and the install holds its scope
  * (`assistantView`). */
-export interface SlackInstallFacts { teamId: string; botUserId: string | null; ready: boolean; assistantView: boolean; canReact: boolean }
+export interface SlackInstallFacts { teamId: string; botUserId: string | null; ready: boolean; assistantView: boolean }
 
 interface AppRow extends Record<string, SqlStorageValue> {
   client_id: string; sealed_json: string; revision: number; credentials_by: string; credentials_at: number;
@@ -312,7 +312,6 @@ export class SlackApp {
     return {
       teamId, botUserId: read.botUserId, ready: missingSlackScopes(read.scopes, false).length === 0,
       assistantView: row.assistant_view === 1 && missingSlackScopes(read.scopes, true).length === 0,
-      canReact: read.scopes.includes('reactions:write'),
     };
   }
 
