@@ -85,11 +85,10 @@ test('schema accepts clone, select, and none workspace context handoffs and suba
   expect(WorkspaceContextHandoffSchema.parse({
     mode: 'select',
     compaction: true,
-    lastTurns: 5,
     entries: [3, [10, 14]],
     drive: ['drive://workspace/plan.md'],
     ghostRef: true,
-  })).toMatchObject({ mode: 'select', compaction: true, lastTurns: 5, entries: [3, [10, 14]] });
+  })).toMatchObject({ mode: 'select', compaction: true, entries: [3, [10, 14]] });
   expect(RuntimeAgentsArgumentsSchema.parse({
     op: 'spawn',
     name: 'worker-a',

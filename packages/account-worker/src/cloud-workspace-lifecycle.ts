@@ -55,10 +55,11 @@ export interface CloudWorkspaceRequest {
   dependsOn?: readonly string[];
   /** The project repositories it checks out, by id (`workspaceLayoutOf`); every project repository when omitted. */
   repositories?: readonly string[];
-  /** Optional conversation context handoff when `sourceKind` is `'workspace'`. */
+  /** Optional conversation context handoff when `sourceKind` is `'workspace'` or `'base'`. */
   context?: WorkspaceContextHandoff;
+  /** Optional initial prompt submitted to start the new workspace right after creation/context handoff. */
+  prompt?: string;
 }
-
 /** Where one of a new workspace's repositories starts. */
 interface ResolvedSource {
   repo: WorkspaceRepository;
@@ -425,6 +426,13 @@ async function runWorkspaceCreation({ env, userId, authority, operation, request
         await targetSpace.runtimeImportContext({ projectId: project.id, workspaceId: workspace.id }, exportedJson);
       }
     }
+    const rawPrompt = request && typeof request === 'object' ? (request as Record<string, unknown>).prompt : undefined;
+    const initialPrompt = typeof rawPrompt === 'string' && rawPrompt.trim() ? rawPrompt.trim() : null;
+    if (initialPrompt) {
+      const rawCreator = request && typeof request === 'object' ? (request as Record<string, unknown>).creator : undefined;
+      const actor: TurnActor | undefined = typeof rawCreator === 'string' && rawCreator ? { principalId: rawCreator, via: null, deviceId: null } : undefined;
+      await targetSpace.runtimeSubmit({ projectId: project.id, workspaceId: workspace.id, requestId: `create-prompt:${operation.id}`, text: initialPrompt }, actor);
+    }
   } catch (error) {
     await markCreationFailed(authority, definition.id);
     throw error;
@@ -474,7 +482,12 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
   }
-  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}`, ...(contextHandoff && contextHandoff.mode !== 'none' ? { request: { context: contextHandoff } } : {}) });
+  const initialPrompt = input.prompt?.trim() ? input.prompt.trim() : undefined;
+  const opRequest: Record<string, unknown> = {
+    ...(contextHandoff && contextHandoff.mode !== 'none' ? { context: contextHandoff } : {}),
+    ...(initialPrompt ? { prompt: initialPrompt, ...(creator ? { creator } : {}) } : {}),
+  };
+  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}`, ...(Object.keys(opRequest).length > 0 ? { request: opRequest } : {}) });
   return { workspace: definition, operation };
 }
 

@@ -15,7 +15,6 @@ import { utf8ByteLength } from '@earendil-works/chord/output';
 import type { RuntimeContextSelection } from '@gitspace/protocol-runtime';
 import { ContextAddendaDoc } from './addenda.js';
 import { SessionControlsDoc } from './session-controls.js';
-import { transcriptInputs } from './transcript-rows.js';
 
 /** Entry written at the tail of a workspace cloned or seeded from another workspace, carrying provenance and `ghost_ask` pointer. */
 export const FORK_CONTEXT_ENTRY = 'gitspace.fork-context';
@@ -391,25 +390,16 @@ export async function buildSelectedContext(options: {
     }
   }
 
-  // 2. Collect selected entry IDs (from lastTurns + explicit entries/ranges)
+  // 2. Collect selected entry IDs (explicit entries/ranges)
   const wantedIds = new Set<number>();
-  if (selection.lastTurns !== undefined && untilEntryId !== null) {
-    const { openers } = await transcriptInputs(storage, conversationId, context);
-    const eligibleOpeners = openers.filter(id => id <= untilEntryId);
-    const startId = eligibleOpeners.length > 0
-      ? eligibleOpeners[Math.max(0, eligibleOpeners.length - selection.lastTurns)]!
-      : (visible[0] ? Number(visible[0].id) : 0);
-    for (const entry of visible) {
-      const id = Number(entry.id);
-      if (id >= startId && !SystemEntry.is(entry) && !CompactionEntry.is(entry)) wantedIds.add(id);
-    }
-  }
   if (selection.entries) {
     for (const item of selection.entries) {
       if (typeof item === 'number') {
         if (byId.has(item)) wantedIds.add(item);
       } else {
-        const [rawStart, rawEnd] = item;
+        const rawStart = item[0];
+        const rawEnd = item[1];
+        if (rawStart === undefined || rawEnd === undefined) continue;
         const start = Math.min(rawStart, rawEnd);
         const end = Math.max(rawStart, rawEnd);
         for (const entry of visible) {

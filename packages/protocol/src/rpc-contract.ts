@@ -1038,6 +1038,8 @@ export const createWorkspaceContract = gitspaceRpc
     repositories: wire.optional(wire.array(wire.string)),
     /** Conversation context to inherit when `sourceKind` is `workspace` (from that workspace) or `base` (from the project agent): none (default), clone, or select. */
     context: wire.optional(runtimeWire(WorkspaceContextHandoffSchema, 'gitspace/workspace-context-handoff/v1')),
+    /** Optional initial prompt submitted right after creation (and context clone/select, if any). */
+    prompt: wire.optional(wire.string),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })

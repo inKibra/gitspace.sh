@@ -888,7 +888,8 @@ export const RuntimeWorkspaceCreateArgumentsSchema = RuntimeDispatchSelectionSch
   dependsOn: z.array(z.string().min(1)).optional().describe('Workspaces it waits on: planning labels that never block anything.'),
   repositories: z.array(z.string().min(1)).optional().describe('The project repositories it checks out, by id, fixed at creation; every project repository when omitted.'),
   goal: goalAgentDraftSchema.optional().describe('Its first goal.'), workflow: workflowAgentDraftSchema.optional().describe('Its first workflow.'), rubric: rubricAgentDraftSchema.optional().describe('Its first rubric.'),
-  context: WorkspaceContextHandoffSchema.optional().describe('Conversation context to inherit when sourceKind is workspace (from that workspace) or base (from the project agent): none (default), clone (cache-warm from latest compaction + ghost_ask pointer), or select (picked compaction/turns/entries/drive docs + ghost_ask pointer).'),
+  context: WorkspaceContextHandoffSchema.optional().describe('Conversation context to inherit when sourceKind is workspace (from that workspace) or base (from the project agent): none (default), clone (from latest compaction + ghost_ask pointer), or select (picked transcript entry IDs/ranges, optional compaction/drive docs + ghost_ask pointer).'),
+  prompt: z.string().trim().min(1).max(32_768).optional().describe('Optional initial prompt submitted to start the new workspace right after creation (and context clone/select, if any).'),
 }).strict();
 export const RuntimeWorkspaceMutationArgumentsSchema = z.discriminatedUnion('method', [
   RuntimeWorkspaceCreateArgumentsSchema,
