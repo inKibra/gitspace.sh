@@ -8,9 +8,9 @@ import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
-import { CreateWorkspaceDialog, EmptyState, PageCanvas, PageHeader, type GitSpaceShellProps } from './GitSpaceShell.js';
+import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
 import { appUpdate, rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
@@ -482,7 +482,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const [runtimeSidebar, setRuntimeSidebar] = useState<AppSidebarProps | null>(null);
   const [sidebarActionError, setSidebarActionError] = useState<string | null>(null);
   const [releasePendingSpaceId, setReleasePendingSpaceId] = useState<string | null>(null);
-  const [newWorkspaceProject, setNewWorkspaceProject] = useState<string | null>(null);
+  const [newWorkspaceRequest, setNewWorkspaceRequest] = useState<CreateWorkspaceLaunch | null>(null);
+  const openCreateWorkspace = useCallback((launch: CreateWorkspaceLaunch) => { setCreateError(null); setNewWorkspaceRequest(launch); }, []);
   const [createPending, setCreatePending] = useState(false);
   const createPendingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -564,7 +565,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
     sidebarActionError ? { key: `sidebar-action:${sidebarActionError}`, tone: 'error', message: sidebarActionError, onDismiss: () => setSidebarActionError(null) } : null,
   ]);
-  return <AccountWorkActionsContext.Provider value={actions}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  return <AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -580,7 +581,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onRename={(spaceId, name) => runSidebarAction(() => actions.onRenameWorkspace(spaceId, name))}
         onDelete={(spaceId) => runSidebarAction(() => actions.onDeleteWorkspace(spaceId))}
         onRestore={(spaceId) => runSidebarAction(() => actions.onRestoreWorkspace(spaceId))}
-        onNewWorkspace={(id) => { setCreateError(null); setNewWorkspaceProject(id); }}
+        onNewWorkspace={(id) => openCreateWorkspace({ projectId: id })}
         onOpenProjectSettings={(id) => navigateProductUrl(projectSettingsUrl(id, 'repositories'))}
         onOpenProjectAutomations={(id) => navigateProductUrl(automationsUrl(id))}
         failedAutomationRuns={automationSummaries.reduce((sum, summary) => sum + summary.failedToday, 0)}
@@ -599,16 +600,16 @@ function AccountFrame({ children }: { children: ReactNode }) {
         {children}
         {lfsTransition.dialog}
       </SidebarInset>
-      <CreateWorkspaceDialog key={newWorkspaceProject ?? 'closed'} projectId={newWorkspaceProject} repositories={projectValues.find((project) => project.id === newWorkspaceProject)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceProject(null); setCreateError(null); } }} onSubmit={async (input) => {
+      <CreateWorkspaceDialog key={newWorkspaceRequest ? `${newWorkspaceRequest.projectId}:${newWorkspaceRequest.phase ?? 'plan'}:${newWorkspaceRequest.sourceKind ?? 'base'}:${newWorkspaceRequest.sourceRef ?? ''}:${newWorkspaceRequest.contextChoice ?? 'none'}` : 'closed'} projectId={newWorkspaceRequest?.projectId ?? null} initialPhase={newWorkspaceRequest?.phase} initialSourceKind={newWorkspaceRequest?.sourceKind} initialSourceRef={newWorkspaceRequest?.sourceRef} initialContextChoice={newWorkspaceRequest?.contextChoice} repositories={projectValues.find((project) => project.id === newWorkspaceRequest?.projectId)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceRequest(null); setCreateError(null); } }} onSubmit={async (input) => {
         if (createPendingRef.current) return;
         createPendingRef.current = true; setCreatePending(true); setCreateError(null);
-        try { await actions.onCreateWorkspace(input); setNewWorkspaceProject(null); }
+        try { await actions.onCreateWorkspace(input); setNewWorkspaceRequest(null); }
         catch (cause) { setCreateError(rpcErrorMessage(cause, 'Create workspace')); }
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
     </SidebarProvider>}
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></AccountWorkActionsContext.Provider>;
+  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider>;
 }
 
 type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
@@ -620,7 +621,6 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const workspaceId = location.searchParams.get('workspace');
   const projectValues = useRetainedQueryValue(projects, 'projects');
   const account = useContext(AccountDirectoryContext);
-  const workActions = useContext(AccountWorkActionsContext);
   const operations = useAccountOperations();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
@@ -638,7 +638,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
       {workspaceId ? <Button variant="ghost" onClick={() => selectInspection(projectId, null)}>Back to {selectedProject?.name ?? 'the project'}</Button> : null}
       <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
     </div>} /></PageCanvas>;
-  return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} onCreateWorkspace={workActions?.onCreateWorkspace} projects={projectValues} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
+  return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
     projectOperation={projectOperation && projectOperation.state !== 'succeeded' ? projectOperation : null}
     notFound={notFound}
     onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(projectId, 'repositories'))} />;

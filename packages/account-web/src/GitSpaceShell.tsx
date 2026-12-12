@@ -36,7 +36,7 @@ import {
   useShape,
 } from '@gitspace/ui';
 import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Terminal, XClose } from '@untitledui/icons';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountSidebarContext, AppSidebar, PhaseMenuItems, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
 import { BoardBesideContext } from './board/beside.js';
 import { phaseRefusal } from './sidebar/stack-rules.js';
@@ -172,9 +172,10 @@ export interface SessionControlsProps {
 }
 
 export interface CreateProjectInput { name: string; baseBranch: string | null; repositoryUrl: string | null; /** The project's other repositories, each in its own folder beside the first; absent for a project of one. */ extraRepositoryUrls?: string[] }
-export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[]; /** Conversation context handoff when `sourceKind` is `'workspace'`. */ context?: { mode: 'none' } | { mode: 'clone' } | { mode: 'select'; compaction?: boolean; lastTurns?: number; entries?: Array<number | [number, number]>; drive?: string[]; ghostRef?: boolean } }
+export interface CreateWorkspaceInput { projectId: string; name: string; branch: string; phase: WorkspaceView['phase']; sourceKind: 'base' | 'branch' | 'workspace' | 'pull-request' | 'tag' | 'commit'; sourceRef: string; dependsOn: readonly string[]; /** The project repositories it checks out, by id; absent (every one) for a project of one repository. */ repositories?: string[]; /** Conversation context handoff when `sourceKind` is `'workspace'` or `'base'`. */ context?: { mode: 'none' } | { mode: 'clone' } | { mode: 'select'; compaction?: boolean; lastTurns?: number; entries?: Array<number | [number, number]>; drive?: string[]; ghostRef?: boolean } }
+export interface CreateWorkspaceLaunch { projectId: string; phase?: WorkspaceView['phase']; sourceKind?: CreateWorkspaceInput['sourceKind']; sourceRef?: string; contextChoice?: 'none' | 'clone' | 'select-recent' }
+export const OpenCreateWorkspaceContext = createContext<((launch: CreateWorkspaceLaunch) => void) | null>(null);
 export interface ProviderAuthView { id: string; name: string; hasAuth: boolean }
-
 export interface GitSpaceShellProps {
   project: { id?: string; name: string; repository: string; connected: boolean };
   workspace: AgentScopeView;
@@ -905,8 +906,8 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
 function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
+  const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
   const beside = useContext(BoardBesideContext);
-  // A link naming a capture (`?capture=<id>`, the extension's "Open in GitSpace") opens the Inspector's Browser tab,
   // which plays it; one naming the Environment panel (`?panel=environment`, an MCP client's link to an approval waiting
   // there) opens its Environment tab.
   const linked = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search);
@@ -1146,10 +1147,14 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
         {/* Pinned to the bar's end: when the bar scrolls sideways on a narrow screen these stay in view, labels hidden. */}
         {/* On the inset's own surface, so it shows no slab of its own; where the bar scrolls under it, a short fade. */}
         <div className="sticky right-0 z-10 flex shrink-0 items-center gap-1 bg-surface-2 before:pointer-events-none before:absolute before:inset-y-0 before:-left-6 before:w-6 before:bg-gradient-to-r before:from-transparent before:to-surface-2 max-sm:pl-1">
-            {onCreateWorkspace && workspace.projectId ? <Tooltip content={workspace.kind === 'workspace' ? `Fork ${workspace.name} with its conversation context` : `Start a workspace off ${workspace.branch} with context from the project agent`} side="bottom">
-              <button type="button" aria-label="Fork workspace" onClick={() => setNewWorkspaceFor(workspace.kind === 'workspace'
-                ? { projectId: workspace.projectId!, phase: workspace.phase ?? 'plan', sourceKind: 'workspace', sourceRef: workspace.id, contextChoice: 'clone' }
-                : { projectId: workspace.projectId!, phase: 'plan', sourceKind: 'base', sourceRef: '', contextChoice: 'select-recent' })}
+            {(openCreateWorkspace || onCreateWorkspace) && workspace.projectId ? <Tooltip content={workspace.kind === 'workspace' ? `Fork ${workspace.name} with its conversation context` : `Start a workspace off ${workspace.branch} with context from the project agent`} side="bottom">
+              <button type="button" aria-label="Fork workspace" onClick={() => {
+                const launch: CreateWorkspaceLaunch = workspace.kind === 'workspace'
+                  ? { projectId: workspace.projectId!, phase: workspace.phase ?? 'plan', sourceKind: 'workspace', sourceRef: workspace.id, contextChoice: 'clone' }
+                  : { projectId: workspace.projectId!, phase: 'plan', sourceKind: 'base', sourceRef: '', contextChoice: 'select-recent' };
+                if (openCreateWorkspace) openCreateWorkspace(launch);
+                else setNewWorkspaceFor({ ...launch, phase: launch.phase ?? 'plan' });
+              }}
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-hover hover:text-foreground max-sm:px-2"><GitBranch01 width={14} height={14} strokeWidth={1.5} /><span className="max-sm:sr-only">Fork</span></button>
             </Tooltip> : null}
             <Tooltip content={`Ask a ghost about ${workspaceName} · reads, changes nothing`} side="bottom">
