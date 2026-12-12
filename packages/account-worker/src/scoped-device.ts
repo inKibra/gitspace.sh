@@ -17,33 +17,130 @@ interface ScopedTargets {
 }
 
 const ProjectInput = z.object({ projectId: z.string() });
-const SpaceInput = z.object({ projectId: z.string(), workspaceId: z.string().nullable() });
+const SpaceInput = z.object({ projectId: z.string(), workspaceId: z.string().nullable().optional() });
 const WorkspaceInput = z.object({ workspaceId: z.string() });
-/** The workspace a handle or notes procedure names. A notes procedure that names a note names its workspace too, and
- * its handler looks the note up in that workspace's own object, so a note of another workspace is not found there. */
+const SpaceIdInput = z.object({ spaceId: z.string() });
+const ProjectAndSpaceIdInput = z.object({ projectId: z.string(), spaceId: z.string() });
+const NestedSpaceInput = z.object({ input: z.object({ projectId: z.string(), spaceId: z.string() }) });
+
+const projectTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = ProjectInput.safeParse(input);
+  return parsed.success ? { projects: [parsed.data.projectId], workspaces: [] } : null;
+};
+const spaceTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = SpaceInput.safeParse(input);
+  return parsed.success ? { projects: [parsed.data.projectId], workspaces: parsed.data.workspaceId ? [parsed.data.workspaceId] : [] } : null;
+};
+/** The workspace a handle, notes, or workspace procedure names. A notes procedure that names a note names its workspace
+ * too, and its handler looks the note up in that workspace's own object, so a note of another workspace is not found there. */
 const workspaceTarget = (input: unknown): ScopedTargets | null => {
   const parsed = WorkspaceInput.safeParse(input);
   return parsed.success ? { projects: [], workspaces: [parsed.data.workspaceId] } : null;
 };
+/** An Inspector or restore procedure that addresses a workspace or base space by `spaceId`. */
+const spaceIdTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = SpaceIdInput.safeParse(input);
+  return parsed.success ? { projects: [], workspaces: [parsed.data.spaceId] } : null;
+};
+const projectAndSpaceIdTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = ProjectAndSpaceIdInput.safeParse(input);
+  return parsed.success ? { projects: [parsed.data.projectId], workspaces: [parsed.data.spaceId] } : null;
+};
+const nestedSpaceTarget = (input: unknown): ScopedTargets | null => {
+  const parsed = NestedSpaceInput.safeParse(input);
+  return parsed.success ? { projects: [parsed.data.input.projectId], workspaces: [parsed.data.input.spaceId] } : null;
+};
 
 /** Each admitted procedure's targets, read from its input; null when the input doesn't have the shape, which refuses. */
 const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null>> = {
-  // The project it is created in. A `workspace` source and `dependsOn` are looked up among that project's own
-  // workspaces by the handler (`createCloudWorkspace`), so they can't reach another project.
-  'workspace.create': (input) => {
-    const parsed = ProjectInput.safeParse(input);
-    return parsed.success ? { projects: [parsed.data.projectId], workspaces: [] } : null;
-  },
-  // The project's space view: its definition and its workspaces; the workspace, when named, must be in it.
-  'space.view': (input) => {
-    const parsed = SpaceInput.safeParse(input);
-    return parsed.success ? { projects: [parsed.data.projectId], workspaces: parsed.data.workspaceId === null ? [] : [parsed.data.workspaceId] } : null;
-  },
-  // An operation the project's own authority holds, such as the creation `workspace.create` queued.
-  'project.operation': (input) => {
-    const parsed = ProjectInput.safeParse(input);
-    return parsed.success ? { projects: [parsed.data.projectId], workspaces: [] } : null;
-  },
+  // Project-scoped workspace & project operations.
+  'workspace.create': projectTarget,
+  'workspace.retryCreate': workspaceTarget,
+  'workspace.archive': projectAndSpaceIdTarget,
+  'workspace.restore': spaceIdTarget,
+  'workspace.rename': workspaceTarget,
+  'workspace.setRelations': workspaceTarget,
+  'workspace.leaveStack': workspaceTarget,
+  'workspace.disbandStack': workspaceTarget,
+  'workspace.undoStackChange': workspaceTarget,
+  'workspace.stackStatus': workspaceTarget,
+  'space.view': spaceTarget,
+  'project.operation': projectTarget,
+  'project.operations.retry': projectTarget,
+  'project.operations.dismiss': projectTarget,
+  'project.remote.checkInterval': projectTarget,
+  'project.remote.branches': projectTarget,
+  'projects.members.list': projectTarget,
+  'github.projectAccess': projectTarget,
+  'github.repositoryAccess': projectTarget,
+  // Automations scoped to a project.
+  'automations.list': projectTarget,
+  'automations.runs': projectTarget,
+  'automations.events': projectTarget,
+  'automations.authors': projectTarget,
+  'automations.exceptions.list': projectTarget,
+  'automations.link': projectTarget,
+  'automations.unlink': projectTarget,
+  // Environment reads scoped to a project/workspace.
+  'environment.state': spaceTarget,
+  'environment.get': spaceTarget,
+  'environment.runLog': spaceTarget,
+  'environment.serviceTokens': spaceTarget,
+  'environment.revisions.list': projectTarget,
+  'environment.revisions.get': projectTarget,
+  // Inspector reads and workspace mutations (transcripts, diffs, files, artifacts, guides, goals, journals, reviews).
+  'inspector.view': spaceTarget,
+  'inspector.transcript': spaceTarget,
+  'inspector.transcriptPage': spaceTarget,
+  'inspector.transcriptContent': spaceTarget,
+  'inspector.availability': spaceTarget,
+  'inspector.overview': spaceIdTarget,
+  'inspector.journal.list': spaceIdTarget,
+  'inspector.review.list': spaceIdTarget,
+  'inspector.guide.get': spaceIdTarget,
+  'inspector.guide.diff': spaceIdTarget,
+  'inspector.guide.revisions': spaceIdTarget,
+  'inspector.guide.shares.list': spaceIdTarget,
+  'inspector.guide.shares.create': spaceIdTarget,
+  'inspector.guide.shares.revoke': spaceIdTarget,
+  'inspector.repository.tree': spaceIdTarget,
+  'inspector.repository.treePage': spaceIdTarget,
+  'inspector.repository.status': spaceIdTarget,
+  'inspector.repository.file': spaceIdTarget,
+  'inspector.repository.diff': spaceIdTarget,
+  'inspector.resources.read': spaceIdTarget,
+  'inspector.resources.readPage': spaceIdTarget,
+  'inspector.artifacts.list': spaceIdTarget,
+  'inspector.artifacts.read': spaceIdTarget,
+  'inspector.artifacts.readPage': spaceIdTarget,
+  'inspector.artifacts.file': spaceIdTarget,
+  'inspector.artifacts.write': spaceIdTarget,
+  'inspector.artifacts.import': spaceIdTarget,
+  'inspector.artifacts.uploadBegin': spaceIdTarget,
+  'inspector.artifacts.uploadChunk': spaceIdTarget,
+  'inspector.artifacts.uploadCommit': spaceIdTarget,
+  'inspector.artifacts.uploadAbort': spaceIdTarget,
+  'inspector.artifacts.copyToProject': spaceIdTarget,
+  'inspector.artifacts.delete': spaceIdTarget,
+  'inspector.artifacts.shares.list': spaceIdTarget,
+  'inspector.artifacts.shares.create': spaceIdTarget,
+  'inspector.artifacts.shares.revoke': spaceIdTarget,
+  'inspector.goal.put': nestedSpaceTarget,
+  'inspector.goal.attachEvidence': nestedSpaceTarget,
+  'inspector.requirement.setAcceptance': nestedSpaceTarget,
+  'inspector.workflow.put': nestedSpaceTarget,
+  'inspector.workflow.waiveGate': nestedSpaceTarget,
+  'inspector.rubric.put': nestedSpaceTarget,
+  'inspector.rubric.appendJudgment': nestedSpaceTarget,
+  'inspector.journal.startPhase': nestedSpaceTarget,
+  'inspector.journal.endPhase': nestedSpaceTarget,
+  'inspector.journal.append': nestedSpaceTarget,
+  'inspector.guide.put': nestedSpaceTarget,
+  'inspector.guide.putSection': nestedSpaceTarget,
+  'inspector.guide.removeSection': nestedSpaceTarget,
+  'inspector.guide.moveSection': nestedSpaceTarget,
+  'inspector.guide.markSectionRead': nestedSpaceTarget,
+  'inspector.guide.setApproval': nestedSpaceTarget,
   // Holding a workspace's handle (TEAMS-DESIGN §6, §10: a bot can hold it): reading it, claiming a free one, asking its
   // holders for a held one, taking it over, answering a request as a holder, and letting go. Giving it to someone else
   // (`workspace.handle.assign`) is not holding it and is not admitted.
@@ -64,7 +161,6 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
 };
-
 /** List procedures whose handler filters its answer by the device's scope (`project.list`: `scopeAllowsProject`). */
 const FILTERED_LISTS: Readonly<Record<string, true>> = { 'project.list': true };
 
