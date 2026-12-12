@@ -68,12 +68,17 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Read the Slack app'));
     else { setProblem(null); setState(result.value); }
   });
+  const hasApp = state?.app != null;
+  useEffect(() => { void load(); }, []);
   useEffect(() => {
-    void load();
-    void rpcClient.providers.models({ profileId: 'default' }).then((result) => {
-      if (result.status === 'ok') setTeamModels(result.value.models.map((m) => `${m.provider}/${m.id}`));
-    }).catch(() => undefined);
-  }, []);
+    if (!hasApp) return;
+    const timer = setTimeout(() => {
+      void rpcClient.providers.models({ profileId: 'default' }).then((result) => {
+        if (result.status === 'ok') setTeamModels(result.value.models.map((m) => `${m.provider}/${m.id}`));
+      }).catch(() => undefined);
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [hasApp]);
   const installation = state?.app?.installation ?? null;
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? 'A project you cannot see';
   const update = installation?.update ?? null;
