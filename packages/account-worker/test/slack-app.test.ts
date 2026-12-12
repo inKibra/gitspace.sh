@@ -18,7 +18,7 @@ const CREDENTIALS = { clientId: '1234567890.9876543210', clientSecret: 'a1'.repe
 const BOT_TOKEN = 'xoxb-crumb-bot-token';
 const CALLBACK = `${env.ACCOUNT_URL}/slack/oauth/callback`;
 /** Every scope the manifest asks for, as an install from it grants them. */
-const GRANTED = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
+const GRANTED = ['chat:write', 'reactions:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
 
 const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 
@@ -70,6 +70,8 @@ function slackApi(postStatus = 200, people: Readonly<Record<string, SlackPerson>
       seen.replies.push({ channel: String(form.get('channel')), user: String(form.get('user')), text: String(form.get('text')) });
       return HttpResponse.json({ ok: true, message_ts: '1.2' });
     }),
+    http.post(`${API}/reactions.add`, () => HttpResponse.json({ ok: true })),
+    http.post(`${API}/reactions.remove`, () => HttpResponse.json({ ok: true })),
     // The conversation an answer reads: no earlier messages.
     http.post(`${API}/conversations.info`, () => HttpResponse.json({ ok: true, channel: { id: 'C0KITCHEN', name: 'kitchen-dev' } })),
     http.post(`${API}/conversations.history`, () => HttpResponse.json({ ok: true, messages: [] })),

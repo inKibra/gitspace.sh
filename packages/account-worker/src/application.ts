@@ -3494,6 +3494,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackVerifyAction(value: string) { return this.slack.verifyAction(value); }
   slackLinkOfferUrl(teamId: string, slackUserId: string) { return this.slack.linkOfferUrl(teamId, slackUserId); }
   slackShare(input: { channel: string; threadTs: string; slackUserId: string; text: string }) { return this.slack.share(input); }
+  slackAnnounce(input: { channel: string; threadTs: string; text: string }) { return this.slack.announce(input); }
+  slackReact(input: { channel: string; timestamp: string; name: string; remove?: boolean }) { return this.slack.react(input); }
   slackRememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }) { this.slack.rememberConfirmation(input); }
   /** Replaces the text of a message the bot posted. */
   slackUpdate(input: { channel: string; ts: string; text: string }) { return this.slack.update(input); }

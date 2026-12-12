@@ -22,6 +22,7 @@ const STEPS = ['Open in Slack', 'Paste credentials', 'Install', 'Done'] as const
 /** What each scope the manifest asks for lets GitSpace do, for the Admin who allows it. */
 const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
   ['chat:write', 'Post updates to the channels you add, and answer the people who ask it.'],
+  ['reactions:write', 'React with 👀 while working on a mention and ✅ once answered.'],
   ['channels:read, groups:read', 'Find a channel you add by its name, and check that GitSpace is in it.'],
   ['app_mentions:read', 'Hear when someone mentions @GitSpace.'],
   ['users:read, users:read.email', 'Know who is asking: their Slack name, and the email Slack confirmed for them, matched to a person of the team.'],

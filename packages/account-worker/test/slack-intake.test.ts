@@ -17,7 +17,7 @@ import { project, teamModel } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
-const K2_SCOPES = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email'];
+const K2_SCOPES = ['chat:write', 'reactions:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email'];
 const ALL_SCOPES = [...K2_SCOPES, ...SLACK_ASSISTANT_SCOPES];
 /** What an install from the manifest with Agents & AI Apps on grants. */
 const VIEW_SCOPES = [...ALL_SCOPES, ...SLACK_ASSISTANT_VIEW_SCOPES];
@@ -33,11 +33,12 @@ interface Seen {
   replies: Array<{ channel: string; user: string; text: string; blocks: unknown }>;
   reads: string[];
   assistant: Array<{ method: string; fields: Record<string, string> }>;
+  reactions: Array<{ op: 'add' | 'remove'; channel: string; timestamp: string; name: string }>;
 }
 /** Slack: OAuth grants `granted`; auth.test reports `header` as the token's scopes; `history` is the conversation's
  * messages, or the error code Slack refuses reading it with. Maya is U0MAYA with `email`. */
 function slackApi(input: { email: string; granted: readonly string[]; header?: readonly string[]; history?: Array<{ ts: string; user?: string; text: string }> | string }): Seen {
-  const seen: Seen = { posts: [], replies: [], reads: [], assistant: [] };
+  const seen: Seen = { posts: [], replies: [], reads: [], assistant: [], reactions: [] };
   const form = async (request: { formData(): Promise<FormData> }) => Object.fromEntries((await request.formData()).entries());
   const history = () => typeof input.history === 'string' ? HttpResponse.json({ ok: false, error: input.history }) : HttpResponse.json({ ok: true, messages: input.history ?? [] });
   network.use(
@@ -64,6 +65,12 @@ function slackApi(input: { email: string; granted: readonly string[]; header?: r
     http.post(`${API}/assistant.threads.:method`, async ({ request, params }) => {
       const sent = await form(request);
       seen.assistant.push({ method: String(params.method), fields: Object.fromEntries(Object.entries(sent).map(([name, value]) => [name, String(value)])) });
+      return HttpResponse.json({ ok: true });
+    }),
+    http.post(`${API}/reactions.:op`, async ({ request, params }) => {
+      const sent = await form(request);
+      const op = params.op === 'remove' ? 'remove' : 'add';
+      seen.reactions.push({ op, channel: String(sent.channel), timestamp: String(sent.timestamp), name: String(sent.name) });
       return HttpResponse.json({ ok: true });
     }),
   );
@@ -369,5 +376,20 @@ describe('Slack’s Agents & AI Apps surface (A8)', () => {
     const again = await vault().setSlackAssistantView(theo, { enabled: false });
     expect(ManifestSchema.parse(JSON.parse(again.manifest)).features.assistant_view).toBeUndefined();
     expect(again.app?.installation?.update).toBeNull();
+  });
+
+  it('reacts with eyes while answering a channel mention, clears eyes, and adds white_check_mark when reactions:write is granted', async () => {
+    const { theo, email, signingSecret } = await setUp();
+    const seen = slackApi({ email, granted: ALL_SCOPES });
+    await install(theo);
+    await teamModel('waiting', []);
+    await deliver(signingSecret, 'EvReact1', channelMention('100.1', 'what is waiting on me?'));
+    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(seen.reactions).toHaveLength(3), { timeout: 5_000 });
+    expect(seen.reactions).toEqual([
+      { op: 'add', channel: 'C0KITCHEN', timestamp: '100.1', name: 'eyes' },
+      { op: 'remove', channel: 'C0KITCHEN', timestamp: '100.1', name: 'eyes' },
+      { op: 'add', channel: 'C0KITCHEN', timestamp: '100.1', name: 'white_check_mark' },
+    ]);
   });
 });

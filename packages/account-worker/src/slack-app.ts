@@ -40,7 +40,7 @@ const ACTION_VALUE_CHARACTERS = 2_000;
  * the conversation it is asked in and see group DMs, and, with the Agents & AI Apps surface on, set an assistant
  * thread's suggested prompts, status and title. */
 const botScopes = (assistantView: boolean): string[] => [
-  'chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', ...SLACK_ASSISTANT_SCOPES, ...assistantView ? SLACK_ASSISTANT_VIEW_SCOPES : [],
+  'chat:write', 'reactions:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', ...SLACK_ASSISTANT_SCOPES, ...assistantView ? SLACK_ASSISTANT_VIEW_SCOPES : [],
 ];
 /** The events Slack sends `/slack/events`: mentions, direct messages to the bot and group DM messages, and, with the
  * Agents & AI Apps surface on, an assistant thread opening and changing the channel it is about. */
@@ -246,7 +246,7 @@ export interface SlackConversation { channelName: string | null; thread: boolean
 /** What the event intake needs of the install: its team, the bot's own Slack user, whether it holds every assistant
  * scope (`ready`), and whether an Admin turned on the Agents & AI Apps surface and the install holds its scope
  * (`assistantView`). */
-export interface SlackInstallFacts { teamId: string; botUserId: string | null; ready: boolean; assistantView: boolean }
+export interface SlackInstallFacts { teamId: string; botUserId: string | null; ready: boolean; assistantView: boolean; canReact: boolean }
 
 interface AppRow extends Record<string, SqlStorageValue> {
   client_id: string; sealed_json: string; revision: number; credentials_by: string; credentials_at: number;
@@ -312,6 +312,7 @@ export class SlackApp {
     return {
       teamId, botUserId: read.botUserId, ready: missingSlackScopes(read.scopes, false).length === 0,
       assistantView: row.assistant_view === 1 && missingSlackScopes(read.scopes, true).length === 0,
+      canReact: read.scopes.includes('reactions:write'),
     };
   }
 
@@ -594,6 +595,18 @@ export class SlackApp {
     await slackCall(`assistant.threads.${method}`, `Bearer ${token}`, { channel_id: input.channel, thread_ts: input.threadTs, ...input.fields }, AnswerSchema);
   }
 
+  /** Adds or removes an emoji reaction on `timestamp` in `channel`. Benign Slack refusals (already reacted, missing
+   * scope, message removed) are ignored so reactions never break message handling. */
+  async react(input: { channel: string; timestamp: string; name: string; remove?: boolean }): Promise<void> {
+    const token = await this.botToken();
+    if (token === null) return;
+    const method = input.remove ? 'reactions.remove' : 'reactions.add';
+    await slackCall(method, `Bearer ${token}`, { channel: input.channel, timestamp: input.timestamp, name: input.name }, AnswerSchema).catch((error: unknown) => {
+      if (error instanceof SlackApiError && (error.code === 'already_reacted' || error.code === 'no_reaction' || error.code === 'missing_scope' || error.code === 'message_not_found' || error.code === 'not_in_channel')) return;
+      throw error;
+    });
+  }
+
   /** The Slack user and workspace a link names, while it is unused and unexpired; reading it binds nothing. */
   linkOffer(token: string): SlackLinkOffer {
     const offer = this.vault.sql.exec<{ team_id: string; slack_user_id: string; name: string; expires_at: number }>('SELECT team_id, slack_user_id, name, expires_at FROM slack_link_offers WHERE token = ?', token).toArray()[0];
@@ -720,6 +733,14 @@ export class SlackApp {
     if (token === null) throw new Error('Install the Slack app first');
     await slackCall('chat.postMessage', `Bearer ${token}`,
       { channel: input.channel, thread_ts: input.threadTs, text: `<@${input.slackUserId}> shared GitSpace's answer:\n${input.text}`, unfurl_links: 'false' }, AnswerSchema);
+  }
+
+  /** Posts a public action confirmation in `channel` under `threadTs` so channel members see what GitSpace ran. */
+  async announce(input: { channel: string; threadTs: string; text: string }): Promise<void> {
+    const token = await this.botToken();
+    if (token === null) return;
+    await slackCall('chat.postMessage', `Bearer ${token}`,
+      { channel: input.channel, thread_ts: input.threadTs, text: input.text, unfurl_links: 'false' }, AnswerSchema);
   }
 
   /** Keeps where a Do it click's confirmation `confirmationId` is told how it ended, until `expiresAt`. */

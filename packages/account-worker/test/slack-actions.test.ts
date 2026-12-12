@@ -30,7 +30,7 @@ interface SlackSeen {
    * clicked message (`response_url`). */
   posts: Array<{ channel: string; threadTs: string | null; text: string }>;
   ephemerals: Array<{ channel: string; user: string; threadTs: string | null; text: string }>;
-  responses: Array<{ replace_original: boolean; text: string }>;
+  responses: Array<{ replace_original: boolean; text: string; blocks?: unknown[] }>;
 }
 
 /** The app installed for a new team, with Slack's side recorded. */
@@ -60,7 +60,7 @@ async function installSlack(): Promise<SlackSeen> {
       return HttpResponse.json({ ok: true });
     }),
     http.post(RESPONSE_URL, async ({ request }) => {
-      seen.responses.push(z.object({ replace_original: z.boolean(), text: z.string() }).parse(await request.json()));
+      seen.responses.push(z.object({ replace_original: z.boolean(), text: z.string(), blocks: z.array(z.unknown()).optional() }).parse(await request.json()));
       return HttpResponse.json({ ok: true });
     }),
   );
@@ -275,5 +275,36 @@ describe('Slack buttons (A6)', () => {
     await click(seen, asker.slackUserId, channel, 'gs.share', value);
     expect(await answered(seen, 2)).toBe('Only the person GitSpace answered can share this answer, once.');
     expect(seen.posts).toHaveLength(1);
+  });
+
+  it('keeps remaining suggestion buttons clickable after Do it, announces in the channel, and runs Do all in one click', async () => {
+    await browser();
+    const seen = await installSlack();
+    const lead = await person(seen.teamId, 'member', 'link');
+    const { projectId } = await project(lead.principalId);
+    const channel = slackId('C');
+    const first = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'FIRST_SECRET', description: 'First' });
+    const second = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'SECOND_SECRET', description: 'Second' });
+    const third = await suggestion(seen, lead, channel, 'secrets.asks.set', { projectId, name: 'THIRD_SECRET', description: 'Third' });
+
+    // Clicking #1 keeps #2 and #3 clickable in the replaced message (plus a Do all (2) button) and tells the channel.
+    await click(seen, lead.slackUserId, channel, 'gs.do', first.value);
+    expect(await answered(seen, 1)).toBe('Done: Make secrets.asks.set.');
+    expect(await asks(seen, lead, projectId)).toEqual(['FIRST_SECRET']);
+    const afterFirst = seen.responses[0]?.blocks ?? [];
+    expect(afterFirst.length).toBe(4); // status section + 2 remaining suggestions + Do all (2) actions row
+    const doAllBlock = afterFirst[3] as { type: string; elements: Array<{ action_id: string; text: { text: string }; value: string }> };
+    expect(doAllBlock.elements[0]?.action_id).toBe('gs.do_all');
+    expect(doAllBlock.elements[0]?.text.text).toBe('Do all (2)');
+    expect(seen.posts).toEqual([{ channel, threadTs: THREAD_TS, text: `<@${lead.slackUserId}> ran via GitSpace: Make secrets.asks.set.` }]);
+
+    // Clicking Do all (2) runs both remaining suggestions and posts one combined update to the channel.
+    await click(seen, lead.slackUserId, channel, 'gs.do_all', doAllBlock.elements[0]!.value);
+    expect(await answered(seen, 2)).toBe('Done: Make secrets.asks.set.\nDone: Make secrets.asks.set.');
+    expect(seen.responses[1]?.blocks).toBeUndefined();
+    expect((await asks(seen, lead, projectId)).sort()).toEqual(['FIRST_SECRET', 'SECOND_SECRET', 'THIRD_SECRET']);
+    expect(seen.posts).toHaveLength(2);
+    expect(seen.posts[1]).toEqual({ channel, threadTs: THREAD_TS, text: `<@${lead.slackUserId}> ran via GitSpace:\n• Make secrets.asks.set\n• Make secrets.asks.set` });
+    void second; void third;
   });
 });
