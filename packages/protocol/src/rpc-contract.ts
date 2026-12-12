@@ -199,6 +199,7 @@ const RewriteCountsWire = { added: wire.nullable(wire.number), replaced: wire.nu
  * replaced, and a confirmed reset a machine copy may still make. */
 const BaseRewriteCodec = wire.object({
   follow: wire.boolean,
+  autoUpdate: wire.optional(wire.boolean),
   diverged: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, copy: wire.string, origin: wire.string, source: wire.enum(['push', 'check', 'update', 'machine']), seenAt: wire.string })),
   lastReset: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, from: wire.string, to: wire.string, kept: wire.string, kind: wire.enum(['confirmed', 'follow', 'restore']), at: wire.string })),
   grant: wire.nullable(wire.object({ branch: wire.string, expected: wire.string, expiresAt: wire.string })),
