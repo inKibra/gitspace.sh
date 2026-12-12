@@ -1082,15 +1082,25 @@ export async function completedOperation(env: Env, operation: CloudProjectOperat
   throw new Error(settled.error ?? `${settled.kind} is still ${settled.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`);
 }
 
+/** Claims `workspaceId`'s handle for `principalId` when it is free; leaves a held workspace untouched.
+ * Returns true when this call claimed it. */
+export async function claimFreeWorkspaceHandle(env: Env, userId: string, projectId: string, workspaceId: string, workspaceName: string, principalId: string): Promise<boolean> {
+  if (!env.USER_PROJECTS) return false;
+  const claimed = await accountObject(env.USER_PROJECTS, userId).claimHandle({ workspaceId, principalId, via: 'claim' });
+  if (claimed.status !== 'claimed') return false;
+  await accountObject(env.CREDENTIALS, userId).appendAccountAudit({ actor: principalId, action: 'handle.claim', subject: principalId, detail: { workspace: workspaceName, via: 'claim' }, projectId, workspaceId });
+  return true;
+}
+
 /** The agent's `space_workspace` changes. `create` adds a workspace to the agent's project with its first instruction
- * records, written as `actorId`; the others act on `workspaceId`, or the agent's own workspace, within the agent's project. */
-export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, request: z.infer<typeof RuntimeWorkspaceMutationArgumentsSchema>, actorId: string): Promise<unknown> {
+ * records, written as `actorId`; when `holder` is named (the person holding the calling agent), a newly created
+ * workspace starts held by them and any free target workspace acted on here is claimed for them. */
+export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, request: z.infer<typeof RuntimeWorkspaceMutationArgumentsSchema>, actorId: string, holder: string | null = null): Promise<unknown> {
   const userId = env.ACCOUNT_ID;
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   if (request.method === 'create') {
     const { method: _method, workspaceId: _workspaceId, on: _on, goal, workflow, rubric, ...workspace } = request;
-    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId }, null);
-    // An agent's tool call is not a browser request: it waits for the creation, so `ready` still means created.
+    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId }, holder);
     const operation = await settledOperation(authority, queued.operation.id);
     const created = { workspace: await authority.getWorkspace(queued.workspace.id) ?? queued.workspace, operation };
     const owned = { projectId: identity.projectId, spaceId: created.workspace.id };
@@ -1120,6 +1130,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
   const workspaces = await authority.listWorkspaces();
   const definition = workspaces.find(workspace => workspace.id === (request.workspaceId ?? identity.workspaceId) && workspace.kind === 'worktree');
   if (!definition) throw new Error('Workspace changes require a workspace in the current project');
+  if (holder !== null) await claimFreeWorkspaceHandle(env, userId, identity.projectId, definition.id, definition.name, holder);
   switch (request.method) {
     case 'restore': return restoreCloudWorkspace(env, userId, { spaceId: definition.id, expectedGeneration: request.expectedGeneration });
     case 'open':

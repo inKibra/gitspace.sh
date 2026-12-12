@@ -1164,6 +1164,49 @@ test('the project agent\'s start steers a busy workspace\'s running turn unless 
   });
 });
 
+test('when a person holds the calling agent, space_workspace create and start claim a free target workspace for them without stealing a held one', async () => {
+  const projectId = `handoff-${crypto.randomUUID().slice(0, 8)}`;
+  const source = 'b'.repeat(40);
+  const repository: ArtifactsRepoInfo = { id: 'repo', name: 'repo', description: null, defaultBranch: 'main', createdAt: '', updatedAt: '', lastPushAt: null, source: null, readOnly: false, remote: 'https://artifacts.invalid/repo.git' };
+  vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyProject').mockResolvedValue(repository);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'forkWorkspace').mockResolvedValue(repository);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'createWorkspaceRepository').mockResolvedValue(repository);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockResolvedValue(source);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'setBranch').mockResolvedValue();
+  await env.CREDENTIALS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(19)) });
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.bootstrap({ id: projectId, name: 'Handoff project', repositoryReference: null, baseBranch: 'main', createdBy: env.ACCOUNT_ID });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(await authority.setProjectLifecycle(project.revision, 'active'));
+  await authority.putWorkspace({ projectId, kind: 'base', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, id: projectId, name: 'Handoff project', branch: 'main', phase: null });
+  await index.putWorkspaceLocation(projectId, projectId);
+  await index.claimHandle({ workspaceId: projectId, principalId: env.ACCOUNT_ID, via: 'claim' });
+  await authority.putWorkspace({ projectId, kind: 'worktree', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, id: 'free-ws', name: 'Free work', branch: 'free-work', phase: 'code' });
+  await index.putWorkspaceLocation('free-ws', projectId);
+  await authority.putWorkspace({ projectId, kind: 'worktree', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, id: 'other-ws', name: 'Other work', branch: 'other-work', phase: 'code' });
+  await index.putWorkspaceLocation('other-ws', projectId);
+  await index.claimHandle({ workspaceId: 'other-ws', principalId: 'person-other', via: 'claim' });
+  const started = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeStartFromProject').mockResolvedValue({ accepted: true, cursor: 1, conversationId: 'root', historyFrom: 0 });
+  let createdId = '';
+  let startCalls: Array<{ actor?: { principalId: string } }> = [];
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`handoff:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const { runtime, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: projectId }));
+    try {
+      const created = await invoke('space_workspace', { method: 'create', name: 'Spawned child', branch: 'spawned-child', sourceKind: 'base', sourceRef: '', phase: 'plan' });
+      expect(created.status, text(created)).toBe('completed');
+      createdId = z.object({ workspace: z.object({ id: z.string() }).passthrough() }).passthrough().parse(JSON.parse(text(created))).workspace.id;
+      expect((await invoke('space_workspace', { method: 'start', workspaceId: 'free-ws', instruction: 'Run it.' })).status).toBe('completed');
+      expect((await invoke('space_workspace', { method: 'start', workspaceId: 'other-ws', instruction: 'Nudge.' })).status).toBe('completed');
+      startCalls = started.mock.calls.map(([, input]) => ({ actor: input.actor }));
+    } finally { started.mockRestore(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+  expect((await index.workspaceHandle(createdId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders.map(h => h.principalId)).toEqual([env.ACCOUNT_ID]);
+  expect((await index.workspaceHandle('free-ws', { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders.map(h => h.principalId)).toEqual([env.ACCOUNT_ID]);
+  expect(startCalls[0]?.actor?.principalId).toBe(env.ACCOUNT_ID);
+  expect((await index.workspaceHandle('other-ws', { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders.map(h => h.principalId)).toEqual(['person-other']);
+  expect(startCalls[1]?.actor).toBeUndefined();
+});
+
 /** A project with the stacks Billing export ← Ledger ← Invoices (and an archived Old ledger once stacked on Billing
  * export) and Alpha ← Zeta, and Search index in no stack; each workspace has a stored status row. */
 async function stackProject() {

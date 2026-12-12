@@ -30,14 +30,50 @@ export function browserSessionName(accountId: string, projectId: string, workspa
 // The account's first Owner has the account id as principal id, so both resolve to the same objects for the owner.
 // Both use `get(idFromName)` because the dev Miniflare runtime predates `getByName`; the ids are the same.
 
+const OVERLOADED_CALLS = /\bhas \d+ calls in flight\b/u;
+const OVERLOAD_RETRY_DELAYS_MS = [100, 250, 500];
+
+/** Wraps a Durable Object stub to retry transient Cell `Overloaded` refusals (`has N calls in flight`).
+ * Cell rejects overloaded calls before invoking the callee, so repeating them never double-runs work. */
+function withOverloadRetry<T extends Rpc.DurableObjectBranded | undefined>(stub: DurableObjectStub<T>): DurableObjectStub<T> {
+  return new Proxy(stub, {
+    get(target, property) {
+      if (typeof property === 'symbol' || property === 'then' || property === 'catch' || property === 'finally' || property === 'id' || property === 'name') {
+        return Reflect.get(target, property, target);
+      }
+      const member = Reflect.get(target, property, target);
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]) => {
+        const invoke = () => Reflect.apply(member, target, args);
+        const first = invoke();
+        if (!first || typeof (first as PromiseLike<unknown>).then !== 'function') return first;
+        return (async () => {
+          let attempt = 0;
+          let current = first as Promise<unknown>;
+          while (true) {
+            try { return await current; }
+            catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              const delay = OVERLOAD_RETRY_DELAYS_MS[attempt++];
+              if (delay === undefined || !OVERLOADED_CALLS.test(message)) throw error;
+              await new Promise(resolve => setTimeout(resolve, delay + Math.floor(Math.random() * 50)));
+              current = invoke() as Promise<unknown>;
+            }
+          }
+        })();
+      };
+    },
+  });
+}
+
 /** The object of `binding` that belongs to one principal (person, bot or system). */
 export function principalObject<T extends Rpc.DurableObjectBranded | undefined>(binding: DurableObjectNamespace<T>, principalId: string): DurableObjectStub<T> {
-  return binding.get(binding.idFromName(principalId));
+  return withOverloadRetry(binding.get(binding.idFromName(principalId)));
 }
 
 /** The object of `binding` that belongs to the account: named by the account id or a name scoped under it. */
 export function accountObject<T extends Rpc.DurableObjectBranded | undefined>(binding: DurableObjectNamespace<T>, name: string): DurableObjectStub<T> {
-  return binding.get(binding.idFromName(name));
+  return withOverloadRetry(binding.get(binding.idFromName(name)));
 }
 
 /** The ids of the account's principals, from the vault's registry; a vault without principals has only the owner. */

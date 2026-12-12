@@ -247,10 +247,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** An instruction to this workspace from the project agent or its stack's head (`from`, the workspace that sent it),
    * queued or steering a running turn: the turn it starts or steers reports once to that workspace's conversation. */
-  async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake' }): Promise<RuntimeAccepted> {
+  async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake'; actor?: TurnActor }): Promise<RuntimeAccepted> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const runtime = await this.getRuntime(identity);
-    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, ...identity };
+    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: input.actor ?? SYSTEM_TURN_ACTOR, ...identity };
     return (await recordPrompt(this.ctx.storage, runtime, prompt, () => startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy: input.whenBusy }), { name: input.name, from: input.from, onDone: input.onDone }))).result;
   }
 
