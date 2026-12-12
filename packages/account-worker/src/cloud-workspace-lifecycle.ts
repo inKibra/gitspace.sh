@@ -410,12 +410,17 @@ async function runWorkspaceCreation({ env, userId, authority, operation, request
     const targetSpace = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`);
     await targetSpace.seedWorkspace(workspace, project, sourceCheckpoints);
     const rawContext = request && typeof request === 'object' ? (request as Record<string, unknown>).context : undefined;
-    if (rawContext !== undefined && sourceWorkspace) {
+    if (rawContext !== undefined) {
       const parsedContext = WorkspaceContextHandoffSchema.safeParse(rawContext);
-      if (parsedContext.success && parsedContext.data.mode !== 'none') {
-        const exportedJson = await accountObject(env.SPACE_AUTHORITY, `${userId}:${sourceWorkspace.id}`).runtimeExportContext(
-          { projectId: project.id, workspaceId: sourceWorkspace.id },
-          { sourceWorkspaceName: sourceWorkspace.name, handoff: parsedContext.data },
+      const contextSource = sourceWorkspace
+        ? { id: sourceWorkspace.id, name: sourceWorkspace.name }
+        : definition.sourceKind === 'base'
+          ? { id: project.id, name: `${project.name} (project agent)` }
+          : null;
+      if (parsedContext.success && parsedContext.data.mode !== 'none' && contextSource) {
+        const exportedJson = await accountObject(env.SPACE_AUTHORITY, `${userId}:${contextSource.id}`).runtimeExportContext(
+          { projectId: project.id, workspaceId: contextSource.id },
+          { sourceWorkspaceName: contextSource.name, handoff: parsedContext.data },
         );
         await targetSpace.runtimeImportContext({ projectId: project.id, workspaceId: workspace.id }, exportedJson);
       }
@@ -442,8 +447,8 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
   const contextHandoff = input.context ? WorkspaceContextHandoffSchema.parse(input.context) : undefined;
-  if (contextHandoff && contextHandoff.mode !== 'none' && !sourceWorkspace) {
-    throw new Error('Workspace context handoff (clone or select) requires sourceKind "workspace"');
+  if (contextHandoff && contextHandoff.mode !== 'none' && !sourceWorkspace && input.sourceKind !== 'base') {
+    throw new Error('Workspace context handoff (clone or select) requires sourceKind "workspace" or "base"');
   }
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);
   const dependsOn = [...new Set(input.dependsOn ?? [])].filter(id => id !== sourceWorkspace?.id);

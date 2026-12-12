@@ -1036,7 +1036,7 @@ export const createWorkspaceContract = gitspaceRpc
     dependsOn: wire.optional(wire.array(wire.string)),
     /** The project repositories it checks out, by id, fixed at creation; every project repository when omitted. */
     repositories: wire.optional(wire.array(wire.string)),
-    /** Conversation context to inherit when `sourceKind` is `workspace`: none (default), clone (cache-warm from latest compaction + ghost_ask pointer), or select. */
+    /** Conversation context to inherit when `sourceKind` is `workspace` (from that workspace) or `base` (from the project agent): none (default), clone, or select. */
     context: wire.optional(runtimeWire(WorkspaceContextHandoffSchema, 'gitspace/workspace-context-handoff/v1')),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
