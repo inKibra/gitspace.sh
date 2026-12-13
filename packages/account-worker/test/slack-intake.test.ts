@@ -147,27 +147,36 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     expect(taken).toEqual(['message:D0MAYA:300.1', 'message:D0MAYA:300.5']);
   });
 
-  it('answers a channel mention to the asker alone, with Share to channel', async () => {
+  it('answers a channel mention publicly in the thread (no Share button), sending personal waiting items privately first', async () => {
     const { theo, email, signingSecret } = await setUp();
     const seen = slackApi({ email, granted: ALL_SCOPES });
     await install(theo);
     await teamModel('waiting', []);
     await deliver(signingSecret, 'Ev1', channelMention('310.1', 'anything waiting on me?'));
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    // Private personal waiting list goes ephemerally to the asker first, then the mandatory public thread reply.
+    expect(seen.replies).toHaveLength(1);
     expect(seen.replies[0]).toMatchObject({ channel: 'C0KITCHEN', user: 'U0MAYA', text: 'Nothing is waiting on you in GitSpace.' });
-    expect(actions(seen.replies[0]?.blocks)).toContain('gs.share');
-    expect(seen.posts).toEqual([]);
+    expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '310.1', text: 'I sent what is waiting on you privately above (DM me anytime for private conversations).' });
+    expect(actions(seen.posts[0]?.blocks)).not.toContain('gs.share');
+    expect(seen.reactions).toEqual([
+      { op: 'add', channel: 'C0KITCHEN', timestamp: '310.1', name: 'eyes' },
+      { op: 'remove', channel: 'C0KITCHEN', timestamp: '310.1', name: 'eyes' },
+      { op: 'add', channel: 'C0KITCHEN', timestamp: '310.1', name: 'white_check_mark' },
+    ]);
   });
 
-  it('reads the thread for the agent as untrusted text and stores none of it; an unreadable thread is answered anyway', async () => {
+  it('reads the thread for the agent as untrusted text, posts publicly in the thread, and sends optional <private> notes ephemerally first', async () => {
     const { maya, theo, email, signingSecret } = await setUp();
     const plan = `bake the rye at ${crypto.randomUUID()}`;
     const seen = slackApi({ email, granted: ALL_SCOPES, history: [{ ts: '320.1', user: 'U0SAM', text: `can we ${plan}?` }, { ts: '320.2', user: 'U0MAYA', text: 'asking GitSpace' }] });
     await install(theo);
-    const model = await teamModel('other', [() => ({ text: 'The thread asks about the rye.' })]);
+    const model = await teamModel('other', [() => ({ text: '<private>Only you can see this private workspace note.</private>\nThe thread asks about the rye.' })]);
     await deliver(signingSecret, 'Ev1', channelMention('320.3', 'what should we do here?', { thread_ts: '320.1' }));
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 20_000 });
-    expect(seen.replies[0]?.text).toBe('The thread asks about the rye.');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(seen.replies).toHaveLength(1);
+    expect(seen.replies[0]).toMatchObject({ channel: 'C0KITCHEN', user: 'U0MAYA', text: 'Only you can see this private workspace note.' });
+    expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '320.1', text: 'The thread asks about the rye.' });
     expect(seen.reads).toEqual(expect.arrayContaining(['conversations.info', 'conversations.replies']));
     expect(model.agent).toHaveLength(1);
     expect(model.agent[0]).toContain(plan);
@@ -182,8 +191,9 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     const refused = slackApi({ email, granted: ALL_SCOPES, history: 'not_in_channel' });
     const again = await teamModel('other', [() => ({ text: 'I could not read this channel.' })]);
     await deliver(signingSecret, 'Ev2', channelMention('321.1', 'and here?'));
-    await vi.waitFor(() => expect(refused.replies).toHaveLength(1), { timeout: 20_000 });
-    expect(refused.replies[0]?.text).toBe('I could not read this channel.');
+    await vi.waitFor(() => expect(refused.posts).toHaveLength(1), { timeout: 20_000 });
+    expect(refused.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '321.1', text: 'I could not read this channel.' });
+    expect(refused.replies).toEqual([]);
     expect(again.agent[0]).toContain('GitSpace could not read its messages (Slack said not_in_channel)');
   });
 
@@ -199,11 +209,11 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     await deliver(signingSecret, 'Ev4', { type: 'app_mention', channel: 'G0GROUP', user: 'U0MAYA', text: `<@${BOT_USER}> anything waiting on me?`, ts: '330.3' });
     // A marker answered after them all.
     await deliver(signingSecret, 'Ev5', channelMention('330.4', 'marker'));
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.replies.map((reply) => reply.channel)).toEqual(expect.arrayContaining(['C0KITCHEN', 'G0GROUP', 'C0KITCHEN']));
-    expect(seen.replies.filter((reply) => reply.channel === 'G0GROUP')).toHaveLength(1);
-    expect(actions(seen.replies.find((reply) => reply.channel === 'G0GROUP')?.blocks)).toContain('gs.share');
-    expect(seen.posts).toEqual([]);
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.posts.map((post) => post.channel)).toEqual(expect.arrayContaining(['C0KITCHEN', 'G0GROUP', 'C0KITCHEN']));
+    expect(seen.posts.filter((post) => post.channel === 'G0GROUP')).toHaveLength(1);
+    expect(actions(seen.posts.find((post) => post.channel === 'G0GROUP')?.blocks)).not.toContain('gs.share');
+    expect(seen.replies).toHaveLength(3);
   });
 });
 
@@ -218,12 +228,12 @@ describe('updating an install made from the older manifest (A7)', () => {
     const model = await teamModel('other', [() => ({ text: 'agent answer' })]);
     await deliver(signingSecret, 'Ev1', channelMention('340.1', 'archive the old project'));
     await deliver(signingSecret, 'Ev2', dm('340.2', 'anything waiting on me?'));
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toContain('I answer questions about what is waiting on you');
-    expect(seen.replies[0]?.blocks).toBeNull();
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toContain('I answer questions about what is waiting on you');
+    expect(seen.posts[0]?.blocks).toBeNull();
     expect(model.agent).toEqual([]);
     expect(seen.reads).toEqual([]);
-    expect(seen.posts).toEqual([]);
+    expect(seen.replies).toEqual([]);
     const rows = (await vault().openAttention()).filter((row) => row.kind === 'slack-update');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ slackUpdate: { scopes: [...SLACK_ASSISTANT_SCOPES] }, audience: { staff: true, leadsOf: null, principals: [] } });

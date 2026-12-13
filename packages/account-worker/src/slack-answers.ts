@@ -35,10 +35,27 @@ export interface SlackMessage {
  * `channel` with the bot (`started`), or changed the channel it is about (`context`) to `contextChannel` (null: none). */
 export interface SlackAssistantThreadEvent { teamId: string; kind: 'started' | 'context'; user: string; channel: string; threadTs: string; contextChannel: string | null }
 
-/** Answers `message` once: in a direct message (a channel id starting with D) with a normal message, anywhere else to
- * its asker alone. Ignored: a bot's or a subtype's message, the bot's own, a delivery from a Slack workspace the app is
- * not installed in, a direct or group DM message to an install without the assistant's scopes, a group DM message that
- * does not mention the bot, and a delivery whose event or message was already answered. */
+/** Splits optional `<private>...</private>` blocks from an assistant answer so private-only notes can be sent
+ * ephemerally to the asker first before posting the mandatory public reply in the channel thread. */
+export function splitPrivateReply(raw: string): { privateText: string | null; publicText: string } {
+  const privateParts: string[] = [];
+  const stripped = raw.replace(/<private>([\s\S]*?)<\/private>/giu, (_match, inner: string) => {
+    const trimmed = inner.trim();
+    if (trimmed !== '') privateParts.push(trimmed);
+    return '';
+  }).trim();
+  const privateText = privateParts.length === 0 ? null : privateParts.join('\n\n');
+  const publicText = stripped !== '' ? stripped
+    : privateText !== null ? 'I sent the private details to you above (DM me anytime for private conversations).' : '';
+  return { privateText, publicText };
+}
+
+/** Answers `message` once: in a direct message (a channel id starting with D) with a normal private DM; in a channel
+ * or group DM with an optional private (ephemeral) message to the asker first when needed, followed by a mandatory
+ * public reply in the thread (`thread_ts`), using `:eyes:` while thinking and `:white_check_mark:` once answered.
+ * Ignored: a bot's or a subtype's message, the bot's own, a delivery from a Slack workspace the app is not installed
+ * in, a direct or group DM message to an install without the assistant's scopes, a group DM message that does not
+ * mention the bot, and a delivery whose event or message was already answered. */
 export async function answerSlackMessage(env: Env, message: SlackMessage): Promise<void> {
   const { user } = message;
   if (message.botId !== null || message.subtype !== null || user === null) return;
@@ -53,6 +70,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
   const direct = message.channel.startsWith('D');
   const threadTs = message.threadTs ?? message.ts;
   let text: string;
+  let privateText: string | null = null;
   let blocks: unknown[] | null = null;
   if (asker.status === 'mapped') {
     const key: AssistantThreadKey = { surface: 'slack', teamId: message.teamId, channelId: message.channel, threadTs, principalId: asker.viewer.principalId };
@@ -77,11 +95,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
         channelProject: channelProjects.length === 1 ? channelProjects[0] ?? null : null,
         context: conversation === null ? null : conversationContext(conversation, direct, message.kind === 'mpim'),
         agent: install.ready,
-        ...(!direct && install.ready ? {
-          onProgress: async (statusText: string) => {
-            await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text: `${statusText}\n_Checking details…_`, blocks: null });
-          },
-        } : {}),
+        publicChannel: !direct,
       });
     } finally {
       if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: '' } });
@@ -92,19 +106,33 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
       await assistantCall(env, 'setTitle', { ...place, fields: { title: reply.subjectName } });
       await acrossRelease(async () => (await assistantThread(env, key)).setSlackTitled(key.principalId, titled));
     }
-    text = reply.text;
+    if (direct) {
+      const cleaned = reply.text.replace(/<\/?private>/giu, '').trim();
+      text = reply.privateText ? `${reply.privateText}\n\n${cleaned}`.trim() : cleaned;
+    } else {
+      const split = splitPrivateReply(reply.text);
+      privateText = [reply.privateText ?? null, split.privateText].filter((part): part is string => part !== null && part !== '').join('\n\n') || null;
+      text = split.publicText;
+    }
     if (install.ready) {
       blocks = await slackAnswerBlocks(env, {
         teamId: message.teamId, channelId: message.channel, threadTs, principalId: asker.viewer.principalId, slackUserId: user,
-        text: reply.text, answerId: reply.answerId, suggestions: reply.suggestions, share: !direct,
+        text, answerId: reply.answerId, suggestions: reply.suggestions, share: false,
       });
     }
-  } else {
+  } else if (direct) {
     text = unknownAsker(env, asker.email, asker.linkUrl);
+  } else {
+    privateText = unknownAsker(env, asker.email, asker.linkUrl);
+    text = `I sent <@${user}> a private link to connect their Slack account to GitSpace so I can answer.`;
   }
-  if (direct) await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
-  else {
-    await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text, blocks });
+  if (direct) {
+    await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
+  } else {
+    if (privateText !== null) {
+      await vault.slackReply({ channel: message.channel, user, threadTs, text: privateText, blocks: null });
+    }
+    await vault.slackSay({ channel: message.channel, threadTs, text, blocks });
     if (install.ready) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'white_check_mark' });
   }
 }

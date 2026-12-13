@@ -189,27 +189,36 @@ describe('Slack buttons (A6)', () => {
     expect(await asks(seen, lead, projectId)).toEqual([]);
   });
 
-  it('runs Do it once, as the asker, and refuses another user, an email-matched user, a changed value and an expired suggestion', async () => {
+  it('runs Do it once as any authorized linked clicker in a channel, keeps it open on unauthorized refusal, and refuses forged/unlinked/expired clicks', async () => {
     await browser();
     const seen = await installSlack();
     const lead = await person(seen.teamId, 'member', 'link');
-    const other = await person(seen.teamId, 'admin', 'link');
+    const unauthorized = await person(seen.teamId, 'member', 'link');
+    const teammateLead = await person(seen.teamId, 'member', 'link');
     const { projectId } = await project(lead.principalId);
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId, principalId: teammateLead.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     const channel = slackId('C');
     const ask = { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token' };
     const { value } = await suggestion(seen, lead, channel, 'secrets.asks.set', ask);
 
-    expect((await click(seen, other.slackUserId, channel, 'gs.do', value)).status).toBe(200);
-    expect(await answered(seen, 1)).toBe(`This was suggested for <@${lead.slackUserId}>; only they can do it.`);
-    const [body, mac] = value.split('.');
-    const changed = JSON.parse(atob(body ?? ''));
-    const forged = `${btoa(JSON.stringify({ ...changed, asker: other.principalId, user: other.slackUserId }))}.${mac ?? ''}`;
-    await click(seen, other.slackUserId, channel, 'gs.do', forged);
-    expect(await answered(seen, 2)).toBe('This button was not signed by GitSpace, so nothing was done.');
+    // An unauthorized teammate gets an ephemeral refusal (without overwriting the public message), and the suggestion stays open!
+    expect((await click(seen, unauthorized.slackUserId, channel, 'gs.do', value)).status).toBe(200);
+    expect(await answered(seen, 1)).toContain('Make secrets.asks.set was not made:');
+    expect(seen.responses[0]?.replace_original).toBe(false);
     expect(await asks(seen, lead, projectId)).toEqual([]);
 
-    await click(seen, lead.slackUserId, channel, 'gs.do', value);
+    const [body, mac] = value.split('.');
+    const changed = JSON.parse(atob(body ?? ''));
+    const forged = `${btoa(JSON.stringify({ ...changed, asker: unauthorized.principalId, user: unauthorized.slackUserId }))}.${mac ?? ''}`;
+    await click(seen, unauthorized.slackUserId, channel, 'gs.do', forged);
+    expect(await answered(seen, 2)).toBe('This button was not signed by GitSpace, so nothing was done.');
+    expect(seen.responses[1]?.replace_original).toBe(false);
+    expect(await asks(seen, lead, projectId)).toEqual([]);
+
+    // Another authorized linked teammate (e.g. a reviewer clicking on a teammate's thread) can run the public Do it button as themselves!
+    await click(seen, teammateLead.slackUserId, channel, 'gs.do', value);
     expect(await answered(seen, 3)).toBe('Done: Make secrets.asks.set.');
+    expect(seen.responses[2]?.replace_original).toBe(true);
     expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
     await click(seen, lead.slackUserId, channel, 'gs.do', value);
     expect(await answered(seen, 4)).toBe('This suggestion expired or was already used, so nothing was done.');
@@ -224,6 +233,7 @@ describe('Slack buttons (A6)', () => {
     const byEmail = await suggestion(seen, emailed, channel, 'secrets.asks.delete', { projectId, name: 'FIGMA_TOKEN' });
     await click(seen, emailed.slackUserId, channel, 'gs.do', byEmail.value);
     expect(await answered(seen, 6)).toMatch(/^GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace\. <https:\/\/[^|]+\/settings\?page=profile&amp;[^|]+\|Link this Slack account>/u);
+    expect(seen.responses[5]?.replace_original).toBe(false);
     expect(await asks(seen, lead, projectId)).toEqual(['FIGMA_TOKEN']);
     // Refused before it was taken: once linked, the same button still works.
     await runInDurableObject(vault(), (_instance, state) => {
@@ -234,7 +244,7 @@ describe('Slack buttons (A6)', () => {
     expect(await asks(seen, lead, projectId)).toEqual([]);
   });
 
-  it('answers a step-up change with its confirmation link, runs nothing until confirmed, and tells the outcome in the thread', async () => {
+  it('answers a step-up change with its confirmation link ephemerally, runs nothing until confirmed, and tells the outcome in the thread', async () => {
     await browser();
     const seen = await installSlack();
     const lead = await person(seen.teamId, 'member', 'link');
@@ -243,6 +253,7 @@ describe('Slack buttons (A6)', () => {
     const { value } = await suggestion(seen, lead, channel, 'project.archive', { projectId, expectedRevision: revision });
     await click(seen, lead.slackUserId, channel, 'gs.do', value);
     const text = await answered(seen, 1);
+    expect(seen.responses[0]?.replace_original).toBe(false);
     const id = /\/confirm\/([^|>]+)\|confirm it in GitSpace>/u.exec(text)?.[1] ?? '';
     expect(text.startsWith(`Archive project ${name} needs your passkey: <${new URL(`/confirm/${id}`, env.ACCOUNT_URL).href}|confirm it in GitSpace> by <!date^`)).toBe(true);
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
@@ -253,7 +264,6 @@ describe('Slack buttons (A6)', () => {
     await vi.waitFor(async () => expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'archived' }), { timeout: 10_000 });
     expect(seen.posts).toEqual([]);
   });
-
   it('shares an answer to the channel only on its asker’s click, once', async () => {
     await browser();
     const seen = await installSlack();

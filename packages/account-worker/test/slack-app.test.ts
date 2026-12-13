@@ -381,20 +381,22 @@ describe('@GitSpace answers (K2)', () => {
     await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
   });
 
-  it('tells a Slack user it cannot match to link or use GitSpace, in a reply only they see', async () => {
+  it('tells a Slack user it cannot match to link privately first, and posts a short note in the thread', async () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1' })).status).toBe(200);
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
     const [reply] = seen.replies;
     expect(reply).toMatchObject({ channel: 'C0KITCHEN', user: 'U0SAM' });
     expect(reply?.text).toContain('GitSpace doesn\'t know who you are: no one on this team has the email sam@elsewhere.example.');
     expect(reply?.text).toContain(`or use GitSpace at <${env.ACCOUNT_URL}|`);
     expect(linkToken(reply?.text ?? '')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', text: 'I sent <@U0SAM> a private link to connect their Slack account to GitSpace so I can answer.' });
     // Slack's retry of the same event is acknowledged and not answered again.
     expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1', retry: true })).status).toBe(200);
     expect((await mention('U0SAM', 'still there?')).status).toBe(200);
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
+    expect(seen.replies).toHaveLength(2);
   });
 
   it('answers Maya, matched by her confirmed email, with her projects only', async () => {
@@ -403,8 +405,8 @@ describe('@GitSpace answers (K2)', () => {
     await install();
     const bodies = await teamModel('overview');
     await mention('U0MAYA', 'what am I working on?');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
     // The team's model read the question and Crumb's names, never Ledger's.
     expect(bodies.join('\n')).toContain('what am I working on?');
     expect(bodies.join('\n')).toContain('slot-holds');
@@ -413,12 +415,13 @@ describe('@GitSpace answers (K2)', () => {
 
     await teamModel('waiting');
     await mention('U0MAYA', 'what is waiting on me?');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.replies[1]?.text).toBe('Waiting on you:\n• *Crumb* · slot-holds: question “Hold slots for a day?”');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('Waiting on you:\n• *Crumb* · slot-holds: question “Hold slots for a day?”');
+    expect(seen.posts[1]?.text).toBe('I sent what is waiting on you privately above (DM me anytime for private conversations).');
     // An email Slack has not confirmed matches no one.
     await mention('U0MAYA2', 'what is waiting on me?');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3));
-    expect(seen.replies[2]?.text).toContain('Slack shares no confirmed email of yours');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3));
+    expect(seen.replies[1]?.text).toContain('Slack shares no confirmed email of yours');
   });
 
   it('links a Slack user only when the person confirms, once, within 10 minutes, and the link answers with their view', async () => {
@@ -426,13 +429,13 @@ describe('@GitSpace answers (K2)', () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
     const token = linkToken(seen.replies[0]?.text ?? '');
     // Opening the link shows who it names and links nothing.
     expect(await vault().slackLinkOffer(token)).toMatchObject({ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' });
     expect(await vault().slackLinks(maya)).toEqual({ links: [] });
     await mention('U0SAM', 'hello again');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
     expect(seen.replies[1]?.text).toContain('GitSpace doesn\'t know who you are');
 
     expect((await vault().confirmSlackLink(maya, token)).links).toMatchObject([{ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' }]);
@@ -444,8 +447,8 @@ describe('@GitSpace answers (K2)', () => {
 
     const bodies = await teamModel('overview');
     await mention('U0SAM', 'how is everything going?');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.replies[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.posts[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
     expect(bodies.join('\n')).not.toContain('Ledger');
   });
 
@@ -454,7 +457,7 @@ describe('@GitSpace answers (K2)', () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
     const stale = linkToken(seen.replies[0]?.text ?? '');
     await runInDurableObject(vault(), async (instance, state) => {
       state.storage.sql.exec('UPDATE slack_link_offers SET expires_at = ? WHERE token = ?', Date.now() - 1, stale);
@@ -464,7 +467,7 @@ describe('@GitSpace answers (K2)', () => {
     expect(await vault().slackLinks(maya)).toEqual({ links: [] });
 
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
     await vault().confirmSlackLink(maya, linkToken(seen.replies[1]?.text ?? ''));
     // Someone else cannot take the linked Slack user from Maya with a link of their own.
     const other = `p-theo-${crypto.randomUUID()}`;
@@ -476,12 +479,11 @@ describe('@GitSpace answers (K2)', () => {
 
     expect(await vault().unlinkSlack(maya, 'U0SAM')).toEqual({ links: [] });
     await mention('U0SAM', 'what is waiting on me?');
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3));
     expect(seen.replies[2]?.text).toContain('GitSpace doesn\'t know who you are');
     const audit = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ kind: string }>("SELECT kind FROM account_audit WHERE kind LIKE 'slack.%' ORDER BY rowid").toArray());
     expect(audit.map((row) => row.kind)).toEqual(['slack.link', 'slack.unlink']);
   });
-
   it('adds its tables and columns beside a vault that holds only the K0 Slack tables, keeping the app', async () => {
     await bootstrapVault();
     await runInDurableObject(vault(), (_instance, state) => {
@@ -628,11 +630,12 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     const { seen } = await mayaIn({ crumb: ovens, ledger: [] });
     const bodies = await teamModel('overview');
     await mention('U0MAYA', 'WS 45', { ts: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toBe('*Crumb* · ws-45: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toBe('*Crumb* · ws-45: Code, idle');
     await mention('U0MAYA', '', { ts: '100.2' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.replies[1]?.text).toBe('Nothing is waiting on you in GitSpace.');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.replies[0]?.text).toBe('Nothing is waiting on you in GitSpace.');
+    expect(seen.posts[1]?.text).toBe('I sent what is waiting on you privately above (DM me anytime for private conversations).');
     expect(bodies).toEqual([]);
   });
 
@@ -641,7 +644,7 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).claimHandle({ workspaceId: crumb.get('ws-45') ?? '', principalId: maya, via: 'claim' });
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'anything new with the oven timer?', { ts: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
     expect(bodies).toHaveLength(1);
     const offer = offeredWorkspaces(bodies[0] ?? '{}');
     expect(offer.slice(0, 2)).toEqual(['Workspace ws-45 in project Crumb', 'Workspace ws-1 in project Crumb']);
@@ -654,19 +657,19 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await index.claimHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya, via: 'claim' });
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'oven', { ts: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toBe('*Ledger* · oven: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toBe('*Ledger* · oven: Code, idle');
 
     await index.releaseHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya });
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'oven', { ts: '100.2' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.replies[1]?.text).toBe('*Crumb* · oven: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.posts[1]?.text).toBe('*Crumb* · oven: Code, idle');
     expect(bodies).toEqual([]);
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
     await mention('U0MAYA', 'oven', { ts: '100.3' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
     expect(bodies).toHaveLength(1);
     expect(offeredWorkspaces(bodies[0] ?? '{}')).toEqual(['Workspace oven in project Crumb', 'Workspace oven in project Ledger', 'None of the offered workspaces.']);
   });
@@ -676,30 +679,30 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await teamModel('project');
     await mention('U0MAYA', 'how is the project going?', { ts: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toBe('• *Crumb* · oven: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toBe('• *Crumb* · oven: Code, idle');
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
     await mention('U0MAYA', 'how is the project going?', { ts: '100.2' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.replies[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Code, idle)\n• *Ledger*: ledger-close (Code, idle)');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.posts[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Code, idle)\n• *Ledger*: ledger-close (Code, idle)');
   });
 
   it('keeps a thread’s subject for its follow-ups over the channel’s project, and stores no question', async () => {
     const { maya, ids, seen } = await mayaIn({ crumb: ['oven'], ledger: ['ledger-close'] });
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'ledger-close', { ts: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.replies[0]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
+    expect(seen.posts[0]?.text).toBe('*Ledger* · ledger-close: Code, idle');
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.2', threadTs: '100.1' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.replies[1]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
+    expect(seen.posts[1]?.text).toBe('*Ledger* · ledger-close: Code, idle');
     expect(bodies).toHaveLength(1);
     // A new thread in the channel starts from the channel's project.
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.3' });
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.replies[2]?.text).toBe('• *Crumb* · oven: Code, idle');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
+    expect(seen.posts[2]?.text).toBe('• *Crumb* · oven: Code, idle');
 
     const thread = await assistantThread(env, { surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
     const stored = await runInDurableObject(thread, (_instance, state) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'assistant_%'").toArray()

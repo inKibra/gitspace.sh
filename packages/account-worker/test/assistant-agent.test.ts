@@ -55,7 +55,7 @@ describe('the assistant\'s agent (A4)', () => {
     const { result } = await answer(maya, model, 'What GitSpace\'s records say now:\nNothing is waiting on you in GitSpace.\n\nThe question:\nanything for me?');
     expect(result).toEqual({ status: 'answered', text: 'Nothing is waiting on you.', rounds: 0, suggestions: [] });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'read_skill', 'find_changes', 'suggest_change']);
+    expect(contexts[0]?.tools?.map((tool) => tool.name)).toEqual(['find_tools', 'call_tool', 'find_workspaces', 'read_skill', 'find_changes', 'suggest_change']);
     const rows = (await vault().serviceUsage('default', 1)).filter((row) => row.service === 'assistant');
     expect(rows.reduce((sum, row) => sum + row.requests, 0)).toBe(spentBefore + 1);
     expect(rows.find((row) => row.model === 'openai/fake')).toMatchObject({ workspaceId: '' });
@@ -86,10 +86,10 @@ describe('the assistant\'s agent (A4)', () => {
     });
   });
 
-  it('cuts a result past 8 KB and says so', async () => {
+  it('cuts a result past ASSISTANT_RESULT_BYTES and says so', async () => {
     const maya = await client();
     await runInDurableObject(vault(), (_instance, state) => {
-      for (let index = 0; index < 120; index++) {
+      for (let index = 0; index < 320; index++) {
         state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES (?, 'person', ?, ?, 'member', 'active')", `p-crowd-${crypto.randomUUID()}`, `Crowd member ${index} ${'x'.repeat(40)}`, Date.now());
       }
     });
@@ -118,12 +118,51 @@ describe('the assistant\'s agent (A4)', () => {
     expect(await thread.calls(maya.principalId)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
+  it('searches workspaces and linked PRs via find_workspaces without truncating on large projects', async () => {
+    const maya = await client();
+    const { projectId } = await project(maya.principalId);
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+    const baseRev = (await authority.directoryPublication())!.cursor;
+    for (let i = 1; i <= 35; i++) {
+      const name = i === 32 ? 'PR #854: PDE-15819' : i === 34 ? 'Review PR 856' : `worktree-item-${i}`;
+      const branch = i === 32 ? 'port/pde-15819' : i === 34 ? 'pr-856-fix' : `feat/item-${i}`;
+      await authority.putWorkspace({
+        id: `ws-${i}-${crypto.randomUUID().slice(0, 6)}`,
+        projectId,
+        kind: 'worktree',
+        name,
+        branch,
+        phase: i >= 32 ? 'review' : 'code',
+        sourceKind: 'base',
+        sourceRef: 'main',
+        lifecycle: 'active',
+        goalId: null,
+        sourceCommit: null,
+        expectedRevision: 0,
+      });
+    }
+    const pub = (await authority.directoryPublication())!;
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).publishDirectory({ ...pub, cursor: baseRev + 100 });
+    const { model, contexts } = scripted([
+      () => reply([call('search', 'find_workspaces', { projectId, prNumbers: [854, 855, 856] })], 'toolUse'),
+      () => reply([{ type: 'text', text: '#854 and #856 have review workspaces; #855 does not.' }], 'stop'),
+    ]);
+    const { result } = await answer(maya, model, 'Do we have review workspaces for #854, #855, #856?');
+    expect(result.status).toBe('answered');
+    const [foundRaw] = toolText(contexts[1]);
+    const found = JSON.parse(foundRaw ?? '{}') as { totalInScope: number; matched: number; byPr: Record<string, Array<{ name: string; phase: string }>> };
+    expect(found.totalInScope).toBe(35);
+    expect(found.matched).toBe(2);
+    expect(found.byPr['854']?.map((w) => w.name)).toEqual(['PR #854: PDE-15819']);
+    expect(found.byPr['855']).toEqual([]);
+    expect(found.byPr['856']?.map((w) => w.name)).toEqual(['Review PR 856']);
+  });
+
   it('fails with the model\'s error', async () => {
     const maya = await client();
     const { model } = scripted([() => { throw new Error('The provider is down'); }]);
     expect((await answer(maya, model)).result).toEqual({ status: 'failed', reason: 'The provider is down', suggestions: [] });
   });
-
   it('answers one question at a time in a thread', async () => {
     const maya = await client();
     let active = 0;
