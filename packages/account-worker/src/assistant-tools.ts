@@ -11,16 +11,17 @@ import type { Tool, ToolCall } from '@earendil-works/pi-ai';
 import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, toolAllowed, type CatalogEntry, type CatalogGrant } from '@gitspace/mcp-server/catalog';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
-import { requiresOperatorDecision } from '@gitspace/protocol/device-grant';
+import { requiresOperatorDecision, scopeAllowsProject } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { runtimeToolParameters } from '@gitspace/runtime-core';
 import { accountObject } from './account-objects.js';
-import { runAssistantCalls, type AssistantActor } from './assistant-caller.js';
+import { assistantCaller, runAssistantCalls, type AssistantActor } from './assistant-caller.js';
 import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall, type AssistantSuggestion } from './assistant-thread.js';
+import { readProjectWorkspaces } from './workspace-board.js';
 
 /** Bytes of one tool result the model reads; past it the result is cut and says so. */
-export const ASSISTANT_RESULT_BYTES = 8_192;
+export const ASSISTANT_RESULT_BYTES = 24_576;
 /** Tools one search returns. */
 const FOUND_TOOLS = 8;
 /** Characters of a suggestion's reason that are kept. */
@@ -56,7 +57,14 @@ const SuggestChangeSchema = z.object({
   arguments: ArgumentsSchema.optional().describe('Its input, as its inputSchema takes it.'),
   why: z.string().min(1).describe('One sentence the asker reads: why this change.'),
 });
-
+const FindWorkspacesSchema = z.object({
+  projectId: z.string().min(1).optional().describe('Limit search to one project id. Omit to search every visible project.'),
+  query: z.string().min(1).optional().describe('Case-insensitive substring matched against workspace name, branch, id, or PR number.'),
+  prNumbers: z.array(z.number().int().positive()).max(50).optional().describe('Exact GitHub PR numbers to check (e.g. [854, 855, 856]). Returns a byPr map with every matching workspace or [] if none.'),
+  phase: z.enum(['plan', 'code', 'review', 'ship']).optional().describe('Limit to workspaces in one phase.'),
+  includeArchived: z.boolean().optional().describe('Include archived workspaces (default false).'),
+  limit: z.number().int().positive().max(100).optional().describe('Maximum workspaces to return (default 30, max 100).'),
+});
 /** A model's arguments: an object, or an object sent as JSON text. */
 function argumentsOf(value: unknown): unknown {
   if (typeof value !== 'string') return value ?? {};
@@ -129,11 +137,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
   const definitions: Tool[] = [
     { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: suggest it with suggest_change.`, parameters: runtimeToolParameters(CallToolSchema) },
+    { name: 'find_workspaces', description: 'Search workspaces and linked GitHub PRs across projects the asker can see by PR numbers, query (name/branch/id), or phase. Returns compact rows (id, name, phase, branch, pullRequests, url) and an exact byPr map when prNumbers is given — use this instead of dumping an entire project\'s workspace list.', parameters: runtimeToolParameters(FindWorkspacesSchema) },
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
     { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
   ];
-
   /** `tool`'s search of `entries`: an exact name, else the best matches of its words, each with its inputSchema while
    * the result stays under ASSISTANT_RESULT_BYTES. */
   async function search(tool: 'find_tools' | 'find_changes', entries: ReadonlyMap<string, CatalogEntry>, raw: unknown): Promise<AssistantToolResult> {
@@ -185,13 +193,95 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     return record(name, args, 'ok', JSON.stringify(representation.encodeOutput(answered.value)));
   }
 
+  async function findWorkspaces(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = FindWorkspacesSchema.safeParse(raw ?? {});
+    if (!parsed.success) return record('find_workspaces', raw, 'refused', 'Invalid find_workspaces arguments.');
+    const { projectId, query, prNumbers, phase, includeArchived = false, limit = 30 } = parsed.data;
+    const admitted = await assistantCaller(env, actor, false);
+    if (admitted.status === 'refused') return record('find_workspaces', parsed.data, 'refused', `${admitted.code}: ${admitted.message}`);
+    const viewer = { principalId: admitted.caller.principalId, accountRole: admitted.caller.accountRole };
+    const { directory } = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).viewerDirectory(viewer);
+    const allowedProjects = directory.projects.filter((project) =>
+      project.archivedAt === null && project.lifecycle !== 'deleting' && scopeAllowsProject(grant.scope, project.id),
+    );
+    const targetProjects = projectId !== undefined
+      ? allowedProjects.filter((project) => project.id === projectId)
+      : allowedProjects.slice(0, 10);
+    if (projectId !== undefined && targetProjects.length === 0) {
+      return record('find_workspaces', parsed.data, 'refused', `Project ${projectId} is not visible to the asker.`);
+    }
+    const perProject = await Promise.all(targetProjects.map(async (project) => ({
+      project,
+      entries: await readProjectWorkspaces(env, project.id),
+    })));
+    const needle = query?.trim().toLowerCase() ?? '';
+    const prSet = prNumbers && prNumbers.length > 0 ? new Set(prNumbers) : null;
+    const matchesPrNumber = (num: number, name: string, branch: string, prs: ReadonlyArray<{ number: number }>): boolean => {
+      if (prs.some((pr) => pr.number === num)) return true;
+      const pattern = new RegExp(`(?:^|[^0-9])(?:pr[\\s#_/-]*|#)${num}(?:[^0-9]|$)`, 'iu');
+      return pattern.test(name) || pattern.test(branch);
+    };
+    const toCompact = (project: { id: string; name: string }, entry: Awaited<ReturnType<typeof readProjectWorkspaces>>[number]) => {
+      const url = new URL('/', env.ACCOUNT_URL);
+      url.searchParams.set('project', project.id);
+      url.searchParams.set('workspace', entry.definition.id);
+      return {
+        projectId: project.id,
+        projectName: project.name,
+        workspaceId: entry.definition.id,
+        name: entry.definition.name,
+        phase: entry.definition.phase ?? null,
+        branch: entry.definition.branch,
+        lifecycle: entry.definition.lifecycle,
+        waitingOn: entry.board.waitingOn,
+        pullRequests: entry.board.pullRequests,
+        url: url.href,
+      };
+    };
+    type CompactWorkspace = ReturnType<typeof toCompact>;
+    let totalInScope = 0;
+    const allMatches: CompactWorkspace[] = [];
+    const byPr: Record<string, CompactWorkspace[]> | undefined = prSet ? Object.fromEntries([...prSet].map((num) => [String(num), [] as CompactWorkspace[]])) : undefined;
+    for (const { project, entries } of perProject) {
+      for (const entry of entries) {
+        if (entry.definition.kind !== 'worktree') continue;
+        if (!includeArchived && ['archiving', 'archived', 'deleting'].includes(entry.definition.lifecycle)) continue;
+        totalInScope++;
+        if (phase !== undefined && entry.definition.phase !== phase) continue;
+        const compact = toCompact(project, entry);
+        let matched = true;
+        if (needle !== '') {
+          const haystack = `${compact.name} ${compact.branch} ${compact.workspaceId} ${compact.pullRequests.map((pr) => `#${pr.number}`).join(' ')}`.toLowerCase();
+          if (!haystack.includes(needle)) matched = false;
+        }
+        if (prSet !== null) {
+          let anyPr = false;
+          for (const num of prSet) {
+            if (matchesPrNumber(num, compact.name, compact.branch, compact.pullRequests)) {
+              anyPr = true;
+              byPr![String(num)]!.push(compact);
+            }
+          }
+          if (!anyPr) matched = false;
+        }
+        if (matched) allMatches.push(compact);
+      }
+    }
+    return record('find_workspaces', parsed.data, 'ok', JSON.stringify({
+      totalInScope,
+      matched: allMatches.length,
+      truncated: allMatches.length > limit,
+      workspaces: allMatches.slice(0, limit),
+      ...(byPr !== undefined ? { byPr } : {}),
+    }));
+  }
+
   async function readSkill(raw: unknown): Promise<AssistantToolResult> {
     const name = ReadSkillSchema.safeParse(raw).data?.name ?? '';
     const body = Object.hasOwn(ASSISTANT_SKILLS, name) ? ASSISTANT_SKILLS[name] : undefined;
     if (body === undefined) return record('read_skill', raw, 'refused', `There is no playbook ${name}. Playbooks: ${Object.keys(ASSISTANT_SKILLS).join(', ')}.`);
     return record('read_skill', { name }, 'ok', body);
   }
-
   async function suggestChange(raw: unknown): Promise<AssistantToolResult> {
     const parsed = SuggestChangeSchema.safeParse(raw);
     if (!parsed.success) return { text: 'suggest_change takes tool, arguments and why.', isError: true };
@@ -226,10 +316,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       const args = argumentsOf(call.arguments);
       if (call.name === 'find_tools') return search('find_tools', readable, args);
       if (call.name === 'call_tool') return callTool(args);
+      if (call.name === 'find_workspaces') return findWorkspaces(args);
       if (call.name === 'read_skill') return readSkill(args);
       if (call.name === 'find_changes') return search('find_changes', changes(), args);
       if (call.name === 'suggest_change') return suggestChange(args);
-      return { text: `There is no tool ${call.name}: use find_tools, call_tool, read_skill, find_changes or suggest_change.`, isError: true };
+      return { text: `There is no tool ${call.name}: use find_tools, call_tool, find_workspaces, read_skill, find_changes or suggest_change.`, isError: true };
     },
   };
 }

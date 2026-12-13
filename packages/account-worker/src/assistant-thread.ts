@@ -266,6 +266,14 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     await this.touch(Date.now());
   }
 
+  /** Returns a used suggestion back to `open` when an unauthorized teammate clicked it on a public channel reply, so
+   * an authorized teammate can still run it before `expires_at`. */
+  async reopenSuggestion(principalId: string, nonce: string): Promise<void> {
+    this.owned(principalId);
+    const now = Date.now();
+    this.ctx.storage.sql.exec("UPDATE assistant_suggestions SET state = 'open', used_at = NULL WHERE nonce = ? AND state = 'used' AND expires_at > ?", nonce, now);
+    await this.touch(now);
+  }
   /** Open, unexpired suggestions still waiting on the asker, oldest first. */
   async openSuggestions(principalId: string): Promise<AssistantSuggestion[]> {
     this.owned(principalId);

@@ -53,13 +53,15 @@ export interface AssistantQuestion {
   channelProject: string | null;
   context: string | null;
   agent: boolean;
+  /** True when the answer will be posted publicly in a Slack channel/group DM thread (private details go in `privateText`). */
+  publicChannel?: boolean;
   /** Optional progressive status callback fired before a slower LLM agent run when quick subject status is already known. */
   onProgress?: (statusText: string) => Promise<void>;
 }
 /** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested, and
- * the id the thread keeps the answer under (Share posts it). */
-export interface AssistantReply { text: string; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; answerId: string }
-
+ * the id the thread keeps the answer under (Share posts it). `privateText`, when set on a public channel mention, is
+ * sent ephemerally to the asker first before `text` is posted publicly in the thread. */
+export interface AssistantReply { text: string; privateText?: string | null; subject: AssistantSubject | null; subjectName: string | null; suggestions: AssistantSuggested[]; answerId: string }
 /** What the asker sees, read once per question: their live projects and workspaces, status rows, the open items
  * addressed to them and their Needs-you rows. */
 interface Records {
@@ -72,7 +74,7 @@ interface Records {
 }
 
 /** A classified question: answered in fixed sentences, or for the agent, with the subject it is about. */
-type Classified = { kind: 'fixed'; text: string; subject: AssistantSubject | null } | { kind: 'agent'; subject: AssistantSubject | null; fastStatus?: string };
+type Classified = { kind: 'fixed'; text: string; privateText?: string | null; subject: AssistantSubject | null } | { kind: 'agent'; subject: AssistantSubject | null; fastStatus?: string };
 
 /** Answers `asked` and keeps the thread's subject and the answer. */
 export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<AssistantReply> {
@@ -80,22 +82,26 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   const thread = await acrossRelease(async () => (await assistantThread(env, key)).open(key));
   const format = key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT;
   const records = await readRecords(env, viewer);
-  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject });
+  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true });
   let reply: Omit<AssistantReply, 'answerId' | 'subjectName'>;
   if (classified.kind === 'fixed') {
-    reply = { text: classified.text, subject: classified.subject, suggestions: [] };
+    reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [] };
   } else if (!asked.agent) {
     reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [] };
   } else {
     if (classified.fastStatus && asked.onProgress) {
       await asked.onProgress(classified.fastStatus).catch(() => undefined);
     }
-    const brief = briefing(records, classified.subject, thread.lastAnswer);
-    const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, question: asked.question, brief, context: asked.context }));
+    const prSummary = await mentionedPrSummary(env, records, asked, classified.subject);
+    const brief = briefing(records, classified.subject, thread.lastAnswer, prSummary);
+    const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: asked.context }));
+    const failureWaiting = records.answer(format).waiting();
     reply = {
       text: ran.status === 'answered' ? ran.text
         : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the team's Default inference profile has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
-        : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${records.answer(format).waiting()}`,
+        : asked.publicChannel ? `I could not finish: ${ran.reason}. I sent what is waiting on you privately above.`
+        : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${failureWaiting}`,
+      ...(ran.status === 'failed' && asked.publicChannel ? { privateText: failureWaiting } : {}),
       subject: classified.subject, suggestions: ran.suggestions,
     };
   }
@@ -144,15 +150,18 @@ async function readRecords(env: Env, viewer: ProjectViewer): Promise<Records> {
 
 /** What `question` asks and is about, from the asker's records. `hints`: the thread's stored subject and the channel's
  * one project. A fixed answer's subject is null when the thread's subject stays. */
-async function classify(env: Env, records: Records, viewer: ProjectViewer, format: AnswerFormat, question: string, hints: { thread: AssistantSubject | null; channelProject: string | null }): Promise<Classified> {
+async function classify(env: Env, records: Records, viewer: ProjectViewer, format: AnswerFormat, question: string, hints: { thread: AssistantSubject | null; channelProject: string | null; publicChannel?: boolean }): Promise<Classified> {
   const { projects, projectNames, workspaces, rows } = records;
   const answer = records.answer(format);
+  const waitingReply = (subject: AssistantSubject | null): Classified => hints.publicChannel
+    ? { kind: 'fixed', privateText: answer.waiting(), text: 'I sent what is waiting on you privately above (DM me anytime for private conversations).', subject }
+    : { kind: 'fixed', text: answer.waiting(), subject };
   const seen = (subject: AssistantSubject | null) => subject !== null && (subject.kind === 'workspace' ? workspaces.some((workspace) => workspace.id === subject.id) : projectNames.has(subject.id));
   const context: SubjectContext = {
     projects, workspaces, rows, principalId: viewer.principalId,
     thread: seen(hints.thread) ? hints.thread : null, channelProject: hints.channelProject !== null && projectNames.has(hints.channelProject) ? hints.channelProject : null,
   };
-  if (question === '') return { kind: 'fixed', text: answer.waiting(), subject: null };
+  if (question === '') return waitingReply(null);
   const match = exactSubject(question, context);
   if (match.kind === 'one' && match.bare) return { kind: 'fixed', text: answer.subject(match.subject), subject: match.subject };
   const offer = match.kind === 'one' ? { workspaces: [], projects: [] } : offered(context, match);
@@ -187,7 +196,9 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
     decided = AnswersSchema.parse(answers);
   } catch (error) {
     console.error(JSON.stringify({ event: 'assistant_question_unread', message: error instanceof Error ? error.message : String(error) }));
-    return { kind: 'fixed', text: `The team's Decisions service could not read your question, so here is what is waiting on you.\n${answer.waiting()}`, subject: null };
+    return hints.publicChannel
+      ? { kind: 'fixed', privateText: answer.waiting(), text: 'The team\'s Decisions service could not read your question; I sent what is waiting on you privately above.', subject: null }
+      : { kind: 'fixed', text: `The team's Decisions service could not read your question, so here is what is waiting on you.\n${answer.waiting()}`, subject: null };
   }
   const intent = decided.intent.choice;
   const workspace = offer.workspaces[Number(/^w([0-9]+)$/u.exec(decided.workspace?.choice ?? '')?.[1] ?? -1)];
@@ -201,7 +212,7 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
   });
   if (intent === 'other' || intent === 'explain') return agentWithFastStatus(named ?? context.thread);
   if (needsAgent) return agentWithFastStatus(named ?? context.thread);
-  if (intent === 'waiting') return { kind: 'fixed', text: answer.waiting(), subject: named };
+  if (intent === 'waiting') return waitingReply(named);
   if (intent === 'overview') return { kind: 'fixed', text: answer.overview(), subject: named };
   if (named !== null) return { kind: 'fixed', text: answer.subject(named), subject: named };
   // A question that names nothing is about the thread's subject, else the channel's project; asked about a project
@@ -213,9 +224,73 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
   return { kind: 'fixed', text: answer.subject(subject), subject };
 }
 
+/** Pull request numbers referenced in a question or its Slack conversation context (e.g. `#854`, `pull/857`, `PR 855`). */
+export function extractPrNumbers(text: string): number[] {
+  const found = new Set<number>();
+  for (const pattern of [/#([0-9]{1,7})\b/gu, /\/pull\/([0-9]{1,7})\b/gu, /\bpr\s*#?([0-9]{1,7})\b/giu]) {
+    for (const match of text.matchAll(pattern)) {
+      const num = Number(match[1]);
+      if (Number.isSafeInteger(num) && num > 0) found.add(num);
+      if (found.size >= 25) return [...found];
+    }
+  }
+  return [...found];
+}
+
+/** Pre-resolves any GitHub PR numbers mentioned in the question or Slack context against both `pullRequestLinks` and
+ * active workspace names/branches, so the agent answers PR/workspace questions with zero truncation. */
+async function mentionedPrSummary(env: Env, records: Records, asked: AssistantQuestion, subject: AssistantSubject | null): Promise<string | null> {
+  const numbers = extractPrNumbers(`${asked.question}\n${asked.context ?? ''}`);
+  if (numbers.length === 0 || records.projects.length === 0) return null;
+  const priorityIds = new Set<string>();
+  if (asked.channelProject && records.projectNames.has(asked.channelProject)) priorityIds.add(asked.channelProject);
+  if (subject?.kind === 'project' && records.projectNames.has(subject.id)) priorityIds.add(subject.id);
+  if (subject?.kind === 'workspace') {
+    const ws = records.workspaces.find((w) => w.id === subject.id);
+    if (ws) priorityIds.add(ws.projectId);
+  }
+  for (const project of records.projects) {
+    if (priorityIds.size >= 8) break;
+    priorityIds.add(project.id);
+  }
+  const projectIds = [...priorityIds];
+  const linksByProject = await Promise.all(projectIds.map(async (projectId) => ({
+    projectId,
+    links: await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${projectId}`).pullRequestLinks(projectId).catch(() => []),
+  })));
+  const workspaceById = new Map(records.workspaces.map((ws) => [ws.id, ws]));
+  const lines: string[] = [`Pull requests mentioned (${numbers.map((n) => `#${n}`).join(', ')}) — checked across all ${records.workspaces.length} active workspaces in visible projects:`];
+  for (const num of numbers) {
+    const matches = new Map<string, string>();
+    for (const { projectId, links } of linksByProject) {
+      for (const link of links) {
+        if (link.number !== num) continue;
+        const ws = workspaceById.get(link.workspaceId);
+        if (!ws) continue;
+        const url = new URL('/', env.ACCOUNT_URL);
+        url.searchParams.set('project', projectId);
+        url.searchParams.set('workspace', ws.id);
+        matches.set(ws.id, `"${ws.name}" (workspaceId ${ws.id}, projectId ${projectId}, phase ${ws.phase ?? 'unknown'}, branch ${ws.branch}, linked PR #${num}${link.state?.state ? ` ${link.state.state}` : ''}, url ${url.href})`);
+      }
+    }
+    const namePattern = new RegExp(`(?:^|[^0-9])(?:pr[\\s#_/-]*|#)${num}(?:[^0-9]|$)`, 'iu');
+    for (const ws of records.workspaces) {
+      if (!priorityIds.has(ws.projectId) || matches.has(ws.id)) continue;
+      if (namePattern.test(ws.name) || namePattern.test(ws.branch)) {
+        const url = new URL('/', env.ACCOUNT_URL);
+        url.searchParams.set('project', ws.projectId);
+        url.searchParams.set('workspace', ws.id);
+        matches.set(ws.id, `"${ws.name}" (workspaceId ${ws.id}, projectId ${ws.projectId}, phase ${ws.phase ?? 'unknown'}, branch ${ws.branch}, matched by name/branch, url ${url.href})`);
+      }
+    }
+    lines.push(matches.size === 0 ? `- #${num}: no active workspace found` : `- #${num}: ${[...matches.values()].join('; ')}`);
+  }
+  return lines.join('\n');
+}
+
 /** What the agent is told GitSpace's records already say: the subject with its ids and status, what is waiting on the
- * asker, the projects they see, and the last answer in the thread. */
-function briefing(records: Records, subject: AssistantSubject | null, lastAnswer: string | null): string {
+ * asker, the projects they see, any pre-resolved PR matches, and the last answer in the thread. */
+function briefing(records: Records, subject: AssistantSubject | null, lastAnswer: string | null, prSummary: string | null = null): string {
   const answer = records.answer(MARKDOWN_FORMAT);
   const lines: string[] = [];
   if (subject?.kind === 'workspace') {
@@ -228,6 +303,7 @@ function briefing(records: Records, subject: AssistantSubject | null, lastAnswer
   } else {
     lines.push('The question names no one workspace or project.');
   }
+  if (prSummary !== null) lines.push('', prSummary);
   lines.push('', answer.waiting(), '', 'Projects the asker sees:');
   const projects = [...records.projectNames];
   lines.push(...projects.slice(0, BRIEF_PROJECTS).map(([id, name]) => `- ${name} (projectId ${id})`));

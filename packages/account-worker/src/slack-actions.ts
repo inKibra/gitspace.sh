@@ -116,12 +116,16 @@ export async function slackInteractivity(request: Request, env: Env): Promise<Re
   return new Response(null, { status: 200, headers });
 }
 
-/** Replaces the clicked message with `text` (and `blocks` when keeping remaining suggestions alive), through the click's
- * `response_url` (Slack's hooks host only). */
-async function respond(click: Click, text: string, blocks?: readonly unknown[]): Promise<void> {
+/** Posts an outcome through the click's `response_url` (Slack's hooks host only). When `replaceOriginal` is false,
+ * Slack posts an ephemeral reply visible only to the clicker without overwriting a public channel message. */
+async function respond(click: Click, text: string, options?: { blocks?: readonly unknown[]; replaceOriginal?: boolean }): Promise<void> {
   const url = new URL(click.response_url);
   if (url.protocol !== 'https:' || url.hostname !== 'hooks.slack.com') throw new Error('The click names a response URL that is not Slack\'s');
-  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ replace_original: true, text, ...(blocks ? { blocks } : {}) }) });
+  const replaceOriginal = options?.replaceOriginal ?? true;
+  const body = replaceOriginal
+    ? { replace_original: true, text, ...(options?.blocks ? { blocks: options.blocks } : {}) }
+    : { replace_original: false, response_type: 'ephemeral', text };
+  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`Slack answered the response URL with HTTP ${response.status}`);
 }
 
@@ -141,20 +145,33 @@ function workspaceLink(accountUrl: string, value: unknown): string | null {
 
 type ExecutedSuggestion =
   | { status: 'done'; title: string; line: string; link: string | null }
-  | { status: 'confirm' | 'failed' | 'spent'; line: string };
+  | { status: 'confirm' | 'refused' | 'failed' | 'spent'; line: string };
 
-/** Verifies a signed Do-it / Do-all click belongs to the installed team, is unexpired, and comes from its linked asker. */
+/** Verifies a signed Do-it / Do-all click belongs to the installed team, is unexpired, and comes from a linked
+ * GitSpace user (in a DM, the DM's asker; in a channel or group DM, any linked teammate, whose own GitSpace
+ * permissions are then checked by `runAssistantCalls`). */
 async function verifyClicker(env: Env, click: Click, value: string): Promise<SlackAction | null> {
   const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const action: SlackAction | null = await vault.slackVerifyAction(value);
-  if (action === null || action.team !== click.team.id) { await respond(click, 'This button was not signed by GitSpace, so nothing was done.'); return null; }
-  if (action.exp <= Date.now()) { await respond(click, 'This suggestion expired: suggestions last 15 minutes. Ask @GitSpace again.'); return null; }
+  const publicChannel = click.channel?.id !== undefined && !click.channel.id.startsWith('D');
+  if (action === null || action.team !== click.team.id) {
+    await respond(click, 'This button was not signed by GitSpace, so nothing was done.', { replaceOriginal: !publicChannel });
+    return null;
+  }
+  const isChannel = !action.channel.startsWith('D');
+  if (action.exp <= Date.now()) {
+    await respond(click, 'This suggestion expired: suggestions last 15 minutes. Ask @GitSpace again.');
+    return null;
+  }
   const clicker = await vault.slackLinkedPerson(click.team.id, click.user.id);
-  if (clicker?.principalId !== action.asker) {
-    if (click.user.id !== action.user) { await respond(click, `This was suggested for <@${action.user}>; only they can do it.`); return null; }
+  if (clicker === null) {
     const linkUrl = await vault.slackLinkOfferUrl(click.team.id, click.user.id);
     const link = linkUrl === null ? 'Link it in GitSpace' : `<${escaped(linkUrl)}|Link this Slack account> to yourself in GitSpace (the link works once, for ${SLACK_LINK_TTL_MS / 60_000} minutes)`;
-    await respond(click, `GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace. ${link}, then ask again.`);
+    await respond(click, `GitSpace makes changes from Slack only for a Slack account you linked to yourself in GitSpace. ${link}, then click again.`, { replaceOriginal: !isChannel });
+    return null;
+  }
+  if (!isChannel && clicker.principalId !== action.asker) {
+    await respond(click, `This was suggested for <@${action.user}>; only they can do it.`, { replaceOriginal: false });
     return null;
   }
   return action;
@@ -181,8 +198,9 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
   const call = await assistantTaskCall(key, nonce, { path: suggestion.tool, input });
   const outcome = await runAssistantCalls(env, actor, [call]);
   if (outcome.status === 'refused') {
-    await settle({ failed: true, confirmationId: null });
-    return { status: 'failed', line: `${title} was not made: ${escaped(outcome.message.slice(0, REASON_CHARACTERS))}` };
+    if (!action.channel.startsWith('D')) await acrossRelease(async () => (await assistantThread(env, key)).reopenSuggestion(action.asker, nonce));
+    else await settle({ failed: true, confirmationId: null });
+    return { status: 'refused', line: `${title} was not made: ${escaped(outcome.message.slice(0, REASON_CHARACTERS))}` };
   }
   if (outcome.status === 'confirm') {
     const { confirmation } = outcome;
@@ -197,21 +215,38 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
   }
   const text = await outcome.response.text();
   let failure: string | null = null;
+  let refused = false;
   let link: string | null = null;
   if (outcome.response.headers.get('content-type')?.startsWith('application/json')) {
-    const refused = RefusedSchema.safeParse(JSON.parse(text));
-    failure = refused.success ? refused.data.error.message : 'GitSpace refused it';
+    const parsedRefusal = RefusedSchema.safeParse(JSON.parse(text));
+    failure = parsedRefusal.success ? parsedRefusal.data.error.message : 'GitSpace refused it';
+    refused = outcome.response.status === 403 || (parsedRefusal.success && /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(parsedRefusal.data.error.code));
   } else {
     const answered = AnsweredSchema.parse(parse(text));
     if (answered.status === 'error') {
+      const err = answered.error as { code?: unknown; message?: unknown; data?: { message?: unknown; code?: unknown } } | null;
+      const code = typeof err?.code === 'string' ? err.code : typeof err?.data?.code === 'string' ? err.data.code : '';
       let detail: string;
-      try { detail = JSON.stringify(representation.encodeError(answered.error)); } catch { detail = String(answered.error); }
+      if (typeof err?.data?.message === 'string' && err.data.message.trim() !== '') {
+        detail = err.data.message;
+      } else if (typeof err?.message === 'string' && err.message.trim() !== '') {
+        detail = err.message;
+      } else {
+        try { detail = JSON.stringify(representation.encodeError(answered.error)); }
+        catch { detail = typeof answered.error === 'object' && answered.error !== null ? JSON.stringify(answered.error) : String(answered.error); }
+      }
       failure = detail;
+      refused = /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(code) || /not allowed|permission|forbidden|only a |does not belong to this account|not a member|not visible/iu.test(detail);
     } else {
       link = workspaceLink(env.ACCOUNT_URL, answered.value);
     }
   }
   if (failure !== null) {
+    if (refused) {
+      if (!action.channel.startsWith('D')) await acrossRelease(async () => (await assistantThread(env, key)).reopenSuggestion(action.asker, nonce));
+      else await settle({ failed: true, confirmationId: null });
+      return { status: 'refused', line: `${title} was not made: ${escaped(failure.slice(0, REASON_CHARACTERS))}` };
+    }
     await settle({ failed: true, confirmationId: null });
     return { status: 'failed', line: `${title} failed: ${escaped(failure.slice(0, REASON_CHARACTERS))}` };
   }
@@ -258,33 +293,47 @@ async function announceChannel(env: Env, action: SlackAction, click: Click, comp
   });
 }
 
-/** Runs a Do it click's suggestion once, as its asker, keeps remaining suggestions clickable, and tells the channel. */
+/** Runs a Do it click's suggestion once, as the clicker, keeps remaining suggestions clickable, and tells the channel. */
 async function doIt(env: Env, click: Click, value: string): Promise<void> {
   const action = await verifyClicker(env, click, value);
   if (action === null) return;
+  const isChannel = !action.channel.startsWith('D');
   const key: AssistantThreadKey = { surface: 'slack', teamId: action.team, channelId: action.channel, threadTs: action.threadTs, principalId: action.asker };
   const result = await executeSuggestion(env, key, action, click, action.nonce);
+  if (isChannel && (result.status === 'refused' || result.status === 'confirm')) {
+    // Never overwrite a public channel message with one clicker's refusal or personal passkey URL.
+    await respond(click, result.line, { replaceOriginal: false });
+    return;
+  }
   const blocks = await remainingBlocks(env, key, action, result.line);
-  await respond(click, result.line, blocks);
+  await respond(click, result.line, { blocks });
   if (result.status === 'done') await announceChannel(env, action, click, [{ title: result.title, link: result.link }]);
 }
 
-/** Runs every open suggestion named in a Do all click, as its asker, and tells the channel once. */
+/** Runs every open suggestion named in a Do all click, as the clicker, and tells the channel once. */
 async function doAll(env: Env, click: Click, value: string): Promise<void> {
   const action = await verifyClicker(env, click, value);
   if (action === null) return;
+  const isChannel = !action.channel.startsWith('D');
   const key: AssistantThreadKey = { surface: 'slack', teamId: action.team, channelId: action.channel, threadTs: action.threadTs, principalId: action.asker };
   const nonces = action.nonce.split(',').filter((nonce) => nonce !== '');
   const lines: string[] = [];
+  const privateLines: string[] = [];
   const completed: Array<{ title: string; link: string | null }> = [];
   for (const nonce of nonces) {
     const result = await executeSuggestion(env, key, action, click, nonce);
-    lines.push(result.line);
+    if (isChannel && (result.status === 'refused' || result.status === 'confirm')) privateLines.push(result.line);
+    else lines.push(result.line);
     if (result.status === 'done') completed.push({ title: result.title, link: result.link });
+  }
+  if (privateLines.length > 0 && lines.length === 0) {
+    await respond(click, privateLines.join('\n'), { replaceOriginal: false });
+    return;
   }
   const summary = lines.length === 0 ? 'Nothing left to run.' : lines.join('\n');
   const blocks = await remainingBlocks(env, key, action, summary);
-  await respond(click, summary, blocks);
+  await respond(click, summary, { blocks });
+  if (privateLines.length > 0) await respond(click, privateLines.join('\n'), { replaceOriginal: false });
   await announceChannel(env, action, click, completed);
 }
 

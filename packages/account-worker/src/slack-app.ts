@@ -139,7 +139,7 @@ const MessagesSchema = z.object({ messages: z.array(z.object({
   ts: z.string(), text: z.string().optional(), user: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
 })) });
 const ConversationSchema = z.object({ channel: z.object({ name: z.string().optional() }) });
-const PostedSchema = z.object({ ts: z.string().min(1) });
+const PostedSchema = z.object({ ts: z.string().min(1).default('') });
 const ChannelPageSchema = z.object({
   channels: z.array(z.object({ id: z.string(), name: z.string(), is_member: z.boolean().optional() })),
   response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
