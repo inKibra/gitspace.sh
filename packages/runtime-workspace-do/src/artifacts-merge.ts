@@ -253,8 +253,11 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
       const structural = structuralAt(path);
       if (same(a, b) && !structural) { mutations.push({ path, content: null, ...(c ?? {}) }); if (worktree) updateMarkers(path, await machineHasMarkers(path, c)); continue; }
       const [before, ours, theirs] = await Promise.all([text(a), text(b), text(c)]);
-      if (!structural && before !== null && ours !== null && theirs !== null && b && c && (b.mode === c.mode || a?.mode === b.mode || a?.mode === c.mode)) {
-        const merged = mergeSnapshotText(before, ours, theirs);
+      // When both sides created a new text file (a === undefined), treat absent base as empty text so text merges
+      // produce inline markers resolvable by sync_machine rather than spawning .gitspace-machine-* sibling files.
+      const effectiveBase = a === undefined ? '' : before;
+      if (!structural && effectiveBase !== null && ours !== null && theirs !== null && b && c && (b.mode === c.mode || a?.mode === b.mode || a?.mode === c.mode)) {
+        const merged = mergeSnapshotText(effectiveBase, ours, theirs);
         mutations.push({ path, content: new TextEncoder().encode(merged.text), mode: a?.mode === b.mode ? c.mode : b.mode });
         if (merged.conflict) introduced.add(path);
         else if (worktree) updateMarkers(path, hasSnapshotConflictMarkers(merged.text));

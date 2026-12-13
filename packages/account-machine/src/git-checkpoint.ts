@@ -485,9 +485,9 @@ export class IncrementalGitSnapshots {
     commit(checkpoint: GitIntermediateCheckpoint, base: string | null): Promise<GitIntermediateCheckpoint>;
   }) {}
 
-  capture(): Promise<GitIntermediateCheckpoint> {
+  capture(options?: { immediate?: boolean }): Promise<GitIntermediateCheckpoint> {
     if (this.pending) return this.pending;
-    const operation = this.captureNext();
+    const operation = this.captureNext(options?.immediate ?? false);
     this.pending = operation;
     void operation.finally(() => { this.pending = undefined; }).catch(() => {});
     return operation;
@@ -497,7 +497,7 @@ export class IncrementalGitSnapshots {
     await this.pending;
   }
 
-  private async captureNext(): Promise<GitIntermediateCheckpoint> {
+  private async captureNext(immediate = false): Promise<GitIntermediateCheckpoint> {
     const committed = await this.options.loadCommitted();
     const base = committed?.worktreeCommit ?? null;
     let stored = this.unpublished ?? await this.options.loadPending();
@@ -521,7 +521,7 @@ export class IncrementalGitSnapshots {
         this.options.signal?.throwIfAborted();
         let stable = await readGitCheckpointInputStamp(this.options.repositoryPath);
         if (committed && this.unchanged?.worktreeCommit === committed.worktreeCommit && this.unchanged.stamp === stable) return committed;
-        if (this.options.settleWindowMs !== undefined) {
+        if (this.options.settleWindowMs !== undefined && !immediate) {
           for (let rounds = 1; ; rounds++) {
             await gitWorktreeDelay(this.options.clock ?? gitWorktreeClock, this.options.settleWindowMs, this.options.signal);
             const next = await readGitCheckpointInputStamp(this.options.repositoryPath);
