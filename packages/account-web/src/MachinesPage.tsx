@@ -16,6 +16,41 @@ const STATE_LABEL: Record<MachineState, string> = {
 const STATE_COLOR: Record<MachineState, 'green' | 'blue' | 'dim' | 'red'> = {
   provisioning: 'blue', online: 'green', sleeping: 'dim', offline: 'dim', resuming: 'blue', deleting: 'dim', error: 'red',
 };
+type MetricTone = 'good' | 'warn' | 'bad' | 'muted';
+const METRIC_TONE: Readonly<Record<MetricTone, string>> = { good: '#17b26a', warn: '#dc6803', bad: '#d92d20', muted: '#98a2b3' };
+const GIB = 1024 ** 3;
+function formatGiB(bytes: number): string {
+  const gib = bytes / GIB;
+  return gib >= 100 ? `${Math.round(gib)} GB` : `${gib.toFixed(1)} GB`;
+}
+function formatBytesPair(usedBytes: number, totalBytes: number): string | undefined {
+  if (totalBytes <= 0) return undefined;
+  return `${formatGiB(usedBytes)} / ${formatGiB(totalBytes)}`;
+}
+function ResourceGauge({ label, percent, detail }: { label: string; percent: number; detail?: string }): ReactElement {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const tone: MetricTone = clamped >= 92 ? 'bad' : clamped >= 80 ? 'warn' : 'good';
+  return <div className="flex min-w-0 flex-col gap-1" title={detail ? `${label}: ${detail}` : undefined}>
+    <span className="flex items-baseline justify-between gap-2 text-caption">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="tabular-nums text-foreground">{clamped}%</span>
+    </span>
+    <span aria-label={`${label} ${clamped}%`} className="relative block h-1.5 overflow-hidden rounded-full bg-muted">
+      <span className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${clamped}%`, background: METRIC_TONE[tone] }} />
+    </span>
+    {detail ? <span className="truncate text-[11px] text-muted-foreground">{detail}</span> : null}
+  </div>;
+}
+function LoadSparkline({ values, tone, label }: { values: readonly number[]; tone: MetricTone; label: string }): ReactElement {
+  const width = 120;
+  const height = 22;
+  const step = values.length > 1 ? width / (values.length - 1) : width;
+  const points = values.map((value, index) => `${(index * step).toFixed(1)},${(height - 2 - (Math.min(100, Math.max(0, value)) / 100) * (height - 4)).toFixed(1)}`).join(' ');
+  return <svg role="img" aria-label={label} viewBox={`0 0 ${width} ${height}`} width={width} height={height} className="shrink-0 overflow-visible">
+    <polyline points={`0,${height} ${points} ${width},${height}`} fill={METRIC_TONE[tone]} fillOpacity={0.1} stroke="none" />
+    <polyline points={points} fill="none" stroke={METRIC_TONE[tone]} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+  </svg>;
+}
 
 export interface MachinesPageProps {
   /** Undefined while the directory loads. */
@@ -88,13 +123,21 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
     {machines === undefined ? <p className="text-body text-muted-foreground">Loading machines…</p>
       : machines.length === 0 ? <EmptyState icon={<Server01 width={24} height={24} strokeWidth={1.5} />} title="No machines" description="Add a computer or a cloud machine in Settings → Machines." action={configure} />
         : <>
-          <p className="pb-4 text-caption text-muted-foreground">{online.length} of {machines.length} online · {online.reduce((sum, machine) => sum + runs(machine.id).length, 0)} workspaces running</p>
+          {(() => {
+            const diskTight = online.filter((machine) => (machine.telemetry?.disk.percent ?? 0) >= 80);
+            return <p className="pb-4 text-caption text-muted-foreground">
+              {online.length} of {machines.length} online · {online.reduce((sum, machine) => sum + runs(machine.id).length, 0)} workspaces running
+              {diskTight.length ? <span className="ml-2 font-medium text-warning">· {diskTight.length} {diskTight.length === 1 ? 'machine' : 'machines'} ≥80% disk</span> : null}
+            </p>;
+          })()}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
             {machines.map((machine) => {
               const placed = runs(machine.id);
               const release = machineReleaseText(deployment, machine.id);
               const Icon = machine.kind === 'sandbox' ? Server01 : Monitor01;
-              return <Card key={machine.id} size="compact" data-machine={machine.id}>
+              const isOnline = online.includes(machine);
+              const telemetry = machine.telemetry;
+              return <Card key={machine.id} size="compact" data-machine={machine.id} className={!isOnline ? 'opacity-75' : undefined}>
                 <CardHeader>
                   <CardTitle><span className="inline-flex min-w-0 items-center gap-2"><Icon width={16} height={16} strokeWidth={1.5} /><span className="truncate">{machine.label}</span></span></CardTitle>
                   <CardDescription>
@@ -110,6 +153,17 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
                     <span className="text-muted-foreground">Command sandbox: {commandSandboxLabel(reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []))}</span>
+                    {telemetry ? <div data-machine-telemetry="" className="my-1.5 flex flex-col gap-2 rounded-lg bg-surface-2 p-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <ResourceGauge label="CPU" percent={telemetry.cpu.percent} detail={`${telemetry.cpu.load1m.toFixed(2)} · ${telemetry.cpu.cores}c`} />
+                        <ResourceGauge label="Memory" percent={telemetry.memory.percent} detail={formatBytesPair(telemetry.memory.usedBytes, telemetry.memory.totalBytes)} />
+                        <ResourceGauge label="Disk" percent={telemetry.disk.percent} detail={formatBytesPair(telemetry.disk.usedBytes, telemetry.disk.totalBytes)} />
+                      </div>
+                      {telemetry.loadHistory && telemetry.loadHistory.length >= 2 ? <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] text-muted-foreground">Load history</span>
+                        <LoadSparkline values={telemetry.loadHistory} tone={!isOnline ? 'muted' : telemetry.cpu.percent >= 80 ? 'warn' : 'good'} label={`${machine.label} CPU load history`} />
+                      </div> : null}
+                    </div> : null}
                     <MachineWorkspaces runs={placed} onOpen={onOpenWorkspace} />
                     {servers.some((server) => server.machineId === machine.id) ? <div data-machine-servers="" className="flex flex-col gap-1 pt-2">
                       <span className="font-medium text-foreground">MCP servers</span>

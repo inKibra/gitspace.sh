@@ -348,6 +348,19 @@ export const SpaceLifecycleViewCodec = wire.object({
   machineId: wire.nullable(wire.string),
   generation: wire.number,
 });
+const MachineResourceBytesCodec = wire.object({
+  totalBytes: wire.number,
+  usedBytes: wire.number,
+  availableBytes: wire.number,
+  percent: wire.number,
+});
+export const MachineTelemetryCodec = wire.object({
+  measuredAt: wire.string,
+  cpu: wire.object({ load1m: wire.number, cores: wire.number, percent: wire.number }),
+  memory: MachineResourceBytesCodec,
+  disk: MachineResourceBytesCodec,
+  loadHistory: wire.optional(wire.array(wire.number)),
+});
 export const FleetMachineViewCodec = wire.object({
   id: wire.string,
   label: wire.string,
@@ -365,6 +378,8 @@ export const FleetMachineViewCodec = wire.object({
   /** The principal whose machine this is (TEAMS-DESIGN §7, P5): it joins a workspace only while they hold it and uses
    * their SSH key. Absent means the team's. */
   owner: wire.optional(wire.string),
+  /** Live in-memory host CPU, memory, and disk telemetry reported by the connected machine; absent when offline or unreported. */
+  telemetry: wire.optional(MachineTelemetryCodec),
 });
 export const FleetMachineEventCodec = wire.union([
   wire.object({ type: wire.literal('ready') }),

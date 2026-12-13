@@ -130,6 +130,22 @@ function tooLargeToCopyMessage(push: { size: string; limit: string } | null): st
 const ArtifactsImportRefusalSchema = z.object({ name: z.literal('ArtifactsError'), code: z.enum(['REMOTE_AUTH_REQUIRED', 'MEMORY_LIMIT']) });
 const IMPORT_REFUSAL_REASONS: Record<z.infer<typeof ArtifactsImportRefusalSchema>['code'], ProjectImportRequiresMachineReason> = { REMOTE_AUTH_REQUIRED: 'private', MEMORY_LIMIT: 'too-large' };
 const ArtifactsAlreadyExistsSchema = z.object({ name: z.literal('ArtifactsError'), code: z.literal('ALREADY_EXISTS') });
+const ArtifactsForkInProgressSchema = z.object({ name: z.literal('ArtifactsError'), code: z.literal('FORK_IN_PROGRESS') });
+const FORK_CONCURRENCY_ATTEMPTS = 6;
+/** Retries `FORK_IN_PROGRESS` briefly when an older Artifacts cell rejects concurrent forks of the same parent. */
+async function forkWithRetry(
+  source: ArtifactsRepo,
+  name: string,
+  options: Parameters<ArtifactsRepo['fork']>[1],
+): Promise<ArtifactsCreateRepoResult> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await source.fork(name, options); }
+    catch (error) {
+      if (!ArtifactsForkInProgressSchema.safeParse(error).success || attempt >= FORK_CONCURRENCY_ATTEMPTS) throw error;
+      await new Promise(resolve => setTimeout(resolve, 150 * 2 ** (attempt - 1)));
+    }
+  }
+}
 export const ArtifactsNotFoundSchema = z.object({ name: z.literal('ArtifactsError'), code: z.literal('NOT_FOUND') });
 
 /** The branch names Artifacts resolves: Git's ref rules over letters, digits, `.`, `_`, `-` and `/`. */
@@ -531,7 +547,7 @@ export class ArtifactsCodeStore {
           const source = await this.binding.get(repositorySchema.parse(input.sourceRepository));
           try {
             if ((await source.info()).defaultBranch !== input.branch) throw new Error('Migrated base repository has a different default branch');
-            created = await source.fork(name, { defaultBranchOnly: false, readOnly: false, description });
+            created = await forkWithRetry(source, name, { defaultBranchOnly: false, readOnly: false, description });
           } finally { await disposeArtifactsRepository(source); }
         }
       } catch (error) {
@@ -611,7 +627,7 @@ export class ArtifactsCodeStore {
     try {
       for (let attempt = 1; ; attempt++) {
         let created: ArtifactsCreateRepoResult | null = null;
-        try { created = await origin.fork(name, { defaultBranchOnly: true, readOnly: false }); }
+        try { created = await forkWithRetry(origin, name, { defaultBranchOnly: true, readOnly: false }); }
         catch (error) { if (!ArtifactsAlreadyExistsSchema.safeParse(error).success) throw error; }
         if (created !== null) {
           const repo = await this.binding.get(name);
@@ -637,7 +653,7 @@ export class ArtifactsCodeStore {
     if (existing) return this.info(name);
     const sourceRepository = await this.binding.get(artifactsProjectRepository(projectId));
     try {
-      const created = await sourceRepository.fork(name, { defaultBranchOnly: false, readOnly: false });
+      const created = await forkWithRetry(sourceRepository, name, { defaultBranchOnly: false, readOnly: false });
       const repo = await this.binding.get(name);
       try {
         await repo.revokeToken(created.token);

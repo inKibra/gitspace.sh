@@ -37,6 +37,30 @@ describe('fleet machine metadata', () => {
     // A synchronous DO method's rejection reaches `rejects` only through a plain promise, as in sandbox-provisioner.test.ts.
     await expect(Promise.resolve(catalog.setMachineOwner('machine-b', 'p-ada'))).rejects.toThrow('Machine does not exist');
   });
+
+  it('keeps live host telemetry in memory with a bounded load history and never persists it to SQLite', async () => {
+    const catalog = env.FLEET_CATALOG.getByName(`fleet-${crypto.randomUUID()}`);
+    await catalog.putMachine({ id: 'machine-a', label: 'Team 1', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    const sample = (cpuPercent: number) => ({
+      measuredAt: '2026-12-13T12:00:00.000Z',
+      cpu: { load1m: Number(((cpuPercent / 100) * 16).toFixed(2)), cores: 16, percent: cpuPercent },
+      memory: { totalBytes: 64 * 1024 ** 3, usedBytes: 8 * 1024 ** 3, availableBytes: 56 * 1024 ** 3, percent: 13 },
+      disk: { totalBytes: 290 * 1024 ** 3, usedBytes: 114 * 1024 ** 3, availableBytes: 176 * 1024 ** 3, percent: 39 },
+    });
+    for (let i = 1; i <= 25; i++) await catalog.recordMachineTelemetry('machine-a', sample(i));
+    const listed = await catalog.listMachines();
+    expect(listed[0]?.telemetry?.cpu.percent).toBe(25);
+    expect(listed[0]?.telemetry?.disk.percent).toBe(39);
+    expect(listed[0]?.telemetry?.loadHistory).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
+    // Passing a telemetry-bearing machine view back to putMachine must strip telemetry before writing SQLite.
+    await catalog.putMachine({ ...listed[0]!, notes: 'updated' });
+    const storedJson = await runInDurableObject(catalog, (_instance, state) =>
+      state.storage.sql.exec<{ definition_json: string }>('SELECT definition_json FROM fleet_machines WHERE machine_id=?', 'machine-a').one().definition_json);
+    expect(JSON.parse(storedJson)).not.toHaveProperty('telemetry');
+    await catalog.removeMachine('machine-a');
+    await catalog.putMachine({ id: 'machine-a', label: 'Team 1', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    expect((await catalog.getMachine('machine-a'))?.telemetry).toBeUndefined();
+  });
 });
 
 describe('machine profile library', () => {

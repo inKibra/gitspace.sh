@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { ReplacementEnvironment } from './replacement-environment.js';
 import { signedCredentialAuthorityGrantSchema } from '@gitspace/protocol/credential-vault';
 import { MachineRelayConnector } from './relay-connector.js';
+import { sampleMachineTelemetry } from './machine-telemetry.js';
 import { commandSandbox } from './command-sandbox.js';
 import { acquireMachineLock, alive, atomicJson, readJson, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
@@ -152,6 +153,7 @@ relay = relayUrl
         }).then((response) => { if (!response.ok) throw new Error(`Live unwatched delivery answered ${response.status}`); })
           .catch((error: unknown) => console.error('[gitspace-relay]', new Date().toISOString(), error));
       },
+      sampleTelemetry: () => sampleMachineTelemetry(environmentRoot),
       onError: (error) => console.error('[gitspace-relay]', new Date().toISOString(), error),
     })
   : null;

@@ -2,6 +2,7 @@ import { RuntimeIdentitySchema, type RuntimeAccountBrowserRelayStatus } from '@g
 import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from './LfsTransition.js';
 import { BrowsersSettings, useBrowserPlugins, type BrowserPluginsState } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
+import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { DEFAULT_INFERENCE_PROFILE_ID, inferenceSettingMetadata } from '@gitspace/protocol/inference';
 import type { McpConnectionScope, ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
 import type { SkillListScope } from '@gitspace/protocol/skills-contract';
@@ -1753,6 +1754,17 @@ function AccountMachines() {
   const directory = useAccountDirectorySnapshot();
   const deployment = useResultQuery(rpcClient.deployment.status, {});
   const deploymentValue = useRetainedQueryValue(deployment, 'deployment');
+  const [liveTelemetry, setLiveTelemetry] = useState<ReadonlyMap<string, NonNullable<FleetMachineDefinition['telemetry']>>>(() => new Map());
+  const refreshMachines = () => {
+    void rpcClient.machines({}).then((result) => {
+      if (result.status !== 'ok') return;
+      const next = new Map<string, NonNullable<FleetMachineDefinition['telemetry']>>();
+      for (const machine of result.value) if (machine.telemetry) next.set(machine.id, machine.telemetry);
+      setLiveTelemetry(next);
+    }, () => undefined);
+  };
+  useEffect(refreshMachines, []);
+  useVisibleInterval(refreshMachines, 15_000);
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const connectionValues = useRetainedQueryValue(connections, 'connections');
   // The names of the people whose machines the page shows.
@@ -1773,7 +1785,11 @@ function AccountMachines() {
     const on = led.filter((project) => grants.some((grant) => grant.connectionId === connection.id && grant.projectId === project.id && grant.enabled)).map((project) => project.name);
     return connection.scope === 'personal' || staff || on.length ? [{ id: connection.id, label: connection.label, machineId: connection.target.machineId, scope: connection.scope, projects: on }] : [];
   });
-  return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
+  const machines = snapshot?.machines.map((machine) => {
+    const telemetry = liveTelemetry.get(machine.id) ?? machine.telemetry;
+    return telemetry ? { ...machine, telemetry } : machine;
+  });
+  return <MachinesPage machines={machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
     viewerId={viewer?.principalId ?? null} people={(people ?? []).map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId }))}
     onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl(staff ? 'machines' : 'my-machines'))} decisions={<MachineProfileDecisions whose="all" />} />;

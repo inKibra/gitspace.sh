@@ -149,3 +149,28 @@ it('names a machine’s first three workspaces and folds the rest behind Show al
   // A machine with few workspaces has nothing to fold.
   expect(Array.from(container.querySelectorAll('[data-machine="spare"] button'), (button) => button.textContent)).toEqual(['Solo', 'Configure']);
 });
+
+it('renders live CPU, memory, and disk gauges, load sparkline, and tight-disk alert when telemetry is present', async () => {
+  const GIB = 1024 ** 3;
+  const team1: FleetMachineDefinition = {
+    ...machine('team-1', 'gitspace-team-1', 'online', 'physical'),
+    telemetry: {
+      measuredAt: '2026-12-13T12:00:00.000Z',
+      cpu: { load1m: 1.6, cores: 16, percent: 10 },
+      memory: { totalBytes: 64 * GIB, usedBytes: 8 * GIB, availableBytes: 56 * GIB, percent: 13 },
+      disk: { totalBytes: 290 * GIB, usedBytes: 245 * GIB, availableBytes: 45 * GIB, percent: 84 },
+      loadHistory: [8, 12, 10],
+    },
+  };
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
+    machines={[team1, machine('older', 'Older desk', 'online', 'physical')]}
+    deployment={null} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
+  expect(container.textContent).toContain('1 machine ≥80% disk');
+  const card = container.querySelector<HTMLElement>('[data-machine="team-1"]')!;
+  expect(card.querySelector('[aria-label="CPU 10%"]')).not.toBeNull();
+  expect(card.querySelector('[aria-label="Memory 13%"]')).not.toBeNull();
+  expect(card.querySelector('[aria-label="Disk 84%"]')).not.toBeNull();
+  expect(card.textContent).toContain('245 GB / 290 GB');
+  expect(card.querySelector('svg[aria-label="gitspace-team-1 CPU load history"]')).not.toBeNull();
+  expect(container.querySelector('[data-machine="older"] [data-machine-telemetry]')).toBeNull();
+});

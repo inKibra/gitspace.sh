@@ -731,6 +731,14 @@ export class UserRelayDO extends BudgetedDurableObject {
       }));
       return;
     }
+    if (message.type === 'machine.telemetry') {
+      this.ctx.waitUntil(
+        accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID)
+          .recordMachineTelemetry(attachment.id, message.telemetry)
+          .catch(() => undefined),
+      );
+      return;
+    }
     const service = this.tunnelService(message.requestId, attachment);
     if (service) return this.machineServiceMessage(service.socket, service.service, message);
     const pending = this.pendingTunnels.get(message.requestId);
