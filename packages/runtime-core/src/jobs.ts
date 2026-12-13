@@ -1,4 +1,5 @@
 import { defineDoc, defineTask, type Harness, type TaskId, type TaskRuntime, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { boundOutput, type OutputLimits } from '@earendil-works/chord/output';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { boundedReplay } from './documents.js';
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
@@ -9,11 +10,17 @@ import type { OperationalServices } from './tasks.js';
 import { ConversationLifecycleDoc, handleEvents, type ConversationEvent } from './conversation-lifecycle.js';
 import { watchSteer } from './steer.js';
 import { commandResult, type FinishedRun } from './block-runs.js';
+import { keepWholeOutput, type ToolResultStore } from './tool-results.js';
+
+/** What a background command's completion event keeps inline; longer output spills to `ToolResultStore` so user events
+ * stay bounded (tail retained so test summaries and exit errors remain visible). */
+export const BACKGROUND_JOB_OUTPUT_LIMITS: OutputLimits = { maxBytes: 16 * 1024, maxLines: 400, retain: 'tail' };
 
 /** `deliverConversationEvent`: a job's completion, a process's exit, or a continued MCP call's result
  * (`mcp-elicitation.ts`), as its conversation's next input. */
 export type JobServices = OperationalServices & {
   deliverConversationEvent(input: ConversationEvent): Promise<void>;
+  results?: ToolResultStore;
 };
 
 /** `foreground`: the call that started the job waits for it, so the job runs at once, and its completion is a message
@@ -112,9 +119,24 @@ export function createJobTask(services: JobServices) {
       const announce = !record.foreground || record.handedOff === true;
       if ((observation.status === 'terminal' || observation.status === 'not-started') && !record.delivered && announce) {
         try {
-          const text = observation.status === 'terminal'
-            ? `Background command ${observation.job.jobId} ${observation.result.status}${observation.result.status === 'failed' ? ` (${observation.result.error.message})` : ''}:\n${observation.result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n')}`
-            : `Background command ${observation.job.jobId} did not start (${observation.reason})${observation.message ? `: ${observation.message}` : ''}`;
+          let text: string;
+          if (observation.status === 'terminal') {
+            const header = `Background command ${observation.job.jobId} ${observation.result.status}${observation.result.status === 'failed' ? ` (${observation.result.error.message})` : ''}:`;
+            const rawOutput = observation.result.content.flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
+            let body = rawOutput;
+            if (boundOutput(rawOutput, BACKGROUND_JOB_OUTPUT_LIMITS).droppedBytes > 0) {
+              if (services.results) {
+                const kept = await keepWholeOutput({ output: [{ type: 'text', text: rawOutput }] }, services.results, { conversationId: String(runtime.conversationId), callId: `job:${observation.job.jobId}` }, BACKGROUND_JOB_OUTPUT_LIMITS);
+                body = (kept.output ?? []).flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
+              } else {
+                const bounded = boundOutput(rawOutput, BACKGROUND_JOB_OUTPUT_LIMITS);
+                body = `[Output truncated: its last ${BACKGROUND_JOB_OUTPUT_LIMITS.maxLines} lines / ${BACKGROUND_JOB_OUTPUT_LIMITS.maxBytes / 1024} KB follow (${((bounded.bytes + bounded.droppedBytes) / 1024).toFixed(1)} KB in all).]\n${bounded.text}`;
+              }
+            }
+            text = `${header}\n${body}`;
+          } else {
+            text = `Background command ${observation.job.jobId} did not start (${observation.reason})${observation.message ? `: ${observation.message}` : ''}`;
+          }
           await services.deliverConversationEvent({ conversationId: String(runtime.conversationId), requestId: completionRequestId, kind: 'command-completed', text, payload: observation });
         } catch (error) {
           if (runtime.signal.aborted) throw error;
