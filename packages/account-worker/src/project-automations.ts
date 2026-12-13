@@ -63,6 +63,21 @@ import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import {
+  CodemodeAutomationStepResultSchema,
+  analyzeCodemodeScript,
+  codemodeActionPermitted,
+  type CodemodeChannelView,
+  type CodemodeReturnedAction,
+  type CodemodeStepReceipt,
+} from '@gitspace/protocol/codemode-unit';
+import {
+  CodemodeStateStore,
+  createProjectCodemodeServices,
+  executeCodemodeUnit,
+  type CodemodeHostServices,
+  type DueCodemodeTimer,
+} from './codemode-host.js';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** Runs kept per automation; older ended ones are deleted as new ones are recorded. */
@@ -128,7 +143,7 @@ export const AutomationRunRecordSchema = z.object({
   projectId: z.string(),
   automationId: z.string(),
   automationName: z.string(),
-  trigger: z.enum(['schedule', 'manual', 'github', 'label']),
+  trigger: z.enum(['schedule', 'manual', 'github', 'label', 'timer']),
   event: z.string().nullable().default(null),
   subject: AutomationSubjectSchema.nullable().default(null),
   state: z.enum(['queued', 'running', 'finished', 'skipped', 'failed']),
@@ -300,11 +315,16 @@ function checkDraft(draft: AutomationDraftInput): AutomationDraft {
   if (action.kind === 'sendToLinked' && !event) refuse('action.kind', 'Sending to the linked workspace needs a GitHub event or label: a schedule, manual run or watched repository has no pull request or issue');
   if (action.kind === 'startWorkspace' && !event && trigger.kind !== 'watch') refuse('action.kind', 'Starting a workspace needs a GitHub event, a label or a watched repository: a schedule or manual run starts none');
   if (action.kind === 'startWorkspace' && action.mode === null && trigger.kind !== 'label') refuse('action.mode', 'Choose the mode the workspace starts in; only a label trigger starts in the label\'s mode');
-  if (action.instruction.trim().length === 0 || action.instruction.length > MAX_INSTRUCTION) refuse('action.instruction', `Instruction must be 1 to ${MAX_INSTRUCTION.toLocaleString('en-US')} characters`);
-  const unknown = unknownAutomationPlaceholders(action.instruction, trigger);
-  if (unknown.length > 0) {
-    const fields = automationFields(trigger).map(field => `{{${field.path}}}`).join(', ');
-    refuse('action.instruction', `${unknown.map(path => `{{${path}}}`).join(', ')} ${unknown.length === 1 ? 'is not a field' : 'are not fields'} of this trigger; it provides ${fields}`);
+  if (action.kind === 'codemode') {
+    const analysis = analyzeCodemodeScript(action.code, action.allow);
+    if (!analysis.ok) refuse('action.code', analysis.violations.map(v => v.message).join(' '));
+  } else {
+    if (action.instruction.trim().length === 0 || action.instruction.length > MAX_INSTRUCTION) refuse('action.instruction', `Instruction must be 1 to ${MAX_INSTRUCTION.toLocaleString('en-US')} characters`);
+    const unknown = unknownAutomationPlaceholders(action.instruction, trigger);
+    if (unknown.length > 0) {
+      const fields = automationFields(trigger).map(field => `{{${field.path}}}`).join(', ');
+      refuse('action.instruction', `${unknown.map(path => `{{${path}}}`).join(', ')} ${unknown.length === 1 ? 'is not a field' : 'are not fields'} of this trigger; it provides ${fields}`);
+    }
   }
   const phases = draft.phases === undefined ? undefined : AutomationPhasesSchema.safeParse(draft.phases);
   if (phases?.success === false) refuse('phases', phases.error.issues[0]?.message ?? 'Choose 1 to 4 phases, each once');
@@ -428,7 +448,7 @@ interface RunRow extends Record<string, SqlStorageValue> {
   id: string;
   automation_id: string;
   automation_name: string;
-  trigger: 'schedule' | 'manual' | 'github' | 'label';
+  trigger: 'schedule' | 'manual' | 'github' | 'label' | 'timer';
   kind: RunKind;
   /** `pull_request.opened`; null for a schedule or manual run. */
   event: string | null;
@@ -524,7 +544,7 @@ interface LinkedTarget { workspaceId: string; name: string; source: AutomationLi
 interface RunPlan {
   checks: AutomationCheck[];
   /** Why it does not run ("Skipped: …" or "Failed: …"), or null. */
-  ended: { state: 'skipped' | 'failed'; outcome: string; skipReason?: 'phase' } | null;
+  ended: { state: 'finished' | 'skipped' | 'failed'; outcome: string; skipReason?: 'phase' } | null;
   kind: RunKind;
   workspaceId: string | null;
   targetName: string;
@@ -553,6 +573,8 @@ interface EventContext {
   repositories(): Promise<string[]>;
   /** The GitHub logins agents may post as: each person's saved login (`GitHubAppDO.ownLogins`), lowercased. */
   ownLogins(): Promise<ReadonlySet<string>>;
+  /** True when evaluating for dry-run replay (`testDraft`), so codemode steps never persist state or timers. */
+  dryRun?: boolean;
 }
 
 /** Remembers one call's promise: the first call runs it. */
@@ -570,8 +592,10 @@ function once<T>(work: () => Promise<T>): () => Promise<T> {
  * never by asking.
  */
 export class ProjectAutomationsDO extends BudgetedDurableObject {
+  private readonly codemodeState: CodemodeStateStore;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.codemodeState = new CodemodeStateStore(ctx.storage);
     ctx.blockConcurrencyWhile(async () => {
       this.migrate();
       this.ctx.storage.sql.exec(`
@@ -603,7 +627,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           id TEXT PRIMARY KEY,
           automation_id TEXT NOT NULL,
           automation_name TEXT NOT NULL,
-          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label')),
+          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer')),
           kind TEXT NOT NULL CHECK (kind IN ('message', 'start', 'notice')),
           event TEXT,
           subject_json TEXT,
@@ -671,6 +695,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           PRIMARY KEY (automation_id, workspace_id, phase)
         );
       `);
+      this.codemodeState.initTables();
+      this.ctx.storage.sql.exec(`SELECT 1`);
+      // codemode tables initialized above
     });
   }
 
@@ -866,7 +893,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'event', event, replayedBy: input.requestedBy }, plan, now));
       } else {
         const firing: Firing = { trigger: 'manual', requestedBy: input.requestedBy };
-        const plan = await this.reach(projectId, automation, this.messagePlan(projectId, automation, firing));
+        const rawPlan = automation.action.kind === 'codemode'
+          ? await this.runCodemodeAutomationStep(projectId, automation, 'manual', { kind: 'manual', requestedBy: input.requestedBy }, 'default', null, null, false)
+          : this.messagePlan(projectId, automation, firing);
+        const plan = await this.reach(projectId, automation, rawPlan);
         runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, firing, plan, now));
       }
       await this.changed(projectId);
@@ -1309,6 +1339,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const projectId = this.rows<{ project_id: string }>('SELECT project_id FROM automation_identity WHERE id=1')[0]?.project_id;
     if (projectId === undefined) return;
     await this.checkWatches(projectId);
+    await this.fireCodemodeTimers(projectId, Date.now());
     const now = Date.now();
     // Each due schedule's plan reads its workspace's phase before the transaction records it.
     const due: Array<{ row: AutomationRow; cron: string; automation: Automation; firing: Firing; plan: RunPlan }> = [];
@@ -1316,7 +1347,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (row.cron === null || row.next_run_at === null) continue;
       const automation = this.automation(row);
       const firing: Firing = { trigger: 'schedule', scheduledFor: row.next_run_at };
-      const plan = await this.reach(projectId, automation, this.messagePlan(projectId, automation, firing)).catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
+      const rawPlan = automation.action.kind === 'codemode'
+        ? await this.runCodemodeAutomationStep(projectId, automation, 'schedule', { kind: 'schedule', scheduledFor: row.next_run_at }, 'default', null, null, false)
+        : this.messagePlan(projectId, automation, firing);
+      const plan = await this.reach(projectId, automation, rawPlan).catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
       due.push({ row, cron: row.cron, automation, firing, plan });
     }
     // A pull request's batch due for delivery settles first: it may wait longer for check suites or a review bot.
@@ -1424,13 +1458,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   /** What one event reads once for every automation it reaches: trust, the linked workspace, a pull request's files. */
-  private eventContext(projectId: string, event: AutomationEvent, bot: string | null): EventContext {
+  private eventContext(projectId: string, event: AutomationEvent, bot: string | null, dryRun = false): EventContext {
     const github = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
     const workspaces = once(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces());
     const repositories = once(() => this.repositories(projectId));
     return {
       event,
       bot,
+      dryRun,
       sentTo: new Map(),
       repositories,
       ownLogins: once(async () => new Set((await acrossRelease(() => github.ownLogins())).map(login => login.toLowerCase()))),
@@ -1646,6 +1681,24 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (!action.orProjectAgent) return { ...failedPlan('Skipped: no linked workspace', 'skipped'), checks, timeline };
         return { ...plan, kind: 'message', workspaceId: projectId, targetName: 'the project agent', timeline: [...timeline, `${name} has no linked workspace: sent to the project agent`], would: 'Would send it to the project agent: it has no linked workspace' };
       }
+      case 'codemode': {
+        const linked = await context.linked();
+        const repositories = await context.repositories();
+        const qualifier = qualifierOf(repositories, event.repository);
+        const channel = subject ? automationSubjectKey(subject, qualifier) : 'default';
+        return this.runCodemodeAutomationStep(
+          projectId,
+          automation,
+          'github',
+          { kind: 'github', event: automationEventName(event), deliveryId: event.deliveryId, actor: event.actor, repository: event.repository, headSha: event.headSha, subjects: event.subjects, fields: event.fields, receivedAt: event.receivedAt },
+          channel,
+          linked,
+          event,
+          context.dryRun === true,
+          checks,
+          timeline,
+        );
+      }
     }
   }
 
@@ -1656,9 +1709,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       ? { 'automation.name': automation.name, scheduled_for: new Date(firing.scheduledFor).toISOString() }
       : { 'automation.name': automation.name, requested_by: when.detail };
     const workspaceId = automation.action.kind === 'messageWorkspace' ? automation.action.workspaceId : projectId;
+    const instruction = automation.action.kind === 'codemode' ? '' : automation.action.instruction;
     return {
       checks: [], ended: null, kind: 'message', workspaceId, targetName: automation.targetName, start: null, timeline: [], would: '', sendsTo: null, phase: null,
-      message: `Automation "${automation.name}" (${when.label.toLowerCase()} ${when.detail}):\n\n${renderAutomationInstruction(automation.action.instruction, values)}`,
+      message: `Automation "${automation.name}" (${when.label.toLowerCase()} ${when.detail}):\n\n${renderAutomationInstruction(instruction, values)}`,
     };
   }
 
@@ -1708,14 +1762,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const watched = trigger.kind === 'watch' ? await this.watchedRepository(projectId, trigger) : null;
     const tested = await Promise.all(events.map(async event => {
       const label = `${describeAutomationEvent(event)} · ${automationEventName(event)} · ${utcLabel(event.receivedAt)}`;
-      if (!triggerMatches(trigger, event, watched)) return { result: { label, result: `Would not run: this trigger does not start on ${automationEventName(event)}`, runs: false }, checks: [], event };
-      const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, event, bot)).catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
-      return { result: { label, result: plan.ended?.outcome ?? plan.would, runs: plan.ended === null }, checks: plan.checks, event };
+      if (!triggerMatches(trigger, event, watched)) return { result: { label, result: `Would not run: this trigger does not start on ${automationEventName(event)}`, runs: false }, checks: [], event, planMessage: '' };
+      const plan = await this.evaluate(projectId, automation, this.eventContext(projectId, event, bot, true)).catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
+      return { result: { label, result: plan.ended?.outcome ?? plan.would, runs: plan.ended === null }, checks: plan.checks, event, planMessage: plan.message };
     }));
     const first = tested[0];
     return {
       results: tested.map(entry => entry.result),
-      instruction: first ? renderAutomationInstruction(automation.action.instruction, { ...first.event.fields, 'automation.name': automation.name }) : '',
+      instruction: first ? (automation.action.kind === 'codemode' ? (first.planMessage || automation.action.explanation?.summary || automation.action.code) : renderAutomationInstruction(automation.action.instruction, { ...first.event.fields, 'automation.name': automation.name })) : '',
       checks: deliveryId !== null && first ? first.checks : [],
     };
   }
@@ -1741,7 +1795,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const labels = [first, ...plan.timeline, ended?.outcome ?? waiting];
     const timeline: Timeline = labels.map(label => ({ at: now, label }));
     const trigger = event === null ? firing.trigger === 'schedule' ? 'schedule' : 'manual' : automation.trigger.kind === 'label' ? 'label' : 'github';
-    const message = event !== null && ended === null ? eventMessage(id, automation, events, null) : plan.message;
+    const message = event !== null && ended === null && automation.action.kind !== 'codemode' ? eventMessage(id, automation, events, null) : plan.message;
     const whenBusy = plan.kind !== 'message' ? null : 'when' in automation.action && automation.action.when === 'queue' ? 'followUp' : 'steer';
     this.ctx.storage.sql.exec(`
       INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, finished_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha)
@@ -1826,6 +1880,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     this.reportToNeedsYou(automationId, { state: 'deleted' });
     this.ctx.storage.sql.exec('DELETE FROM automations WHERE id=?', automationId);
     this.ctx.storage.sql.exec('DELETE FROM automation_exceptions WHERE automation_id=?', automationId);
+    this.codemodeState.deleteUnit(automationId);
   }
 
   /** Writes a checked draft over automation `id`, or as a new automation; returns its id. Saved enabled by a person
@@ -1877,6 +1932,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (workspace.lifecycle !== 'active') refuse('action.workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; choose an active workspace`);
         return workspace.name;
       }
+      case 'codemode': return 'codemode reducer';
     }
   }
 
@@ -2001,8 +2057,10 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         UNION ALL SELECT MIN(deliver_at) FROM automation_runs WHERE state='queued' AND deliver_at > ?
       )
     `, AUTOMATION_MAX_QUEUE_MS, now)[0]?.at ?? null;
-    if (due === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(due);
+    const nextTimer = this.codemodeState.nextTimerAt();
+    const earliest = due === null ? nextTimer : nextTimer === null ? due : Math.min(due, nextTimer);
+    if (earliest === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(earliest);
   }
 
   /** After every change: the alarm follows the work, the account index gets the project's counts and newest runs (the
@@ -2116,6 +2174,310 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private rows<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): T[] {
     return this.ctx.storage.sql.exec<T>(query, ...bindings).toArray();
   }
+
+  // ── Stateful Codemode Automations: execution, debounce timers, and inspection RPCs ──
+
+  /** Lists live channel states and armed timers for one codemode automation. */
+  codemodeChannels(input: { projectId: string; automationId: string }): CodemodeChannelView[] {
+    this.ensureProject(input.projectId);
+    this.requiredAutomation(input.automationId);
+    return this.codemodeState.listChannels(input.automationId);
+  }
+
+  /** Lists recent codemode step receipts for one automation, newest first. */
+  codemodeReceipts(input: { projectId: string; automationId: string; limit?: number }): CodemodeStepReceipt[] {
+    this.ensureProject(input.projectId);
+    this.requiredAutomation(input.automationId);
+    return this.codemodeState.listReceipts(input.automationId, input.limit ?? 25);
+  }
+
+  /** Resets one channel's state and cancels its armed timers ("Reset state" escape hatch). */
+  async resetCodemodeChannel(input: { projectId: string; automationId: string; channel: string }): Promise<boolean> {
+    const projectId = this.ensureProject(input.projectId);
+    this.requiredAutomation(input.automationId);
+    const removed = this.codemodeState.resetChannel(input.automationId, input.channel);
+    if (removed) await this.changed(projectId);
+    return removed;
+  }
+
+  /** Fires an armed debounce/scheduled timer immediately ("Fire timer now" escape hatch). */
+  async fireCodemodeTimerNow(input: { projectId: string; automationId: string; channel: string; key: string }): Promise<AutomationOutcome<CodemodeStepReceipt | null>> {
+    return settled(async () => {
+      const projectId = this.ensureProject(input.projectId);
+      const row = this.requiredAutomation(input.automationId);
+      if (row.proposal_json !== null) refuse('proposal', 'Approve this automation before firing its timer');
+      const timer = this.codemodeState.getTimer(input.automationId, input.channel, input.key);
+      if (!timer) return null;
+      const receipt = await this.fireOneCodemodeTimer(projectId, this.automation(row), timer, Date.now());
+      await this.changed(projectId);
+      return receipt;
+    });
+  }
+
+  /** Fires every due codemode timer whose `fire_at <= now`. Called inside `alarm()`. */
+  private async fireCodemodeTimers(projectId: string, now: number): Promise<void> {
+    const due = this.codemodeState.dueTimers(now);
+    for (const timer of due) {
+      const row = this.rows<AutomationRow>('SELECT * FROM automations WHERE id=? AND enabled=1 AND proposal_json IS NULL', timer.unitId)[0];
+      if (!row) {
+        this.codemodeState.deleteTimer(timer.unitId, timer.channel, timer.key);
+        continue;
+      }
+      await this.fireOneCodemodeTimer(projectId, this.automation(row), timer, now);
+    }
+  }
+
+  private async fireOneCodemodeTimer(projectId: string, automation: Automation, timer: DueCodemodeTimer, now: number): Promise<CodemodeStepReceipt | null> {
+    this.codemodeState.deleteTimer(timer.unitId, timer.channel, timer.key);
+    if (automation.action.kind !== 'codemode') return null;
+    const linkRow = this.linkRow(timer.channel);
+    let linked: LinkedTarget | null = null;
+    if (linkRow) {
+      const ws = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(linkRow.workspace_id);
+      if (ws && ws.kind === 'worktree' && ws.lifecycle !== 'deleting') {
+        linked = { workspaceId: ws.id, name: ws.name, source: linkRow.source, detail: linkRow.detail };
+      }
+    }
+    const rawPlan = await this.runCodemodeAutomationStep(
+      projectId,
+      automation,
+      'timer',
+      { kind: 'timer', key: timer.key, channel: timer.channel, firedAt: now, payload: timer.payload },
+      timer.channel,
+      linked,
+      null,
+      false,
+    );
+    const plan = await this.reach(projectId, automation, rawPlan);
+    if (plan.ended === null || plan.ended.state === 'failed') {
+      this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'schedule', scheduledFor: timer.fireAt }, plan, now));
+    }
+    return this.codemodeState.listReceipts(automation.id, 1)[0] ?? null;
+  }
+
+  /** Builds read-only GitHub + project-profile inference services scoped to one codemode automation step. */
+  private buildCodemodeServices(projectId: string, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+    const base = createProjectCodemodeServices(this.env, projectId, linked?.workspaceId ?? null);
+    const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
+    return {
+      ...base,
+      github: {
+        prSnapshot: async (num?: number) => {
+          const repo = event?.repository ?? await this.repository(projectId);
+          const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
+          if (!repo || prNumber === null) return null;
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const copy = structuredClone(settling);
+          settling[Symbol.dispose]();
+          const running = copy.suites.filter(s => s.status !== 'completed' && !neverStarted(s));
+          const failed = copy.suites.filter(s => s.status === 'completed' && s.conclusion !== 'success' && s.conclusion !== 'skipped' && s.conclusion !== 'neutral');
+          return {
+            repository: repo,
+            number: prNumber,
+            headSha: copy.headSha,
+            allGreen: running.length === 0 && failed.length === 0 && copy.suites.length > 0,
+            suites: copy.suites,
+            reviewBots: copy.reviewBots,
+          };
+        },
+        listCommits: async (num?: number) => {
+          const repo = event?.repository ?? await this.repository(projectId);
+          const prNumber = num ?? event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
+          if (!repo || prNumber === null) return [];
+          return githubApp.pullRequestFiles(repo, prNumber);
+        },
+        listCheckRuns: async () => {
+          const repo = event?.repository ?? await this.repository(projectId);
+          const prNumber = event?.subjects.find(s => s.kind === 'pullRequest')?.number ?? null;
+          if (!repo || prNumber === null) return [];
+          const settling = await githubApp.pullRequestSettling(repo, prNumber, []);
+          const suites = structuredClone(settling.suites);
+          settling[Symbol.dispose]();
+          return suites;
+        },
+      },
+    };
+  }
+
+  /**
+   * Executes one pure reducer step of a `kind: 'codemode'` automation inside a fresh `WorkerLoader` isolate.
+   * - In `dryRun` mode (used by `testDraft`): never mutates SQLite state, timers, or workspace phases.
+   * - In live mode: commits `{ state, timers }` atomically and maps any returned declarative `action`
+   *   into a standard `RunPlan` (or executes `setPhase` directly when permitted by `allow.workspaces`).
+   */
+  private async runCodemodeAutomationStep(
+    projectId: string,
+    automation: Automation,
+    trigger: 'github' | 'schedule' | 'manual' | 'timer',
+    input: unknown,
+    defaultChannel: string,
+    linked: LinkedTarget | null,
+    event: AutomationEvent | null,
+    dryRun: boolean,
+    checks: AutomationCheck[] = [],
+    timeline: string[] = [],
+  ): Promise<RunPlan> {
+    if (automation.action.kind !== 'codemode') return failedPlan('Internal: expected codemode action');
+    const actionConfig = automation.action;
+    const unitId = automation.id || 'dry-run';
+    const priorState = automation.id ? this.codemodeState.getState(automation.id, defaultChannel) : {};
+    const services = this.buildCodemodeServices(projectId, event, linked);
+    const entry = trigger === 'timer' ? 'onTimer' : 'onEvent';
+    const result = await executeCodemodeUnit({
+      loader: this.env.CODEMODE_LOADER,
+      manifest: {
+        code: actionConfig.code,
+        allow: actionConfig.allow,
+        maxModelCalls: actionConfig.maxModelCalls,
+        timeoutMs: actionConfig.timeoutMs,
+        ...(actionConfig.explanation ? { explanation: actionConfig.explanation } : {}),
+      },
+      entry,
+      input,
+      state: priorState,
+      meta: {
+        projectId,
+        workspaceId: linked?.workspaceId ?? null,
+        unitId,
+        channel: defaultChannel,
+        linked,
+        dryRun,
+      },
+      services,
+    });
+
+    const now = Date.now();
+    if (!result.ok) {
+      const summary = `Failed: ${result.error}`;
+      if (!dryRun && automation.id) {
+        this.codemodeState.recordReceipt({
+          id: crypto.randomUUID(), unitId: automation.id, channel: defaultChannel, trigger,
+          outcome: 'failed', summary: summary.slice(0, 400), durationMs: result.durationMs,
+          modelCalls: result.modelCalls, stateChanged: false, timerKey: null, actionKind: null,
+          branchNodeId: null, calls: [...result.calls], at: now,
+        });
+      }
+      return { ...failedPlan(summary), checks, timeline: [...timeline, summary] };
+    }
+
+    const parsed = CodemodeAutomationStepResultSchema.safeParse(result.value ?? {});
+    if (!parsed.success) {
+      const summary = `Failed: invalid codemode return value (${parsed.error.issues[0]?.message ?? 'schema mismatch'})`;
+      return { ...failedPlan(summary), checks, timeline: [...timeline, summary] };
+    }
+
+    const step = parsed.data;
+    const permError = codemodeActionPermitted(step.action, actionConfig.allow);
+    if (permError !== null) {
+      const summary = `Failed: ${permError}`;
+      return { ...failedPlan(summary), checks, timeline: [...timeline, summary] };
+    }
+
+    const targetChannel = step.channel ?? defaultChannel;
+    const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
+    const summary = step.summary ?? step.reason ?? (step.action ? `Codemode returned ${step.action.kind}` : directives.some(d => 'delayMs' in d) ? 'Debounced by codemode timer' : 'Skipped by codemode');
+
+    let stateChanged = false;
+    let timerKey: string | null = null;
+    if (!dryRun && automation.id) {
+      this.ctx.storage.transactionSync(() => {
+        if (step.state !== undefined) {
+          stateChanged = this.codemodeState.setState(automation.id, targetChannel, step.state, summary, now);
+        }
+        if (directives.length > 0) {
+          timerKey = this.codemodeState.applyTimers(automation.id, targetChannel, directives, now);
+        }
+      });
+    } else {
+      const armed = directives.find((d): d is Extract<typeof d, { delayMs: number }> => 'delayMs' in d);
+      timerKey = armed?.key ?? null;
+    }
+
+    const outcome: CodemodeStepReceipt['outcome'] = step.action ? 'acted' : timerKey ? 'debounced' : 'skipped';
+    if (!dryRun && automation.id) {
+      this.codemodeState.recordReceipt({
+        id: crypto.randomUUID(), unitId: automation.id, channel: targetChannel, trigger,
+        outcome, summary: summary.slice(0, 400), durationMs: result.durationMs,
+        modelCalls: result.modelCalls, stateChanged, timerKey, actionKind: step.action?.kind ?? null,
+        branchNodeId: step.branchNodeId ?? null, calls: [...result.calls], at: now,
+      });
+    }
+
+    if (!step.action) {
+      const label = timerKey ? `Debounced (${timerKey}): ${summary}` : `Skipped: ${summary}`;
+      return { ...failedPlan(label, 'skipped'), checks, timeline: [...timeline, label] };
+    }
+
+    return this.planFromCodemodeAction(projectId, automation, step.action, linked, event, dryRun, summary, checks, [...timeline, summary]);
+  }
+
+  private async planFromCodemodeAction(
+    projectId: string,
+    automation: Automation,
+    action: CodemodeReturnedAction,
+    linked: LinkedTarget | null,
+    event: AutomationEvent | null,
+    dryRun: boolean,
+    summary: string,
+    checks: AutomationCheck[],
+    timeline: string[],
+  ): Promise<RunPlan> {
+    const base = { checks, ended: null, start: null, timeline, sendsTo: null, phase: null };
+    switch (action.kind) {
+      case 'messageProjectAgent':
+        return { ...base, kind: 'message', workspaceId: projectId, targetName: 'the project agent', message: action.instruction, would: `Would message the project agent (${summary})` };
+      case 'messageWorkspace': {
+        const ws = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(action.workspaceId);
+        const name = ws?.name ?? action.workspaceId;
+        return { ...base, kind: 'message', workspaceId: action.workspaceId, targetName: name, message: action.instruction, would: `Would message ${name} (${summary})` };
+      }
+      case 'sendToLinked': {
+        if (linked) {
+          return {
+            ...base,
+            kind: action.wake ? 'message' : 'notice',
+            workspaceId: linked.workspaceId,
+            targetName: linked.name,
+            message: action.instruction,
+            sendsTo: linked.workspaceId,
+            would: action.wake ? `Would wake ${linked.name} (${summary})` : `Would add a notice to ${linked.name} (${summary})`,
+          };
+        }
+        if (!action.orProjectAgent) return { ...failedPlan('Skipped: no linked workspace', 'skipped'), checks, timeline };
+        return { ...base, kind: 'message', workspaceId: projectId, targetName: 'the project agent', message: action.instruction, would: `Would send to the project agent (${summary})` };
+      }
+      case 'startWorkspace': {
+        const subject = event?.subjects[0];
+        const number = subject?.number ?? 0;
+        const name = subject
+          ? `${action.mode}-${subject.kind === 'pullRequest' ? `pr-${number}` : subject.kind === 'issue' ? `issue-${number}` : (subject.branch ?? 'branch').toLowerCase().replace(/[^a-z0-9]+/gu, '-').slice(0, 40)}`
+          : `${action.mode}-${automation.name.toLowerCase().replace(/[^a-z0-9]+/gu, '-').slice(0, 40)}`;
+        const start: Start = {
+          name,
+          mode: action.mode,
+          role: action.role ?? null,
+          subject: subject ?? { kind: 'branch', number: null, branch: name, title: summary, url: null },
+          repository: null,
+          created: false,
+          sourceKind: subject?.kind === 'pullRequest' ? 'pull-request' : subject?.kind === 'branch' ? 'branch' : 'base',
+          sourceRef: subject?.kind === 'pullRequest' ? String(number) : subject?.kind === 'branch' ? (subject.branch ?? '') : '',
+          detail: automation.name,
+        };
+        return { ...base, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, message: action.instruction, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} (${summary})` };
+      }
+      case 'setPhase': {
+        const targetId = action.workspaceId ?? linked?.workspaceId ?? null;
+        if (!targetId) return { ...failedPlan('Skipped: setPhase has no target workspace', 'skipped'), checks, timeline };
+        const targetLabel = linked?.workspaceId === targetId ? linked.name : targetId;
+        if (!dryRun) {
+          await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${targetId}`).setWorkspacePhase({ projectId, workspaceId: targetId }, action.phase);
+        }
+        const outcome = dryRun ? `Would move ${targetLabel} to ${MODE_LABEL[action.phase]} (${summary})` : `Moved ${targetLabel} to ${MODE_LABEL[action.phase]} (${summary})`;
+        if (dryRun) return { ...base, kind: 'notice', workspaceId: targetId, targetName: targetLabel, message: outcome, would: outcome, timeline: [...timeline, outcome] };
+        return { ...failedPlan(outcome, 'finished'), checks, timeline: [...timeline, outcome], would: outcome, workspaceId: targetId, targetName: targetLabel };
+      }
+    }
+  }
 }
 
 function exceptionView(row: ExceptionRow): AutomationException {
@@ -2123,7 +2485,7 @@ function exceptionView(row: ExceptionRow): AutomationException {
 }
 
 /** A plan that does not run: skipped or failed with `outcome`. */
-function failedPlan(outcome: string, state: 'skipped' | 'failed' = 'failed'): RunPlan {
+function failedPlan(outcome: string, state: 'finished' | 'skipped' | 'failed' = 'failed'): RunPlan {
   return { checks: [], ended: { state, outcome }, kind: 'message', workspaceId: null, phase: null, targetName: '', message: '', start: null, timeline: [], would: '', sendsTo: null };
 }
 
@@ -2316,7 +2678,7 @@ function eventMessage(runId: string, automation: Automation, events: readonly Au
   const subject = first?.subjects[0];
   return automationMessage({
     run: runId, name: automation.name, source: 'github', subject: subject ? automationSubjectName(subject) : null,
-    instruction: renderAutomationInstruction(automation.action.instruction, { ...first?.fields, 'automation.name': automation.name }),
+    instruction: automation.action.kind === 'codemode' ? '' : renderAutomationInstruction(automation.action.instruction, { ...first?.fields, 'automation.name': automation.name }),
     events: messageEvents(events, suites),
   });
 }
@@ -2325,8 +2687,11 @@ function eventMessage(runId: string, automation: Automation, events: readonly Au
  * when started; and its instruction rendered with sample values. */
 function dryRun(draft: AutomationDraft, targetName: string, requestedBy: string, now: number): { results: AutomationTestResult[]; instruction: string } {
   const values: Record<string, string> = { 'automation.name': draft.name, requested_by: requestedBy };
+  const render = (v: Record<string, string>) => draft.action.kind === 'codemode'
+    ? (draft.action.explanation?.summary ?? draft.action.code)
+    : renderAutomationInstruction(draft.action.instruction, v);
   if (draft.trigger.kind !== 'schedule') {
-    return { results: [{ label: 'Manual', result: 'Runs only when someone starts it', runs: false }], instruction: renderAutomationInstruction(draft.action.instruction, values) };
+    return { results: [{ label: 'Manual', result: 'Runs only when someone starts it', runs: false }], instruction: render(values) };
   }
   const times: number[] = [];
   for (let after = now; times.length < 3;) {
@@ -2334,7 +2699,7 @@ function dryRun(draft: AutomationDraft, targetName: string, requestedBy: string,
     times.push(after);
   }
   return {
-    results: times.map(at => ({ label: utcLabel(at), result: `Would message ${targetName}`, runs: true })),
-    instruction: renderAutomationInstruction(draft.action.instruction, { 'automation.name': draft.name, scheduled_for: new Date(times[0] ?? now).toISOString() }),
+    results: times.map(at => ({ label: utcLabel(at), result: `Would ${draft.action.kind === 'codemode' ? 'run codemode reducer' : `message ${targetName}`}`, runs: true })),
+    instruction: render({ 'automation.name': draft.name, scheduled_for: new Date(times[0] ?? now).toISOString() }),
   };
 }

@@ -42,14 +42,14 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [watchOn, setWatchOn] = useState<AutomationWatchOn>(watchSource?.on ?? 'release');
   const [watchEvery, setWatchEvery] = useState<AutomationWatchEvery>(watchSource?.every ?? 'daily');
   const [conditions, setConditions] = useState<readonly AutomationCondition[]>(source?.conditions ?? []);
-  const [actionKind, setActionKind] = useState<ActionKind>(source?.action.kind ?? (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
+  const [actionKind, setActionKind] = useState<ActionKind>(source && source.action.kind !== 'codemode' ? source.action.kind : (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
   const [mode, setMode] = useState<AutomationMode | null>(source?.action.kind === 'startWorkspace' ? source.action.mode : initialTrigger === 'label' ? null : 'review');
   const [role, setRole] = useState(source?.action.kind === 'startWorkspace' ? source.action.role ?? DEFAULT_ROLE : DEFAULT_ROLE);
   const [wake, setWake] = useState(source?.action.kind === 'sendToLinked' ? source.action.wake : true);
   const [orProjectAgent, setOrProjectAgent] = useState(source?.action.kind === 'sendToLinked' ? source.action.orProjectAgent : false);
   const [workspaceId, setWorkspaceId] = useState(source?.action.kind === 'messageWorkspace' ? source.action.workspaceId : '');
   const [when, setWhen] = useState(source !== null && 'when' in source.action ? source.action.when : 'steer');
-  const [instruction, setInstruction] = useState(source?.action.instruction ?? '');
+  const [instruction, setInstruction] = useState(source && 'instruction' in source.action ? source.action.instruction : '');
   /** Null: every phase. */
   const [phases, setPhases] = useState<readonly AutomationMode[] | null>(source?.phases ?? null);
   const [deliveryChoice, setDeliveryChoice] = useState<string | null>(null);
