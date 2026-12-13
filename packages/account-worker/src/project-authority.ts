@@ -31,7 +31,7 @@ import { notifyBrowsers } from './live-notices.js';
 import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSchema, type DirectoryPublication } from './account-directory.js';
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { sliceCeiling, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
-import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, whyAccount, whyMembers, type AccountAction, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
+import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, seesMachine, whyAccount, whyMembers, type AccountAction, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
 import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
@@ -140,19 +140,21 @@ const DEFAULT_ROLES: ReadonlyMap<string, ProjectRole> = new Map(Object.values(DE
 const HandleViaSchema = z.enum(['claim', 'takeover', 'assign', 'accept', 'created']);
 
 /** What one group of directory sockets sees. `projects`: the project ids shown, each with its viewer's role there; null
- * for every project, as Lead (an Owner). `key` names the group: sockets whose people see the same projects in the same
- * roles share their slices. */
+ * for every project, as Lead (an Owner). `machines`: whose machines it sees (`seesMachine`); null for every machine.
+ * `key` names the group: sockets whose people see the same projects in the same roles, and the same machines, share
+ * their slices. */
 interface DirectoryView {
   key: string;
   projects: ReadonlyMap<string, DirectoryRole> | null;
+  machines: ProjectViewer | null;
   joinable: JoinableProject[] | null;
 }
-const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, joinable: null };
+const OWNER_VIEW: DirectoryView = { key: 'owner', projects: null, machines: null, joinable: null };
 
-/** The directory as one view shows it, each project with the viewer's role. Everyone on the team sees the machines, as
- * `machines` (`view`) lists them. */
+/** The directory as one view shows it, each project with the viewer's role, and the machines its viewer sees. */
 function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryView): AccountDirectorySnapshot {
   const shown = view.projects;
+  const machineViewer = view.machines;
   if (shown === null) return { ...directory, projects: directory.projects.map((project) => ({ ...project, viewerRole: LEAD_ROLE })) };
   return {
     projects: directory.projects.flatMap((project) => {
@@ -161,7 +163,7 @@ function visibleDirectory(directory: AccountDirectorySnapshot, view: DirectoryVi
     }),
     workspaces: directory.workspaces.filter((workspace) => shown.has(workspace.projectId)),
     placements: directory.placements.filter((placement) => shown.has(placement.projectId)),
-    machines: directory.machines,
+    machines: machineViewer === null ? directory.machines : directory.machines.filter((machine) => seesMachine(machineViewer, machine.owner)),
     projectRevisions: Object.fromEntries(Object.entries(directory.projectRevisions).filter(([projectId]) => shown.has(projectId))),
     operations: directory.operations.filter((operation) => shown.has(operation.projectId)),
     ...(view.joinable ? { joinable: view.joinable } : {}),
@@ -695,7 +697,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       const { id, name, allowed } = this.projectRole(roleId);
       return [projectId, { id, name, allowed: [...allowed] }];
     }));
-    return { key: JSON.stringify([viewer.accountRole, [...memberOf].sort(([a], [b]) => a.localeCompare(b))]), projects, joinable: admin ? this.joinable(memberOf) : null };
+    // Someone who sees only the team's machines and their own has a group of their own.
+    const machines = whyAccount(viewer.accountRole, 'account.resources') === null ? null : viewer;
+    const memberships = [...memberOf].sort(([a], [b]) => a.localeCompare(b));
+    return { key: JSON.stringify(machines === null ? [viewer.accountRole, memberships] : [viewer.accountRole, memberships, viewer.principalId]), projects, machines, joinable: admin ? this.joinable(memberOf) : null };
   }
 
   /** Puts a principal in a project as `roleId`, or changes their role there. The caller has decided who may

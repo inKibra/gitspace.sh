@@ -936,6 +936,12 @@ export function ownedMachineOf(path: string, input: unknown): string | null {
   return parsed.success ? parsed.data.machineId : null;
 }
 
+/** Whether `viewer` sees a machine whose owner is `owner` (undefined: the team's): Owners and Admins see every machine,
+ * anyone else the team's and their own. */
+export function seesMachine(viewer: { principalId: string; accountRole: AccountRole }, owner: string | undefined): boolean {
+  return owner === undefined || owner === viewer.principalId || whyAccount(viewer.accountRole, 'account.resources') === null;
+}
+
 /** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
  * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. A
  * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`), and a skill list is read and changed

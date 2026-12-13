@@ -2190,6 +2190,10 @@ describe('the account policy by account role', () => {
     const forbidden = refusal('Your team role (Member) can\'t manage team machines and browsers');
     const notes = (machineId: string) => ({ machineId, notes: 'Bun and the Android SDK' });
     try {
+      // `machines` lists a Member the team's machines and their own, and an Admin every machine.
+      const listed = async (caller: typeof member) => z.array(z.object({ id: z.string() })).parse(parse((await call(caller, 'machines', {})).text).value).map((machine) => machine.id).filter((id) => [own, team, theirs].includes(id)).sort();
+      expect(await listed(member)).toEqual([own, team].sort());
+      expect(await listed(admin)).toEqual([own, team, theirs].sort());
       expect(parse((await call(member, 'machine.updateNotes', notes(own))).text)).toMatchObject({ status: 'ok', value: { id: own, notes: 'Bun and the Android SDK', owner: member.principalId } });
       expect(parse((await call(member, 'machine.updateAgentAttach', { machineId: own, agentsMayAttach: false })).text)).toMatchObject({ status: 'ok', value: { id: own, agentsMayAttach: false } });
       expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);

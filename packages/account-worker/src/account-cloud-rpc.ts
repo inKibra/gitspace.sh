@@ -51,7 +51,7 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, teamReaches, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
@@ -244,7 +244,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   });
 
   const machines = server.implement(listMachinesContract).handler(async ({ errors }) => {
-    try { return ok(await catalog.listMachines()); }
+    try { return ok((await catalog.listMachines()).filter((machine) => seesMachine({ principalId, accountRole }, machine.owner))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list machines', message: message(error) })); }
   });
 

@@ -280,27 +280,31 @@ describe('directory visibility', () => {
   const other: CloudProjectSummary = { ...project, id: 'directory-other', name: 'Other' };
   const otherSource: DirectorySource = { source: 'project', project: other, workspaces: [{ ...workspace, id: 'other-space', projectId: other.id }], operations: [], relations: {} };
 
-  it('a Member\'s socket holds and is sent only their projects and every team machine, and is told when they leave one; an Admin sees the others by name and member count', async () => {
+  it('a Member\'s socket holds and is sent only their projects, the team\'s machines and their own, and is told when they leave one; an Admin sees the others by name and member count, and every machine', async () => {
     const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     await index.publishDirectory({ ...source, cursor: 1 });
     await index.publishDirectory({ ...otherSource, cursor: 1 });
-    await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine] });
+    const own = { ...machine, id: 'machine-robin', owner: 'robin-meadowlark' };
+    const theirs = { ...machine, id: 'machine-ada', owner: 'ada-quillfeather' };
+    await index.publishDirectory({ source: 'fleet', cursor: 1, machines: [machine, own, theirs] });
     await index.putProjectMember({ projectId: project.id, principalId: 'robin-meadowlark', roleId: 'contributor', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     const owner = await browserDevice();
     const member = await browserDevice();
     await actAs(member.deviceId, 'robin-meadowlark', 'member');
     const admin = await browserDevice();
     await actAs(admin.deviceId, 'ada-quillfeather', 'admin');
+    const every = [{ id: machine.id }, { id: own.id }, { id: theirs.id }];
 
     const ownerSocket = await openDirectory(owner.request());
-    expect(await ownerSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }, { id: other.id }], machines: [{ id: machine.id }] } } });
+    expect(await ownerSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }, { id: other.id }], machines: every } } });
     const memberSocket = await openDirectory(member.request());
     const memberOpened = await memberSocket.events.next();
-    expect(memberOpened).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }], workspaces: [{ id: workspace.id }], machines: [{ id: machine.id }], projectRevisions: { [project.id]: 1 } } } });
+    expect(memberOpened).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: { projects: [{ id: project.id }], workspaces: [{ id: workspace.id }], machines: [{ id: machine.id }, { id: own.id }], projectRevisions: { [project.id]: 1 } } } });
     expect(JSON.stringify(memberOpened)).not.toContain(other.id);
+    expect(JSON.stringify(memberOpened)).not.toContain(theirs.id);
     const adminSocket = await openDirectory(admin.request());
     expect(await adminSocket.events.next()).toMatchObject({ type: 'message', value: { type: 'directory', snapshot: {
-      projects: [], workspaces: [], machines: [{ id: machine.id }], joinable: [{ projectId: project.id, name: 'Directory', memberCount: 1 }, { projectId: other.id, name: 'Other', memberCount: 0 }],
+      projects: [], workspaces: [], machines: every, joinable: [{ projectId: project.id, name: 'Directory', memberCount: 1 }, { projectId: other.id, name: 'Other', memberCount: 0 }],
     } } });
 
     // A change in a project the Member is not in reaches the Owner only; the Member's next slice is their project's.
