@@ -24,7 +24,7 @@ export const accountDirectorySnapshotSchema = z.object({
   /** `cloudRuntime`: the workspace lives in its cloud runtime (machines only cache it), so legacy placements do not describe it.
    * `relations`: what it is stacked on, waits on and is related to, as its project holds them; null while the directory
    * does not know them (its project's entry was stored before entries carried them, as in copies saved then). */
-  workspaces: z.array(cloudWorkspaceDefinitionSchema.extend({ cloudRuntime: z.boolean().default(false), relations: WorkspaceRelationsSchema.nullable().default(null) })),
+  workspaces: z.array(cloudWorkspaceDefinitionSchema.extend({ cloudRuntime: z.boolean().default(false), relations: WorkspaceRelationsSchema.nullable().default(null), attachedMachineIds: z.array(z.string()).optional() })),
   placements: z.array(z.custom<SpacePlacementView>((value) => SpacePlacementViewCodec.decode(value).ok)),
   machines: z.array(z.custom<FleetMachineDefinition>((value) => FleetMachineViewCodec.decode(value).ok)),
   projectRevisions: z.record(z.string(), streamCursorSchema),

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from '../src/workspace-hub.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import type { ServiceIngressGroup } from '@gitspace/protocol-environment';
-import { WorkspaceServiceManager } from '../src/workspace-services.js';
+import { parseServiceDefinitions, serviceStartBatches, WorkspaceServiceManager } from '../src/workspace-services.js';
 import { workspaceCommandEnvironment } from '@gitspace/runtime-machine';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SERVICE_ASSERTION_HEADER, signServiceAssertion } from '@gitspace/protocol/service-access';
@@ -298,6 +298,65 @@ describe('WorkspaceServiceManager', () => {
     const fromRevision = await environment([{ service: 'api', port: 'admin', routes: route }]);
     expect(fromFile).toMatchObject({ GITSPACE_SERVICE_URL_API: urls.api, GITSPACE_SERVICE_URL_API_ADMIN: urls['api-admin'] });
     expect(JSON.parse(fromRevision.GITSPACE_SERVICE_URLS_JSON ?? '')).toEqual(urls);
+  });
+
+  it('pre-allocates sibling local ports, injects GITSPACE_LOCAL_* vars, and expands placeholders in service env', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-local-ports-'));
+    roots.push(root);
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, '.gitspace'), { recursive: true });
+    writeFileSync(join(workspace, '.gitspace/services.json'), JSON.stringify({
+      services: [
+        { name: 'svc-config', command: 'bun', args: ['config.ts'], ports: [{ name: 'http' }, { name: 'metrics', protocol: 'tcp' }] },
+        { name: 'bot-engine', command: 'bun', args: ['bot.ts'], dependsOn: ['svc-config'], env: { CONFIG_URL: '${GITSPACE_LOCAL_URL_SVC_CONFIG}', METRICS_PORT: '${GITSPACE_LOCAL_PORT_SVC_CONFIG_METRICS}', OWN_PORT: '${PORT}', LITERAL: '${KEEP_ME}' }, ports: [{ name: 'http' }] },
+      ],
+    }));
+    let receivedEnv: Record<string, string> = {};
+    const terminals = {
+      list: async () => [],
+      startService: async (spaceId: string, serviceName: string, _application: string, _args: string[], _cwd: string, env: Record<string, string>) => {
+        receivedEnv = env;
+        return terminal(spaceId, `gitspace-svc-${spaceId}-${serviceName}`, 'running', `gitspace:${spaceId}:service:${serviceName}`);
+      },
+      stop: async () => terminal('space-a', 'gitspace-svc-space-a-bot-engine', 'exited', 'gitspace:space-a:service:bot-engine'),
+    };
+    const manager = new WorkspaceServiceManager(checkouts(workspace), terminals, 'machine-a', join(root, 'runtime'), 'gssh.dev', 'brad', new HostedRoutesFake([{ id: 'machine-a', label: 'alpha' }]).authority('machine-a'));
+    try {
+      await manager.start('space-a', 'bot-engine');
+    } finally {
+      await manager.dispose();
+    }
+    const configPort = Number(receivedEnv.GITSPACE_LOCAL_PORT_SVC_CONFIG);
+    const metricsPort = Number(receivedEnv.GITSPACE_LOCAL_PORT_SVC_CONFIG_METRICS);
+    const botPort = Number(receivedEnv.PORT);
+    expect(configPort).toBeGreaterThanOrEqual(17_000);
+    expect(metricsPort).toBeGreaterThanOrEqual(17_000);
+    expect(botPort).toBeGreaterThanOrEqual(17_000);
+    expect(new Set([configPort, metricsPort, botPort]).size).toBe(3);
+    expect(receivedEnv.GITSPACE_LOCAL_URL_SVC_CONFIG).toBe(`http://127.0.0.1:${configPort}`);
+    expect(receivedEnv.GITSPACE_LOCAL_URL_SVC_CONFIG_METRICS).toBeUndefined();
+    expect(receivedEnv.CONFIG_URL).toBe(`http://127.0.0.1:${configPort}`);
+    expect(receivedEnv.METRICS_PORT).toBe(String(metricsPort));
+    expect(receivedEnv.OWN_PORT).toBe(String(botPort));
+    expect(receivedEnv.LITERAL).toBe('${KEEP_ME}');
+    expect(JSON.parse(receivedEnv.GITSPACE_LOCAL_PORTS_JSON ?? '')).toEqual({ 'svc-config': configPort, 'svc-config-metrics': metricsPort, 'bot-engine': botPort });
+    expect(JSON.parse(receivedEnv.GITSPACE_LOCAL_URLS_JSON ?? '')).toEqual({ 'svc-config': `http://127.0.0.1:${configPort}`, 'bot-engine': `http://127.0.0.1:${botPort}` });
+  });
+
+  it('computes dependency waves for dependsOn and rejects unknown, self, and cyclic dependencies', () => {
+    const defs = parseServiceDefinitions(JSON.stringify({
+      services: [
+        { name: 'config', command: 'bun', ports: [{ name: 'http' }] },
+        { name: 'auth', command: 'bun', dependsOn: ['config'], ports: [{ name: 'http' }] },
+        { name: 'kg2', command: 'bun', dependsOn: ['config'], ports: [{ name: 'http' }] },
+        { name: 'bot', command: 'bun', dependsOn: ['auth', 'kg2'], ports: [{ name: 'http' }] },
+      ],
+    }));
+    expect(serviceStartBatches(defs).map((wave) => wave.map((s) => s.name))).toEqual([['config'], ['auth', 'kg2'], ['bot']]);
+    expect(serviceStartBatches(defs, 'auth').map((wave) => wave.map((s) => s.name))).toEqual([['config'], ['auth']]);
+    expect(() => parseServiceDefinitions(JSON.stringify({ services: [{ name: 'a', command: 'bun', dependsOn: ['missing'] }] }))).toThrow('unknown service missing');
+    expect(() => parseServiceDefinitions(JSON.stringify({ services: [{ name: 'a', command: 'bun', dependsOn: ['a'] }] }))).toThrow('cannot depend on itself');
+    expect(() => parseServiceDefinitions(JSON.stringify({ services: [{ name: 'a', command: 'bun', dependsOn: ['b'] }, { name: 'b', command: 'bun', dependsOn: ['a'] }] }))).toThrow('dependsOn cycle');
   });
 });
 

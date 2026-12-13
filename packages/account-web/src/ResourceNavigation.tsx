@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type MouseEvent, type ReactNode } from 'react';
-import { resolveResourceReference, resourceLinkHref, resourceUriFromHref } from '@gitspace/protocol/resource-uri';
+import { parseResourceUri, resolveResourceReference, resourceLinkHref, resourceUriFromHref } from '@gitspace/protocol/resource-uri';
 
 /** `diff`: open a `repo://` file's changes against the workspace's base rather than the file. `hash`: a drive file's
  * earlier version (`sha256:…`), the one a ghost read. */
@@ -14,9 +14,12 @@ export function ResourceLinkSurface({ children }: { children: ReactNode }) {
     if (!(event.target instanceof Element)) return;
     const anchor = event.target.closest('a');
     if (!anchor || !event.currentTarget.contains(anchor)) return;
+    const attrUri = anchor.getAttribute('data-gitspace-resource');
     const href = anchor.getAttribute('href');
-    const uri = href ? resourceUriFromHref(href) : null;
+    const uri = attrUri && parseResourceUri(attrUri) ? attrUri : href ? resourceUriFromHref(href) : null;
     if (!uri) return;
+    // A workspace:// anchor carries a real /?project=... href so Cmd/Ctrl/middle-click opens a new tab natively.
+    if (attrUri && (event.type === 'auxclick' || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
     event.stopPropagation();
     if (!open) { setError('Open this resource from its workspace transcript or Inspector.'); return; }
@@ -60,7 +63,7 @@ export function rehypeResourceLinks({ documentUri }: { documentUri?: string } = 
         const href = node.properties.href;
         const uri = resolveResourceReference(href, documentUri);
         if (uri) node.properties.href = resourceLinkHref(uri) ?? href;
-        else if (/^(?:drive|repo|artifact|browser-artifact):/iu.test(href) || (!/^[a-z][a-z0-9+.-]*:/iu.test(href) && !href.startsWith('/') && !href.startsWith('#'))) { node.tagName = 'span'; node.properties = {}; }
+        else if (/^(?:drive|repo|artifact|browser-artifact|workspace):/iu.test(href) || (!/^[a-z][a-z0-9+.-]*:/iu.test(href) && !href.startsWith('/') && !href.startsWith('#'))) { node.tagName = 'span'; node.properties = {}; }
       }
       node.children?.forEach(visit);
     };

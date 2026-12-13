@@ -40,6 +40,15 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
     new Map((await vault.teamPeople()).flatMap((person) => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]]));
   /** The workspace as notices name it. */
   const noticed = async (handle: WorkspaceHandle) => ({ workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId });
+  /** Notifies an already-started workspace conversation when its handle holders change (best effort). */
+  const notifyWorkspaceHandle = async (handle: WorkspaceHandle): Promise<void> => {
+    try {
+      const holders = await named(handle.holders);
+      await accountObject(env.SPACE_AUTHORITY, `${userId}:${handle.workspaceId}`).runtimeHandleChanged({ projectId: handle.projectId, workspaceId: handle.workspaceId, holders });
+    } catch {
+      // Best effort: unopened or archived workspaces ignore handle notices.
+    }
+  };
   /** A person on the account as `whyHandle` reads a target: their name and their role in the workspace's project. */
   const targetOf = async (principalId: string, handle: WorkspaceHandle): Promise<NonNullable<HandleAttempt['target']>> => {
     const person = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status === 'active');
@@ -74,6 +83,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const handle = await located(input.workspaceId);
       const claimed = await index.claimHandle({ workspaceId: input.workspaceId, principalId: viewer.principalId, via: 'claim' });
       if (claimed.status === 'held') await refuse('claim', handle, claimed.handle.holders);
+      await notifyWorkspaceHandle(claimed.handle);
       return ok(claimed.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
@@ -92,6 +102,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const released = await index.releaseHandle({ workspaceId: input.workspaceId, principalId });
       if (!released.released) await refuse('release', handle, released.handle.holders, target);
       if (target !== undefined) await vault.leaveHandleNotices({ to: [principalId], actor: viewer.principalId, notice: { kind: 'handle.released', workspace: await noticed(handle) } });
+      await notifyWorkspaceHandle(released.handle);
       return ok(released.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
@@ -133,6 +144,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
         to: [decided.requester], actor: viewer.principalId,
         notice: input.mode === 'decline' ? { kind: 'handle.request-declined', workspace } : { kind: 'handle.request-accepted', workspace, mode: input.mode },
       });
+      if (input.mode !== 'decline') await notifyWorkspaceHandle(decided.handle);
       return ok(decided.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
@@ -148,6 +160,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const taken = await index.takeOverHandle({ workspaceId: input.workspaceId, principalId: viewer.principalId });
       if (taken.status !== 'taken') await refuse('takeover', handle, taken.handle.holders);
       await vault.leaveHandleNotices({ to: taken.replaced, actor: viewer.principalId, notice: { kind: 'handle.taken-over', workspace: await noticed(handle) } });
+      await notifyWorkspaceHandle(taken.handle);
       return ok(taken.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
@@ -166,6 +179,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
       if (input.principalId !== viewer.principalId) {
         await vault.leaveHandleNotices({ to: [input.principalId], actor: viewer.principalId, notice: { kind: 'handle.assigned', workspace: await noticed(handle) } });
       }
+      await notifyWorkspaceHandle(assigned.handle);
       return ok(assigned.handle);
     } catch (error) {
       if (error instanceof HandleWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));

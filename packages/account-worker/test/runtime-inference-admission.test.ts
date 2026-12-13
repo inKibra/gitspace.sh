@@ -374,4 +374,25 @@ describe('the person an admission runs as', () => {
       expect(await request('automation', 'scheduled')).toMatchObject({ attribution: { principalId: 'system', projectId: 'project', workspaceId: 'workspace' } });
     });
   });
+  it('session.catalog(viewer) passes the signed-in viewer alongside workspace holders so unheld spaces (such as the project agent) show personal models', async () => {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`admission-viewer-catalog:${crypto.randomUUID()}`), async (_instance, ctx) => {
+      const { inference } = await workspaceAdmissions(ctx, identity);
+      vi.spyOn(UserProjectIndexDO.prototype, 'drivingHandle').mockReturnValue({ projectId: 'project', access: { status: 'refused', reason: 'not asked' }, holders: [], seeded: true });
+      const seenPeople: string[][] = [];
+      vi.spyOn(CredentialVaultDO.prototype, 'cloudInferenceCatalog').mockImplementation((_projectId, people = []) => {
+        seenPeople.push([...people]);
+        return {
+          profile: { version: 1, id: 'default', name: 'Default', settings: { providers: { personal: ['anthropic:subscription'] } }, revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+          assignmentRevision: 1,
+          catalogJson: null,
+          accounts: people.includes('person-maya') ? [{ id: 'maya-anth', provider: 'anthropic', type: 'oauth', revision: 1, expiresAt: null, identity: null, label: 'Maya' }] : [],
+        };
+      });
+      const withoutViewer = await inference.session.catalog();
+      const withViewer = await inference.session.catalog('person-maya');
+      expect(seenPeople).toEqual([[], ['person-maya']]);
+      expect(withoutViewer.models.some(m => m.provider === 'anthropic')).toBe(false);
+      expect(withViewer.models.some(m => m.provider === 'anthropic')).toBe(true);
+    });
+  });
 });

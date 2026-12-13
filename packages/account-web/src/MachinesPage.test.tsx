@@ -60,6 +60,27 @@ it('lists each machine with its state, release and the workspaces placed on it, 
   expect(onConfigure).toHaveBeenCalledTimes(1);
 });
 
+it('lists cloud workspaces attached to a machine as execution caches alongside legacy placements', async () => {
+  const onOpenWorkspace = vi.fn<MachinesPageProps['onOpenWorkspace']>();
+  await act(() => root.render(<MachinesPage servers={[]}
+    machines={[machine('team-1', 'gitspace-team-1', 'online', 'physical')]}
+    placements={[]}
+    workspaces={[
+      { id: 'bac-ws-1', projectId: 'bac', name: 'PR #109', attachedMachineIds: ['team-1'] },
+      { id: 'bac', projectId: 'bac', name: 'banking-ai-core', attachedMachineIds: ['team-1'] },
+      { id: 'bac-closed', projectId: 'bac', name: 'Archived ws', lifecycle: 'archived', archivedAt: '2026-12-09T00:00:00Z', attachedMachineIds: ['team-1'] },
+    ]}
+    projects={[{ id: 'bac', name: 'banking-ai-core' }]}
+    deployment={deploymentStatusFixture} error={null} onOpenWorkspace={onOpenWorkspace} onConfigure={vi.fn()} />));
+  const card = container.querySelector<HTMLElement>('[data-machine="team-1"]')!;
+  expect(card.textContent).toContain('Runs 2 workspaces');
+  expect(Array.from(card.querySelectorAll('button'), (button) => button.textContent)).toEqual(['PR #109', 'banking-ai-core', 'Configure']);
+  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'PR #109')!.click());
+  expect(onOpenWorkspace).toHaveBeenCalledWith('bac', 'bac-ws-1');
+  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'banking-ai-core')!.click());
+  expect(onOpenWorkspace).toHaveBeenLastCalledWith('bac', null);
+});
+
 it('lists the MCP servers pinned to each machine: whose they are and, for the team’s, the projects that turn them on', async () => {
   await act(() => root.render(<MachinesPage
     machines={[machine('ledger-cloud-2', 'ledger-cloud-2', 'online', 'physical'), machine('studio', 'Studio desk', 'online', 'physical')]}

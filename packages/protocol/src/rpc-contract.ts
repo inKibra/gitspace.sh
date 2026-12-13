@@ -9,7 +9,7 @@ import { RuntimeSessionInputSchema, RuntimeSessionResultSchema, AgentDefinitionD
 import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema, RuntimeServiceResultSchema } from '@gitspace/protocol-runtime/services';
-import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema } from '@gitspace/protocol-runtime/tool-arguments';
+import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema } from '@gitspace/protocol-runtime/tool-arguments';
 import { EnvironmentFailureSchema, LifecycleRunSchema, LifecycleStateSchema, MachineProfileDecisionInputSchema, MachineProfilesViewSchema, MachineProfileSaveSchema, ProfileProposalInputSchema, ServiceTokenGrantSchema, ServiceTokensViewSchema, type EnvironmentFailure, type LifecycleRun, type LifecycleState } from '@gitspace/protocol-environment';
 import {
   AgentHealthStateSchema, AgentLifecycleStateSchema, AgentSessionRenderStateSchema, SessionActivitySchema,
@@ -98,7 +98,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
+import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
   machineDiscardRequired: { data: MachineDiscardRequiredCodec, httpStatus: 409 },
@@ -199,6 +199,7 @@ const RewriteCountsWire = { added: wire.nullable(wire.number), replaced: wire.nu
  * replaced, and a confirmed reset a machine copy may still make. */
 const BaseRewriteCodec = wire.object({
   follow: wire.boolean,
+  autoUpdate: wire.optional(wire.boolean),
   diverged: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, copy: wire.string, origin: wire.string, source: wire.enum(['push', 'check', 'update', 'machine']), seenAt: wire.string })),
   lastReset: wire.nullable(wire.object({ ...RewriteCountsWire, branch: wire.string, from: wire.string, to: wire.string, kept: wire.string, kind: wire.enum(['confirmed', 'follow', 'restore']), at: wire.string })),
   grant: wire.nullable(wire.object({ branch: wire.string, expected: wire.string, expiresAt: wire.string })),
@@ -864,6 +865,15 @@ export const setProjectFollowRewritesContract = gitspaceRpc
   .output(wire.object({ follow: wire.boolean }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Auto-update the base branch: when on, pushes to the origin's base branch and scheduled origin checks queue Update
+ * base automatically; if an auto-update fails, the project agent is prompted to repair it or explain what went wrong.
+ * Off by default. Returns the setting now in force. */
+export const setProjectAutoUpdateBaseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, enabled: wire.boolean }))
+  .output(wire.object({ enabled: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** One branch on a project's origin and the commit it names, as a machine read it (`project.remote.branches`). */
 const OriginBranchCodec = wire.object({ branch: wire.string, commit: wire.string });
 
@@ -1026,6 +1036,10 @@ export const createWorkspaceContract = gitspaceRpc
     dependsOn: wire.optional(wire.array(wire.string)),
     /** The project repositories it checks out, by id, fixed at creation; every project repository when omitted. */
     repositories: wire.optional(wire.array(wire.string)),
+    /** Conversation context to inherit when `sourceKind` is `workspace` (from that workspace) or `base` (from the project agent): none (default), clone, or select. */
+    context: wire.optional(runtimeWire(WorkspaceContextHandoffSchema, 'gitspace/workspace-context-handoff/v1')),
+    /** Optional initial prompt submitted right after creation (and context clone/select, if any). */
+    prompt: wire.optional(wire.string),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
@@ -1806,6 +1820,14 @@ export const slackChannelsRemoveContract = gitspaceRpc
 export const slackAssistantViewSetContract = gitspaceRpc
   .procedure()
   .input(SlackAssistantViewSetCodec)
+  .output(SlackStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Picks a specific team model for Slack's @GitSpace assistant (null: fall back to the Default inference profile). */
+export const slackModelSetContract = gitspaceRpc
+  .procedure()
+  .input(SlackAssistantModelSetCodec)
   .output(SlackStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3756,14 +3778,14 @@ export const inspectorRevokeGuideShareContract = gitspaceRpc.procedure()
 /** Finite tree snapshot in bounded chunks. Accept the snapshot only after clean stream completion. */
 export const inspectorRepositoryTreeContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean) }))
   .output(wire.array(RepositoryTreeEntryCodec))
   .errors(inspectorReadErrors)
   .subscription();
 
 export const inspectorRepositoryTreePageContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
   .output(wire.object({ items: wire.array(wire.array(RepositoryTreeEntryCodec)), nextCursor: wire.nullable(wire.string) }))
   .errors(inspectorReadErrors)
   .query();
@@ -4242,6 +4264,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     disconnect: slackDisconnectContract,
     channels: { set: slackChannelsSetContract, remove: slackChannelsRemoveContract },
     assistantView: { set: slackAssistantViewSetContract },
+    model: { set: slackModelSetContract },
     links: { get: slackLinksGetContract },
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
@@ -4374,7 +4397,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     resetBase: resetProjectBaseContract,
     seed: projectSeedContract,
     seedOperation: projectSeedOperationContract,
-    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract },
+    remote: { refresh: refreshProjectRemoteContract, branches: projectOriginBranchesContract, checkInterval: projectOriginCheckContract, setCheckInterval: setProjectOriginCheckContract, setFollowRewrites: setProjectFollowRewritesContract, setAutoUpdateBase: setProjectAutoUpdateBaseContract },
     delete: deleteProjectContract,
     operation: projectOperationContract,
     operations: { retry: retryProjectOperationContract, dismiss: dismissProjectOperationContract },

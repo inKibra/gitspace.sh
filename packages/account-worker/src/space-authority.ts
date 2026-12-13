@@ -1,4 +1,4 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, principalObject, spaceContextName } from './account-objects.js';
 import { environmentRunKey, workspaceHolders } from './acting-person.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
@@ -34,7 +34,8 @@ import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/prot
 import { HistorySearchRequestSchema, RuntimeTranscriptRangeSchema, type HistoryWorkspaceHits } from '@gitspace/runtime-core/history';
 import { RuntimeDraftSaveInputSchema } from '@gitspace/protocol-runtime/draft';
 import { RuntimeServiceInputSchema } from '@gitspace/protocol-runtime/services';
-import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, type RuntimeSyncRequestResult } from '@gitspace/protocol-runtime/tool-arguments';
+import { RuntimeSyncRequestInputSchema, RuntimeSyncRequestResultSchema, WorkspaceContextHandoffSchema, type RuntimeSyncRequestResult, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime/tool-arguments';
+import type { ExportedWorkspaceContext } from '@gitspace/runtime-core';
 import { runtimeServiceControl } from './runtime-service-control.js';
 import { ensureGuideCommits, importRefThroughBaseMachine } from './runtime-ref-import.js';
 import { RuntimeGitCheckpointSchema, RuntimeSnapshotCommitInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
@@ -47,7 +48,7 @@ import { committedBrowserOrigins } from './committed-browser-origins.js';
 import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetadataTables, projectAcceptsWrites, readWorkspaceMetadata, readWorkspaceReport, readWorkspaceStatus, writeSourceCheckpoint, writeWorkspaceMetadata, type WorkspaceMetadata } from './workspace-metadata.js';
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
-import { appendAuditBestEffort, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
   replyToNote, takeBackNote,
@@ -118,6 +119,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Loaded before any request; set once the space has cloud runtime state (see `hasCloudRuntime`). */
   private cloudRuntime: z.infer<typeof RuntimeIdentitySchema> | null = null;
   private cloudRuntimePublished = false;
+  private publishedAttachedMachines: string | null = null;
   private alarmLine: Promise<void> = Promise.resolve();
   /** Fleet catalog writes of this workspace's assignments, run one at a time (`publishMachineAssignments`). */
   private assignmentsLine: Promise<void> = Promise.resolve();
@@ -131,7 +133,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** GitSpace settles of this workspace's requests the platform has not taken yet; alarm owner `credit-settles`. */
   private readonly creditSettles: CreditSettleOutbox;
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+    // Large monorepos (~45k+ files) write >2M FTS5 shadow-table rows during initial code-search indexing.
+    super(ctx, env, { storageBreakerRows: 15_000_000 });
     this.changes = new LiveChanges(ctx.storage, this.liveNotify);
     this.environment = new SpaceEnvironmentStore(ctx.storage, this.changes);
     this.createTables();
@@ -170,9 +173,13 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     createWorkspaceMetadataTables(this.ctx.storage);
   }
 
+  private attachedMachineIds(): string[] {
+    return [...new Set(this.attachmentRows().filter(item => item.state !== 'detached').map(item => item.machineId))].sort();
+  }
+
   directoryPublication(): Extract<DirectoryPublication, { source: 'space' }> | null {
     const state = this.get();
-    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime } : null;
+    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() } : null;
   }
 
   /** The account directory learns once that this space is a cloud workspace; it then ignores the legacy placement. */
@@ -180,7 +187,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.cloudRuntime = identity;
     if (this.cloudRuntimePublished) return;
     this.cloudRuntimePublished = true;
-    this.directory.publish({ source: 'space', state: this.get(), runtime: identity });
+    const attached = this.attachedMachineIds();
+    this.publishedAttachedMachines = JSON.stringify(attached);
+    this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
     void this.ctx.storage.put('directory.runtimePublished', true);
   }
 
@@ -209,10 +218,17 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     const wake = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
     if (wake && wake.timestamp <= Date.now()) {
-      await this.scheduleAlarm('runtime', null);
+      // Push the runtime alarm forward as a safety net BEFORE calling getRuntime().wake() so a crash or DO eviction
+      // mid-wake cannot silently drop recovery and leave the sidebar stuck on "Working". Clear it only after wake()
+      // completes without scheduling its own wake.
+      const safetyAt = Date.now() + 60_000;
+      this.ctx.storage.sql.exec("INSERT INTO runtime_alarms(owner,timestamp) VALUES('runtime',?) ON CONFLICT(owner) DO UPDATE SET timestamp=excluded.timestamp", safetyAt);
+      await this.scheduleAlarm('runtime', safetyAt);
       const identity = await this.ctx.storage.get<Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>>('runtime.identity');
       // A start waiting out an earlier failure has moved this wake to its retry time.
       if (identity) await this.getRuntime(identity).then(runtime => runtime.wake(), (error: unknown) => { if (!(error instanceof RuntimeStartWaiting)) throw error; });
+      const after = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
+      if (after && after.timestamp === safetyAt) await this.scheduleAlarm('runtime', null);
     }
   }
 
@@ -240,10 +256,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** An instruction to this workspace from the project agent or its stack's head (`from`, the workspace that sent it),
    * queued or steering a running turn: the turn it starts or steers reports once to that workspace's conversation. */
-  async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake' }): Promise<RuntimeAccepted> {
+  async runtimeStartFromProject(raw: unknown, input: { name: string; from: string; requestId: string; text: string; whenBusy: 'steer' | 'followUp'; onDone: 'quiet' | 'wake'; actor?: TurnActor }): Promise<RuntimeAccepted> {
     const identity = RuntimeIdentitySchema.parse(raw);
     const runtime = await this.getRuntime(identity);
-    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: SYSTEM_TURN_ACTOR, ...identity };
+    const prompt = { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor: input.actor ?? SYSTEM_TURN_ACTOR, ...identity };
     return (await recordPrompt(this.ctx.storage, runtime, prompt, () => startFromProject(this.ctx.storage, runtime, RuntimeSubmitInputSchema.parse({ ...identity, requestId: input.requestId, text: input.text, whenBusy: input.whenBusy }), { name: input.name, from: input.from, onDone: input.onDone }))).result;
   }
 
@@ -623,6 +639,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     });
     let previous: z.infer<typeof RuntimeGitCheckpointSchema> | undefined;
     let previousBranchTip: string | null = null;
+    let previousCheckpointTip: string | null = null;
     const result = await runtime.cloudFiles.changeBranch({
       checkpoint: target,
       validate: async current => {
@@ -638,14 +655,49 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         previousBranchTip = await code.resolveRef(repository, `refs/heads/${branch}`);
         // The workspace's branch never loses commits it holds beyond its checkout either.
         if (refresh && previousBranchTip !== null && previousBranchTip !== current.headCommit && await baseCheckoutHolds(code, repositories, previousBranchTip, head, kept)) throw new Error(`The base workspace's ${branch} already holds ${head.slice(0, 7)}`);
+        // Self-heal a split-brain where an earlier base update advanced checkpointRef in Artifacts
+        // and then failed before SpaceAuthorityDO persisted the new snapshot to SQLite. Only adopt
+        // the live checkpoint tip when it is verified to be a clean commit on the base line, so a
+        // concurrent uncommitted/local edit on checkpointRef is never clobbered.
+        const liveCheckpointTip = await code.resolveAdvertisedRef(repository, target.checkpointRef);
+        if (liveCheckpointTip !== null && liveCheckpointTip !== current.worktreeCommit) {
+          if (refresh) {
+            const holds = await baseCheckoutHolds(code, repositories, liveCheckpointTip, head, kept);
+            if (holds && liveCheckpointTip !== head) throw new Error(`The base workspace's checkpoint already holds ${head.slice(0, 7)}`);
+            previousCheckpointTip = liveCheckpointTip;
+          } else if (liveCheckpointTip === previousBranchTip || await code.readCommit(source, liveCheckpointTip) !== null) {
+            previousCheckpointTip = liveCheckpointTip;
+          } else {
+            previousCheckpointTip = current.worktreeCommit;
+          }
+        } else {
+          previousCheckpointTip = current.worktreeCommit;
+        }
       },
       publish: async () => {
         if (!previous) throw new Error('Base branch change has no prepared checkout');
-        step('copy-branch');
-        await code.copyCommit(source, repository, `refs/heads/${branch}`, head, previousBranchTip);
-        step('copy-checkpoint');
-        await code.copyCommit(source, repository, target.checkpointRef, head, previous.worktreeCommit);
-        step('copied');
+        const refork = async () => {
+          step('refork-base');
+          await code.reforkBaseRepository({ workspaceId: identity.workspaceId, source, destination: repository, branch, checkpointRef: target.checkpointRef, commit: head });
+          step('copied');
+        };
+        if (!await code.readCommit(repository, head) && await code.isDisjoint(source, repository, previousBranchTip)) {
+          await refork();
+          return;
+        }
+        try {
+          step('copy-branch');
+          await code.copyCommit(source, repository, `refs/heads/${branch}`, head, previousBranchTip);
+          step('copy-checkpoint');
+          if (previousCheckpointTip !== head) {
+            await code.copyCommit(source, repository, target.checkpointRef, head, previousCheckpointTip);
+          }
+          step('copied');
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!/too_large|413|stalled for|agent:\s*(?:409|500)|body is gone/iu.test(msg)) throw error;
+          await refork();
+        }
       },
       commit: async () => {
         const latest = await authority.getProject();
@@ -1182,7 +1234,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ].join('\n\n');
     try {
       const spaceId = identity.workspaceId;
-      const entry = await accountObject(this.env.SPACE_CONTEXT, JSON.stringify([this.env.ACCOUNT_ID, identity.projectId, spaceId])).appendJournalEntry({
+      const entry = await accountObject(this.env.SPACE_CONTEXT, spaceContextName(this.env.ACCOUNT_ID, identity.projectId, spaceId)).appendJournalEntry({
         projectId: identity.projectId, spaceId, id: `cloud-destroy:${crypto.randomUUID()}`, kind: 'narrative', phase: 'cloud/destroy',
         title: succeeded ? 'Deleted this workspace\'s cloud resources' : `cloud/destroy ${run.status}; recorded resources may remain`,
         body, outcome: succeeded ? 'Deleted' : run.failure?.message ?? run.status, decisions: [], evidence: [], createdBy: 'environment',
@@ -1219,9 +1271,32 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return this.submitPrompt(RuntimeSubmitInputSchema.parse(raw), actor);
   }
   /** Submits `input` as `actor`'s prompt. */
+  /** Emits a standalone Handle notice before a user prompt when a different person prompts (or on the first human prompt of a shared handle). */
+  private async emitPrompterNotice(runtime: WorkspaceRuntime, identity: RuntimeIdentity, requestId: string, actor: TurnActor): Promise<void> {
+    if (actor.principalId === SYSTEM_TURN_ACTOR.principalId) return;
+    const previous = lastHumanPrompter(this.ctx.storage);
+    let notify = previous !== null && previous !== actor.principalId;
+    if (!notify && previous === null) {
+      const holders = await workspaceHolders(this.env, identity.workspaceId).catch(() => [] as string[]);
+      notify = holders.length > 1;
+    }
+    if (!notify) return;
+    const people = new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople().catch(() => [])).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+    const actorName = people.get(actor.principalId) ?? actor.principalId;
+    const previousName = previous === null ? null : (people.get(previous) ?? previous);
+    await runtime.notice(formatPrompterHeader(actorName, previousName), `prompter:${requestId}`, 'Handle');
+  }
+  /** Notifies an already-started workspace conversation when its handle holders change. */
+  async runtimeHandleChanged(raw: { projectId: string; workspaceId: string; holders: readonly { principalId: string; name: string }[] }): Promise<void> {
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    const runtime = await this.getRuntime({ projectId: raw.projectId, workspaceId: raw.workspaceId });
+    await runtime.notice(formatHandleChangeNotice(raw.holders), undefined, 'Handle');
+  }
+  /** Submits `input` as `actor`'s prompt. */
   private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor) {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
+    await this.emitPrompterNotice(runtime, input, input.requestId, actor);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
       async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
     this.auditPrompt(audit, input);
@@ -1394,9 +1469,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const notes = messageNotes(this.ctx.storage, { by: by.principalId, notes: included });
     const people = notes.length ? new Map((await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).teamPeople()).map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId])) : new Map<string, string>();
     const text = notes.length ? notesMessage(prompt.text, notes.map((note, index) => ({ writer: people.get(note.author) ?? note.author, quote: note.anchor?.quote ?? null, text: included[index]?.text ?? note.text }))) : prompt.text;
-    const command = { ...prompt, text, requestId: prompt.requestId ?? crypto.randomUUID() };
-    const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId);
-    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text: command.text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
+    const requestId = prompt.requestId ?? crypto.randomUUID();
+    await this.emitPrompterNotice(runtime, input, requestId, by);
+    const command = { ...prompt, text, requestId };
+    const submit = () => runtime.session(input.conversationId, command, actor.canApprove, deviceId, actor.by?.principalId);
+    const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: command.requestId, text, steer: command.streamingBehavior === 'steer', actor: by, projectId: input.projectId, workspaceId: input.workspaceId, notes: notes.map((note) => ({ noteId: note.noteId, author: note.author })) },
       command.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, command.requestId, submit) : submit);
     if (notes.length) {
       markNotesSent(this.ctx.storage, { noteIds: notes.map((note) => note.noteId), requestId: command.requestId });
@@ -1629,6 +1706,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ])));
     if (sourceFailure) throw sourceFailure.error;
     this.assignmentsWritten = written;
+    const attached = [...new Set(live.map(row => row.attachment.machineId))].sort();
+    const attachedKey = JSON.stringify(attached);
+    if (attachedKey !== this.publishedAttachedMachines) {
+      this.publishedAttachedMachines = attachedKey;
+      this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
+    }
     if (this.ctx.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='assignments'").toArray().length) await this.scheduleAlarm('assignments', null);
   }
 
@@ -1794,6 +1877,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const input = RuntimeIdentitySchema.parse(raw);
     return (await this.getRuntime(input)).historySearch(HistorySearchRequestSchema.parse(request));
   }
+  /** Exports the workspace's main conversation context (`clone` or `select`) as JSON for seeding a workspace forked from it. */
+  async runtimeExportContext(raw: unknown, request: { sourceWorkspaceName: string; handoff: unknown }): Promise<string> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    const handoff = WorkspaceContextHandoffSchema.parse(request.handoff);
+    if (handoff.mode === 'none') throw new Error('Context export requires mode clone or select');
+    await this.runtimeAccess(identity, false);
+    return JSON.stringify(await (await this.getRuntime(identity)).exportContext({ sourceWorkspaceName: request.sourceWorkspaceName, handoff }));
+  }
+
+  /** Idempotently imports a JSON-serialized `clone` or `select` context into a freshly created workspace's main conversation. */
+  async runtimeImportContext(raw: unknown, payloadJson: string): Promise<{ imported: boolean; entriesWritten: number }> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await this.runtimeAccess(identity, true);
+    const payload = JSON.parse(payloadJson) as ExportedWorkspaceContext;
+    return (await this.getRuntime(identity)).importContext(payload);
+  }
 
   /** A `read` or `grep` of a tool output this workspace kept, for a conversation of another workspace in the project
    * (the caller applied history_read's rule). It reads the stored pages without opening the runtime. */
@@ -1827,7 +1926,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         return value;
       });
       const state = this.get();
-      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime });
+      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() });
       this.changes.wake();
       return { status: 'ok', value };
     } catch (error) {

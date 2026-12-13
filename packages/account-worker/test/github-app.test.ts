@@ -116,13 +116,13 @@ async function createApp(key: RsaKey): Promise<void> {
 }
 
 /** GitHub's side of one installation: it answers only JWTs the App key signed and the token it issued. */
-function installationApi(key: RsaKey, installationId: number, account: string, repositories: { names: string[] }): void {
+function installationApi(key: RsaKey, installationId: number, account: string, repositories: { names: string[]; permissions?: Record<string, string> }): void {
   network.use(
     http.get(`${API}/app/installations/${installationId}`, async ({ request }) => {
       if (!await verifiedClaims(bearer(request), key.publicKey)) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
       return HttpResponse.json({
         id: installationId, account: { login: account, type: 'Organization' }, repository_selection: 'selected',
-        permissions: { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
+        permissions: repositories.permissions ?? { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
       });
     }),
     http.post(`${API}/app/installations/${installationId}/access_tokens`, async ({ request }) => {
@@ -641,6 +641,35 @@ describe('GitHub App', () => {
     expect(await authority.operationRequest(queued?.id ?? '')).toEqual({ detect: 'push' });
   });
 
+  it('queues automatic Update base on ordinary pushes to base branch only when autoUpdate is enabled', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    const pantry = await project('Pantry auto', 'https://github.com/inkibra/pantry');
+    installationApi(key, 92, 'inKibra', { names: ['inKibra/pantry'] });
+    expect(outcome(await setupCallback(92, 'install', await installState())).get('github')).toBe('installed');
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${pantry.id}`);
+    const history = artifactsHistory();
+    const root = history.commit([], `project-${pantry.id}`);
+    history.ref(`project-${pantry.id}`, 'refs/heads/main', root);
+    const next = history.commit([root]);
+    const push = async (deliveryId: string, change: { ref: string; after: string; forced: boolean }) => {
+      const body = JSON.stringify({ installation: { id: 92 }, repository: { full_name: 'inKibra/pantry' }, deleted: false, ...change });
+      expect((await deliver('push', deliveryId, body, await signature(body))).status).toBe(202);
+      return (await github().state()).deliveries.find((delivery) => delivery.id === deliveryId)?.outcome;
+    };
+    const ops = async () => (await authority.visibleOperations()).filter((operation) => operation.kind === 'project.updateBase');
+
+    await authority.updateBaseRewrite({ autoUpdate: true });
+    expect(await push('push-other-branch', { ref: 'refs/heads/feature', after: next, forced: false })).toBe(`feature → ${next.slice(0, 7)} for 1 project`);
+    expect(await ops()).toEqual([]);
+
+    expect(await push('push-main-auto', { ref: 'refs/heads/main', after: next, forced: false })).toBe(`main → ${next.slice(0, 7)} for 1 project; base update queued in 1 project`);
+    const [queued] = await ops();
+    expect(queued).toMatchObject({ kind: 'project.updateBase', summary: 'main from origin (auto)' });
+    expect(await authority.operationRequest(queued?.id ?? '')).toEqual({ auto: 'push' });
+  });
+
   it('checks a covered origin only with an installation token, recording tracked branches it lacks as absent', async () => {
     const key = await rsaKey('pkcs1');
     await createApp(key);
@@ -762,6 +791,26 @@ describe('GitHub App', () => {
     await deliver('installation_repositories', 'coverage-changed-again', body, await signature(body));
     expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-4');
     expect((await github().repositoryToken('inKibra/pantry', 'read')).token).toBe('token-5');
+  });
+
+  it('includes actions, checks, pull_requests, and issues in repositoryToken only when granted on the installation', async () => {
+    const key = await rsaKey('pkcs1');
+    await createApp(key);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeProjectNotice').mockResolvedValue(undefined);
+    installationApi(key, 92, 'inKibra', {
+      names: ['inKibra/pantry'],
+      permissions: { metadata: 'read', contents: 'write', workflows: 'write', actions: 'write', checks: 'write', statuses: 'write', pull_requests: 'write', issues: 'write' },
+    });
+    expect(outcome(await setupCallback(92, 'install', await installState())).get('github')).toBe('installed');
+    const minted: Array<Record<string, unknown>> = [];
+    network.use(http.post(`${API}/app/installations/92/access_tokens`, async ({ request }) => {
+      minted.push(await request.json() as Record<string, unknown>);
+      return HttpResponse.json({ token: `tok-${minted.length}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+    }));
+    await github().repositoryToken('inKibra/pantry', 'read');
+    await github().repositoryToken('inKibra/pantry', 'write');
+    expect(minted[0]?.permissions).toEqual({ contents: 'read', metadata: 'read', actions: 'read', checks: 'read', statuses: 'read', pull_requests: 'read', issues: 'read' });
+    expect(minted[1]?.permissions).toEqual({ contents: 'write', workflows: 'write', metadata: 'read', actions: 'write', checks: 'read', statuses: 'read', pull_requests: 'write', issues: 'write' });
   });
 
   const read = (url: string, cookie?: string) => SELF.fetch(`${env.ACCOUNT_URL}/v1${url}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });

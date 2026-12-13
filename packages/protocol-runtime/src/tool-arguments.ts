@@ -98,10 +98,31 @@ const agentMessagingOptions = [
   z.strictObject({ op: z.literal('wait').describe('Wait for the next event: a reply, a finished job or an exited process; a message from the user also ends it.'), timeoutMs: z.number().int().min(1).max(300_000).default(30_000).describe('Longest to wait, at most 5 minutes (default 30 seconds).') }),
   z.strictObject({ op: z.enum(['list', 'status']).describe('list: every agent of this family; status: one.'), id: path.optional().describe('One agent to report; all when omitted.') }),
 ] as const;
+/** One entry ID or inclusive `[start, end]` entry ID range to copy verbatim from a source conversation. */
+export const RuntimeContextSelectionEntrySchema = z.union([
+  z.number().int().positive(),
+  z.array(z.number().int().positive()).min(2).max(2),
+]);
+/** Declarative transcript context selector for subagent spawns and workspace creation: copies the chosen
+ * transcript entries/ranges, optional compaction summary, drive documents, and `ghost_ask` pointer verbatim. */
+export const RuntimeContextSelectionSchema = z.strictObject({
+  compaction: z.boolean().optional().describe('Include the latest compaction summary from the source conversation, if any.'),
+  entries: z.array(RuntimeContextSelectionEntrySchema).max(64).optional().describe('Exact entry IDs or inclusive [start, end] entry ID ranges to include verbatim.'),
+  drive: z.array(z.string().min(1)).max(32).optional().describe('Drive document URLs (drive://workspace/..., drive://base/..., drive://workspaces/<id>/...) to include verbatim.'),
+  ghostRef: z.boolean().optional().describe('Include a ghost_ask pointer back to the source conversation at the fork point (default true).'),
+});
+export type RuntimeContextSelection = z.infer<typeof RuntimeContextSelectionSchema>;
+/** How a workspace created from another workspace or project base inherits conversation context. */
+export const WorkspaceContextHandoffSchema = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('none').describe('Start with an empty conversation (default).') }),
+  z.strictObject({ mode: z.literal('clone').describe('Clone the source conversation from its latest compaction entry through its latest completed entry (cache-warm prefix), with a ghost_ask pointer for earlier history.') }),
+  RuntimeContextSelectionSchema.extend({ mode: z.literal('select').describe('Seed the new workspace conversation with selected transcript entry IDs/ranges, optional compaction summary, drive documents, and a ghost_ask pointer.') }),
+]);
+export type WorkspaceContextHandoff = z.infer<typeof WorkspaceContextHandoffSchema>;
 export const RuntimeChildAgentsArgumentsSchema = z.discriminatedUnion('op', agentMessagingOptions);
 export const RuntimeAgentsArgumentsSchema = z.union([
   /** `agent` names a definition (omitted: a worker); `role` overrides the definition's model roles. */
-  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste, or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.'), cwd: path.optional().describe('Directory the agent works in, as cd takes it: its instructions carry that directory\'s AGENTS.md files and its commands run there.') }),
+  z.strictObject({ op: z.literal('spawn').describe('Start an agent on a task.'), task: path.describe('The complete task: everything the agent needs to know.'), name: path.optional().describe('Address to message it by.'), agent: path.optional().describe('Agent definition to use; a worker when omitted.'), role: path.optional().describe('Model role by id: default, deep, fast, taste or one the profile adds.'), background: z.boolean().default(false).describe('Let it outlive the foreground turn.'), cwd: path.optional().describe('Directory the agent works in, as cd takes it: its instructions carry that directory\'s AGENTS.md files and its commands run there.'), select: RuntimeContextSelectionSchema.optional().describe('Select exact transcript entries/ranges, optional compaction summary, drive:// documents, and a ghost_ask pointer to copy verbatim into the child before its task.') }),
   z.strictObject({ op: z.literal('stop').describe('Stop a child agent.'), id: path.describe('The child to stop.') }),
   RuntimeChildAgentsArgumentsSchema,
 ]);
@@ -243,6 +264,19 @@ export const RuntimeChatterTopicArgumentsSchema = z.object({
   if (value.fixedIn !== undefined && value.action !== 'resolve') context.addIssue({ code: 'custom', path: ['fixedIn'], message: 'fixedIn goes with resolve' });
 });
 export type RuntimeChatterTopicArguments = z.infer<typeof RuntimeChatterTopicArgumentsSchema>;
+/** `slack_post`: list this project's Slack channels opted into Workspace updates (with their descriptions), or post a
+ * short update/link from this workspace to one of them (optionally replying in a thread via `threadTs`). */
+export const RuntimeSlackPostArgumentsSchema = z.object({
+  action: z.enum(['post', 'channels']).optional().describe('post (default) sends text to Slack; channels lists the Slack channels opted into Workspace updates for this project, with their descriptions.'),
+  text: z.string().trim().min(1).max(1_500).optional().describe('The Slack mrkdwn message to post (up to 1,500 characters). GitSpace automatically prefixes the project and clickable workspace link. Never include secrets or raw logs.'),
+  channel: z.string().trim().min(1).max(80).optional().describe('Channel name (with or without #) when multiple channels accept updates for this project, or "all" to post to every opted-in channel. Optional when only one channel accepts updates.'),
+  threadTs: z.string().trim().min(1).max(64).optional().describe('Optional Slack thread timestamp returned by an earlier slack_post call to reply in that thread.'),
+}).strict().superRefine((value, context) => {
+  if ((value.action ?? 'post') === 'post' && (value.text === undefined || value.text.trim() === '')) {
+    context.addIssue({ code: 'custom', path: ['text'], message: 'text is required when posting to Slack (or pass action: "channels" to list channels)' });
+  }
+});
+export type RuntimeSlackPostArguments = z.infer<typeof RuntimeSlackPostArgumentsSchema>;
 /** `ghost_ask` (docs/GHOSTS-DESIGN.md §5.1): a new ghost of one session of the project (this conversation when both ids
  * are left out; a workspace's main conversation when only `conversationId` is), reading up to entry `until` when given,
  * or with `ghostId` alone a follow-up to a live ghost this conversation started. */

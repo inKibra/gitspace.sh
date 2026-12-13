@@ -381,6 +381,39 @@ describe('every repository\'s instructions', () => {
       expect(text).not.toContain('no commit');
     }
   });
+
+  it('lets a level\'s other reads settle before closing its handle when one tree read fails', async () => {
+    const store = artifacts();
+    const files: Record<string, string> = { 'AGENTS.md': 'Root rules.' };
+    for (let index = 0; index < 4; index++) files[`pkg-${index}/AGENTS.md`] = `Rules ${index}.`;
+    store.commit('workspace', files);
+    const events: string[] = [];
+    const waiting = Promise.withResolvers<void>();
+    const sibling = Promise.withResolvers<void>();
+    let childReads = 0;
+    const paced = store.code.pacedReader.bind(store.code);
+    vi.spyOn(store.code, 'pacedReader').mockImplementation(repository => {
+      const reader = paced(repository);
+      return { ...reader, async readTree(oid) {
+        const entries = await reader.readTree(oid);
+        if (entries?.some(entry => entry.name === 'pkg-0')) return entries;
+        const ordinal = childReads++;
+        if (ordinal === 0) throw new Error('tree read failed');
+        if (ordinal === 1) { waiting.resolve(); await sibling.promise; events.push('sibling settled'); }
+        return entries;
+      }, async close() { events.push('closed'); await reader.close(); } };
+    });
+    const loading = createRuntimeInstructionLoader({ code: store.code, repositories: () => [{ folder: '.', repository: 'workspace', ref: store.ref }] }).loadInstructions();
+    // The failed read has thrown and its sibling waits; one task later a walk that closed on the failure has closed.
+    await waiting.promise;
+    const tick = Promise.withResolvers<void>();
+    setTimeout(tick.resolve, 0);
+    await tick.promise;
+    expect(events).toEqual([]);
+    sibling.resolve();
+    await Promise.allSettled([loading]);
+    expect(events).toEqual(['sibling settled', 'closed']);
+  });
 });
 
 /** A repository with AGENTS.md one to three directories down, one in `node_modules`, and `width` directories under

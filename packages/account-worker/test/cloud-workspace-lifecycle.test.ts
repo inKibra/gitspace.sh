@@ -11,14 +11,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Result } from 'better-result';
 import { tenantRootPrivateKey } from './setup.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
-import { changeAgentWorkspace, queueBaseRewriteCheck, updateCloudProjectBase } from '../src/cloud-workspace-lifecycle.js';
+import { changeAgentWorkspace, queueAutoBaseUpdate, queueBaseRewriteCheck, updateCloudProjectBase } from '../src/cloud-workspace-lifecycle.js';
 import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { WORKER_VERSION } from '../src/storage-quarantine.js';
 import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-metadata.js';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
-import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
+import { MAX_CONCURRENT_WORKSPACE_OPERATIONS, ProjectAuthorityDO, selectRunnableOperations, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
@@ -1532,5 +1532,173 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: commit('4') });
     expect((await authority.getProject())?.rewrite).toMatchObject({ grant: null, lastReset: { kind: 'confirmed', from: commit('2'), to: commit('4'), kept: keptRef } });
     expect(notices.mock.calls.at(-1)?.[1]).toContain(`The replaced head is kept as ${keptRef}`);
+  });
+
+  it('auto-updates base when enabled and prompts the project agent to repair or explain on failure', async () => {
+    const { client, project, authority, settle } = await rewrittenProject('Auto-updated base');
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false } as never);
+
+    // Off by default: queueAutoBaseUpdate is a no-op.
+    expect(await queueAutoBaseUpdate(env, project.id, 'main', 'push')).toBeNull();
+    expect(submitted).not.toHaveBeenCalled();
+
+    // Enable auto-update via RPC.
+    expect(await client.project.remote.setAutoUpdateBase({ projectId: project.id, enabled: true })).toMatchObject({ status: 'ok', value: { enabled: true } });
+    expect((await authority.getProject())?.rewrite?.autoUpdate).toBe(true);
+
+    // Origin diverged while follow=false: the auto-update fails AND prompts the project agent to repair or explain.
+    const queued = await queueAutoBaseUpdate(env, project.id, 'main', 'push');
+    expect(queued).not.toBeNull();
+    expect(await settle(queued?.id ?? '')).toMatchObject({ state: 'failed' });
+    expect(submitted).toHaveBeenCalledTimes(1);
+    expect(submitted.mock.calls[0]?.[0]).toMatchObject({
+      projectId: project.id,
+      workspaceId: project.id,
+      requestId: `auto-update-base:${queued?.id}`,
+      whenBusy: 'followUp',
+      text: expect.stringContaining('Automatic Update base for branch `main` from origin failed (triggered by push'),
+    });
+    expect((submitted.mock.calls[0]?.[0] as { text: string }).text).toContain('repair it if you can safely do so');
+  });
+
+  it('does not fail or prompt the project agent when auto-update defers only because the base agent is busy', async () => {
+    const { client, project, authority, settle } = await rewrittenProject('Auto-updated busy base');
+    await authority.updateBaseRewrite({ follow: true });
+    const submitted = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSubmit').mockResolvedValue({ conversationId: 'root', accepted: true, deduplicated: false } as never);
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSetBaseBranch').mockRejectedValue(new Error('Stop the base workspace agent before moving it forward'));
+
+    expect(await client.project.remote.setAutoUpdateBase({ projectId: project.id, enabled: true })).toMatchObject({ status: 'ok', value: { enabled: true } });
+    const queued = await queueAutoBaseUpdate(env, project.id, 'main', 'push');
+    expect(queued).not.toBeNull();
+    expect(await settle(queued?.id ?? '')).toMatchObject({ state: 'succeeded' });
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
+  it('selectRunnableOperations enforces parallel cap, FIFO project barrier, same-workspace serialization, and symmetric stack exclusion', () => {
+    const makeOp = (id: string, workspaceId: string | null, kind = 'workspace.create') => ({
+      id, projectId: 'proj', workspaceId, kind, state: 'queued' as const, steps: [], error: null,
+      summary: null, revision: 1, createdBy: 'account', createdAt: '2026-12-09T00:00:00.000Z', updatedAt: '2026-12-09T00:00:00.000Z',
+      dismissedAt: null, restack: null,
+    });
+    const parents = new Map<string, string | null>([
+      ['w1', null], ['w2', null], ['w3', null], ['w4', 'w1'], ['w5', null],
+    ]);
+    const op1 = makeOp('op1', 'w1');
+    const op2 = makeOp('op2', 'w2');
+    const op3 = makeOp('op3', 'w3', 'workspace.archive');
+    const op4Stacked = makeOp('op4', 'w4');
+    const op5Same = makeOp('op5', 'w1', 'workspace.archive');
+    const op6Barrier = makeOp('op6', null, 'project.updateBase');
+    const op7AfterBarrier = makeOp('op7', 'w5');
+
+    // 1. Picks up to MAX_CONCURRENT (3) distinct independent workspace ops, skipping stacked w4 and same-ws w1.
+    expect(MAX_CONCURRENT_WORKSPACE_OPERATIONS).toBe(3);
+    const batch1 = selectRunnableOperations([op1, op4Stacked, op5Same, op2, op3, op6Barrier, op7AfterBarrier], new Map(), new Set(), parents, 3);
+    expect(batch1.map(op => op.id)).toEqual(['op1', 'op2', 'op3']);
+
+    // 2. Symmetric stack exclusion: if stacked child w4 is queued/running first, parent w1 cannot run concurrently.
+    const childFirst = selectRunnableOperations([op4Stacked, op1, op2], new Map(), new Set(), parents, 3);
+    expect(childFirst.map(op => op.id)).toEqual(['op4', 'op2']);
+
+    // 3. Strict FIFO project barrier: while w1 is in flight, project barrier waits AND op7AfterBarrier cannot leapfrog it.
+    const blockedByBarrier = selectRunnableOperations([op1, op6Barrier, op7AfterBarrier], new Map([['op1', op1]]), new Set(['op1']), parents, 3);
+    expect(blockedByBarrier).toEqual([]);
+
+    // 4. Once in-flight ops drain, project barrier runs solo.
+    const barrierSolo = selectRunnableOperations([op6Barrier, op7AfterBarrier], new Map(), new Set(), parents, 3);
+    expect(barrierSolo.map(op => op.id)).toEqual(['op6']);
+
+    // 5. While project barrier is running, nothing else dispatches.
+    expect(selectRunnableOperations([op6Barrier, op7AfterBarrier], new Map([['op6', op6Barrier]]), new Set(['op6']), parents, 3)).toEqual([]);
+  });
+
+  it('populates up to three independent workspaces concurrently inside one project alarm', async () => {
+    const { client, project, artifacts, authority, settle } = await cloudProject('Parallel creates');
+    const origCreateRepo = artifacts.createRepository.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    let arrived = 0;
+    const allThreeInFlight = Promise.withResolvers<void>();
+    artifacts.createRepository.mockImplementation(async (input) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      arrived += 1;
+      if (arrived === 3) allThreeInFlight.resolve();
+      // Rendezvous: only releases once all 3 creates are simultaneously inside createWorkspaceRepository.
+      await Promise.race([
+        allThreeInFlight.promise,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Expected 3 parallel creates, only saw ${arrived}`)), 5_000)),
+      ]);
+      try { return await origCreateRepo(input); }
+      finally { active -= 1; }
+    });
+
+    const [r1, r2, r3] = await Promise.all([
+      client.workspace.create({ projectId: project.id, name: 'Parallel 1', branch: 'feat/p1', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+      client.workspace.create({ projectId: project.id, name: 'Parallel 2', branch: 'feat/p2', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+      client.workspace.create({ projectId: project.id, name: 'Parallel 3', branch: 'feat/p3', phase: 'plan', sourceKind: 'base', sourceRef: '' }),
+    ]);
+    if (r1.status === 'error' || r2.status === 'error' || r3.status === 'error') throw new Error('Expected workspace creates to queue');
+
+    const settled = await Promise.all([
+      settle(r1.value.operation.id),
+      settle(r2.value.operation.id),
+      settle(r3.value.operation.id),
+    ]);
+    expect(peak).toBe(3);
+    expect(settled.map(op => op.state)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    const activeNames = (await authority.listWorkspaces()).filter(w => w.kind === 'worktree' && w.lifecycle === 'active').map(w => w.name).sort();
+    expect(activeNames).toEqual(['Parallel 1', 'Parallel 2', 'Parallel 3']);
+  });
+
+  it('self-heals a base checkpoint split-brain when checkpointRef holds an earlier clean main commit, but refuses a diverged checkpoint', async () => {
+    const { userId, project, artifacts } = await cloudProject('Base checkpoint split-brain');
+    const c1 = commit('1'), c2 = commit('2'), c3 = commit('3'), diverged = commit('d');
+    cloudHistory({ [c1]: [], [c2]: [c1], [c3]: [c2], [diverged]: [c1] });
+    const projectRepo = `project-${project.id}`;
+    const baseRepo = `workspace-${project.id}`;
+    const checkpointRef = `refs/gitspace/spaces/${project.id}/checkpoints`;
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c1);
+    artifacts.refs.set(`${baseRepo} refs/heads/main`, c1);
+
+    // Open base workspace at c1 so DO SQLite persists runtime_code_snapshot = c1.
+    const space = env.SPACE_AUTHORITY.getByName(`${userId}:${project.id}`);
+    const identity = { projectId: project.id, workspaceId: project.id };
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: c1, worktreeCommit: c1 });
+
+    // Simulate crash after an earlier base update pushed c2 to Artifacts checkpointRef before DO SQLite persisted it,
+    // while origin/main has now advanced to c3.
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c3);
+    artifacts.refs.set(`${baseRepo} refs/heads/main`, c2);
+    artifacts.refs.set(`${baseRepo} ${checkpointRef}`, c2);
+
+    await space.runtimeSetBaseBranch(identity, project.revision, 'main');
+    expect(artifacts.refs.get(`${baseRepo} refs/heads/main`)).toBe(c3);
+    expect(artifacts.refs.get(`${baseRepo} ${checkpointRef}`)).toBe(c3);
+    expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ headCommit: c3, worktreeCommit: c3 });
+
+    // Now simulate a genuine concurrent diverged commit on checkpointRef — Update base MUST refuse without clobbering it.
+    const c4 = commit('4');
+    cloudHistory({ [c1]: [], [c2]: [c1], [c3]: [c2], [c4]: [c3], [diverged]: [c1] });
+    artifacts.refs.set(`${projectRepo} refs/heads/main`, c4);
+    artifacts.refs.set(`${baseRepo} ${checkpointRef}`, diverged);
+    await runInDurableObject(space, async instance => {
+      await expect(instance.runtimeSetBaseBranch(identity, project.revision, 'main')).rejects.toThrow(/lacks, so it was not moved/);
+    });
+    expect(artifacts.refs.get(`${baseRepo} ${checkpointRef}`)).toBe(diverged);
+  });
+
+  it('fails workspace creation instead of activating when refs/heads/<branch> does not settle in Artifacts', async () => {
+    const { client, project, artifacts, authority, settle } = await cloudProject('Unsettled branch ref');
+    // Simulate setBranch returning without publishing refs/heads/<branch>.
+    artifacts.setBranch.mockImplementation(async () => {});
+
+    const queued = await client.workspace.create({ projectId: project.id, name: 'PR 298', branch: 'parth/pde-11976', phase: 'review', sourceKind: 'base', sourceRef: '' });
+    if (queued.status === 'error') throw queued.error;
+    const op = await settle(queued.value.operation.id);
+    expect(op.state).toBe('failed');
+    expect(op.error).toContain('did not settle');
+    const ws = await authority.getWorkspace(queued.value.workspace.id);
+    expect(ws?.lifecycle).toBe('failed');
   });
 });

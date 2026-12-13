@@ -1,4 +1,4 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, principalObject, spaceContextName } from './account-objects.js';
 import { attributedPrincipals } from './device-authority.js';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
+import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeSlackPostArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
 import { isSubagentToolCallAllowed, runtimeOperationIsReadOnly, workspaceActivity, workspaceBoard, RuntimeBashCommandArgumentsSchema, RuntimeSyncArgumentsSchema, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema } from '@gitspace/protocol-runtime';
@@ -50,7 +50,7 @@ import type { ProfileDecision } from '@gitspace/runtime-core/inference';
 import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgumentsSchema, RuntimeProcArgumentsSchema, RuntimeCodeSearchArgumentsSchema, questionState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
-import { changeAgentWorkspace, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
+import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
@@ -425,8 +425,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
       const profiles = (await acrossRelease(() => authority().currentEnvironment()))?.snapshot.profiles ?? [];
-      const ready = profiles.length ? await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).readyMachines(profiles) : {};
-      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready);
+      const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
+      const [ready, load] = await Promise.all([
+        profiles.length ? catalog.readyMachines(profiles) : Promise.resolve({}),
+        catalog.placementLoad(),
+      ]);
+      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready, load);
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
         if (needs.length && fleet.some(machine => machine.state === 'online')) {
@@ -823,6 +827,29 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     ];
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: lines.join('\n') }] };
   }
+  /** `slack_post`: list Slack channels opted into Workspace updates for this project (with descriptions), or post a
+   * short workspace update/link to one of them through the account's Slack app (bot token stays in the vault). */
+  async function slackPost(input: Invocation): Promise<RuntimeToolResult> {
+    const args = RuntimeSlackPostArgumentsSchema.parse(input.args);
+    const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+    if (args.action === 'channels') {
+      const channels = await acrossRelease(() => vault.slackUpdateChannels(identity.projectId));
+      return completed(input, { channels });
+    }
+    const base = identity.workspaceId === baseWorkspaceId;
+    const workspaceName = base
+      ? 'Project agent'
+      : (await acrossRelease(() => authority().getWorkspace(identity.workspaceId)))?.name ?? identity.workspaceId;
+    const result = await acrossRelease(() => vault.slackPostUpdate({
+      projectId: identity.projectId,
+      workspaceId: base ? null : identity.workspaceId,
+      workspaceName,
+      text: args.text ?? '',
+      ...(args.channel === undefined ? {} : { channel: args.channel }),
+      ...(args.threadTs === undefined ? {} : { threadTs: args.threadTs }),
+    }));
+    return completed(input, result);
+  }
   /** `chatter_read`: posts trimmed to what an agent reads, marked as untrusted material. The project agent also sees
    * each topic's sameness suggestion and whether it is marked for filing. */
   async function chatterRead(input: Invocation): Promise<RuntimeToolResult> {
@@ -1185,6 +1212,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'chatter_post') return await chatterPost(input);
       if (input.tool === 'chatter_read') return await chatterRead(input);
       if (input.tool === 'chatter_topic') return await chatterTopic(input);
+      if (input.tool === 'slack_post') return await slackPost(input);
       if (input.tool === 'ghost_ask') return await ghostAsk(input);
       if (input.tool === 'script') {
         const args = RuntimeScriptArgumentsSchema.parse(input.args);
@@ -1207,6 +1235,16 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             if (role.members.length === 0) throw new Error(`${role.name} can't ${what} ${target.name}: only a stack's head can instruct its members, and nothing is stacked on ${role.name}. The project agent can.`);
             if (!role.members.some(member => member.id === target.id)) throw new Error(`${role.name} can't ${what} ${target.name}: ${target.name} isn't in your stack. A stack's head reaches only the workspaces stacked on it; the project agent reaches any.`);
           } };
+        };
+        // When a person holds this calling agent's handle, creating or acting on a free workspace hands them its handle
+        // (and starts it as them so permitted personal providers admit role: default). Unheld agents leave targets free.
+        const callingHolder = async () => {
+          const actor = await actingFor(ctx.storage, input.conversationId);
+          const holders = env.USER_PROJECTS ? await workspaceHolders(env, identity.workspaceId) : [];
+          if (holders.length === 0) return { recipient: null as string | null, actor };
+          const candidate = !actor.system && holders.includes(actor.principalId) ? actor.principalId : holders[0]!;
+          const refused = await principalRefusal(env, candidate, identity.projectId, 'workspace.claim');
+          return { recipient: refused === null ? candidate : null, actor };
         };
         switch (args.method) {
           case 'get': case 'current': {
@@ -1258,10 +1296,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           }
           case 'answer': {
             const lead = await leader();
+            const { recipient } = await callingHolder();
             const posted = await proposeProjectAnswers({ runtime: options.runtime(), conversationId: input.conversationId, attemptId: input.attemptId, by: lead.by, answers: args.answers, async workspace(workspaceId) {
               const target = await authority().getWorkspace(workspaceId);
               if (!target || target.kind !== 'worktree') throw new Error(`Workspace ${workspaceId} is not a workspace in this project`);
               lead.check(target, 'answer for');
+              if (recipient) await claimFreeWorkspaceHandle(env, env.ACCOUNT_ID, identity.projectId, target.id, target.name, recipient);
               return { name: target.name, questions: await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).projectQuestions({ projectId: identity.projectId, workspaceId: target.id }) };
             } });
             return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: posted.text }] };
@@ -1272,11 +1312,20 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
             const lead = await leader();
             lead.check(target, 'start');
             if (target.lifecycle !== 'active') throw new Error(`Workspace ${target.name} is ${target.lifecycle}; only an active workspace can be started`);
+            const { recipient, actor } = await callingHolder();
+            const claimed = recipient ? await claimFreeWorkspaceHandle(env, env.ACCOUNT_ID, identity.projectId, target.id, target.name, recipient) : false;
+            const targetHolders = claimed ? [recipient!] : (env.USER_PROJECTS ? await workspaceHolders(env, target.id) : []);
+            const startActor = claimed && recipient
+              ? { principalId: recipient, via: actor.principalId === recipient ? actor.via : null, deviceId: actor.principalId === recipient ? actor.deviceId : null }
+              : !actor.system && targetHolders.includes(actor.principalId)
+                ? { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId }
+                : undefined;
             // The attempt names the request, so a retried call delivers the instruction once; only the turn it starts
             // reports, to this workspace.
             const accepted = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${target.id}`).runtimeStartFromProject({ projectId: identity.projectId, workspaceId: target.id }, {
               name: target.name, from: identity.workspaceId, requestId: `start:${input.attemptId}`, whenBusy: args.when === 'queue' ? 'followUp' : 'steer', onDone: args.onDone,
               text: `Instruction from ${lead.by.by === 'stack-head' ? `${lead.by.name}, the head of your stack` : 'the project agent'}:\n\n${args.instruction}`,
+              ...(startActor ? { actor: startActor } : {}),
             });
             // `historyFrom` reads the instruction and everything the workspace does after it: history_read { workspaceId, offset: historyFrom }.
             return completed(input, { workspaceId: target.id, name: target.name, conversationId: accepted.conversationId ?? null, historyFrom: accepted.historyFrom ?? null });
@@ -1285,11 +1334,19 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           case 'link': {
             // Any agent of the project links this workspace or a named one; the project agent names one.
             const workspaceId = args.workspaceId ?? identity.workspaceId;
+            if (workspaceId !== baseWorkspaceId) {
+              const { recipient } = await callingHolder();
+              const target = recipient ? await authority().getWorkspace(workspaceId) : null;
+              if (recipient && target && target.kind === 'worktree') await claimFreeWorkspaceHandle(env, env.ACCOUNT_ID, identity.projectId, target.id, target.name, recipient);
+            }
             const by = identity.workspaceId === baseWorkspaceId ? 'the project agent' : `the agent of ${(await authority().getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId}`;
             return completed(input, automationValue(await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).link({ projectId: identity.projectId, subject: args.subject, workspaceId, source: 'agent', detail: by })));
           }
           case 'unlink': return completed(input, { unlinked: await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).unlink({ projectId: identity.projectId, subject: args.subject }) });
-          default: return completed(input, await changeAgentWorkspace(env, identity, args, `conversation:${input.conversationId}`));
+          default: {
+            const { recipient } = await callingHolder();
+            return completed(input, await changeAgentWorkspace(env, identity, args, `conversation:${input.conversationId}`, recipient));
+          }
         }
       }
       if (input.tool === 'space_automations') {
@@ -1564,7 +1621,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       // A main conversation's Goal, Workflow and Rubric, said again whenever one of them changes.
       if (!(await options.runtime().browserConversation(input.conversationId)).root) return [];
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
-      const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
+      const context = accountObject(env.SPACE_CONTEXT, spaceContextName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
       const [goal, workflow, rubric] = await Promise.all([context.getGoal(owned), context.getWorkflow(owned), context.getRubric(owned)]);
       const text = `Current canonical workspace instructions. These replace prior Goal, Workflow, and Rubric instructions. Follow the latest requirements and gates unless the user tells you otherwise.\n${JSON.stringify({ goal, workflow, rubric })}`;
       return [{ key: 'canonical', version: await sha256Hex(text), text }];

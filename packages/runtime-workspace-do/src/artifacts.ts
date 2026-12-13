@@ -33,7 +33,7 @@ const SEED_CREATE_ATTEMPTS = 5;
 /** Forks of a new workspace's repository tried while an interrupted fork still holds its name, deleting it before each
  * retry and waiting 0.5 s, 1 s, 2 s and 4 s: Artifacts refuses a name for about 2 s after deleting it. */
 const WORKSPACE_FORK_ATTEMPTS = 5;
-type RepositoryReads = Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'readFile' | 'info' | 'createToken' | 'revokeToken'>;
+type RepositoryReads = Omit<Pick<ArtifactsRepo, 'readTree' | 'readBlob' | 'readCommit' | 'readFile' | 'info' | 'createToken' | 'revokeToken'>, 'readBlob'> & { readBlob(oid: string, maxBytes?: number): Promise<Blob | null> };
 /** One Artifacts read, tried up to READ_ATTEMPTS times; the error that stands names the call and the object, since the
  * provider's own message names neither. */
 async function attemptRead<T>(operation: string, oid: string, call: () => Promise<T>): Promise<T> {
@@ -51,7 +51,7 @@ const LOADED_BLOB_BYTES = 8 * 1024 * 1024;
 /** A blob's bytes arrive when it is read, not when the call returns; reading them inside the attempt retries and names
  * a failure to fetch them. A larger blob comes back unread: readers refuse it by its size, so its bytes are never
  * fetched (one that reads it anyway reads it outside the retry). */
-const loadedBlob = async (blob: Blob | null) => blob && blob.size <= LOADED_BLOB_BYTES ? new Blob([await blob.arrayBuffer()]) : blob;
+const loadedBlob = async (blob: Blob | null, maxBytes = LOADED_BLOB_BYTES) => blob && blob.size <= maxBytes ? new Blob([await blob.arrayBuffer()]) : blob;
 /** The repository handle as merges and listings use it: reads paced and retried, each tree read once (the versions a
  * merge compares share most of their directories), writes passed through. */
 function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
@@ -77,7 +77,7 @@ function pacedRepository(repo: ArtifactsRepo): RepositoryReads {
       }
       return entries;
     },
-    readBlob: oid => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid))),
+    readBlob: (oid, maxBytes) => read('readBlob', oid, async () => loadedBlob(await repo.readBlob(oid), maxBytes)),
     readCommit: oid => read('readCommit', oid, () => repo.readCommit(oid)),
     readFile: query => read('readFile', `${query.ref}:${query.path}`, async () => loadedBlob(await repo.readFile(query))),
     info: () => repo.info(),
@@ -141,7 +141,7 @@ export function isSupportedBranchName(branch: string): boolean {
 /** Object reads through one repository handle, opened by the first read; `close` releases it. */
 export interface ArtifactsRepositoryReader {
   readTree(oid: string): Promise<ArtifactsTreeEntry[] | null>;
-  readBlob(oid: string): Promise<Blob | null>;
+  readBlob(oid: string, maxBytes?: number): Promise<Blob | null>;
   readCommit(oid: string): Promise<ArtifactsCommitMetadata | null>;
   log(commit: string, limit: number): Promise<ArtifactsCommitMetadata[]>;
   close(): Promise<void>;
@@ -222,16 +222,26 @@ export class ArtifactsCodeStore {
   /** A request's many object reads share one handle instead of opening one per object. */
   reader(repository: string): ArtifactsRepositoryReader {
     const name = repositorySchema.parse(repository);
-    let opened: Promise<ArtifactsRepo> | null = null;
-    const repo = () => opened ??= this.binding.get(name);
+    let opened: Promise<{ handle: ArtifactsRepo; paced: RepositoryReads }> | null = null;
+    const open = () => {
+      if (!opened) {
+        opened = this.open(name).then(handle => ({ handle, paced: pacedRepository(handle) }));
+        void opened.catch(() => { opened = null; });
+      }
+      return opened;
+    };
     return {
-      readTree: async oid => (await repo()).readTree(commitSchema.parse(oid)),
-      readBlob: async oid => (await repo()).readBlob(commitSchema.parse(oid)),
-      readCommit: async oid => (await repo()).readCommit(commitSchema.parse(oid)),
-      log: async (commit, limit) => (await repo()).log({ ref: commitSchema.parse(commit), limit }),
+      readTree: async oid => { const ref = commitSchema.parse(oid); return (await open()).paced.readTree(ref); },
+      readBlob: async (oid, maxBytes) => { const ref = commitSchema.parse(oid); return (await open()).paced.readBlob(ref, maxBytes); },
+      readCommit: async oid => { const ref = commitSchema.parse(oid); return (await open()).paced.readCommit(ref); },
+      log: async (commit, limit) => {
+        const ref = commitSchema.parse(commit);
+        const { handle } = await open();
+        return attemptRead('log', ref, () => handle.log({ ref, limit }));
+      },
       close: async () => {
-        const handle = await opened?.catch(() => null);
-        if (handle) await disposeArtifactsRepository(handle);
+        const entry = await opened?.catch(() => null);
+        if (entry) await disposeArtifactsRepository(entry.handle);
       },
     };
   }
@@ -264,36 +274,58 @@ export class ArtifactsCodeStore {
 
   /** The first checkpoint of a workspace: its branch tip, or `source`, another workspace's checkpoint (uncommitted
    * edits included) whose objects its fork holds. */
-  async initialCheckpoint(repository: string, workspaceId: string, branch: string, source: RuntimeGitCheckpoint | null = null) {
-    const commit = await this.resolveRef(repository, `refs/heads/${branch}`);
+  async initialCheckpoint(
+    repository: string,
+    workspaceId: string,
+    branch: string,
+    source: RuntimeGitCheckpoint | null = null,
+    recovery: { fallbackCommit?: string | null; recoverFromCheckpointRef?: boolean } | null = null,
+  ) {
+    let commit = await this.resolveRef(repository, `refs/heads/${branch}`);
     const repo = await this.binding.get(repositorySchema.parse(repository));
     const checkpointRef = `refs/gitspace/spaces/${workspaceId}/checkpoints`;
     // Creation is replayable at the same tip (a concurrent first read creates it too), but never rewinds an advanced ref.
-    const createCheckpointRef = async (target: string) => {
+    const createRef = async (ref: string, target: string) => {
       const info = await repo.info();
       const token = await repo.createToken('write', 60);
-      try { await publishRef({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref: checkpointRef, previous: null, commit: target }); }
-      catch (error) { if (await this.resolveRef(repository, checkpointRef) !== target) throw error; }
+      try { await publishRef({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref, previous: null, commit: target }); }
+      catch (error) {
+        const current = ref.startsWith('refs/heads/') ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
+        if (current !== target) throw error;
+      }
       finally { await repo.revokeToken(token.id); }
     };
     try {
       if (source) {
         if (!await repo.readCommit(source.worktreeCommit)) throw new Error(`The source workspace's working copy ${source.worktreeCommit} is not in ${repository}`);
-        await createCheckpointRef(source.worktreeCommit);
+        await createRef(checkpointRef, source.worktreeCommit);
         return { ...source, checkpointRef, branch };
       }
       if (commit === null) {
         // A missing destination branch in a populated fork is not an empty import.
         // HEAD is represented by omitting ref, not by the literal string "HEAD".
-        if ((await repo.log({ limit: 1 })).length > 0) return null;
-        const initial = await initializeArtifactsRepository(repo, { workspaceId, branch });
-        return { checkpointRef, headCommit: null, branch, indexCommit: initial.indexCommit, trackedWorktreeCommit: initial.trackedWorktreeCommit, worktreeCommit: initial.worktreeCommit, indexTree: initial.tree, worktreeTree: initial.tree };
+        if ((await repo.log({ limit: 1 })).length > 0) {
+          if (!recovery) return null;
+          // Self-heal a populated workspace fork whose branch ref was not published (or lost)
+          // if the workspace's own checkpoint ref or recorded source commit is already present.
+          const checkpointTip = recovery.recoverFromCheckpointRef ? await this.resolveAdvertisedRef(repository, checkpointRef) : null;
+          const fallback = recovery.fallbackCommit ?? null;
+          const recovered = checkpointTip && await repo.readCommit(checkpointTip)
+            ? checkpointTip
+            : (fallback && await repo.readCommit(fallback) ? fallback : null);
+          if (!recovered) return null;
+          await createRef(`refs/heads/${branch}`, recovered);
+          commit = recovered;
+        } else {
+          const initial = await initializeArtifactsRepository(repo, { workspaceId, branch });
+          return { checkpointRef, headCommit: null, branch, indexCommit: initial.indexCommit, trackedWorktreeCommit: initial.trackedWorktreeCommit, worktreeCommit: initial.worktreeCommit, indexTree: initial.tree, worktreeTree: initial.tree };
+        }
       }
       const metadata = await repo.readCommit(commit);
       if (!metadata) throw new Error('Initial workspace commit is unavailable');
       // A fork holds the source's default branch, and this workspace's checkpoint ref only where creation copied the
       // commit it starts from there. Publish that ref before the runtime can persist or hand out its checkpoint.
-      await createCheckpointRef(commit);
+      await createRef(checkpointRef, commit);
       return { checkpointRef, headCommit: commit, branch, indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: metadata.treeHash, worktreeTree: metadata.treeHash };
     } finally { await disposeArtifactsRepository(repo); }
   }
@@ -445,8 +477,7 @@ export class ArtifactsCodeStore {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('write', TRANSFER_LEASE_SECONDS)]);
       const auth: GitHttpAuth = { kind: 'bearer', token: token.plaintext };
       try {
-        const from = previous === 'replace' ? (await readAdvertisedRefs({ remote: info.remote, auth, refPrefix: ref })).get(ref) ?? null : previous;
-        await transferCommit({ source: origin, destination: { remote: info.remote, auth }, ref, previous: from, commit, negotiation, held: async held => await repo.readCommit(held) !== null });
+        await transferCommit({ source: origin, destination: { remote: info.remote, auth }, ref, previous, commit, negotiation, held: async held => await repo.readCommit(held) !== null });
       } finally { await repo.revokeToken(token.id); }
     } finally { await disposeArtifactsRepository(repo); }
   }
@@ -546,17 +577,26 @@ export class ArtifactsCodeStore {
    * checkpoint ref holds `start`, so no commit the workspace starts from is left unreferenced. */
   async createWorkspaceRepository(input: { workspaceId: string; name: string; donor: string; source: string; start: string | null }): Promise<ArtifactsRepoInfo> {
     const { workspaceId, name, source, start } = input;
-    if (!await this.find(name)) {
+    const existed = await this.find(name);
+    const forkFromDonor = async () => {
       const donor = await this.find(input.donor) ? input.donor : source;
       try { await this.forkDefaultBranch(donor, name); }
       catch (error) { throw new Error(`Forking the default branch of ${donor} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
-    }
+    };
+    if (!existed) await forkFromDonor();
     const checkpointRef = `refs/gitspace/spaces/${workspaceId}/checkpoints`;
     if (start !== null) {
       try { await this.copyCommit(source, name, checkpointRef, start, 'replace'); }
-      catch (error) { throw new Error(`Copying ${start} from ${source} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+      catch (error) {
+        // A retried creation may hold a stale fork from before the donor base updated: re-fork from the current donor once.
+        if (!existed) throw new Error(`Copying ${start} from ${source} into ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        await this.deleteRepository(name);
+        await forkFromDonor();
+        try { await this.copyCommit(source, name, checkpointRef, start, 'replace'); }
+        catch (retryError) { throw new Error(`Copying ${start} from ${source} into ${name} failed: ${retryError instanceof Error ? retryError.message : String(retryError)}`, { cause: retryError }); }
+      }
     }
-    const repo = await this.binding.get(name);
+    const repo = await this.binding.get(repositorySchema.parse(name));
     try {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
       try { await deleteRefsExcept({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, keep: ref => ref.startsWith('refs/heads/') || ref.startsWith(`refs/gitspace/spaces/${workspaceId}/`) }); }
@@ -649,13 +689,51 @@ export class ArtifactsCodeStore {
     } finally { await disposeArtifactsRepository(target); }
   }
 
+  /** Whether `destination`'s recent history at `from` shares no commit with `source` (including shallow roots whose
+   * commits are absent from `source`, or deeper windows with `negotiation.disjoint`). */
+  async isDisjoint(source: string, destination: string, from: string | null): Promise<boolean> {
+    const [origin, target] = await Promise.all([
+      this.binding.get(repositorySchema.parse(source)),
+      this.binding.get(repositorySchema.parse(destination)),
+    ]);
+    try {
+      const window = await target.log({ ...(from === null ? {} : { ref: from }), limit: NEGOTIATION_WINDOW });
+      if (window.length === 0) return true;
+      for (const entry of window) {
+        if (await origin.readCommit(entry.hash) !== null) return false;
+      }
+      return true;
+    } finally {
+      await Promise.all([disposeArtifactsRepository(origin), disposeArtifactsRepository(target)]);
+    }
+  }
+
+  /** Replaces a clean base workspace's repository by re-forking `source`'s default branch and pointing `refs/heads/<branch>`
+   * and `checkpointRef` at `commit`. Avoids a full-tree HTTP git-receive-pack transfer when the base checkout is disjoint
+   * from `source` (for example after a rewritten/force-pushed base branch). */
+  async reforkBaseRepository(input: { workspaceId: string; source: string; destination: string; branch: string; checkpointRef: string; commit: string }): Promise<void> {
+    const { workspaceId, source, destination, branch, checkpointRef, commit } = input;
+    commitSchema.parse(commit);
+    await this.deleteRepository(destination);
+    await this.forkDefaultBranch(source, destination);
+    await this.copyCommit(source, destination, `refs/heads/${branch}`, commit, 'replace');
+    await this.copyCommit(source, destination, checkpointRef, commit, 'replace');
+    const repo = await this.binding.get(repositorySchema.parse(destination));
+    try {
+      const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
+      try { await deleteRefsExcept({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, keep: ref => ref.startsWith('refs/heads/') || ref.startsWith(`refs/gitspace/spaces/${workspaceId}/`) }); }
+      finally { await repo.revokeToken(token.id); }
+    } finally { await disposeArtifactsRepository(repo); }
+  }
+
   /** Fetch an origin ref omitted by the initial import. Keep its objects and exact ref in Artifacts so creation retries
    * no longer depend on the origin. Origin redirects are refused. */
   async importSourceRef(project: ProjectCode, url: string, ref: string, credentials: OriginCredentials): Promise<string> {
     const origin = new URL(url);
     if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash) throw new Error('Source import requires a credential-free HTTPS repository root without redirects');
     const branch = ref.startsWith('refs/heads/') && isSupportedBranchName(ref.slice('refs/heads/'.length));
-    if (!branch && !/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head)$/u.test(ref)) throw new Error('Unsupported source ref');
+    const pull = /^refs\/pull\/[1-9][0-9]*\/head$/u.test(ref);
+    if (!branch && !pull && !/^refs\/tags\/.+$/u.test(ref)) throw new Error('Unsupported source ref');
     const { repository } = project;
     const existing = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (existing !== null) return existing;
@@ -663,7 +741,7 @@ export class ArtifactsCodeStore {
     const advertised = await readAdvertisedRefs({ remote: origin.href, auth, refPrefix: ref });
     const object = advertised.get(ref);
     if (!object) throw new SourceRefMissingError({ ref, message: `Source ref ${ref} is not advertised by the ${auth === null ? 'public ' : ''}origin` });
-    await this.fetchIntoRepository(repository, { remote: origin.href, auth }, ref, object, null);
+    await this.fetchIntoRepository(repository, { remote: origin.href, auth }, ref, object, pull ? 'replace' : null);
     const commit = branch ? await this.resolveRef(repository, ref) : await this.resolveAdvertisedRef(repository, ref);
     if (!commit) throw new Error(`Imported source ref ${ref} does not resolve to a commit`);
     return commit;
@@ -685,14 +763,14 @@ export class ArtifactsCodeStore {
     return head;
   }
 
-  /** Resolve imported tags and PR heads from advertised refs, peeling annotated tags through the binding. */
+  /** Resolve imported tags, PR heads, and workspace checkpoint refs from advertised refs, peeling annotated tags through the binding. */
   async resolveAdvertisedRef(repository: string, ref: string): Promise<string | null> {
-    if (!/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head)$/u.test(ref)) throw new Error('Unsupported advertised ref');
+    if (!/^refs\/(?:tags\/.+|pull\/[1-9][0-9]*\/head|gitspace\/.+)$/u.test(ref)) throw new Error('Unsupported advertised ref');
     const repo = await this.binding.get(repositorySchema.parse(repository));
     try {
       const [info, token] = await Promise.all([repo.info(), repo.createToken('read', 60)]);
       try {
-        const refs = await readAdvertisedRefs({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext } });
+        const refs = await readAdvertisedRefs({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, refPrefix: ref });
         const peeled = refs.get(`${ref}^{}`);
         if (peeled) return peeled;
         const value = refs.get(ref);

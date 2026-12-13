@@ -10,7 +10,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
 import { assistantThread } from '../src/assistant-thread.js';
-import { migrateSlackTables } from '../src/slack-app.js';
+import { migrateSlackTables, slackManifest } from '../src/slack-app.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -18,7 +18,7 @@ const CREDENTIALS = { clientId: '1234567890.9876543210', clientSecret: 'a1'.repe
 const BOT_TOKEN = 'xoxb-crumb-bot-token';
 const CALLBACK = `${env.ACCOUNT_URL}/slack/oauth/callback`;
 /** Every scope the manifest asks for, as an install from it grants them. */
-const GRANTED = ['chat:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
+const GRANTED = ['chat:write', 'reactions:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', 'channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'];
 
 const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
 
@@ -70,6 +70,8 @@ function slackApi(postStatus = 200, people: Readonly<Record<string, SlackPerson>
       seen.replies.push({ channel: String(form.get('channel')), user: String(form.get('user')), text: String(form.get('text')) });
       return HttpResponse.json({ ok: true, message_ts: '1.2' });
     }),
+    http.post(`${API}/reactions.add`, () => HttpResponse.json({ ok: true })),
+    http.post(`${API}/reactions.remove`, () => HttpResponse.json({ ok: true })),
     // The conversation an answer reads: no earlier messages.
     http.post(`${API}/conversations.info`, () => HttpResponse.json({ ok: true, channel: { id: 'C0KITCHEN', name: 'kitchen-dev' } })),
     http.post(`${API}/conversations.history`, () => HttpResponse.json({ ok: true, messages: [] })),
@@ -196,7 +198,7 @@ describe('Slack channels and posts (K1)', () => {
     expect(listed.channels.map((channel) => [channel.name, channel.kinds])).toEqual([['kitchen-dev', ['phase']], ['kitchen-merges', ['merged']], ['ledger-dev', ['phase']]]);
     expect(await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).append([phaseMove('move-1', ids.crumb)])).toBe(1);
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
-    expect(seen.posts).toEqual([{ channel: 'C0KITCHEN', text: '*Crumb* · slot-holds moved into Review' }]);
+    expect(seen.posts).toEqual([{ channel: 'C0KITCHEN', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-slot-holds|slot-holds> moved into Review` }]);
     // The same post sent directly says how many channels took it: Ledger's and the merges channel did not.
     expect(await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'slot-holds', to: 'review' })).toBe(1);
   });
@@ -495,6 +497,94 @@ describe('@GitSpace answers (K2)', () => {
       expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_seen', 'slack_states', 'slack_users']);
       expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id, assistant_view FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null, assistant_view: 0 }]);
     });
+  });
+
+  it('keeps Slack manifest descriptions within Slack’s 140-character limit', () => {
+    const manifest = slackManifest('https://work.infspace.dev', true);
+    expect(manifest.display_information.description.length).toBeLessThanOrEqual(140);
+    expect((manifest.features as { assistant_view?: { assistant_description: string } }).assistant_view?.assistant_description.length).toBeLessThanOrEqual(140);
+  });
+
+  it('finds bot channels via users.conversations even when conversations.list does not return them', async () => {
+    const seen = slackApi(200);
+    network.use(
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({ ok: true, channels: [{ id: 'C0DEEP', name: 'banking-ai-core' }], response_metadata: { next_cursor: '' } })),
+      http.post(`${API}/conversations.list`, () => HttpResponse.json({ ok: true, channels: [], response_metadata: { next_cursor: '' } })),
+    );
+    const ids = await projects();
+    await install();
+    const state = await vault().setSlackChannel(env.ACCOUNT_ID, { channel: '#banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] });
+    expect(state.channels).toEqual([expect.objectContaining({ channelId: 'C0DEEP', name: 'banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] })]);
+    await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'PR #42', workspaceId: 'w-42', to: 'review' });
+    expect(seen.posts).toEqual([{ channel: 'C0DEEP', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-42|PR #42> moved into Review` }]);
+  });
+
+  it('posts workspace updates with channel descriptions, disambiguates multiple channels, supports threadTs, and rate-limits', async () => {
+    const posted: Array<{ channel: string; text: string; threadTs: string | null }> = [];
+    slackApi(200);
+    network.use(
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({
+        ok: true,
+        channels: [{ id: 'C0ENG', name: 'eng-v6' }, { id: 'C0REL', name: 'v6-releases' }],
+        response_metadata: { next_cursor: '' },
+      })),
+      http.post(`${API}/chat.postMessage`, async ({ request }) => {
+        const form = await request.formData();
+        posted.push({ channel: String(form.get('channel')), text: String(form.get('text')), threadTs: form.get('thread_ts') === null ? null : String(form.get('thread_ts')) });
+        return HttpResponse.json({ ok: true, ts: `1700000000.00${posted.length}` });
+      }),
+    );
+    const ids = await projects();
+    await install();
+    // No channels opted into updates yet
+    const none = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Ready' });
+    expect(none.status).toBe('none');
+
+    // One opted-in channel with description: omitting channel posts directly
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'eng-v6', projectIds: [ids.crumb], kinds: ['phase', 'updates'], description: 'PR change guides and dev notes' });
+    const single = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Change guide ready.' });
+    expect(single.status).toBe('posted');
+    expect(posted).toEqual([{ channel: 'C0ENG', threadTs: null, text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-1|PR #1>\nChange guide ready.` }]);
+
+    // Add a second opted-in channel: omitting channel returns ambiguous with both descriptions
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'v6-releases', projectIds: [ids.crumb], kinds: ['updates'], description: 'Deploy announcements only' });
+    const ambig = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Shipped!' });
+    expect(ambig.status).toBe('ambiguous');
+    expect(ambig.channels).toEqual([
+      { channelId: 'C0ENG', name: 'eng-v6', description: 'PR change guides and dev notes' },
+      { channelId: 'C0REL', name: 'v6-releases', description: 'Deploy announcements only' },
+    ]);
+    expect(ambig.message).toContain('#eng-v6 (PR change guides and dev notes)');
+    expect(ambig.message).toContain('#v6-releases (Deploy announcements only)');
+
+    // Picking a specific channel + threadTs posts there cleanly
+    const targeted = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: '#v6-releases', threadTs: '1700000000.001', text: 'Rollout green.' });
+    expect(targeted.status).toBe('posted');
+    expect(posted[1]).toMatchObject({ channel: 'C0REL', threadTs: '1700000000.001' });
+
+    // Unknown/unsubscribed channel is refused with allowed list
+    const refused = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'random', text: 'Hi' });
+    expect(refused.status).toBe('not_allowed');
+
+    // Rate limit: 3 more posts hit 5 total, 6th is rate_limited
+    for (let i = 0; i < 3; i++) {
+      const ok = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'eng-v6', text: `Update ${i}` });
+      expect(ok.status).toBe('posted');
+    }
+    const limited = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', channel: 'eng-v6', text: 'Too many' });
+    expect(limited.status).toBe('rate_limited');
+  });
+
+  it('persists and clears an explicit Slack assistant model override', async () => {
+    slackApi(200);
+    await install();
+    expect(await vault().slackAssistantModel()).toBeNull();
+    const set = await vault().setSlackAssistantModel({ model: 'google-vertex/gemini-4-neon:medium' });
+    expect(set.app?.assistantModel).toBe('google-vertex/gemini-4-neon:medium');
+    expect(await vault().slackAssistantModel()).toBe('google-vertex/gemini-4-neon:medium');
+    const cleared = await vault().setSlackAssistantModel({ model: null });
+    expect(cleared.app?.assistantModel).toBeUndefined();
+    expect(await vault().slackAssistantModel()).toBeNull();
   });
 });
 

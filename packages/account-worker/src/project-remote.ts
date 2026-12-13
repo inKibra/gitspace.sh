@@ -2,7 +2,7 @@ import { accountObject } from './account-objects.js';
 import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { ArtifactsCodeStore, artifactsProjectRepository, GitDiscoveryError, projectCode, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
 import { readBaseDivergence } from './base-rewrite.js';
-import { queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
+import { queueAutoBaseUpdate, queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
 import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 
 /**
@@ -49,6 +49,10 @@ export async function refreshProjectRemote(env: Env, userId: string, projectId: 
     console.warn(JSON.stringify({ event: 'base_rewrite_check_failed', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
   if (heads.length > 0) await authority.recordRemoteHeads(heads);
+  if (base !== null && (project.rewrite?.autoUpdate ?? false)) {
+    const updated = await authority.getProject();
+    if (updated?.remote?.behind && !updated.rewrite?.diverged) await queueAutoBaseUpdate(env, project.id, project.baseBranch, 'check');
+  }
 }
 
 /** Whether origin's head of the base branch, `origin`, rewrote it: a head the project's copy neither holds nor reaches

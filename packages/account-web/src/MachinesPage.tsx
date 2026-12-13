@@ -20,7 +20,7 @@ export interface MachinesPageProps {
   /** Undefined while the directory loads. */
   machines: readonly FleetMachineDefinition[] | undefined;
   placements: readonly SpacePlacementView[];
-  workspaces: readonly { id: string; projectId: string; name: string }[];
+  workspaces: readonly { id: string; projectId: string; name: string; lifecycle?: string; archivedAt?: string | null; attachedMachineIds?: readonly string[] }[];
   projects: readonly { id: string; name: string }[];
   /** The MCP servers pinned to machines that the viewer sees: their own, and the team's they manage or lead a project
    * of; `projects`: where a team server is on, by name, among those. */
@@ -38,12 +38,29 @@ export interface MachinesPageProps {
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
 export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
-  const runs = (machineId: string) => placements.filter((placement) => placement.holderId === machineId).map((placement) => ({
-    projectId: placement.projectId,
-    workspaceId: placement.spaceId === placement.projectId ? null : placement.spaceId,
-    name: workspaces.find((workspace) => workspace.projectId === placement.projectId && workspace.id === placement.spaceId)?.name
-      ?? projects.find((project) => project.id === placement.projectId)?.name ?? placement.spaceId,
-  }));
+  const runs = (machineId: string) => {
+    const items: Array<{ projectId: string; workspaceId: string | null; name: string }> = [];
+    const seen = new Set<string>();
+    const add = (projectId: string, workspaceId: string | null, name: string) => {
+      const key = `${projectId}/${workspaceId ?? ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push({ projectId, workspaceId, name });
+    };
+    for (const placement of placements) {
+      if (placement.holderId !== machineId) continue;
+      const workspaceId = placement.spaceId === placement.projectId ? null : placement.spaceId;
+      const name = workspaces.find((workspace) => workspace.projectId === placement.projectId && workspace.id === placement.spaceId)?.name
+        ?? projects.find((project) => project.id === placement.projectId)?.name ?? placement.spaceId;
+      add(placement.projectId, workspaceId, name);
+    }
+    for (const workspace of workspaces) {
+      if (workspace.archivedAt || workspace.lifecycle === 'archived' || !(workspace.attachedMachineIds ?? []).includes(machineId)) continue;
+      const workspaceId = workspace.id === workspace.projectId ? null : workspace.id;
+      add(workspace.projectId, workspaceId, workspace.name);
+    }
+    return items;
+  };
   // Online: running, meant to run, and reachable at an endpoint.
   const online = (machines ?? []).filter((machine) => machine.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint !== null);
   return <PageCanvas>

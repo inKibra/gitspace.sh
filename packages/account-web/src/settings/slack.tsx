@@ -22,6 +22,7 @@ const STEPS = ['Open in Slack', 'Paste credentials', 'Install', 'Done'] as const
 /** What each scope the manifest asks for lets GitSpace do, for the Admin who allows it. */
 const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
   ['chat:write', 'Post updates to the channels you add, and answer the people who ask it.'],
+  ['reactions:write', 'React with 👀 while working on a mention and ✅ once answered.'],
   ['channels:read, groups:read', 'Find a channel you add by its name, and check that GitSpace is in it.'],
   ['app_mentions:read', 'Hear when someone mentions @GitSpace.'],
   ['users:read, users:read.email', 'Know who is asking: their Slack name, and the email Slack confirmed for them, matched to a person of the team.'],
@@ -61,11 +62,23 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     window.location.assign(result.value.url);
     return null;
   });
+  const [teamModels, setTeamModels] = useState<readonly string[]>([]);
+  const [modelProblem, setModelProblem] = useState<string | null>(null);
   const load = () => rpcClient.slack.get({}).then((result) => {
     if (result.status === 'error') setProblem(refusalOf(result.error, 'Read the Slack app'));
     else { setProblem(null); setState(result.value); }
   });
+  const hasApp = state?.app != null;
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!hasApp) return;
+    const timer = setTimeout(() => {
+      void rpcClient.providers.models({ profileId: 'default' }).then((result) => {
+        if (result.status === 'ok') setTeamModels(result.value.models.map((m) => `${m.provider}/${m.id}`));
+      }).catch(() => undefined);
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [hasApp]);
   const installation = state?.app?.installation ?? null;
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? 'A project you cannot see';
   const update = installation?.update ?? null;
@@ -73,10 +86,15 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
   const updatesAssistant = update !== null && SLACK_ASSISTANT_SCOPES.some((scope) => update.scopes.includes(scope));
   const updatesView = update !== null && SLACK_ASSISTANT_VIEW_SCOPES.some((scope) => update.scopes.includes(scope));
   const assistantView = state?.app?.assistantView ?? false;
+  const assistantModel = state?.app?.assistantModel ?? '';
   const [viewProblem, setViewProblem] = useState<string | null>(null);
   const toggleView = () => void rpcClient.slack.assistantView.set({ enabled: !assistantView }).then((result) => {
     if (result.status === 'error') setViewProblem(refusalOf(result.error, 'Change Slack’s Agents & AI Apps surface'));
     else { setViewProblem(null); setState(result.value); }
+  });
+  const pickModel = (next: string) => void rpcClient.slack.model.set({ model: next === '' ? null : next }).then((result) => {
+    if (result.status === 'error') setModelProblem(refusalOf(result.error, 'Change Slack’s assistant model'));
+    else { setModelProblem(null); setState(result.value); }
   });
   const status = state === null ? 'Loading…'
     : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}${update ? '' : ' · answers mentions and direct messages'}`
@@ -104,6 +122,26 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
         </Row>
       </Rows>
       {viewProblem ? <FlowError>{viewProblem}</FlowError> : null}
+    </div> : null}
+    {state?.app ? <div className="flex flex-col gap-2 pt-2" data-slack-assistant-model="">
+      <Rows label="Assistant model">
+        <Row index={0} title={<span className="flex flex-wrap items-center gap-2">Assistant model<Pill tone={assistantModel ? 'blue' : 'gray'}>{assistantModel || 'Auto'}</Pill></span>}
+          description={assistantModel
+            ? `Using ${assistantModel} from the team’s connected inference providers.`
+            : 'Auto: uses the team’s Default inference profile roles, or the first connected team model.'}>
+          <select
+            aria-label="Assistant model"
+            className="h-8 max-w-64 rounded-md border border-border bg-background px-2 text-caption text-foreground"
+            disabled={refusal !== null}
+            value={assistantModel}
+            onChange={(event) => pickModel(event.target.value)}>
+            <option value="">Auto (team default)</option>
+            {assistantModel && !teamModels.includes(assistantModel) ? <option value={assistantModel}>{assistantModel}</option> : null}
+            {teamModels.map((id) => <option key={id} value={id}>{id}</option>)}
+          </select>
+        </Row>
+      </Rows>
+      {modelProblem ? <FlowError>{modelProblem}</FlowError> : null}
     </div> : null}
     {update && state ? <div className="flex flex-col gap-2 pt-2" data-slack-update="">
       <Rows label="Slack app update">
@@ -148,7 +186,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
       </div>
       <Rows label="Slack channels">{state?.channels.length ? state.channels.map((channel, index) => <Row key={channel.channelId} index={index}
         title={<span data-slack-channel={channel.name}>#{channel.name}</span>}
-        description={`${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
+        description={`${channel.description ? `${channel.description} · ` : ''}${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
         extra={<span className="mt-1 flex flex-wrap gap-1">{channel.kinds.map((kind) => <Pill key={kind}>{SLACK_POST_LABEL[kind]}</Pill>)}</span>}>
         {refusal ? null : <>
           <Button variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Button>
@@ -219,8 +257,9 @@ function SlackSetupFlow({ state, done, onChanged, onClose }: { state: SlackState
 /** Adds a channel, or changes an added one's projects and kinds of posts. */
 function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: SlackChannelView | null; projects: readonly SlackProject[]; onChanged(state: SlackState): void; onClose(): void }) {
   const [name, setName] = useState(channel ? `#${channel.name}` : '');
+  const [description, setDescription] = useState(channel?.description ?? '');
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(channel?.projectIds ?? []));
-  const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(channel?.kinds ?? SLACK_POST_KINDS));
+  const [kinds, setKinds] = useState<ReadonlySet<string>>(new Set(channel?.kinds ?? ['phase', 'merged', 'failed']));
   const [saved, setSaved] = useState<string | null>(null);
   const change = useConfirmedChange(null, async () => {
     const parsed = SlackChannelNameSchema.safeParse(name);
@@ -228,7 +267,8 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
     if (picked.size === 0) return 'Pick at least one project.';
     const chosen: SlackPostKind[] = SLACK_POST_KINDS.filter((kind) => kinds.has(kind));
     if (chosen.length === 0) return 'Pick at least one kind of post.';
-    const result = await rpcClient.slack.channels.set({ channel: parsed.data, projectIds: [...picked], kinds: chosen });
+    const trimmed = description.trim();
+    const result = await rpcClient.slack.channels.set({ channel: parsed.data, projectIds: [...picked], kinds: chosen, ...(trimmed ? { description: trimmed } : {}) });
     if (result.status === 'error') return refusalOf(result.error, 'Add the channel');
     onChanged(result.value);
     setSaved(parsed.data);
@@ -239,6 +279,8 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
     {saved ? <FlowSuccess title={`GitSpace posts to #${saved}`}>Only the kinds picked, for the projects picked.</FlowSuccess> : <>
       {channel ? null : <Field label="Channel" placeholder="#kitchen-dev" value={name} onChange={(value) => { setName(value); change.setError(null); }} onEnter={change.confirm}
         hint="Run /invite @GitSpace in the channel first; GitSpace refuses a channel it is not in." />}
+      <Field label="Description" placeholder="What this channel is for (e.g. PR change guides, deploy announcements)" value={description} onChange={(value) => { setDescription(value); change.setError(null); }}
+        hint="Optional. Agents read this when choosing which channel to post an update to." />
       <span className="text-body font-medium text-foreground">Projects</span>
       {projects.length ? <ChipPicker label="Projects" options={projects.map((project) => ({ id: project.id, label: project.name }))} picked={picked} onChange={setPicked} /> : <Hint>No projects yet.</Hint>}
       <span className="text-body font-medium text-foreground">Posts</span>

@@ -261,6 +261,17 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     await this.touch(Date.now());
   }
 
+  /** Open, unexpired suggestions still waiting on the asker, oldest first. */
+  async openSuggestions(principalId: string): Promise<AssistantSuggestion[]> {
+    this.owned(principalId);
+    const now = Date.now();
+    const sql = this.ctx.storage.sql;
+    sql.exec("UPDATE assistant_suggestions SET state = 'expired' WHERE state = 'open' AND expires_at <= ?", now);
+    return sql.exec<{ nonce: string; tool: string; args_json: string; title: string; expires_at: number }>(
+      "SELECT nonce, tool, args_json, title, expires_at FROM assistant_suggestions WHERE state = 'open' ORDER BY at ASC, rowid ASC").toArray()
+      .map((row) => ({ nonce: row.nonce, tool: row.tool, argsJson: row.args_json, title: row.title, expiresAt: row.expires_at }));
+  }
+
   /** The text of answer `answerId` for its asker to share, once: it is marked shared, and a second share is refused. */
   async shareAnswer(principalId: string, answerId: string): Promise<string> {
     this.owned(principalId);

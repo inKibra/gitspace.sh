@@ -39,7 +39,7 @@ const INTENTS = {
   other: 'Anything else, including asking GitSpace to do or change something.',
 } as const;
 const ChoiceSchema = z.object({ choice: z.string() });
-const AnswersSchema = z.object({ intent: z.object({ choice: z.enum(['waiting', 'workspace', 'project', 'overview', 'explain', 'other']) }), workspace: ChoiceSchema.optional(), project: ChoiceSchema.optional() });
+const AnswersSchema = z.object({ intent: z.object({ choice: z.enum(['waiting', 'workspace', 'project', 'overview', 'explain', 'other']) }), needsDetail: ChoiceSchema.optional(), workspace: ChoiceSchema.optional(), project: ChoiceSchema.optional() });
 
 /** One question: who asks (`actor`, the person `viewer` they are), their thread, the question, the one project the
  * channel posts (Slack, K1), the conversation it was asked in as the surface read it (Slack; untrusted, given to the
@@ -53,6 +53,8 @@ export interface AssistantQuestion {
   channelProject: string | null;
   context: string | null;
   agent: boolean;
+  /** Optional progressive status callback fired before a slower LLM agent run when quick subject status is already known. */
+  onProgress?: (statusText: string) => Promise<void>;
 }
 /** The answer as the surface shows it, what the thread is now about and its name, the changes the agent suggested, and
  * the id the thread keeps the answer under (Share posts it). */
@@ -70,7 +72,7 @@ interface Records {
 }
 
 /** A classified question: answered in fixed sentences, or for the agent, with the subject it is about. */
-type Classified = { kind: 'fixed'; text: string; subject: AssistantSubject | null } | { kind: 'agent'; subject: AssistantSubject | null };
+type Classified = { kind: 'fixed'; text: string; subject: AssistantSubject | null } | { kind: 'agent'; subject: AssistantSubject | null; fastStatus?: string };
 
 /** Answers `asked` and keeps the thread's subject and the answer. */
 export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<AssistantReply> {
@@ -85,6 +87,9 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   } else if (!asked.agent) {
     reply = { text: `I answer questions about what is waiting on you and the projects and workspaces you can see in GitSpace; I change nothing. Open ${format.link(env.ACCOUNT_URL, 'GitSpace')} for anything else.`, subject: classified.subject, suggestions: [] };
   } else {
+    if (classified.fastStatus && asked.onProgress) {
+      await asked.onProgress(classified.fastStatus).catch(() => undefined);
+    }
     const brief = briefing(records, classified.subject, thread.lastAnswer);
     const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, question: asked.question, brief, context: asked.context }));
     reply = {
@@ -163,6 +168,14 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
       },
       questions: {
         intent: { type: 'choice', instructions: 'What does the question ask GitSpace for?', criteria: INTENTS },
+        needsDetail: {
+          type: 'choice',
+          instructions: 'Does answering the entire message require looking beyond a 1-line high-level status summary?',
+          criteria: {
+            none: 'No deeper lookup needed: the entire message asks solely for general status, phase, or what is waiting, with no specific PR, issue, number, error, file, diagnosis, or follow-up question.',
+            detail: 'Needs deeper lookup: mentions a specific PR, issue, number, error, or file; asks what is up with or why something happened; or asks GitSpace to check, explain, or do something.',
+          },
+        },
         ...offer.workspaces.length === 0 ? {} : { workspace: { type: 'choice', instructions: 'Which offered workspace does the question name, if any?', criteria: {
           ...Object.fromEntries(offer.workspaces.map((workspace, index) => [`w${index}`, `Workspace ${workspace.name} in project ${projectNames.get(workspace.projectId) ?? ''}`])), none: 'None of the offered workspaces.',
         } } },
@@ -182,8 +195,13 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
   const pickedWorkspace: AssistantSubject | null = workspace === undefined ? null : { kind: 'workspace', id: workspace.id };
   const pickedProject: AssistantSubject | null = project === undefined ? null : { kind: 'project', id: project.id };
   const named = match.kind === 'one' ? match.subject : intent === 'project' ? pickedProject ?? pickedWorkspace : pickedWorkspace ?? pickedProject;
+  const needsAgent = decided.needsDetail?.choice === 'detail';
+  const agentWithFastStatus = (subject: AssistantSubject | null): Classified => ({
+    kind: 'agent', subject, ...(subject === null ? {} : { fastStatus: answer.subject(subject) }),
+  });
+  if (intent === 'other' || intent === 'explain') return agentWithFastStatus(named ?? context.thread);
+  if (needsAgent) return agentWithFastStatus(named ?? context.thread);
   if (intent === 'waiting') return { kind: 'fixed', text: answer.waiting(), subject: named };
-  if (intent === 'other' || intent === 'explain') return { kind: 'agent', subject: named ?? context.thread };
   if (intent === 'overview') return { kind: 'fixed', text: answer.overview(), subject: named };
   if (named !== null) return { kind: 'fixed', text: answer.subject(named), subject: named };
   // A question that names nothing is about the thread's subject, else the channel's project; asked about a project

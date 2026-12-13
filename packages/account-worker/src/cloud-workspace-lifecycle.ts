@@ -1,10 +1,10 @@
-import { accountObject } from './account-objects.js';
+import { accountObject, spaceContextName } from './account-objects.js';
 import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
-import type { RuntimeGitCheckpoint, RuntimeSnapshot, WorkspaceState } from '@gitspace/protocol-runtime';
+import { WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
 import { stackOnRefusal, WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, artifactsWorkspaceRepository, isSupportedBranchName, projectCode, SourceRefMissingError, type ProjectCode } from '@gitspace/runtime-workspace-do';
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -55,8 +55,11 @@ export interface CloudWorkspaceRequest {
   dependsOn?: readonly string[];
   /** The project repositories it checks out, by id (`workspaceLayoutOf`); every project repository when omitted. */
   repositories?: readonly string[];
+  /** Optional conversation context handoff when `sourceKind` is `'workspace'` or `'base'`. */
+  context?: WorkspaceContextHandoff;
+  /** Optional initial prompt submitted to start the new workspace right after creation/context handoff. */
+  prompt?: string;
 }
-
 /** Where one of a new workspace's repositories starts. */
 interface ResolvedSource {
   repo: WorkspaceRepository;
@@ -171,6 +174,20 @@ export async function runQueuedOperation(env: Env, operation: CloudProjectOperat
   }
 }
 
+/** Deduplicates concurrent origin ref imports into the same project repository when parallel workspace creations
+ * request the same unimported ref at once. */
+const inFlightRefImports = new Map<string, Promise<string | null>>();
+
+function singleFlightRefImport(key: string, run: () => Promise<string | null>): Promise<string | null> {
+  const existing = inFlightRefImports.get(key);
+  if (existing) return existing;
+  const promise = run().finally(() => {
+    if (inFlightRefImports.get(key) === promise) inFlightRefImports.delete(key);
+  });
+  inFlightRefImports.set(key, promise);
+  return promise;
+}
+
 /** A ref the project repository lacks, brought in from the origin: read with an installation token when an installation
  * covers the origin, read anonymously when it is public, and only for a public origin that refuses (a private one the
  * App does not cover) through a machine holding the project's base checkout, which reads the origin with its own git
@@ -179,17 +196,19 @@ export async function runQueuedOperation(env: Env, operation: CloudProjectOperat
 async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, ref: string): Promise<string | null> {
   const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
-  const access = await originAccess(env, project.repositoryReference);
-  if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
-  try {
-    return await code.importSourceRef(target, access.remote, ref, null);
-  } catch (error) {
-    if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
-  }
-  await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
-  const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
-  if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
-  return commit;
+  return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
+    const access = await originAccess(env, project.repositoryReference!);
+    if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+    try {
+      return await code.importSourceRef(target, access.remote, ref, null);
+    } catch (error) {
+      if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
+    }
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
+    const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
+    if (commit === null) throw new Error(`${ref} was imported but the project repository does not hold it`);
+    return commit;
+  });
 }
 
 /** A ref the project-level copy of a repository other than the project's first lacks, read from its origin with an
@@ -197,8 +216,10 @@ async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStor
  * serves the project's first repository only. Null when the repository has no origin. */
 async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: ProjectCode, url: string | null, ref: string): Promise<string | null> {
   if (url === null) return null;
-  const access = await originAccess(env, url);
-  return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+  return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
+    const access = await originAccess(env, url);
+    return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
+  });
 }
 
 /** Where each repository of a new workspace starts, read from the cloud repositories only. A workspace source gives
@@ -355,7 +376,7 @@ async function operationWorkspace(authority: ProjectAuthority, operation: CloudP
  * object with its definition, and a source workspace's checkpoints, so it never reads its project to learn what it is.
  * Completed steps stay in place on failure; Retry resumes, Delete discards. A recorded source commit is reused, except
  * that a workspace source is read again so a retry starts from that workspace's current state. */
-async function runWorkspaceCreation({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
+async function runWorkspaceCreation({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const definition = await operationWorkspace(authority, operation);
   if (definition.lifecycle !== 'provisioning') throw new Error(`Workspace ${definition.name} is ${definition.lifecycle}; only an unfinished creation runs`);
   try {
@@ -376,12 +397,42 @@ async function runWorkspaceCreation({ env, userId, authority, operation, advance
       await code.createWorkspaceRepository({ workspaceId: resolved.id, name, donor: artifactsRepositoryOf(layout, project.id, source.repo.repoId), source: source.repository, start: source.checkpoint?.worktreeCommit ?? source.sourceCommit });
       await advance();
       // The fork's default branch can share the workspace branch's name; the workspace branch starts at its own source commit.
-      if (source.sourceCommit !== null) await code.setBranch(name, resolved.branch, source.sourceCommit);
+      if (source.sourceCommit !== null) {
+        await code.setBranch(name, resolved.branch, source.sourceCommit);
+        const verified = await code.resolveRef(name, `refs/heads/${resolved.branch}`);
+        if (verified !== source.sourceCommit) {
+          throw new Error(`Workspace branch refs/heads/${resolved.branch} in ${name} did not settle at ${source.sourceCommit} (resolved ${verified ?? 'null'})`);
+        }
+      }
       await advance();
     }
     const workspace = await authority.putWorkspace(revise(resolved, { lifecycle: 'active' }));
     const sourceCheckpoints = Object.fromEntries(sources.flatMap(source => source.checkpoint ? [[source.repo.repoId, source.checkpoint]] : []));
-    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`).seedWorkspace(workspace, project, sourceCheckpoints);
+    const targetSpace = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`);
+    await targetSpace.seedWorkspace(workspace, project, sourceCheckpoints);
+    const rawContext = request && typeof request === 'object' ? (request as Record<string, unknown>).context : undefined;
+    if (rawContext !== undefined) {
+      const parsedContext = WorkspaceContextHandoffSchema.safeParse(rawContext);
+      const contextSource = sourceWorkspace
+        ? { id: sourceWorkspace.id, name: sourceWorkspace.name }
+        : definition.sourceKind === 'base'
+          ? { id: project.id, name: `${project.name} (project agent)` }
+          : null;
+      if (parsedContext.success && parsedContext.data.mode !== 'none' && contextSource) {
+        const exportedJson = await accountObject(env.SPACE_AUTHORITY, `${userId}:${contextSource.id}`).runtimeExportContext(
+          { projectId: project.id, workspaceId: contextSource.id },
+          { sourceWorkspaceName: contextSource.name, handoff: parsedContext.data },
+        );
+        await targetSpace.runtimeImportContext({ projectId: project.id, workspaceId: workspace.id }, exportedJson);
+      }
+    }
+    const rawPrompt = request && typeof request === 'object' ? (request as Record<string, unknown>).prompt : undefined;
+    const initialPrompt = typeof rawPrompt === 'string' && rawPrompt.trim() ? rawPrompt.trim() : null;
+    if (initialPrompt) {
+      const rawCreator = request && typeof request === 'object' ? (request as Record<string, unknown>).creator : undefined;
+      const actor: TurnActor | undefined = typeof rawCreator === 'string' && rawCreator ? { principalId: rawCreator, via: null, deviceId: null } : undefined;
+      await targetSpace.runtimeSubmit({ projectId: project.id, workspaceId: workspace.id, requestId: `create-prompt:${operation.id}`, text: initialPrompt }, actor);
+    }
   } catch (error) {
     await markCreationFailed(authority, definition.id);
     throw error;
@@ -403,6 +454,10 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
   const repositories = workspaceLayoutOf(available, input.repositories);
   const worktrees = (await authority.listWorkspaces()).filter(workspace => workspace.kind === 'worktree' && workspace.lifecycle !== 'deleting');
   const sourceWorkspace = findSourceWorkspace(worktrees, input);
+  const contextHandoff = input.context ? WorkspaceContextHandoffSchema.parse(input.context) : undefined;
+  if (contextHandoff && contextHandoff.mode !== 'none' && !sourceWorkspace && input.sourceKind !== 'base') {
+    throw new Error('Workspace context handoff (clone or select) requires sourceKind "workspace" or "base"');
+  }
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);
   const dependsOn = [...new Set(input.dependsOn ?? [])].filter(id => id !== sourceWorkspace?.id);
   for (const id of dependsOn) {
@@ -427,7 +482,12 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     const related = await authority.setWorkspaceRelations(workspaceId, { dependsOn, relatedTo: [], stackedOn: sourceWorkspace?.id ?? null });
     if (related.status === 'error') throw new Error(related.failure.message);
   }
-  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}` });
+  const initialPrompt = input.prompt?.trim() ? input.prompt.trim() : undefined;
+  const opRequest: Record<string, unknown> = {
+    ...(contextHandoff && contextHandoff.mode !== 'none' ? { context: contextHandoff } : {}),
+    ...(initialPrompt ? { prompt: initialPrompt, ...(creator ? { creator } : {}) } : {}),
+  };
+  const operation = await queueOperation(authority, { projectId: project.id, workspaceId, kind: 'workspace.create', steps: workspaceCreateSteps(repositories), summary: `${name} from ${sourceWorkspace ? sourceWorkspace.name : `${input.sourceKind} ${sourceRef}`}`, ...(Object.keys(opRequest).length > 0 ? { request: opRequest } : {}) });
   return { workspace: definition, operation };
 }
 
@@ -663,6 +723,9 @@ const UpdateBaseRequestSchema = z.object({
    * origin): a copy that diverged is recorded, and reset only when the project follows rewrites; one that would
    * fast-forward is left for Update base. */
   detect: z.enum(['push', 'check']).optional(),
+  /** Queued automatically because the project's `autoUpdate` setting is on (from a push webhook or scheduled Check
+   * origin). On failure, prompts the project agent to repair it or explain what went wrong. */
+  auto: z.enum(['push', 'check']).optional(),
 });
 /** How long a confirmed reset to origin waits for the machine copy that makes it. */
 const MACHINE_RESET_GRANT_MS = 15 * 60_000;
@@ -752,6 +815,38 @@ export async function queueBaseRewriteCheck(env: Env, projectId: string, branch:
   });
 }
 
+/** Queues an automatic Update base when the project's `autoUpdate` setting is enabled and `branch` is its base branch.
+ * Coalesces safely if another project operation is already queued or running. */
+export async function queueAutoBaseUpdate(env: Env, projectId: string, branch: string, source: 'push' | 'check'): Promise<CloudProjectOperation | null> {
+  const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
+  const project = await authority.getProject();
+  if (!project || project.lifecycle !== 'active' || project.baseBranch !== branch || project.repositoryReference === null || !(project.rewrite?.autoUpdate ?? false)) return null;
+  if (!isSupportedBranchName(branch)) return null;
+  return queueOperation(authority, {
+    projectId, workspaceId: null, kind: 'project.updateBase',
+    steps: labelled(['Fast-forward the project base branch from origin', 'Move the clean base checkout']),
+    summary: `${branch} from origin (auto)`,
+    request: { auto: source },
+  }).catch((error: unknown) => {
+    console.warn(JSON.stringify({ event: 'auto_base_update_not_queued', projectId, message: failureMessage(error) }));
+    return null;
+  });
+}
+
+function autoBaseUpdateFailurePrompt(branch: string, source: 'push' | 'check', operationId: string, reason: string): string {
+  return [
+    `Automatic Update base for branch \`${branch}\` from origin failed (triggered by ${source}, operation ${operationId}):`,
+    '',
+    reason,
+    '',
+    'Please diagnose why the automatic base update failed and repair it if you can safely do so (for example, finish or clean up uncommitted state in the base checkout and retry updating the base branch). If it cannot be repaired safely on your own (such as a force-pushed/diverged branch or missing credentials), do not force anything—explain clearly what failed and what a person needs to do.',
+  ].join('\n');
+}
+
+function isBaseAgentBusyError(message: string): boolean {
+  return message.includes('Stop the base workspace agent before');
+}
+
 /**
  * Update base: the project's copy of its base branch moves to the origin's head as a fast-forward, then the clean idle
  * base checkout follows through the base-branch change's same-branch refresh. A copy a machine already moved or reset
@@ -766,15 +861,18 @@ export async function queueBaseRewriteCheck(env: Env, projectId: string, branch:
  */
 async function runProjectUpdateBase({ env, userId, authority, operation, request, advance }: QueuedRun): Promise<void> {
   const { projectId } = operation;
-  const { copied, reset, detect } = UpdateBaseRequestSchema.parse(request ?? {});
-  const project = await requireActiveProject(authority, projectId);
-  const reference = project.repositoryReference;
-  if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
-  const branch = project.baseBranch;
-  const rewrite = project.rewrite ?? NO_BASE_REWRITE;
+  const { copied, reset, detect, auto } = UpdateBaseRequestSchema.parse(request ?? {});
   const identity = { projectId, workspaceId: projectId };
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`);
-  const code = new ArtifactsCodeStore(env.ARTIFACTS);
+  let branchForError = 'base';
+  try {
+    const project = await requireActiveProject(authority, projectId);
+    const reference = project.repositoryReference;
+    if (reference === null) throw new Error(`Project ${project.name} has no origin to update its base from`);
+    const branch = project.baseBranch;
+    branchForError = branch;
+    const rewrite = project.rewrite ?? NO_BASE_REWRITE;
+    const code = new ArtifactsCodeStore(env.ARTIFACTS);
   await ensureProjectCodeRepository(env, code, project);
   const repository = artifactsProjectRepository(projectId);
   const ref = `refs/heads/${branch}`;
@@ -850,7 +948,27 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
   const outcome = done !== null ? resetNoticeText(done) : moved ? `Base branch ${branch} updated to ${head.slice(0, 7)} from origin.` : `Base branch ${branch} already holds origin's ${head.slice(0, 7)}.`;
   const text = left === null ? outcome : `${outcome} The base workspace was left for later: ${left}`;
   await space.runtimeProjectNotice(identity, text);
-  if (left !== null) throw new Error(text);
+  // For an automatic update, the project copy already fast-forwarded cleanly; if the base checkout only waited
+  // because the base agent is currently running, leave it for the next idle update instead of failing or prompting
+  // the busy agent in a loop.
+  if (left !== null && !(auto !== undefined && isBaseAgentBusyError(left))) throw new Error(text);
+  } catch (error) {
+    if (auto !== undefined) {
+      const reason = failureMessage(error);
+      if (!isBaseAgentBusyError(reason)) {
+        await space.runtimeSubmit({
+          projectId,
+          workspaceId: projectId,
+          requestId: `auto-update-base:${operation.id}`,
+          text: autoBaseUpdateFailurePrompt(branchForError, auto, operation.id, reason),
+          whenBusy: 'followUp',
+        }).catch((promptError: unknown) => {
+          console.warn(JSON.stringify({ event: 'auto_base_update_prompt_failed', projectId, operationId: operation.id, message: failureMessage(promptError) }));
+        });
+      }
+    }
+    throw error;
+  }
 }
 
 /** Queues permanently deleting a project in any state. */
@@ -1000,15 +1118,25 @@ export async function completedOperation(env: Env, operation: CloudProjectOperat
   throw new Error(settled.error ?? `${settled.kind} is still ${settled.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`);
 }
 
+/** Claims `workspaceId`'s handle for `principalId` when it is free; leaves a held workspace untouched.
+ * Returns true when this call claimed it. */
+export async function claimFreeWorkspaceHandle(env: Env, userId: string, projectId: string, workspaceId: string, workspaceName: string, principalId: string): Promise<boolean> {
+  if (!env.USER_PROJECTS) return false;
+  const claimed = await accountObject(env.USER_PROJECTS, userId).claimHandle({ workspaceId, principalId, via: 'claim' });
+  if (claimed.status !== 'claimed') return false;
+  await accountObject(env.CREDENTIALS, userId).appendAccountAudit({ actor: principalId, action: 'handle.claim', subject: principalId, detail: { workspace: workspaceName, via: 'claim' }, projectId, workspaceId });
+  return true;
+}
+
 /** The agent's `space_workspace` changes. `create` adds a workspace to the agent's project with its first instruction
- * records, written as `actorId`; the others act on `workspaceId`, or the agent's own workspace, within the agent's project. */
-export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, request: z.infer<typeof RuntimeWorkspaceMutationArgumentsSchema>, actorId: string): Promise<unknown> {
+ * records, written as `actorId`; when `holder` is named (the person holding the calling agent), a newly created
+ * workspace starts held by them and any free target workspace acted on here is claimed for them. */
+export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, request: z.infer<typeof RuntimeWorkspaceMutationArgumentsSchema>, actorId: string, holder: string | null = null): Promise<unknown> {
   const userId = env.ACCOUNT_ID;
   const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${identity.projectId}`);
   if (request.method === 'create') {
     const { method: _method, workspaceId: _workspaceId, on: _on, goal, workflow, rubric, ...workspace } = request;
-    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId }, null);
-    // An agent's tool call is not a browser request: it waits for the creation, so `ready` still means created.
+    const queued = await createCloudWorkspace(env, userId, { ...workspace, projectId: identity.projectId }, holder);
     const operation = await settledOperation(authority, queued.operation.id);
     const created = { workspace: await authority.getWorkspace(queued.workspace.id) ?? queued.workspace, operation };
     const owned = { projectId: identity.projectId, spaceId: created.workspace.id };
@@ -1016,7 +1144,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
       return { ...created, identity: owned, ready: false, initialized: [], error: { operation: 'workspace.create', message: operation.error ?? `Creation is still ${operation.state} after ${OPERATION_WAIT_MS / 1000} seconds; it goes on in the background`,
         recovery: operation.state === 'failed' ? 'Retry the creation (retryCreate) or delete the workspace; do not create it again.' : 'Read the workspace later; do not create it again.' } };
     }
-    const context = accountObject(env.SPACE_CONTEXT, JSON.stringify([userId, owned.projectId, owned.spaceId]));
+    const context = accountObject(env.SPACE_CONTEXT, spaceContextName(userId, owned.projectId, owned.spaceId));
     const initialized: string[] = [];
     let initializing = 'goal';
     const publish = async (entity: string, value: { id: string; revision: number }) => {
@@ -1038,6 +1166,7 @@ export async function changeAgentWorkspace(env: Env, identity: RuntimeIdentity, 
   const workspaces = await authority.listWorkspaces();
   const definition = workspaces.find(workspace => workspace.id === (request.workspaceId ?? identity.workspaceId) && workspace.kind === 'worktree');
   if (!definition) throw new Error('Workspace changes require a workspace in the current project');
+  if (holder !== null) await claimFreeWorkspaceHandle(env, userId, identity.projectId, definition.id, definition.name, holder);
   switch (request.method) {
     case 'restore': return restoreCloudWorkspace(env, userId, { spaceId: definition.id, expectedGeneration: request.expectedGeneration });
     case 'open':

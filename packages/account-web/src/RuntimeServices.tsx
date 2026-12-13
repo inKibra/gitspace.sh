@@ -17,7 +17,7 @@ const serviceControls = {
   restarting: { start: false, stop: false, progress: 'Restarting service…' },
 } satisfies Record<RuntimeService['state'], { start: boolean; stop: boolean; progress: string | null }>;
 const operationProgress = {
-  start: 'Starting', stop: 'Stopping', restart: 'Restarting', logs: 'Loading logs for',
+  start: 'Starting', stop: 'Stopping', restart: 'Restarting', logs: 'Loading logs for', startAll: 'Starting all services on', stopAll: 'Stopping all services on',
 } satisfies Record<Exclude<RuntimeServiceCommand['op'], 'list'>, string>;
 export function useRuntimeServices(snapshot: RuntimeSnapshot) {
   const identity = useMemo(() => RuntimeIdentitySchema.parse(snapshot), [snapshot.projectId, snapshot.workspaceId]);
@@ -38,6 +38,7 @@ export function useRuntimeServices(snapshot: RuntimeSnapshot) {
   useEffect(() => { setMachines(null); setLogs(null); void refresh(); return () => { generation.current++; }; }, [refresh, attachmentKey]);
   const act = async (command: Exclude<RuntimeServiceCommand, { op: 'list' }>, machineName: string) => {
     if (command.op === 'logs') setLoadingLogs(true);
+    else if (command.op === 'startAll' || command.op === 'stopAll') setPendingMessage(`${operationProgress[command.op]} ${machineName}…`);
     else setPendingMessage(`${operationProgress[command.op]} ${command.name} · ${machineName}…`);
     setError(null);
     const current = generation.current;
@@ -45,7 +46,7 @@ export function useRuntimeServices(snapshot: RuntimeSnapshot) {
       const result = await rpcClient.runtime.services({ ...identity, command });
       if (current !== generation.current) return;
       if (result.status === 'error') { setError(rpcErrorMessage(result.error, 'runtime.services')); return; }
-      if (result.value.op === 'logs') setLogs({ title: `${command.name} · ${machineName}`, text: result.value.log.text });
+      if (result.value.op === 'logs' && command.op === 'logs') setLogs({ title: `${command.name} · ${machineName}`, text: result.value.log.text });
       else await refresh();
     } finally {
       if (command.op === 'logs') setLoadingLogs(false);
@@ -67,8 +68,17 @@ export function RuntimeServices({ snapshot, machines: names }: { snapshot: Runti
     {state.machines?.length === 0 && <p className="text-sm text-muted-foreground">No machines attached. Attach a machine to run services.</p>}
     {state.machines?.map(machine => {
       const label = names.find(item => item.id === machine.machineId)?.label ?? machine.machineId;
+      const declared = machine.services.filter(service => service.source === 'declared');
+      const canStartAll = declared.some(service => serviceControls[service.state].start);
+      const canStopAll = declared.some(service => serviceControls[service.state].stop);
       return <section key={`${machine.attachmentId}:${machine.generation}`} className="space-y-2 rounded-lg border border-border p-3" aria-label={`Services on ${label}`}>
-        <div className="flex items-center justify-between gap-2"><h4 className="text-sm font-medium">{label}</h4><Badge>{machine.available ? 'Available' : 'Unavailable'}</Badge></div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2"><h4 className="text-sm font-medium">{label}</h4><Badge>{machine.available ? 'Available' : 'Unavailable'}</Badge></div>
+          {declared.length > 0 && <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || !canStartAll} onClick={() => void state.act({ op: 'startAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Start all</Button>
+            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || !canStopAll} onClick={() => void state.act({ op: 'stopAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Stop all</Button>
+          </div>}
+        </div>
         {(machine.error || !machine.available) && <p className="text-xs text-muted-foreground">{machine.error || 'Machine offline. Service controls are unavailable.'}</p>}
         {machine.available && machine.services.length === 0 && <p className="text-xs text-muted-foreground">No declared services or agent processes.</p>}
         {machine.services.map(service => <div key={`${service.source}:${service.name}`} className="space-y-2 rounded-md bg-muted/30 p-2">

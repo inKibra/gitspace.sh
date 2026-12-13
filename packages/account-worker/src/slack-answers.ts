@@ -64,6 +64,8 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
       install.ready ? vault.slackConversation({ channel: message.channel, threadTs: message.threadTs, ts: message.ts }) : null,
     ]);
     const place = { channel: message.channel, threadTs };
+    const reactInChannel = !direct && install.ready;
+    if (reactInChannel) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'eyes' });
     if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: THINKING } });
     let reply: AssistantReply;
     try {
@@ -75,9 +77,15 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
         channelProject: channelProjects.length === 1 ? channelProjects[0] ?? null : null,
         context: conversation === null ? null : conversationContext(conversation, direct, message.kind === 'mpim'),
         agent: install.ready,
+        ...(!direct && install.ready ? {
+          onProgress: async (statusText: string) => {
+            await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text: `${statusText}\n_Checking details…_`, blocks: null });
+          },
+        } : {}),
       });
     } finally {
       if (view !== null) await assistantCall(env, 'setStatus', { ...place, fields: { status: '' } });
+      if (reactInChannel) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'eyes', remove: true });
     }
     const titled = reply.subject === null ? null : `${reply.subject.kind}:${reply.subject.id}`;
     if (view !== null && titled !== null && reply.subjectName !== null && titled !== view.titled) {
@@ -95,7 +103,10 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
     text = unknownAsker(env, asker.email, asker.linkUrl);
   }
   if (direct) await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
-  else await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text, blocks });
+  else {
+    await vault.slackReply({ channel: message.channel, user, threadTs: message.threadTs, text, blocks });
+    if (install.ready) await reactBestEffort(env, { channel: message.channel, timestamp: message.ts, name: 'white_check_mark' });
+  }
 }
 
 /** An Agents & AI Apps event, with the surface on and its scope granted: an opened thread gets the starter prompts,
@@ -123,6 +134,13 @@ export async function slackAssistantThreadEvent(env: Env, event: SlackAssistantT
 async function assistantCall(env: Env, method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }): Promise<void> {
   await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).slackAssistantThread(method, input).catch((error: unknown) => {
     console.error(JSON.stringify({ event: 'slack_assistant_thread_call_failed', method, message: error instanceof Error ? error.message : String(error) }));
+  });
+}
+
+/** One `reactions.add` or `reactions.remove` call; Slack refusing it is logged and never blocks the answer. */
+async function reactBestEffort(env: Env, input: { channel: string; timestamp: string; name: string; remove?: boolean }): Promise<void> {
+  await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).slackReact(input).catch((error: unknown) => {
+    console.error(JSON.stringify({ event: 'slack_react_failed', name: input.name, remove: Boolean(input.remove), message: error instanceof Error ? error.message : String(error) }));
   });
 }
 

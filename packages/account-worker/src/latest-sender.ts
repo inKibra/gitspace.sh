@@ -14,7 +14,12 @@ export interface LatestSender<T> {
  * most five times; past that the value stays owed and the next `send` delivers it. A run of failures is reported once,
  * so a lasting outage cannot fill the log.
  */
-export function createLatestSender<T>(deliver: (value: T) => Promise<void>, onFailure: (error: unknown) => void, schedule: (run: () => void, delayMs: number) => void = (run, delayMs) => { setTimeout(run, delayMs); }): LatestSender<T> {
+export function createLatestSender<T>(
+  deliver: (value: T) => Promise<void>,
+  onFailure: (error: unknown) => void,
+  schedule: (run: () => void, delayMs: number) => void = (run, delayMs) => { setTimeout(run, delayMs); },
+  onExhausted?: () => void,
+): LatestSender<T> {
   let newest: { value: T } | null = null;
   let owed = true;
   let attempt = 0;
@@ -23,16 +28,17 @@ export function createLatestSender<T>(deliver: (value: T) => Promise<void>, onFa
     const current = { value };
     if (!retry) attempt = 0;
     newest = current;
+    owed = true;
     deliver(value).then(() => {
       if (newest !== current) return;
       owed = false;
       failing = false;
     }, (error: unknown) => {
       if (!failing) { failing = true; onFailure(error); }
-      if (newest !== current || attempt >= RETRIES) return;
+      if (newest !== current) return;
+      if (attempt >= RETRIES) { onExhausted?.(); return; }
       schedule(() => { if (newest === current) send(value, true); }, RETRY_FIRST_MS * 2 ** attempt++);
     });
-    owed = true;
   };
   return { send: value => send(value), owed: () => owed };
 }

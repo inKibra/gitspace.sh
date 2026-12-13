@@ -111,6 +111,11 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   private placementIndexing: Promise<void> = Promise.resolve();
   /** Workspaces asked, in the background, to write their assignments of a machine here, by `machine:workspace`. */
   private readonly assignmentRequests = new Map<string, Promise<void>>();
+  /** Monotonic round-robin cursor for equal-load automatic machine placement (`placementLoad`). */
+  private placementCursor = 0;
+  /** Single-flight presence confirmations and last-confirmed timestamps per machine (prevents 128-call stampedes on deploy/reconnect). */
+  private readonly presenceConfirmInFlight = new Map<string, Promise<void>>();
+  private readonly presenceConfirmedAt = new Map<string, number>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
@@ -174,6 +179,10 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         await this.ctx.storage.put(STOP_TIMEOUTS_RESETTLED, true);
       }
       this.ctx.storage.sql.exec("DELETE FROM fleet_alarms WHERE owner='directory'");
+      if (await this.ctx.storage.get('directory.machineWorkspacesPublished') !== true) {
+        if (Object.keys(this.storedMachineWorkspaces()).length > 0) this.publishFleetDirectory();
+        await this.ctx.storage.put('directory.machineWorkspacesPublished', true);
+      }
       await this.armProvisioning();
       await this.armImageDeadlines();
       await this.armOperations();
@@ -198,9 +207,21 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.ctx.storage.delete(`machine-discard:${machineId}`);
   }
 
+  private storedMachineWorkspaces(): Record<string, string[]> {
+    const byWorkspace: Record<string, string[]> = {};
+    for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; machine_id: string }>('SELECT workspace_id, machine_id FROM machine_workspaces ORDER BY workspace_id, machine_id').toArray()) {
+      (byWorkspace[row.workspace_id] ??= []).push(row.machine_id);
+    }
+    return byWorkspace;
+  }
+
+  private publishFleetDirectory(): void {
+    this.directory.publish({ source: 'fleet', machines: this.storedMachines(), machineWorkspaces: this.storedMachineWorkspaces() });
+  }
+
   async directoryPublication(): Promise<Extract<DirectoryPublication, { source: 'fleet' }>> {
     await this.confirmPresence(null);
-    return { source: 'fleet', cursor: this.directory.version(), machines: this.storedMachines() };
+    return { source: 'fleet', cursor: this.directory.version(), machines: this.storedMachines(), machineWorkspaces: this.storedMachineWorkspaces() };
   }
 
   private scheduleAlarm(owner: 'provisioning' | 'images' | 'idle' | 'operations' | 'sweeps', timestamp: number | null): Promise<void> {
@@ -747,12 +768,14 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.confirmPresence(machineId);
     const machine = this.storedMachine(machineId);
     if (!machine || machine.desiredState === 'removed') throw new Error('Attachment target is not an enrolled machine of this team');
-    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, workspace.workspaceId, workspace.projectId);
+    const inserted = this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) VALUES(?,?,?)', machineId, workspace.workspaceId, workspace.projectId).rowsWritten;
+    if (inserted > 0) this.publishFleetDirectory();
     return { connected: this.presenceConnected(machineId) };
   }
 
   detachMachineWorkspace(machineId: string, workspaceId: string): void {
-    this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId);
+    const deleted = this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId).rowsWritten;
+    if (deleted > 0) this.publishFleetDirectory();
   }
 
   /** The workspaces holding a non-detached attachment of this machine: machine-wide assignment reads and presence
@@ -761,6 +784,17 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     await this.indexMachineWorkspaces();
     return this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string }>('SELECT project_id,workspace_id FROM machine_workspaces WHERE machine_id=? ORDER BY workspace_id', machineId).toArray()
       .map(row => ({ projectId: row.project_id, workspaceId: row.workspace_id }));
+  }
+
+  /** Active workspace count per machine (`machine_workspaces`), plus a monotonic round-robin cursor that advances on
+   * each read so equal-count machines take turns across concurrent or repeated automatic placements. */
+  async placementLoad(): Promise<{ counts: Record<string, number>; cursor: number }> {
+    await this.indexMachineWorkspaces();
+    const counts: Record<string, number> = {};
+    for (const row of this.ctx.storage.sql.exec<{ machine_id: string; count: number }>('SELECT machine_id, COUNT(*) AS count FROM machine_workspaces GROUP BY machine_id').toArray()) {
+      counts[row.machine_id] = Number(row.count);
+    }
+    return { counts, cursor: this.placementCursor++ };
   }
 
   /** A workspace's assignments of each machine it holds attachments of (`MachineWorkspaceAssignments`); `null` when it
@@ -839,6 +873,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
    * stay provider-owned. Returns the workspaces whose attachments must learn it. */
   async machinePresence(machineId: string, connected: boolean): Promise<MachineWorkspace[]> {
     validateId(machineId);
+    this.presenceConfirmedAt.set(machineId, Date.now());
     this.ctx.storage.sql.exec('INSERT INTO machine_presence(machine_id,connected) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET connected=excluded.connected WHERE connected<>excluded.connected', machineId, connected ? 1 : 0);
     const machine = this.storedMachine(machineId);
     if (machine?.provider === 'physical' && machine.desiredState !== 'removed' && (machine.state === 'online' || machine.state === 'offline')) {
@@ -853,12 +888,32 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   /** Before presence is read: the relay reports offline any machine reported connected (all, or `machineId`) whose
-   * heartbeat lapsed, which updates its state here before the read returns. */
+   * heartbeat lapsed, which updates its state here before the read returns. Coalesced per machine with a short TTL and
+   * bounded read wait so concurrent reads never pile up to the DO in-flight limit or deadlock on RELAY->Fleet callbacks. */
   private async confirmPresence(machineId: string | null): Promise<void> {
+    const now = Date.now();
     const connected = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM machine_presence WHERE connected=1').toArray().map(row => row.machine_id);
-    await confirmMachinePresence(this.env, machineId === null ? connected : connected.filter(id => id === machineId));
+    const targets = (machineId === null ? connected : connected.filter(id => id === machineId))
+      .filter(id => now - (this.presenceConfirmedAt.get(id) ?? 0) >= 1_000);
+    if (targets.length === 0) return;
+    const runs = targets.map(id => {
+      let run = this.presenceConfirmInFlight.get(id);
+      if (!run) {
+        run = confirmMachinePresence(this.env, [id]).finally(() => {
+          this.presenceConfirmedAt.set(id, Date.now());
+          if (this.presenceConfirmInFlight.get(id) === run) this.presenceConfirmInFlight.delete(id);
+        });
+        this.presenceConfirmInFlight.set(id, run);
+        this.ctx.waitUntil(run.catch(() => {}));
+      }
+      return run;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(runs),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, 2_000); }),
+    ]).finally(() => clearTimeout(timer));
   }
-
   /** Whether the machine's relay connection is up now. */
   async machineConnected(machineId: string): Promise<boolean> {
     await this.confirmPresence(machineId);
@@ -1063,7 +1118,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       else this.ctx.storage.sql.exec('INSERT INTO machine_operations(machine_id,operation_id,deadline_at) VALUES(?,?,?) ON CONFLICT(machine_id) DO UPDATE SET operation_id=excluded.operation_id,deadline_at=excluded.deadline_at WHERE operation_id<>excluded.operation_id', input.id, input.operationId, Date.now() + MACHINE_OPERATION_LEASE_MS);
       this.changes.mark('machines');
     });
-    this.directory.publish({ source: 'fleet', machines: this.storedMachines() });
+    this.publishFleetDirectory();
     this.changes.wake();
     this.ctx.waitUntil(this.armOperations());
     if (input.provider === 'cloudflare-sandbox' && input.state === 'online' && input.desiredState === 'online'
@@ -1105,7 +1160,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       return removed;
     });
     if (removed) {
-      this.directory.publish({ source: 'fleet', machines: this.storedMachines() });
+      this.publishFleetDirectory();
       this.changes.wake();
     }
     return removed;

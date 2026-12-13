@@ -8,7 +8,7 @@ import { createDeviceBinding, createRelayAuthorization, createSignedControlReque
 import { accountHostname, domainsFromSettings, relayUrl } from '@gitspace/protocol-environment/domains';
 import { parse, stringify } from 'devalue';
 import { describe, expect, it } from 'vitest';
-import { accountObject, principalObject } from '../src/account-objects.js';
+import { accountObject, browserSessionName, compactObjectName, principalObject, spaceContextName } from '../src/account-objects.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { tenantRootPrivateKey } from './setup.js';
 
@@ -32,6 +32,51 @@ describe('object naming', () => {
     const machine = { id: 'crumb-desktop', label: 'Crumb desktop', state: 'offline' as const, desiredState: 'online' as const, kind: 'physical' as const, provider: 'physical' as const, rpcEndpoint: null, notes: '', lifecycleRevision: 1, operationId: null, error: null };
     await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine(machine);
     expect((await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machine.id))?.label).toBe('Crumb desktop');
+  });
+});
+
+describe('Cell-safe Durable Object naming', () => {
+  const CELL_PLAIN = /^[A-Za-z0-9_.-]+$/u;
+  const CELL_MAX_KEY = 160;
+  const cellKeyLength = (name: string): number =>
+    CELL_PLAIN.test(name) && !name.startsWith('b.') && !name.startsWith('u.')
+      ? name.length
+      : 2 + Buffer.from(name, 'utf8').toString('base64url').length;
+  const userId = 'u-5c614c339d9033fb27da1066b5f7a4ba';
+
+  it('preserves legacy keys for existing workspaces within 118 bytes', () => {
+    const projectId = 'banking-ai-core-63b74aeb';
+    const spaceId = 'preview-smoke-9ebf19c4';
+    expect(spaceContextName(userId, projectId, spaceId)).toBe(JSON.stringify([userId, projectId, spaceId]));
+    expect(browserSessionName(userId, projectId, spaceId)).toBe(`${userId}:${projectId}:${spaceId}`);
+    expect(cellKeyLength(spaceContextName(userId, projectId, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
+    expect(cellKeyLength(browserSessionName(userId, projectId, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
+  });
+
+  it('compacts >118-byte SPACE_CONTEXT and BROWSER_SESSION names to plain Cell keys <= 160 chars', () => {
+    const longWorkspace = spaceContextName(userId, 'banking-ai-core-63b74aeb', 'sso-incorrect-group-object-mapping-in-records-10a1504e');
+    expect(CELL_PLAIN.test(longWorkspace)).toBe(true);
+    expect(cellKeyLength(longWorkspace)).toBeLessThanOrEqual(CELL_MAX_KEY);
+
+    const gitspaceSource = 'gitspace-source-dc980e4a-c586-4070-9eb9-f7c30fe97a84';
+    const sourceCtx = spaceContextName(userId, gitspaceSource, gitspaceSource);
+    const sourceBrowser = browserSessionName(userId, gitspaceSource, gitspaceSource);
+    expect(CELL_PLAIN.test(sourceCtx)).toBe(true);
+    expect(CELL_PLAIN.test(sourceBrowser)).toBe(true);
+    expect(cellKeyLength(sourceCtx)).toBeLessThanOrEqual(CELL_MAX_KEY);
+    expect(cellKeyLength(sourceBrowser)).toBeLessThanOrEqual(CELL_MAX_KEY);
+  });
+
+  it('falls back to a deterministic sha256 key when even the plain fallback exceeds 160 chars', () => {
+    const huge = 'w'.repeat(180);
+    const a = spaceContextName(userId, huge, `${huge}-1`);
+    const b = spaceContextName(userId, huge, `${huge}-2`);
+    expect(a).toMatch(/^h\.[0-9a-f]{64}$/u);
+    expect(b).toMatch(/^h\.[0-9a-f]{64}$/u);
+    expect(a).not.toBe(b);
+    expect(a).toBe(spaceContextName(userId, huge, `${huge}-1`));
+    expect(cellKeyLength(a)).toBe(66);
+    expect(compactObjectName('simple-id', 'fallback')).toBe('simple-id');
   });
 });
 

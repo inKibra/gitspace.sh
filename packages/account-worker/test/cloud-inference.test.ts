@@ -439,6 +439,18 @@ describe('Cloud inference credential authority', () => {
     expect(listed.map(account => [account.owner ?? null, account.label, account.spentToday ?? null])).toEqual([
       [null, team!.label, null], ['p-maya', 'Maya’s anthropic account', 0], ['p-rina', 'Rina’s anthropic account', 0],
     ]);
+    // The UI's extractInferenceSettings stores the Providers subtree nested under `providers: { personal }`:
+    // both cloudCredentialAccounts and cloudInferenceCatalog must read that shape too.
+    await runInDurableObject(vault, (_instance, state) => {
+      const row = state.storage.sql.exec<{ profile_json: string }>("SELECT profile_json FROM inference_profiles WHERE profile_id = 'default'").one();
+      const profile = z.looseObject({ settings: z.record(z.string(), z.unknown()) }).parse(JSON.parse(row.profile_json));
+      const { 'providers.personal': _flat, ...rest } = profile.settings;
+      state.storage.sql.exec("UPDATE inference_profiles SET profile_json = ? WHERE profile_id = 'default'", JSON.stringify({ ...profile, settings: { ...rest, providers: { personal: ['anthropic:api_key'] } } }));
+      state.storage.sql.exec("INSERT OR REPLACE INTO inference_assignments(project_id, profile_id, revision) VALUES ('bakery', 'default', 1)");
+    });
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null, 'p-maya', 'p-rina']);
+    const nestedCatalog = await runInDurableObject(vault, instance => instance.cloudInferenceCatalog('bakery', ['p-maya']));
+    expect(nestedCatalog?.accounts.some(account => account.provider === 'anthropic' && account.owner === 'p-maya')).toBe(true);
     const maya = listed[1]!, rina = listed[2]!;
     const mayaTurn = { principalId: 'p-maya', projectId: 'bakery', workspaceId: 'menu' };
     await vault.recordSpend({ profileId: 'default', credentialId: maya.id, model: 'anthropic/claude-test', input: 6, output: 3, costUsd: 1.5, attribution: mayaTurn });

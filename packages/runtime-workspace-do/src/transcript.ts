@@ -6,7 +6,7 @@ import type { RuntimeToolResult } from '@gitspace/protocol-runtime';
 import type { TranscriptEvent } from '@gitspace/protocol-runtime/session-controls';
 import type { RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { transcriptInputs } from '@gitspace/runtime-core/transcript-rows';
-import { BlockFixEntry, correctedReply, type BlockCorrection } from '@gitspace/runtime-core';
+import { BlockFixEntry, CLONED_COMPACTION_ENTRY, FORK_CONTEXT_ENTRY, SELECTED_CONTEXT_ENTRY, correctedReply, type BlockCorrection } from '@gitspace/runtime-core';
 import { z } from 'zod';
 
 export type RuntimeTranscriptEvent = TranscriptEvent & { sessionId: string };
@@ -57,7 +57,7 @@ const WORKSPACE_BOARD = 'gitspace.workspace-board';
 const CHATTER_DIGEST = 'gitspace.chatter-digest';
 /** Titles of user-role entries no input placed (a retained rule's instruction, a rewind's report, a restore notice):
  * they belong to the turn they land in and show there as notices. */
-const IN_TURN_TITLE: Readonly<Record<string, string>> = { 'pi.user': 'Instruction', 'gitspace.rewind': 'Context rewound', 'gitspace.lfs-restored': 'Files restored' };
+const IN_TURN_TITLE: Readonly<Record<string, string>> = { 'pi.user': 'Instruction', 'gitspace.rewind': 'Context rewound', 'gitspace.lfs-restored': 'Files restored', [FORK_CONTEXT_ENTRY]: 'Workspace context', [CLONED_COMPACTION_ENTRY]: 'Cloned summary', [SELECTED_CONTEXT_ENTRY]: 'Selected context' };
 
 /** `event` as part of the turn it lands in: a user message no input placed shows as a notice instead of opening a turn. */
 function inTurn(event: TranscriptEvent, entry: EntryRecord): TranscriptEvent {

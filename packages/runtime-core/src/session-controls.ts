@@ -109,7 +109,7 @@ export type SessionControlServices = Pick<RuntimeHarnessOptions, 'admitInference
   history: SessionHistoryService;
   lifecycle: ConversationLifecycle;
   configureModel(id: ConversationId, model: ModelRef): Promise<void>;
-  catalog(): Promise<SessionCatalog>;
+  catalog(viewer?: string): Promise<SessionCatalog>;
   /** Who paid the conversation's latest model request; null before any. */
   payer?(conversationId: string): Promise<NonNullable<SessionControlView['payer']> | null>;
   reload(kind: 'settings' | 'instructions' | 'inference'): Promise<void>;
@@ -172,9 +172,9 @@ export function createSessionControls(services: SessionControlServices) {
     if (parsed.modelSelectors.length && !selected) throw new Error(`Agent model selector for ${path} is not admitted by the inference profile`);
     return { name: parsed.name, description: parsed.description, source, path, editable: source !== 'builtin', content, revision, modelSelectors: parsed.modelSelectors, role: selected?.role?.id ?? null, provider: selected?.model?.provider ?? null, model: selected?.model?.id ?? null, thinking: parsed.thinking ?? selected?.thinking ?? selected?.role?.thinking ?? null, selection: parsed.modelSelectors.length ? 'definition' : 'settings', tools: parsed.tools, spawns: parsed.spawns };
   }
-  async function loadDefinitions(target: Conversation) {
+  async function loadDefinitions(target: Conversation, viewer?: string) {
     if ((await harness.snapshot(AgentDefinitionContextDoc, target.id, ctx))?.child) return;
-    const [workspaceFiles, catalog, state] = await Promise.all([services.loadAgentDefinitions?.() ?? [], services.catalog(), harness.snapshot(SessionControlsDoc, target.id, ctx)]);
+    const [workspaceFiles, catalog, state] = await Promise.all([services.loadAgentDefinitions?.() ?? [], services.catalog(viewer), harness.snapshot(SessionControlsDoc, target.id, ctx)]);
     const files = [...BUILT_IN_AGENT_DEFINITIONS.map(file => ({ ...file, source: 'builtin' as const })), ...workspaceFiles.map(file => ({ ...file, source: 'workspace' as const }))];
     const previous = state?.definitions ?? [];
     const results = await Promise.allSettled(files.map(file => definition(file.path, file.content, file.source, catalog, previous.find(item => item.path === file.path))));
@@ -199,9 +199,9 @@ export function createSessionControls(services: SessionControlServices) {
       }
     }, ctx);
   }
-  async function control(target: Conversation): Promise<SessionControlView> {
+  async function control(target: Conversation, viewer?: string): Promise<SessionControlView> {
     await target.commit(async tx => { await tx.doc(SessionControlsDoc, target.id); }, ctx);
-    const [state, agent, inbox, usage, todos, questions, history, catalog, workspace, plan] = await Promise.all([harness.snapshot(SessionControlsDoc, target.id, ctx), target.agent(ctx), harness.snapshot(InboxDoc, target.id, ctx), harness.snapshot(UsageDoc, target.id, ctx), harness.snapshot(TodosDoc, target.id, ctx), harness.snapshot(QuestionsDoc, ctx), services.history.recent(target.id), services.catalog(), harness.snapshot(WorkspaceDoc, ctx), harness.snapshot(PlanDoc, target.id, ctx)]);
+    const [state, agent, inbox, usage, todos, questions, history, catalog, workspace, plan] = await Promise.all([harness.snapshot(SessionControlsDoc, target.id, ctx), target.agent(ctx), harness.snapshot(InboxDoc, target.id, ctx), harness.snapshot(UsageDoc, target.id, ctx), harness.snapshot(TodosDoc, target.id, ctx), harness.snapshot(QuestionsDoc, ctx), services.history.recent(target.id), services.catalog(viewer), harness.snapshot(WorkspaceDoc, ctx), harness.snapshot(PlanDoc, target.id, ctx)]);
     if (!state) throw new Error('Session controls missing');
     const child = (await harness.snapshot(AgentDefinitionContextDoc, target.id, ctx))?.child;
     const buckets = [...Object.values(usage?.models ?? {}), ...Object.values(usage?.tools ?? {})];
@@ -231,7 +231,7 @@ export function createSessionControls(services: SessionControlServices) {
     if (child && !['control', 'agentSetup', 'historyAnchorId', 'historyPage', 'transcriptPage', 'transcriptContent', 'usage', 'stop', 'commentLookup'].includes(command.type)) {
       throw new Error('Subagents accept inspection and scoped Stop only; target the workspace main conversation for user messages and mutations');
     }
-    if (!child && ['agentSetup', 'saveAgentDefinition', 'prompt', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'].includes(command.type)) await loadDefinitions(target);
+    if (!child && ['agentSetup', 'saveAgentDefinition', 'prompt', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'].includes(command.type)) await loadDefinitions(target, by);
     await target.commit(async tx => { await tx.doc(SessionControlsDoc, target.id); }, ctx);
     const mutate = (apply: (draft: z.infer<typeof ControlsSchema>) => void) => target.commit(async tx => { const draft = await tx.doc(SessionControlsDoc, target.id); apply(draft); draft.revision++; }, ctx);
     /** Admits the conversation's selected model for one request and configures it. Every model request runs on an
@@ -250,30 +250,30 @@ export function createSessionControls(services: SessionControlServices) {
         const action = { browserStatus: 'status', browserRevoke: 'revoke', browserReconcile: 'reconcile', browserDiscard: 'discard', browserArtifact: 'artifact' }[command.type] as RuntimeBrowserManagement['action'];
         const { type: _type, machineId, ...fields } = command;
         const result = await services.browser(String(target.id), machineId, { action, ...fields });
-        return { control: await control(target), ...(command.type === 'browserArtifact' ? { browserArtifact: RuntimeBrowserArtifactPageSchema.parse(result) } : { browserStatus: RuntimeBrowserStatusSchema.parse(result) }) };
+        return { control: await control(target, by), ...(command.type === 'browserArtifact' ? { browserArtifact: RuntimeBrowserArtifactPageSchema.parse(result) } : { browserStatus: RuntimeBrowserStatusSchema.parse(result) }) };
       }
       case 'browserOverview': case 'browserPreview': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
-        if (command.type === 'browserOverview') return { control: await control(target), browserOverview: RuntimeBrowserOverviewSchema.parse(await services.browser(String(target.id), undefined, { action: 'overview' })) };
-        return { control: await control(target), browserPreview: RuntimeBrowserPreviewSchema.parse(await services.browser(String(target.id), undefined, { action: 'preview', groupId: command.groupId, targetId: command.targetId })) };
+        if (command.type === 'browserOverview') return { control: await control(target, by), browserOverview: RuntimeBrowserOverviewSchema.parse(await services.browser(String(target.id), undefined, { action: 'overview' })) };
+        return { control: await control(target, by), browserPreview: RuntimeBrowserPreviewSchema.parse(await services.browser(String(target.id), undefined, { action: 'preview', groupId: command.groupId, targetId: command.targetId })) };
       }
       // Captures (docs/APERTURE-DESIGN.md §11): the workspace's list, and recording a tab's screencast, which you start
       // and stop from the Browser tab.
       case 'browserCaptures': case 'browserCaptureStart': case 'browserCaptureStop': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
-        if (command.type === 'browserCaptures') return { control: await control(target), browserCaptures: RuntimeBrowserCaptureViewSchema.array().parse(await services.browser(String(target.id), undefined, { action: 'captures' })) };
+        if (command.type === 'browserCaptures') return { control: await control(target, by), browserCaptures: RuntimeBrowserCaptureViewSchema.array().parse(await services.browser(String(target.id), undefined, { action: 'captures' })) };
         const management: RuntimeBrowserManagement = command.type === 'browserCaptureStart' ? { action: 'captureStart', groupId: command.groupId, targetId: command.targetId } : { action: 'captureStop', captureId: command.captureId };
-        return { control: await control(target), browserCapture: RuntimeBrowserCaptureViewSchema.parse(await services.browser(String(target.id), undefined, management)) };
+        return { control: await control(target, by), browserCapture: RuntimeBrowserCaptureViewSchema.parse(await services.browser(String(target.id), undefined, management)) };
       }
       // Capture share links (docs/APERTURE-DESIGN.md §11): the workspace's capture shares, sharing a saved capture, ending one.
       case 'browserCaptureShares': case 'browserCaptureShareCreate': case 'browserCaptureShareRevoke': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
-        if (command.type === 'browserCaptureShares') return { control: await control(target), browserCaptureShares: RuntimeBrowserCaptureShareSchema.array().parse(await services.browser(String(target.id), undefined, { action: 'captureShares' })) };
+        if (command.type === 'browserCaptureShares') return { control: await control(target, by), browserCaptureShares: RuntimeBrowserCaptureShareSchema.array().parse(await services.browser(String(target.id), undefined, { action: 'captureShares' })) };
         const management: RuntimeBrowserManagement = command.type === 'browserCaptureShareCreate' ? { action: 'captureShareCreate', captureId: command.captureId, comment: command.comment, expiresInMinutes: command.expiresInMinutes } : { action: 'captureShareRevoke', captureShareId: command.captureShareId };
-        return { control: await control(target), browserCaptureShare: RuntimeBrowserCaptureShareSchema.parse(await services.browser(String(target.id), undefined, management)) };
+        return { control: await control(target, by), browserCaptureShare: RuntimeBrowserCaptureShareSchema.parse(await services.browser(String(target.id), undefined, management)) };
       }
       // Share links (docs/APERTURE-DESIGN.md §8): the workspace's shares, sharing a tab of its Chrome group, ending a
       // share, connecting the tab of a share link you pasted.
@@ -281,10 +281,10 @@ export function createSessionControls(services: SessionControlServices) {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         const id = String(target.id);
-        if (command.type === 'browserShares') return { control: await control(target), browserShares: RuntimeBrowserShareSchema.array().parse(await services.browser(id, undefined, { action: 'shares' })) };
-        if (command.type === 'browserShareConnect') return { control: await control(target), browserConnectedTab: RuntimeBrowserConnectedTabSchema.parse(await services.browser(id, undefined, { action: 'shareConnect', shareId: command.shareId, secret: command.secret })) };
+        if (command.type === 'browserShares') return { control: await control(target, by), browserShares: RuntimeBrowserShareSchema.array().parse(await services.browser(id, undefined, { action: 'shares' })) };
+        if (command.type === 'browserShareConnect') return { control: await control(target, by), browserConnectedTab: RuntimeBrowserConnectedTabSchema.parse(await services.browser(id, undefined, { action: 'shareConnect', shareId: command.shareId, secret: command.secret })) };
         const management: RuntimeBrowserManagement = command.type === 'browserShareCreate' ? { action: 'shareCreate', groupId: command.groupId, targetId: command.targetId, comment: command.comment, expiresInMinutes: command.expiresInMinutes } : { action: 'shareRevoke', shareId: command.shareId };
-        return { control: await control(target), browserShare: RuntimeBrowserShareSchema.parse(await services.browser(id, undefined, management)) };
+        return { control: await control(target, by), browserShare: RuntimeBrowserShareSchema.parse(await services.browser(id, undefined, management)) };
       }
       // Comments (docs/APERTURE-DESIGN.md §9), as you: the workspace's threads, a reply, resolving or reopening one, and
       // a new thread from the capture player.
@@ -292,45 +292,45 @@ export function createSessionControls(services: SessionControlServices) {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         const id = String(target.id);
-        if (command.type === 'browserComments') return { control: await control(target), browserComments: RuntimeBrowserCommentThreadViewSchema.array().parse(await services.browser(id, undefined, { action: 'comments', ...(command.status ? { status: command.status } : {}), ...(command.captureId ? { captureId: command.captureId } : {}), ...(command.limit ? { limit: command.limit } : {}) })) };
+        if (command.type === 'browserComments') return { control: await control(target, by), browserComments: RuntimeBrowserCommentThreadViewSchema.array().parse(await services.browser(id, undefined, { action: 'comments', ...(command.status ? { status: command.status } : {}), ...(command.captureId ? { captureId: command.captureId } : {}), ...(command.limit ? { limit: command.limit } : {}) })) };
         const write: RuntimeBrowserCommentWrite = command.type === 'browserCommentReply' ? { op: 'reply', threadId: command.threadId, text: command.text }
           : command.type === 'browserCommentResolve' ? { op: 'resolve', threadId: command.threadId, ...(command.reopen === undefined ? {} : { reopen: command.reopen }) }
             : { op: 'comment', source: command.source, page: command.page, anchor: command.anchor, text: command.text };
-        return { control: await control(target), browserComment: RuntimeBrowserCommentThreadSchema.parse(await services.browser(id, undefined, { action: 'commentWrite', write }, by)) };
+        return { control: await control(target, by), browserComment: RuntimeBrowserCommentThreadSchema.parse(await services.browser(id, undefined, { action: 'commentWrite', write }, by)) };
       }
       // Your Chrome's workspace group from the Browser tab: Stop, Close tab (a cloud tab too) and Focus in Chrome.
       case 'browserStop': case 'browserCloseTab': case 'browserFocusTab': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         await services.browser(String(target.id), undefined, command.type === 'browserStop' ? { action: 'stop', groupId: command.groupId } : { action: command.type === 'browserCloseTab' ? 'closeTab' : 'focusTab', groupId: command.groupId, targetId: command.targetId });
-        return { control: await control(target) };
+        return { control: await control(target, by) };
       }
       // Show on page: your Chrome's tab to the front, comment mode on, the thread open.
       case 'browserCommentShow': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         await services.browser(String(target.id), undefined, { action: 'commentShow', groupId: command.groupId, targetId: command.targetId, threadId: command.threadId });
-        return { control: await control(target) };
+        return { control: await control(target, by) };
       }
       // Take over (docs/APERTURE-DESIGN.md §7.2) on your Chrome's or the cloud browser's tab, from this device; Resume agent hands it back.
       case 'browserTakeOver': case 'browserResume': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         await services.browser(String(target.id), undefined, command.type === 'browserTakeOver' ? { action: 'takeOver', groupId: command.groupId, targetId: command.targetId, device: deviceId ?? null } : { action: 'resume', groupId: command.groupId, targetId: command.targetId });
-        return { control: await control(target) };
+        return { control: await control(target, by) };
       }
       // Everything (browser-powers.ts) on the workspace's group on your Chrome, from the Browser tab: allowed for an hour, or ended now.
       case 'browserEverything': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
         await services.browser(String(target.id), undefined, { action: 'everything', pairingId: command.pairingId, on: command.on });
-        return { control: await control(target) };
+        return { control: await control(target, by) };
       }
       // Adding a tab from your Chrome's popup: the workspace's group on that Chrome, made or renewed.
       case 'browserTabGroup': {
         if (!canApprove) throw new Error('Browser management requires human capability');
         if (!services.browser) throw new Error('Browser management unavailable');
-        return { control: await control(target), browserGroupId: z.string().uuid().parse(await services.browser(String(target.id), undefined, { action: 'tabGroup', pairingId: command.pairingId })) };
+        return { control: await control(target, by), browserGroupId: z.string().uuid().parse(await services.browser(String(target.id), undefined, { action: 'tabGroup', pairingId: command.pairingId })) };
       }
       case 'prompt': {
         // The account turns a prompt's attachments into <attachment … /> tags and its included notes into "Note from …"
@@ -375,9 +375,9 @@ export function createSessionControls(services: SessionControlServices) {
       case 'unstageComment': await unstageComments(harness, [command.id]); break;
       case 'stageAnswer': await stageAnswer(harness, target, command.questionId, command.answer, canApprove, deviceId ?? null); break;
       case 'unstageAnswer': await unstageAnswer(harness, command.questionId); break;
-      case 'setModel': { const catalog = await services.catalog(); if (!catalog.models.some(model => model.provider === command.provider && model.id === command.model)) throw new Error('Model is not admitted by the inference profile'); await services.configureModel(target.id, { provider: command.provider, modelId: command.model }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', provider: command.provider, modelId: command.model }; }); break; }
+      case 'setModel': { const catalog = await services.catalog(by); if (!catalog.models.some(model => model.provider === command.provider && model.id === command.model)) throw new Error('Model is not admitted by the inference profile'); await services.configureModel(target.id, { provider: command.provider, modelId: command.model }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', provider: command.provider, modelId: command.model }; }); break; }
       case 'setThinking': { const thinking = modelRoleThinkingSchema.parse(command.thinking); await target.configure({ thinkingLevel: thinking }, ctx); await mutate(draft => { draft.thinkingSelection = { source: 'conversation', thinking }; }); break; }
-      case 'cycleRole': { const catalog = await services.catalog(); if (!catalog.roles.length) throw new Error('No configured inference roles'); const state = await harness.snapshot(SessionControlsDoc, target.id, ctx); const index = catalog.roles.findIndex(role => role.id === state?.role); const next = index < 0 ? command.direction === 'forward' ? 0 : catalog.roles.length - 1 : (index + (command.direction === 'forward' ? 1 : catalog.roles.length - 1)) % catalog.roles.length; const role = catalog.roles[next]!; await services.configureModel(target.id, { provider: role.provider, modelId: role.model }); await target.configure({ thinkingLevel: modelRoleThinkingSchema.parse(role.thinking) }, ctx); await mutate(draft => selectRole(draft, role.id)); break; }
+      case 'cycleRole': { const catalog = await services.catalog(by); if (!catalog.roles.length) throw new Error('No configured inference roles'); const state = await harness.snapshot(SessionControlsDoc, target.id, ctx); const index = catalog.roles.findIndex(role => role.id === state?.role); const next = index < 0 ? command.direction === 'forward' ? 0 : catalog.roles.length - 1 : (index + (command.direction === 'forward' ? 1 : catalog.roles.length - 1)) % catalog.roles.length; const role = catalog.roles[next]!; await services.configureModel(target.id, { provider: role.provider, modelId: role.model }); await target.configure({ thinkingLevel: modelRoleThinkingSchema.parse(role.thinking) }, ctx); await mutate(draft => selectRole(draft, role.id)); break; }
       case 'setFast': await mutate(draft => { draft.fastMode = command.enabled; }); break;
       case 'setWorkspacePhase':
         await services.setWorkspacePhase?.(command.phase, command.expectedPhase);
@@ -467,7 +467,7 @@ export function createSessionControls(services: SessionControlServices) {
         break;
       }
       case 'saveAgentDefinition': {
-        const saved = await definition(command.path, command.content, 'cloud', await services.catalog());
+        const saved = await definition(command.path, command.content, 'cloud', await services.catalog(by));
         await mutate(draft => {
           const previous = draft.definitions.find(definition => definition.path === command.path);
           if ((previous?.revision ?? null) !== command.expectedRevision) throw new Error('Agent definition revision conflict');
@@ -489,7 +489,7 @@ export function createSessionControls(services: SessionControlServices) {
       case 'persist': case 'handoff': await mutate(draft => { draft.revision++; }); break;
       case 'control': case 'agentSetup': case 'historyAnchorId': case 'historyPage': case 'transcriptPage': case 'transcriptContent': case 'usage': case 'commentLookup': case 'run': break;
     }
-    const result: RuntimeSessionResult = { control: await control(target) };
+    const result: RuntimeSessionResult = { control: await control(target, by) };
     if (command.type === 'agentSetup' || command.type === 'saveAgentDefinition') {
       const state = await harness.snapshot(SessionControlsDoc, target.id, ctx);
       result.setup = { sessionId: String(target.id), ...(child ? { agents: child.definition ? [{ ...child.definition, editable: false }] : [], diagnostics: [], definitionErrors: [] } : { ...resolveAgentDefinitions(state?.definitions ?? []), definitionErrors: state?.definitionErrors ?? [] }) };

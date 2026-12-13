@@ -429,6 +429,7 @@ export function ProjectRepositories({ project, operations, onSetBaseBranch, mach
         {index === 0 ? <>
           <SettingRow label="Origin" hint={`Whether this project's copy of ${project.baseBranch} is behind origin/${project.baseBranch}.`} value={<ProjectOrigin project={project} operations={operations} />} />
           <ProjectOriginCheckRow project={project} />
+          <ProjectAutoUpdateBaseRow project={project} />
           <ProjectFollowRewritesRow project={project} />
         </> : null}
       </div>;
@@ -549,6 +550,28 @@ function ProjectFollowRewritesRow({ project }: { project: ProjectLifecycleView }
         void rpcClient.project.remote.setFollowRewrites({ projectId: project.id, follow: !follow }).then((result) => {
           if (result.status === 'error') setError(rpcErrorMessage(result.error, `Follow rewrites of ${branch}`));
           else setChosen(result.value.follow);
+        }).finally(() => setPending(false));
+      }} />
+      {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+    </div>} />;
+}
+
+/** Auto-update the base branch: when on, pushes to origin's base branch and scheduled origin checks queue Update base
+ * automatically; if an auto-update fails, the project agent is asked to repair it or explain why. */
+function ProjectAutoUpdateBaseRow({ project }: { project: ProjectLifecycleView }) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (project.repositoryReference === null) return null;
+  const enabled = chosen ?? project.rewrite?.autoUpdate ?? false;
+  const branch = project.baseBranch;
+  return <SettingRow label={`Auto-update ${branch}`} hint={`When on, pushes to origin/${branch} and scheduled origin checks run Update base automatically. If an automatic update fails, GitSpace prompts the project agent to repair it or explain what went wrong.`}
+    value={<div className="flex flex-col gap-1">
+      <Switch aria-label={`Auto-update ${branch}`} label={enabled ? 'On' : 'Off'} checked={enabled} disabled={pending || project.lifecycle !== 'active'} onToggle={() => {
+        setPending(true); setError(null);
+        void rpcClient.project.remote.setAutoUpdateBase({ projectId: project.id, enabled: !enabled }).then((result) => {
+          if (result.status === 'error') setError(rpcErrorMessage(result.error, `Auto-update ${branch}`));
+          else setChosen(result.value.enabled);
         }).finally(() => setPending(false));
       }} />
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}

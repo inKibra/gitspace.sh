@@ -15,7 +15,8 @@ test('service inventory spans caches and actions cannot drift to another machine
     attachments: { list: () => attachments, execute: async dispatch => {
       dispatches.push(dispatch);
       const service = { name: 'web', source: 'declared', terminalName: 'web', state: 'ready', url: null, machineUrl: null, ports: [] };
-      return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: JSON.stringify(dispatch.args && typeof dispatch.args === 'object' && !Array.isArray(dispatch.args) && dispatch.args.op === 'list' ? [service] : service) }] };
+      const op = dispatch.args && typeof dispatch.args === 'object' && !Array.isArray(dispatch.args) ? dispatch.args.op : undefined;
+      return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: JSON.stringify(op === 'list' || op === 'startAll' || op === 'stopAll' ? [service] : service) }] };
     } },
   };
   const input = { projectId: 'project', workspaceId: 'workspace' };
@@ -27,4 +28,9 @@ test('service inventory spans caches and actions cannot drift to another machine
   await expect(runtimeServiceControl(runtime, RuntimeServiceInputSchema.parse({ ...input, command: { op: 'stop', source: 'declared', name: 'web', machineId: 'b', attachmentId: 'cache-b', generation: 2 } }))).rejects.toThrow('attachment changed');
   await expect(runtimeServiceControl(runtime, RuntimeServiceInputSchema.parse({ ...input, command: { op: 'start', source: 'declared', name: 'web', machineId: 'offline', attachmentId: 'cache-offline', generation: 3 } }))).rejects.toThrow('offline');
   expect(dispatches).toHaveLength(3);
+  const startedAll = await runtimeServiceControl(runtime, RuntimeServiceInputSchema.parse({ ...input, command: { op: 'startAll', machineId: 'a', attachmentId: 'cache-a', generation: 3 } }));
+  expect(startedAll).toMatchObject({ op: 'startAll', target: { machineId: 'a', attachmentId: 'cache-a', generation: 3 }, services: [{ name: 'web' }] });
+  const stoppedAll = await runtimeServiceControl(runtime, RuntimeServiceInputSchema.parse({ ...input, command: { op: 'stopAll', machineId: 'a', attachmentId: 'cache-a', generation: 3 } }));
+  expect(stoppedAll).toMatchObject({ op: 'stopAll', target: { machineId: 'a', attachmentId: 'cache-a', generation: 3 }, services: [{ name: 'web' }] });
+  await expect(runtimeServiceControl(runtime, RuntimeServiceInputSchema.parse({ ...input, command: { op: 'startAll', machineId: 'offline', attachmentId: 'cache-offline', generation: 3 } }))).rejects.toThrow('offline');
 });

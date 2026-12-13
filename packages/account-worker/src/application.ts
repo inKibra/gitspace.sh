@@ -84,7 +84,7 @@ import {
   TENANT_OBJECT_PART_BYTES,
 } from '@gitspace/protocol';
 import {
-  DEFAULT_INFERENCE_PROFILE_ID, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
+  DEFAULT_INFERENCE_PROFILE_ID, applyInferenceSettings, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
   inferenceDeleteInputSchema, inferenceAssignInputSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
@@ -3501,8 +3501,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
   setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
+  slackAssistantModel() { return this.slack.assistantModel(); }
+  setSlackAssistantModel(input: unknown) { return this.slack.setAssistantModel(input); }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
+  slackUpdateChannels(projectId: string) { return this.slack.updateChannels(projectId); }
+  slackPostUpdate(input: { projectId: string; workspaceId: string | null; workspaceName: string; text: string; channel?: string; threadTs?: string }) { return this.slack.postUpdate(input); }
   /** Whether a delivery to `/slack/events` carries the app's signature, sent within five minutes. */
   verifySlackEvent(body: Uint8Array<ArrayBuffer>, timestamp: string, signature: string) { return this.slack.verifyEvent(body, timestamp, signature); }
   /** Who a Slack user who mentioned the bot is in GitSpace, or the one-time link to offer them. */
@@ -3526,6 +3530,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackVerifyAction(value: string) { return this.slack.verifyAction(value); }
   slackLinkOfferUrl(teamId: string, slackUserId: string) { return this.slack.linkOfferUrl(teamId, slackUserId); }
   slackShare(input: { channel: string; threadTs: string; slackUserId: string; text: string }) { return this.slack.share(input); }
+  slackAnnounce(input: { channel: string; threadTs: string; text: string }) { return this.slack.announce(input); }
+  slackReact(input: { channel: string; timestamp: string; name: string; remove?: boolean }) { return this.slack.react(input); }
   slackRememberConfirmation(input: { confirmationId: string; channel: string; threadTs: string; slackUserId: string; ephemeral: boolean; expiresAt: number }) { this.slack.rememberConfirmation(input); }
   /** Replaces the text of a message the bot posted. */
   slackUpdate(input: { channel: string; ts: string; text: string }) { return this.slack.update(input); }
@@ -3780,35 +3786,59 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return openVaultText(ciphertext, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['runtime-grant/v1', config.user_id, scope.projectId, scope.workspaceId, scope.attachmentId, scope.generation]));
   }
 
+  /** Personal provider kinds (`<provider>:subscription` or `<provider>:api_key`) admitted by a profile's settings,
+   * whether stored flat (`'providers.personal'`) or nested (`providers: { personal }`, as `extractInferenceSettings` writes). */
+  private personalProviderKinds(settings: InferenceProfile['settings']): string[] {
+    const providers = applyInferenceSettings({}, settings).providers;
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return [];
+    return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
+  }
+
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
-  cloudInferenceCatalog(projectId: string): CloudInferenceCatalog | null {
+  cloudInferenceCatalog(projectId: string, people: readonly string[] = []): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
     if (!assignment) return null;
     const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', assignment.profile_id).toArray()[0];
     if (!row) return null;
-    const accounts = this.ctx.storage.sql.exec<{ row_id: number; provider: string; revision: number; expires_at: number }>("SELECT rowid AS row_id, provider, revision, expires_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", assignment.profile_id).toArray();
+    const profile = JSON.parse(row.profile_json) as InferenceProfile;
     // The profile's last built catalog and each account's stored list and health, read only where they were recorded:
     // a passive read creates no table.
-    const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs')").toArray().map(table => table.name));
-    const listed = recorded.has('credential_models') ? this.storedAccountModels(assignment.profile_id) : new Map<string, AccountModel[]>();
+    const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs', 'principals')").toArray().map(table => table.name));
     const stored = recorded.has('profile_catalogs') ? this.ctx.storage.sql.exec<{ rows_json: string }>('SELECT rows_json FROM profile_catalogs WHERE profile_id = ?', assignment.profile_id).toArray()[0] : undefined;
     const now = Date.now();
-    return {
-      profile: JSON.parse(row.profile_json) as InferenceProfile,
-      assignmentRevision: assignment.revision,
-      catalogJson: stored?.rows_json ?? null,
-      accounts: accounts.map(account => {
+    const readStoreAccounts = (store: string, owner?: string): CredentialAccount[] => {
+      const rows = this.ctx.storage.sql.exec<{ row_id: number; provider: string; revision: number; expires_at: number }>("SELECT rowid AS row_id, provider, revision, expires_at FROM inference_credentials WHERE profile_id = ? AND state = 'active' ORDER BY rowid", store).toArray();
+      const listed = recorded.has('credential_models') ? this.storedAccountModels(store) : new Map<string, AccountModel[]>();
+      return rows.map(account => {
         // `SELECT *`: a passive read never migrates, so the table may predate a column.
-        const { usage, out, signIn } = recorded.has('cloud_account_health') ? accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT * FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', assignment.profile_id, String(account.row_id)).toArray()[0], now) : { usage: undefined, out: null, signIn: null };
+        const { usage, out, signIn } = recorded.has('cloud_account_health') ? accountHealth(this.ctx.storage.sql.exec<AccountHealthRow>('SELECT * FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', store, String(account.row_id)).toArray()[0], now) : { usage: undefined, out: null, signIn: null };
         const models = listed.get(String(account.row_id))?.map(model => model.id);
         return {
           id: String(account.row_id), provider: account.provider, revision: account.revision,
           type: account.expires_at === 0 ? 'api_key' : 'oauth',
           expiresAt: account.expires_at === 0 ? null : account.expires_at, identity: null,
+          ...(owner === undefined ? {} : { owner }),
           ...(out ? { cooldownUntil: out.until } : {}), ...(usage ? { usage } : {}), ...(models ? { models } : {}), ...(signIn ? { signIn } : {}),
         };
-      }),
+      });
+    };
+    const accounts = readStoreAccounts(assignment.profile_id);
+    const kinds = people.length && recorded.has('principals') ? this.personalProviderKinds(profile.settings) : [];
+    if (kinds.length) {
+      for (const owner of new Set(people)) {
+        const activeMember = this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
+        if (!activeMember) continue;
+        for (const account of readStoreAccounts(personalCredentialsId(owner), owner)) {
+          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) accounts.push(account);
+        }
+      }
+    }
+    return {
+      profile,
+      assignmentRevision: assignment.revision,
+      catalogJson: stored?.rows_json ?? null,
+      accounts,
     };
   }
 
@@ -3846,7 +3876,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }));
     };
     const result: CredentialAccount[] = await accounts(profileId);
-    const kinds = personalCredentialsOwner(profileId) === null ? z.array(z.string()).catch([]).parse(this.requireInferenceProfile(profileId).settings['providers.personal'] ?? []) : [];
+    const kinds = personalCredentialsOwner(profileId) === null ? this.personalProviderKinds(this.requireInferenceProfile(profileId).settings) : [];
     if (kinds.length) {
       this.#credentialSpendTable();
       const today = new Date(now).toISOString().slice(0, 10);

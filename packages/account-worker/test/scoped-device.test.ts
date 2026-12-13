@@ -161,6 +161,31 @@ it('lists only the projects a scoped client reaches', async () => {
   expect(z.array(z.object({ id: z.string() })).parse(Ok.parse(listed.answer).value).map((entry) => entry.id)).toEqual([own.projectId]);
 });
 
+it('lets a project-scoped Member client call Inspector and workspace reads in its project, and refuses them for another project', async () => {
+  const [own, other] = await Promise.all([project(), project()]);
+  const device = await memberClient(own.projectId, other.projectId);
+  const ownView = await send(device, single('inspector.view', { projectId: own.projectId, workspaceId: own.workspaceId }));
+  expect(ownView.status, JSON.stringify(ownView.answer)).toBe(200);
+  const ownOverview = await send(device, single('inspector.overview', { spaceId: own.workspaceId, expectedGeneration: 0 }));
+  expect(ownOverview.status, JSON.stringify(ownOverview.answer)).toBe(200);
+  const ownJournal = await send(device, single('inspector.journal.list', { spaceId: own.workspaceId, expectedGeneration: 0 }));
+  expect(ownJournal.status, JSON.stringify(ownJournal.answer)).toBe(200);
+  const ownMembers = await send(device, single('projects.members.list', { projectId: own.projectId }));
+  expect(ownMembers.status, JSON.stringify(ownMembers.answer)).toBe(200);
+  for (const [path, input] of [
+    ['inspector.view', { projectId: other.projectId, workspaceId: other.workspaceId }],
+    ['inspector.view', { projectId: own.projectId, workspaceId: other.workspaceId }],
+    ['inspector.overview', { spaceId: other.workspaceId, expectedGeneration: 0 }],
+    ['inspector.journal.list', { spaceId: other.workspaceId, expectedGeneration: 0 }],
+    ['projects.members.list', { projectId: other.projectId }],
+    ['automations.list', { projectId: other.projectId }],
+  ] as const) {
+    const refused = await send(device, single(path, input));
+    expect(refused.status, `${path} ${JSON.stringify(input)}`).toBe(403);
+    expect(Refused.parse(refused.answer)).toBeTruthy();
+  }
+});
+
 it('keeps every other account procedure refused to a scoped client, an Owner’s included', async () => {
   const own = await project();
   const owners = await client({ kind: 'project', projectId: own.projectId }, ['rpc.read', 'rpc.write']);

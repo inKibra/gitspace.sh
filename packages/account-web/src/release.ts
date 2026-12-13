@@ -95,12 +95,12 @@ export function machineReleaseText(status: DeploymentStatusView | null, machineI
  */
 export function converging(status: DeploymentStatusView): boolean {
   for (const target of ['worker', 'frontend'] as const) {
-    const sha = status.desired[target];
+    const sha = status.desired[target] ?? status.defaultRelease;
     const record = sha === null ? null : status.releases.find((release) => release.sha === sha);
     if (record?.status[target] === 'pending') return true;
     if (target === 'worker' && status.current.worker.sha !== sha && record?.status.worker !== 'failed') return true;
   }
-  const sha = status.desired.machine;
+  const sha = status.desired.machine ?? status.defaultRelease;
   const record = sha === null ? null : status.releases.find((release) => release.sha === sha);
   for (const [machineId, running] of Object.entries(status.current.machines)) {
     const state = record?.status.machines[machineId];
@@ -181,8 +181,9 @@ export function launchPhaseLabel(entry: LaunchLogEntry): string {
 
 /** Current fleet machines whose complete host generation matches the selection; a fleet with no machines has converged. */
 export function machineConvergence(status: DeploymentStatusView): { applied: number; total: number } {
+  const desired = status.desired.machine ?? status.defaultRelease;
   const machines = Object.values(status.current.machines);
-  return { applied: machines.filter((machine) => machine.sha === status.desired.machine).length, total: machines.length };
+  return { applied: machines.filter((machine) => machine.sha === desired).length, total: machines.length };
 }
 
 /** Label of the release the account's Worker runs, or `published default` for a Worker with no release record. */

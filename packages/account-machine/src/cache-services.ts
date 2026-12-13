@@ -2,7 +2,7 @@ import { daemonClientForProject, type DaemonResponse } from '@gitspace/superviso
 import { checkoutPath, checkpointRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { RuntimeServiceOperationSchema, type RuntimeService } from '@gitspace/protocol-runtime/services';
 import type { z } from 'zod';
-import { parseServiceDefinitions, readServicesJson, type LocalHttpService, type WorkspaceServiceManager } from './workspace-services.js';
+import { parseServiceDefinitions, readServicesJson, serviceStartBatches, type AllocatedServicePorts, type LocalHttpService, type WorkspaceServiceDefinition, type WorkspaceServiceManager } from './workspace-services.js';
 import { workspaceProcessRestart, workspaceProcessVisible } from './workspace-process.js';
 
 /** A declared service or visible ad hoc process of the attachment, with its `http` ports (port numbers once known). */
@@ -81,6 +81,59 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   const { attachment } = local;
   const { definitions, client, owner, processes, services } = await inventory(manager, local);
   if (operation.op === 'list') return views(manager, local, services);
+
+  const startDeclared = async (
+    definition: WorkspaceServiceDefinition,
+    allAllocated: readonly AllocatedServicePorts[],
+    restartIfRunning: boolean,
+  ): Promise<RuntimeService['state']> => {
+    const entry = services.find(item => item.source === 'declared' && item.name === definition.name);
+    if (!entry) throw new Error(`Service ${definition.name} is not configured`);
+    const ports = allAllocated.find(item => item.service === definition.name)?.ports ?? [];
+    const http = ports.filter(port => port.protocol === 'http').map(port => ({ name: port.name, port: port.port }));
+    if (!restartIfRunning && (entry.state === 'running' || entry.state === 'ready')) {
+      if (http.length > 0) await manager.registerService(localHttpService(local, { ...entry, ports: http }));
+      return entry.state;
+    }
+    if (restartIfRunning && entry.state !== 'stopped') await client.request({ op: 'stop', name: entry.terminalName });
+    const cwd = await checkoutPath(local.rootPath, definition.cwd);
+    const env = await manager.serviceEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId, definitions, definition, ports, allAllocated);
+    const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
+    // A declared service gets its environment alone, as a `proc start` process does; `visibility: 'public'` keeps it a
+    // workspace process (`workspaceProcessVisible`).
+    const started = await client.request({ op: 'start', owner, spec: { name: entry.terminalName, application: definition.command, args: definition.args, cwd, env, inheritEnv: false, visibility: 'public', pty: false, restart: 'no', persist: true, detached: false, ready } });
+    if (started.op !== 'start') throw new Error('Invalid supervisor start response');
+    let daemon = started.daemon;
+    if (ready) {
+      const observed = await client.request({ op: 'wait', name: entry.terminalName, for: 'ready', timeoutMs: ready.timeoutMs });
+      if (observed.op !== 'wait' || observed.daemon.id !== started.daemon.id || observed.timedOut || observed.daemon.readiness?.timedOut || observed.daemon.state !== 'ready') throw new Error(`Service ${definition.name} did not become ready`);
+      daemon = observed.daemon;
+    }
+    await manager.registerService(localHttpService(local, { ...entry, ports: http }));
+    entry.state = daemon.state;
+    entry.ports = http;
+    return daemon.state;
+  };
+
+  if (operation.op === 'startAll') {
+    const allAllocated = await manager.allocateAllDefinitionPorts(attachment.workspaceId, definitions);
+    for (const wave of serviceStartBatches(definitions)) {
+      await Promise.all(wave.map((definition) => startDeclared(definition, allAllocated, false)));
+    }
+    return views(manager, local, (await inventory(manager, local)).services);
+  }
+  if (operation.op === 'stopAll') {
+    for (const wave of serviceStartBatches(definitions).reverse()) {
+      await Promise.all(wave.map(async (definition) => {
+        const entry = services.find(item => item.source === 'declared' && item.name === definition.name);
+        if (!entry) return;
+        if (entry.state !== 'stopped' && entry.state !== 'exited' && entry.state !== 'failed') await client.request({ op: 'stop', name: entry.terminalName });
+        await manager.releaseService(attachment.workspaceId, 'declared', definition.name);
+      }));
+    }
+    return views(manager, local, (await inventory(manager, local)).services);
+  }
+
   const current = services.find(item => item.name === operation.name && item.source === operation.source);
   if (!current) throw new Error('Service is not configured or is outside this attachment');
   const view = async (state: RuntimeService['state']) => {
@@ -115,22 +168,11 @@ export async function cacheServiceOperation(manager: WorkspaceServiceManager, lo
   }
   const definition = definitions.find(item => item.name === current.name);
   if (!definition) throw new Error('Service is not configured');
-  if (operation.op === 'restart' && current.state !== 'stopped') await client.request({ op: 'stop', name: current.terminalName });
-  const cwd = await checkoutPath(local.rootPath, definition.cwd);
-  const ports = await manager.allocateDefinitionPorts(attachment.workspaceId, definition);
-  const env = await manager.serviceEnvironment({ workspace: local.rootPath, firstRepository: checkpointRepository(local).root }, attachment.projectId, attachment.workspaceId, definitions, definition, ports);
-  const ready = ports[0] ? { port: ports[0].port, host: '127.0.0.1', timeoutMs: 30_000 } : undefined;
-  // A declared service gets its environment alone, as a `proc start` process does; `visibility: 'public'` keeps it a
-  // workspace process (`workspaceProcessVisible`).
-  const started = await client.request({ op: 'start', owner, spec: { name: current.terminalName, application: definition.command, args: definition.args, cwd, env, inheritEnv: false, visibility: 'public', pty: false, restart: 'no', persist: true, detached: false, ready } });
-  if (started.op !== 'start') throw new Error('Invalid supervisor start response');
-  let daemon = started.daemon;
-  if (ready) {
-    const observed = await client.request({ op: 'wait', name: current.terminalName, for: 'ready', timeoutMs: ready.timeoutMs });
-    if (observed.op !== 'wait' || observed.daemon.id !== started.daemon.id || observed.timedOut || observed.daemon.readiness?.timedOut || observed.daemon.state !== 'ready') throw new Error('Service did not become ready');
-    daemon = observed.daemon;
+  const allAllocated = await manager.allocateAllDefinitionPorts(attachment.workspaceId, definitions);
+  const waves = serviceStartBatches(definitions, definition.name);
+  for (const wave of waves.slice(0, -1)) {
+    await Promise.all(wave.map((dep) => startDeclared(dep, allAllocated, false)));
   }
-  const http = ports.filter(port => port.protocol === 'http').map(port => ({ name: port.name, port: port.port }));
-  await manager.registerService(localHttpService(local, { ...current, ports: http }));
-  return view(daemon.state);
+  const finalState = await startDeclared(definition, allAllocated, operation.op === 'restart');
+  return view(finalState);
 }

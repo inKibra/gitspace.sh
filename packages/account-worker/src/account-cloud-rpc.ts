@@ -19,7 +19,7 @@ import {
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
   spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentCheckCanonicalContract,
-  environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract,
+  environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
 import { stackStatusContract } from '@gitspace/protocol/rpc-contract';
@@ -409,6 +409,12 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return ok({ follow: project.rewrite?.follow ?? false });
     } catch (error) { return err(errors.OperationFailed({ operation: 'set whether the project follows rewrites of its base branch', message: message(error) })); }
   });
+  const setAutoUpdateBase = server.implement(setProjectAutoUpdateBaseContract).handler(async ({ input, errors }) => {
+    try {
+      const project = await (await authorityFor(input.projectId)).updateBaseRewrite({ autoUpdate: input.enabled });
+      return ok({ enabled: project.rewrite?.autoUpdate ?? false });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'set whether the project auto-updates its base branch', message: message(error) })); }
+  });
   const spaceView = server.implement(spaceViewContract).handler(async ({ input, errors }) => {
     try {
       if ((await projectIndex.projectAccess(viewer, input.projectId)).status !== 'member') return err(errors.ProjectNotFound({ projectId: input.projectId }));
@@ -585,7 +591,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
@@ -952,6 +958,9 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     if (target?.kind !== 'terminal') return reject(400, 'TERMINAL_MACHINE_REQUIRED', 'Terminal operations must name the machine that runs the terminal');
     if (targets.some((other) => other?.kind !== 'terminal' || other.spaceId !== target.spaceId || other.machineId !== target.machineId)) {
       return reject(400, 'RPC_MIXED_TERMINAL_BATCH', 'Terminal operations for different workspaces or machines require separate signed batches');
+    }
+    if (caller.accountRole !== 'owner' && !await accountObject(env.USER_PROJECTS, userId).locateWorkspace(target.spaceId, { principalId: caller.principalId, accountRole: caller.accountRole })) {
+      return reject(403, 'RPC_FORBIDDEN', 'You do not have access to this workspace');
     }
     const authority = accountObject(env.SPACE_AUTHORITY, `${userId}:${target.spaceId}`);
     if (!await authority.runtimeTerminalMachine(target.machineId)) {

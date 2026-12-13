@@ -39,6 +39,16 @@ describe('OMP resource URIs', () => {
     expect(parseResourceUri(uri)).toMatchObject({ kind: 'browser-artifact', machineId: 'Machine-A', id: 'output-1', selector: { ranges: [{ start: 2, end: 3 }] } });
   });
 
+  it('parses workspace:// links for sibling workspaces, cross-project workspaces, and the project agent', () => {
+    expect(parseResourceUri('workspace://pr-784-abc')).toMatchObject({ kind: 'workspace', projectId: null, workspaceId: 'pr-784-abc', url: 'workspace://pr-784-abc' });
+    expect(parseResourceUri('workspace://project')).toMatchObject({ kind: 'workspace', projectId: null, workspaceId: 'project', url: 'workspace://project' });
+    expect(parseResourceUri('workspace://proj-1/ws-2')).toMatchObject({ kind: 'workspace', projectId: 'proj-1', workspaceId: 'ws-2', url: 'workspace://proj-1/ws-2' });
+    expect(resourceUriFromHref(resourceLinkHref('workspace://pr-784-abc')!)).toBe('workspace://pr-784-abc');
+    for (const bad of ['workspace://', 'workspace://..', 'workspace://a/../b', 'workspace://a/b/c', 'workspace://ws-1:1-2', 'workspace://ws-1:raw', 'workspace://a?x=1', 'workspace://a#h']) {
+      expect(parseResourceUri(bad)).toBeNull();
+    }
+  });
+
   it('round-trips safe navigation and applies OMP raw and multi-range selectors', () => {
     const uri = 'artifact://12:raw:2-3,5+1';
     expect(resourceUriFromHref(resourceLinkHref(uri)!)).toBe(uri);

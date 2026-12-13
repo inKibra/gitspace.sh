@@ -1,11 +1,11 @@
-import { accountObject, principalObject } from './account-objects.js';
+import { accountObject, principalObject, spaceContextName } from './account-objects.js';
 import { attributedPrincipals } from './device-authority.js';
 import type { WorkspaceEnvironment } from './space-environment.js';
 import { createDocumentMarkdown } from './document-markdown.js';
 import { createChatAttachmentRenditions } from './chat-attachments.js';
 import { InspectorCloudArtifacts, readInspectorContext } from './account-inspector-data.js';
 import { workersAiRecording } from './dictation.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsProjectRepository, artifactsWorkspaceRepository, createWorkspaceRuntime, ExecutorNotConnected, ProjectImportRequiresMachineError, projectCode, repositoryKey, type AttachmentServices, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import type { RuntimeAttachment, RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { forwardTunnelRequest } from './relay-request.js';
 import { createRuntimeServices, type RuntimeIdentity } from './runtime-services.js';
@@ -190,12 +190,23 @@ export async function createAccountWorkspaceRuntime(
     const sent = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).setWorkspaceStatus(payload);
     waitUntil('workspace status', sent.catch(() => {}));
     return sent;
-  }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }));
+  }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }),
+  undefined,
+  () => { void schedule(Date.now() + 60_000).catch(() => {}); });
   // The sidebar's preview of the main agent's latest message, made once per message, and the one this instance last sent.
   let preview: { reply: string | null; text: string | null } = { reply: null, text: null };
   let sentPreview: string | null | undefined;
   runtime = await createWorkspaceRuntime({
     ...inference,
+    statusOwed: () => status.owed(),
+    async readDrive(url) {
+      const artifacts = new InspectorCloudArtifacts(env, env.ACCOUNT_ID, await readInspectorContext(env, env.ACCOUNT_ID, identity.workspaceId, identity.projectId));
+      const { bytes } = await artifacts.bytes(url, null);
+      const name = url.split('/').at(-1) ?? url;
+      const markdown = await documentMarkdown(decodeURIComponent(name), bytes);
+      if (markdown !== null) return markdown;
+      try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return null; }
+    },
     workspacePhase,
     async setWorkspacePhase(phase, expected) { await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, expected); },
     /** A plan's approval or rejection becomes a `decision` entry of the workspace journal, naming the principal the
@@ -204,7 +215,7 @@ export async function createAccountWorkspaceRuntime(
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
         const createdBy = (await attributedPrincipals(env))(decision.deviceId);
-        const entry = await accountObject(env.SPACE_CONTEXT, JSON.stringify([env.ACCOUNT_ID, owned.projectId, owned.spaceId])).appendJournalEntry({
+        const entry = await accountObject(env.SPACE_CONTEXT, spaceContextName(env.ACCOUNT_ID, owned.projectId, owned.spaceId)).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
           outcome: null, decisions: decision.decisions, evidence: [], createdBy,
         });
@@ -276,7 +287,22 @@ export async function createAccountWorkspaceRuntime(
         await ensureProjectCodeRepository(env, code, project, entry.id);
         return code.initialCheckpoint(name, identity.workspaceId, entry.baseBranch);
       }
-      return code.initialCheckpoint(name, identity.workspaceId, branchRef.slice('refs/heads/'.length), readSourceCheckpoint(ctx.storage, repositoryKey(list, repo)));
+      const branch = branchRef.slice('refs/heads/'.length);
+      const sourceCheckpoint = readSourceCheckpoint(ctx.storage, repositoryKey(list, repo));
+      const checkpoint = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint);
+      if (checkpoint !== null || current.kind !== 'worktree' || repo.repoId !== list[0]?.repoId) return checkpoint;
+      // If refs/heads/<branch> was absent on a populated worktree fork, self-heal from its checkpointRef
+      // or recorded sourceCommit (and re-seed from the project repository if needed).
+      const definition = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId);
+      const recovery = { recoverFromCheckpointRef: true, fallbackCommit: definition?.sourceCommit ?? null };
+      const recovered = await code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint, recovery);
+      if (recovered !== null) return recovered;
+      if (!definition?.sourceCommit) return null;
+      const projectRepo = artifactsProjectRepository(identity.projectId);
+      if (await code.readCommit(projectRepo, definition.sourceCommit) === null) return null;
+      await code.createWorkspaceRepository({ workspaceId: identity.workspaceId, name, donor: artifactsWorkspaceRepository(identity.projectId), source: projectRepo, start: definition.sourceCommit });
+      await code.setBranch(name, branch, definition.sourceCommit);
+      return code.initialCheckpoint(name, identity.workspaceId, branch, sourceCheckpoint, recovery);
     },
     settings,
     retainedRules: createRuntimeRuleServices({ code, repository, ref }),

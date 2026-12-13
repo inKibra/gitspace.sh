@@ -1,4 +1,4 @@
-import { accountObject, accountPrincipalIds, personalObjectName } from './account-objects.js';
+import { accountObject, accountPrincipalIds, personalObjectName, spaceContextName } from './account-objects.js';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { installDurableObjectBreaker, type StorageBreaker, type StorageBreakerStatus } from '@gitspace/protocol/storage-breaker';
@@ -51,11 +51,12 @@ export abstract class BudgetedDurableObject extends DurableObject<Env> {
   readonly #breaker: StorageBreaker;
   readonly #identity: { objectId: string; className: string; name: string | null };
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: Env, options?: { storageBreakerRows?: number }) {
     super(ctx, env);
     const object = { objectId: ctx.id.toString(), className: new.target.name, name: ctx.id.name ?? null };
     this.#identity = object;
     this.#breaker = installDurableObjectBreaker(ctx, {
+      ...(options?.storageBreakerRows === undefined ? {} : { limit: options.storageBreakerRows }),
       onTrip: status => {
         console.error(JSON.stringify({ event: 'storage_quarantined', ...object, ...status }));
         this.#recordQuarantine(status);
@@ -212,7 +213,7 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
   }
   for (const { workspaceId, projectId } of locations) {
     names.set(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`);
-    const context = JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId]);
+    const context = spaceContextName(env.ACCOUNT_ID, projectId, workspaceId);
     names.set(env.SPACE_CONTEXT.idFromName(context).toString(), context);
   }
   return incidents.map(incident => incident.name !== null ? incident : { ...incident, name: names.get(incident.objectId) ?? null });

@@ -126,18 +126,56 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   for (const part of parts) { bytes.set(part, offset); offset += part.length; }
   return bytes;
 }
+/** Race a promise against `signal` so a hung fetch/body read that ignores AbortSignal still unwinds immediately. */
+function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? 'Aborted')));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => undefined);
+      reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? 'Aborted')));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+/** Idle-progress watchdog that aborts `controller` if no `touch()` arrives within `idleTimeoutMs`. */
+function createIdleWatchdog(controller: AbortController, idleTimeoutMs: number, label: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+  };
+  const touch = () => {
+    clear();
+    if (controller.signal.aborted || !(idleTimeoutMs > 0) || !Number.isFinite(idleTimeoutMs)) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      controller.abort(new Error(`${label} stalled for ${Math.max(1, Math.round(idleTimeoutMs / 1000))} s without progress`));
+    }, idleTimeoutMs);
+  };
+  return { touch, clear };
+}
 
 /** Only newly written objects are packed. Existing objects remain on the server. A streamed pack (a transfer from
  * another repository) is sent as it arrives, never held. */
-export async function publishSnapshotPack(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string; commit: string; pack: Uint8Array | ReadableStream<Uint8Array>; shallow?: readonly string[]; signal?: AbortSignal; onPublicationState?: (certainty: ArtifactsSnapshotError['certainty']) => void }, request: ArtifactsFetch = fetch): Promise<void> {
+export async function publishSnapshotPack(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string | 'replace'; commit: string; pack: Uint8Array | ReadableStream<Uint8Array>; shallow?: readonly string[]; signal?: AbortSignal; onPublicationState?: (certainty: ArtifactsSnapshotError['certainty']) => void; onProgress?: () => void }, request: ArtifactsFetch = fetch): Promise<void> {
   const remote = gitRemote(input.remote);
   const headers = gitAuthorizationHeaders(input.auth);
   const base = remote.href.replace(/\/$/u, '');
-  const advertised = await request(`${base}/info/refs?service=git-receive-pack`, { headers, signal: input.signal, redirect: 'manual' });
+  input.onProgress?.();
+  const advertised = await raceSignal(request(`${base}/info/refs?service=git-receive-pack`, { headers, signal: input.signal, redirect: 'manual' }), input.signal);
   if (!advertised.ok) throw new Error(`Git discovery failed (${advertised.status})`);
+  input.onProgress?.();
   let old = zero;
   let capabilities: string[] = [];
-  for (const line of packets(new Uint8Array(await advertised.arrayBuffer()))) {
+  for (const line of packets(new Uint8Array(await raceSignal(advertised.arrayBuffer(), input.signal)))) {
     if (line.startsWith('#')) continue;
     const [reference = '', caps] = line.trimEnd().split('\0');
     if (caps !== undefined) capabilities = caps.split(' ');
@@ -145,29 +183,34 @@ export async function publishSnapshotPack(input: { remote: string; auth: GitHttp
     if (ref === input.ref && oid && /^[0-9a-f]{40}$/u.test(oid)) old = oid;
   }
   if (old === input.commit) { input.onPublicationState?.('unknown'); return; }
-  if (old !== zero && old !== input.previous) throw new Error(`Snapshot conflict: checkpoint ref has advanced (${input.ref} is at ${old}; this write starts from ${input.previous} and publishes ${input.commit})`);
+  if (input.previous !== 'replace' && old !== zero && old !== input.previous) throw new Error(`Snapshot conflict: checkpoint ref has advanced (${input.ref} is at ${old}; this write starts from ${input.previous} and publishes ${input.commit})`);
   if (!capabilities.includes('report-status')) throw new Error('Git server does not support report-status');
   const shallow = [...new Set(input.shallow)];
   if (shallow.some(oid => !/^[0-9a-f]{40}$/u.test(oid))) throw new Error('Invalid Git shallow boundary');
   const commands = concatBytes([...shallow.map(oid => packet(`shallow ${oid}\n`)), packet(`${old} ${input.commit} ${input.ref}\0report-status\n`), encoder.encode('0000')]);
   const body = input.pack instanceof Uint8Array
     ? concatBytes([commands, input.pack])
-    : input.pack.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ start(controller) { controller.enqueue(commands); } }));
+    : input.pack.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        start(controller) { controller.enqueue(commands); input.onProgress?.(); },
+        transform(chunk, controller) { input.onProgress?.(); controller.enqueue(chunk); },
+      }));
   input.signal?.throwIfAborted();
   input.onPublicationState?.('unknown');
-  const response = await request(`${base}/git-receive-pack`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-git-receive-pack-request', Accept: 'application/x-git-receive-pack-result' }, body, signal: input.signal, redirect: 'manual' });
-  if (!response.ok) throw new Error(await gitHttpFailure('Git push', response));
-  const status = packets(new Uint8Array(await response.arrayBuffer())).map(line => line.trimEnd());
+  input.onProgress?.();
+  const response = await raceSignal(request(`${base}/git-receive-pack`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-git-receive-pack-request', Accept: 'application/x-git-receive-pack-result' }, body, signal: input.signal, redirect: 'manual' }), input.signal);
+  if (!response.ok) throw new Error(await raceSignal(gitHttpFailure('Git push', response), input.signal));
+  input.onProgress?.();
+  const status = packets(new Uint8Array(await raceSignal(response.arrayBuffer(), input.signal))).map(line => line.trimEnd());
   if (status.some(line => line.startsWith(`ng ${input.ref} `)) && !status.includes(`ok ${input.ref}`)) input.onPublicationState?.('not-published');
   if (!status.includes('unpack ok') || !status.includes(`ok ${input.ref}`)) throw new Error(`Git push rejected: ${status.join('; ')}`);
 }
 
 /** A ref update whose commit the repository already holds sends a pack with no objects. */
-export async function publishRef(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string | null; commit: string }, request: ArtifactsFetch = fetch): Promise<void> {
+export async function publishRef(input: { remote: string; auth: GitHttpAuth; ref: string; previous: string | null; commit: string; signal?: AbortSignal }, request: ArtifactsFetch = fetch): Promise<void> {
   const header = new Uint8Array([...encoder.encode('PACK'), 0, 0, 0, 2, 0, 0, 0, 0]);
   const pack = new Uint8Array(header.length + 20);
   pack.set(header); pack.set(new Uint8Array(await crypto.subtle.digest('SHA-1', header)), header.length);
-  await publishSnapshotPack({ remote: input.remote, auth: input.auth, ref: input.ref, previous: input.previous ?? zero, commit: input.commit, pack }, request);
+  await publishSnapshotPack({ remote: input.remote, auth: input.auth, ref: input.ref, previous: input.previous ?? zero, commit: input.commit, pack, signal: input.signal ?? AbortSignal.timeout(15_000) }, request);
 }
 
 /** Deletes every ref the repository advertises that `keep` rejects, each only from the commit advertised for it, in
@@ -367,31 +410,48 @@ function packStream(reader: PacketReader, chunks: AsyncGenerator<Uint8Array>, ve
           return;
         }
       } catch (error) {
-        await chunks.return(undefined);
+        void chunks.return(undefined).catch(() => undefined);
         throw error;
       }
     },
-    async cancel() { await chunks.return(undefined); },
+    cancel() { void chunks.return(undefined).catch(() => undefined); },
   });
 }
 
 /** What a copy tells the source the destination holds: `haves`, and the `boundaries` below which it may hold nothing.
  * `disjoint`: the destination's history continues below the window, and the source holds none of where it does. */
 export type CopyNegotiation = { haves: readonly string[]; boundaries: readonly string[]; disjoint: boolean };
-/** Destination commits a copy reads to negotiate, newest first. */
-export const NEGOTIATION_WINDOW = 256;
-const NEGOTIATION_HAVES = 32;
+/** Destination commits a copy reads to negotiate, newest first (capped at Artifacts' 1000-entry log page). */
+export const NEGOTIATION_WINDOW = 1000;
+const NEGOTIATION_HAVES = 64;
 
-/** What a copy tells the source from the destination's newest commits (`log` order, at most `NEGOTIATION_WINDOW`): the
- * newest `NEGOTIATION_HAVES` are haves, and each commit whose parent is outside the window is a boundary. That is where
- * the destination's history stops (a machine seed's base, a shallow copy's cut; Artifacts advertises none), or the
- * window's edge, which costs at most objects the destination already holds. Without boundaries a source omits every
- * object older history holds (SIMPLIFICATION 55). Declaring each have a boundary instead made GitHub ignore the haves
- * unless one was in the copied commit's history, so a switch to a diverged branch sent its whole history (139). A
- * boundary is declared only where `sourceHolds` one of its parents outside the window: below a commit the source holds
- * no parent of, it has no history to omit objects from. Artifacts drops a have declared shallow from a request that
- * deepens, which a copy falls back to (`transferCommit`): measured 2026-11-28 on an 870 MB monorepo, a destination
- * holding only the source's shallow root got 173 MB with the root declared and 39 MB without. */
+/** Pick up to `NEGOTIATION_HAVES` commits spanning the full window: the newest 16 consecutively, then exponentially
+ * strided commits across the rest (always including the window's tail) so PRs branched hundreds of commits back still
+ * hit a common have instead of forcing a full-history pack. */
+function selectNegotiationHaves(window: readonly { hash: string }[]): string[] {
+  if (window.length <= NEGOTIATION_HAVES) return window.map(entry => entry.hash);
+  const indices = new Set<number>();
+  for (let i = 0; i < 16; i++) indices.add(i);
+  indices.add(window.length - 1);
+  const remaining = NEGOTIATION_HAVES - indices.size;
+  const span = window.length - 1 - 16;
+  for (let step = 1; step <= remaining; step++) {
+    const idx = 16 + Math.floor((span * (step * step)) / (remaining * remaining));
+    indices.add(Math.min(idx, window.length - 1));
+  }
+  return [...indices].sort((a, b) => a - b).map(i => window[i]!.hash);
+}
+
+/** What a copy tells the source from the destination's newest commits (`log` order, at most `NEGOTIATION_WINDOW`): up to
+ * `NEGOTIATION_HAVES` commits spanning the window are haves, and each commit whose parent is outside the window is a
+ * boundary. That is where the destination's history stops (a machine seed's base, a shallow copy's cut; Artifacts
+ * advertises none), or the window's edge, which costs at most objects the destination already holds. Without boundaries
+ * a source omits every object older history holds (SIMPLIFICATION 55). Declaring each have a boundary instead made
+ * GitHub ignore the haves unless one was in the copied commit's history, so a switch to a diverged branch sent its
+ * whole history (139). A boundary is declared only where `sourceHolds` one of its parents outside the window: below a
+ * commit the source holds no parent of, it has no history to omit objects from. Artifacts drops a have declared shallow
+ * from a request that deepens, which a copy falls back to (`transferCommit`): measured 2026-11-28 on an 870 MB
+ * monorepo, a destination holding only the source's shallow root got 173 MB with the root declared and 39 MB without. */
 export async function copyNegotiation(window: readonly { hash: string; parents: readonly string[] }[], sourceHolds: (commit: string) => Promise<boolean>): Promise<CopyNegotiation> {
   const listed = new Set(window.map(entry => entry.hash));
   const edges = (await Promise.all(window.map(async entry => {
@@ -399,7 +459,7 @@ export async function copyNegotiation(window: readonly { hash: string; parents: 
     return outside.length ? [{ hash: entry.hash, held: (await Promise.all(outside.map(sourceHolds))).some(Boolean) }] : [];
   }))).flat();
   const boundaries = edges.filter(edge => edge.held).map(edge => edge.hash);
-  return { haves: window.slice(0, NEGOTIATION_HAVES).map(entry => entry.hash), boundaries, disjoint: edges.length > 0 && boundaries.length === 0 };
+  return { haves: selectNegotiationHaves(window), boundaries, disjoint: edges.length > 0 && boundaries.length === 0 };
 }
 
 /** A source's upload-pack refused a pack request. `limitable`: it answered 5xx to a request carrying haves without a
@@ -416,13 +476,15 @@ type CommitPack = { shallow: string[]; limited: boolean; pack: ReadableStream<Ui
  * (`limited`); GitHub ignores every have in a request that deepens, so one with haves deepens only with `limit`. The
  * source reports where it cut, and its shallow boundaries precede its pack, so they are known before the first pack
  * byte is forwarded. */
-async function openCommitPack(input: { remote: string; auth: GitHttpAuth | null; commit: string; negotiation: CopyNegotiation; depth: number; limit: boolean; signal: AbortSignal }, request: ArtifactsFetch): Promise<CommitPack> {
+async function openCommitPack(input: { remote: string; auth: GitHttpAuth | null; commit: string; negotiation: CopyNegotiation; depth: number; limit: boolean; signal: AbortSignal; idleTimeoutMs?: number; onProgress?: () => void }, request: ArtifactsFetch): Promise<CommitPack> {
   const remote = gitRemote(input.remote);
   if (!/^[0-9a-f]{40}$/u.test(input.commit)) throw new Error('Invalid Git commit');
   const { haves: offered, boundaries: stops } = input.negotiation;
   if (offered.length > NEGOTIATION_HAVES || stops.length > NEGOTIATION_WINDOW || [...offered, ...stops].some(oid => !/^[0-9a-f]{40}$/u.test(oid))) throw new Error('Invalid Git negotiation commits');
   if (!Number.isSafeInteger(input.depth) || input.depth < 1) throw new Error('Invalid Git history depth');
-  const discovery = await readGitDiscovery(remote, { ...gitAuthorizationHeaders(input.auth), 'Git-Protocol': 'version=2' }, request);
+  input.onProgress?.();
+  const discovery = await raceSignal(readGitDiscovery(remote, { ...gitAuthorizationHeaders(input.auth), 'Git-Protocol': 'version=2' }, request), input.signal);
+  input.onProgress?.();
   const version2 = discovery[0]?.trimEnd() === 'version 2';
   const boundaries = new Set<string>();
   let shallowCapable: boolean;
@@ -446,26 +508,31 @@ async function openCommitPack(input: { remote: string; auth: GitHttpAuth | null;
   const parts = version2
     ? [packet('command=fetch\n'), encoder.encode('0001'), packet('no-progress\n'), packet(`want ${input.commit}\n`), ...shallow, ...deepen, ...[...haves].map(oid => packet(`have ${oid}\n`)), packet('done\n'), encoder.encode('0000')]
     : [packet(`want ${input.commit}${shallowCapable ? ' shallow' : ''}\n`), ...shallow, ...deepen, encoder.encode('0000'), ...[...haves].map(oid => packet(`have ${oid}\n`)), packet('done\n')];
-  const response = await request(`${remote.href.replace(/\/$/u, '')}/git-upload-pack`, {
+  const response = await raceSignal(request(`${remote.href.replace(/\/$/u, '')}/git-upload-pack`, {
     method: 'POST', headers: { ...gitAuthorizationHeaders(input.auth), ...(version2 ? { 'Git-Protocol': 'version=2' } : {}), 'Content-Type': 'application/x-git-upload-pack-request', Accept: 'application/x-git-upload-pack-result' },
     body: concatBytes(parts), signal: input.signal, redirect: 'manual',
-  });
-  if (!response.ok) throw new GitFetchError(await gitHttpFailure('Git fetch', response), response.status >= 500 && shallowCapable && !limited);
+  }), input.signal);
+  if (!response.ok) throw new GitFetchError(await raceSignal(gitHttpFailure('Git fetch', response), input.signal), response.status >= 500 && shallowCapable && !limited);
   if (!response.body) throw new Error('Git fetch returned no pack');
-  const chunks = streamBytes(response.body, input.signal);
+  input.onProgress?.();
+  const chunks = streamBytes(response.body, input.signal, { idleTimeoutMs: input.idleTimeoutMs, onChunk: input.onProgress });
   const reader = new PacketReader(chunks);
   try {
     if (version2) await readVersion2Preamble(reader, boundaries, declared);
     else await readVersion0Preamble(reader, boundaries, haves);
   } catch (error) {
-    await chunks.return(undefined);
+    void chunks.return(undefined).catch(() => undefined);
     throw error;
   }
+  input.onProgress?.();
   return { shallow: [...boundaries], limited, pack: packStream(reader, chunks, version2) };
 }
 
-/** Wall time for one streamed transfer: no pack is held, so a repository's size bounds only how long it takes. */
-const TRANSFER_TIMEOUT_MS = 10 * 60_000;
+/** Shared wall-time budget across all retry attempts of one streamed transfer: strictly below the 15-minute DO alarm
+ * ceiling so a slow or retrying transfer cannot wedge the project operation queue. */
+export const TRANSFER_TIMEOUT_MS = 8 * 60_000;
+/** Maximum silence without network progress or pack bytes before aborting a stalled transfer attempt. */
+export const TRANSFER_IDLE_TIMEOUT_MS = 180_000;
 /** History a cloud copy into a destination holding none of it carries, in commits from the copied commit: Artifacts
  * holds recent history only, checkouts read depth 1, and older history stays on the origin. A copy onto history the
  * destination holds sends what it lacks instead, however deep (GitHub ignores haves in a limited request), unless the
@@ -485,30 +552,66 @@ export const ARTIFACTS_COPY_DEPTH = 64;
  * boundaries travel with the pack so a copy never invents complete ancestry, except one the destination already `held`:
  * declaring it would cut the destination's own history there. No credentials follow redirects, and an interrupted
  * download fails the push (receive-pack verifies the pack before moving the ref), so it has no destination-side effect. */
-export async function transferCommit(input: { source: { remote: string; auth: GitHttpAuth | null }; destination: { remote: string; auth: GitHttpAuth }; ref: string; previous: string | null; commit: string; negotiation: CopyNegotiation; held: (commit: string) => Promise<boolean> }, request: ArtifactsFetch = fetch): Promise<void> {
+export async function transferCommit(
+  input: {
+    source: { remote: string; auth: GitHttpAuth | null };
+    destination: { remote: string; auth: GitHttpAuth };
+    ref: string;
+    previous: string | null | 'replace';
+    commit: string;
+    negotiation: CopyNegotiation;
+    held: (commit: string) => Promise<boolean>;
+    idleTimeoutMs?: number;
+    totalTimeoutMs?: number;
+  },
+  request: ArtifactsFetch = fetch,
+): Promise<void> {
+  const totalTimeoutMs = input.totalTimeoutMs ?? TRANSFER_TIMEOUT_MS;
+  const idleTimeoutMs = input.idleTimeoutMs ?? TRANSFER_IDLE_TIMEOUT_MS;
+  const totalSignal = AbortSignal.timeout(totalTimeoutMs);
   let limit = input.negotiation.disjoint;
   for (let depth = ARTIFACTS_COPY_DEPTH; ;) {
-    const signal = AbortSignal.timeout(TRANSFER_TIMEOUT_MS);
-    let opened: CommitPack;
-    try { opened = await openCommitPack({ ...input.source, commit: input.commit, negotiation: input.negotiation, depth, limit, signal }, request); }
-    catch (error) {
-      if (!(error instanceof GitFetchError) || !error.limitable) throw error;
-      limit = true;
-      continue;
-    }
+    totalSignal.throwIfAborted();
+    const attemptController = new AbortController();
+    const onTotalAbort = () => attemptController.abort(totalSignal.reason);
+    totalSignal.addEventListener('abort', onTotalAbort, { once: true });
+    const watchdog = createIdleWatchdog(attemptController, idleTimeoutMs, 'Git transfer');
+    let opened: CommitPack | null = null;
     try {
+      watchdog.touch();
+      try {
+        opened = await openCommitPack(
+          { ...input.source, commit: input.commit, negotiation: input.negotiation, depth, limit, signal: attemptController.signal, idleTimeoutMs, onProgress: watchdog.touch },
+          request,
+        );
+      } catch (error) {
+        if (!(error instanceof GitFetchError) || !error.limitable || totalSignal.aborted) throw error;
+        limit = true;
+        continue;
+      }
       const shallow: string[] = [];
-      for (const boundary of opened.shallow) if (!await input.held(boundary)) shallow.push(boundary);
-      await publishSnapshotPack({ ...input.destination, ref: input.ref, previous: input.previous ?? zero, commit: input.commit, pack: opened.pack, shallow, signal }, request);
-      return;
-    } catch (error) {
-      if (artifactsPushRefusal(error instanceof Error ? error.message : String(error)) !== 'too-large') throw error;
-      const next = opened.limited ? smallerArtifactsPush(depth) : null;
-      if (next === null) throw error;
-      depth = next;
+      for (const boundary of opened.shallow) {
+        watchdog.touch();
+        if (!await raceSignal(input.held(boundary), attemptController.signal)) shallow.push(boundary);
+      }
+      try {
+        await publishSnapshotPack(
+          { ...input.destination, ref: input.ref, previous: input.previous ?? zero, commit: input.commit, pack: opened.pack, shallow, signal: attemptController.signal, onProgress: watchdog.touch },
+          request,
+        );
+        return;
+      } catch (error) {
+        if (totalSignal.aborted || artifactsPushRefusal(error instanceof Error ? error.message : String(error)) !== 'too-large') throw error;
+        const next = opened.limited ? smallerArtifactsPush(depth) : null;
+        if (next === null) throw error;
+        depth = next;
+      }
     } finally {
-      // A push that never read the pack (its ref already held the commit, or discovery failed) releases the source.
-      await opened.pack.cancel().catch(() => undefined);
+      watchdog.clear();
+      totalSignal.removeEventListener('abort', onTotalAbort);
+      attemptController.abort();
+      // Fire-and-forget cancellation: a stalled reader must never deadlock cleanup or token revocation.
+      if (opened !== null) void opened.pack.cancel().catch(() => undefined);
     }
   }
 }

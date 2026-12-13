@@ -101,11 +101,14 @@ export type ConversationLifecycle = {
 };
 /** `mcpCallTask`: the registered McpCall task, which continues an MCP call once an `mcp-elicitation` question it waits
  * on is answered; a host without it refuses such answers. */
+/** Maximum time `stop()` waits for `target.abort()` to unwind a hung generation before completing Stop anyway. */
+export const DEFAULT_STOP_GRACE_MS = 10_000;
 export type ConversationLifecycleOptions = {
   harness: Harness; storage: Storage; admitInference: RuntimeHarnessOptions['admitInference'];
   configureModel(id: ConversationId, model: ModelRef): Promise<void>;
   report(error: unknown): void;
   mcpCallTask?: McpCallTask;
+  stopGraceMs?: number;
 };
 export function createConversationLifecycle(options: ConversationLifecycleOptions): ConversationLifecycle {
   const { harness, storage } = options;
@@ -375,14 +378,28 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
       try {
         const records = await serialized(() => setStopped(id, true));
         const targets = await Promise.all(records.map(record => resolve(String(record.id))));
-        // The turn and its tools: marked, queued inputs withdrawn, and waited until they end.
-        await Promise.all(targets.map(target => target.abort(context)));
-        // Background work (process watches, jobs, background subagents) is only marked: its abort ends it, and a process
-        // stop waits for its machine to confirm, which a detached or offline machine may never do. A message sent after
-        // Stop waits for these marks, not for that confirmation.
+        // The turn and its tools: marked, queued inputs withdrawn, and waited until they end (bounded by stopGraceMs
+        // so a wedged generation or hung stream cannot deadlock Stop indefinitely).
+        const graceMs = options.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
+        const aborting = Promise.all(targets.map(target => target.abort(context)));
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        const outcome = await Promise.race([
+          aborting.then(() => 'settled' as const),
+          new Promise<'timed-out'>(resolveGrace => { graceTimer = setTimeout(() => resolveGrace('timed-out'), graceMs); }),
+        ]);
+        clearTimeout(graceTimer);
+        if (outcome === 'timed-out') {
+          void aborting.catch(() => undefined);
+          options.report(new Error(`Stop grace period (${graceMs} ms) exceeded waiting for conversation ${id} to abort`));
+        }
+        // Background work (process watches, jobs, background subagents) is marked; if the stop grace period timed out,
+        // also force-abort any still-unfinished foreground tasks so a wedged generation or tool cannot leave the
+        // conversation stuck in "Working" indefinitely after Stop returns.
         const stopped = new Set(records.map(record => String(record.id)));
         const { tasks } = await harness.inspect(context);
-        await Promise.all(tasks.filter(({ record }) => record.background && record.owner === undefined && stopped.has(String(record.conversationId))).map(({ record }) => harness.abortTask(record.id, context)));
+        await Promise.all(tasks
+          .filter(({ record }) => stopped.has(String(record.conversationId)) && ((record.background && record.owner === undefined) || (outcome === 'timed-out' && !record.background)))
+          .map(({ record }) => harness.abortTask(record.id, context)));
         await harness.commit(tx => closeConversationQuestions(tx, new Map(records.map(record => [String(record.id), record.id]))), context);
       } finally { pendingStops.delete(settled.promise); settled.resolve(); }
     },

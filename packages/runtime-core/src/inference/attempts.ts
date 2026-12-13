@@ -13,6 +13,7 @@ import { admitProfileProviders } from './admission.js';
 import { applyProviderCatalog } from './catalog.js';
 import { claudeCode, type ClaudeCodeTransport } from './claude-code-request.js';
 import { fastServingProvider } from './fast.js';
+import { resolveVertexAuth, withGoogleToolSchemaFix } from './google-vertex-auth.js';
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 import { expandedLength, requestImages, type ImageRequestTransport } from './image-requests.js';
 import { GATEWAY_METADATA_HEADER, GITSPACE_GATEWAY_HOST, gatewayMetadata, gitspaceAuth, gitspaceProvider, type GatewayTags } from './gitspace.js';
@@ -101,6 +102,14 @@ export function requestAuth(resolved: ResolvedCredential): AuthResult {
       return { auth: { apiKey: credential.access, headers: { 'ChatGPT-Account-ID': credential.accountId } } };
     default: return { auth: { apiKey: credential.access, ...(credential.baseUrl ? { baseUrl: credential.baseUrl } : {}), ...(credential.headers ? { headers: credential.headers } : {}) } };
   }
+}
+
+/** Async auth resolution: mints/caches OAuth tokens for vaulted Google Vertex service-account JSONs. */
+export async function resolveRequestAuth(resolved: ResolvedCredential, signal?: AbortSignal): Promise<AuthResult> {
+  if (resolved.provider === 'google-vertex' && resolved.credential.type === 'api_key') {
+    return resolveVertexAuth(resolved.credential.key, signal ? { signal } : {});
+  }
+  return requestAuth(resolved);
 }
 
 export const noAmbientAuth = { env: async () => undefined, fileExists: async () => false };
@@ -206,7 +215,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     };
     if (attempt.method === 'webSearch') {
       // A GitSpace row's endpoint names `{CLOUDFLARE_GATEWAY_ID}`, which the auth's env fills in.
-      const auth = requestAuth(attempt.credential);
+      const auth = await resolveRequestAuth(attempt.credential, signal);
       const outcome = await searchWithModel(resolveCloudflareModel(attempt.model, auth.env), auth.auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
       yield* reports.splice(0);
       yield outcome;
@@ -217,12 +226,12 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     if (attempt.model.api === 'bedrock-converse-stream') context = await replaceImages(context, async part => { const token = standIn(part.data); tokens.push(token); return token; });
     try {
       const models = createModels({ authContext: noAmbientAuth, modelsStore: new InMemoryModelsStore() });
-      const auth = requestAuth(attempt.credential);
+      const auth = await resolveRequestAuth(attempt.credential, signal);
       models.setProvider({ ...(attempt.fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal: resolving }) => { resolving.throwIfAborted(); return { ...auth, source: 'Profile vault' }; } } } });
       const request = {
         ...attempt.options, ...(signal ? { signal } : {}), ...(GLOBAL_FETCH_APIS[attempt.model.api] ? {} : { fetch }),
         // A Claude subscription body is shaped last; any other comes back undefined and is sent as the Bedrock step left it.
-        onPayload: async (payload: unknown, selected: Model<Api>) => { const streamed = withBedrockToolStreaming(selected, payload); return await shape.onPayload(streamed, selected) ?? streamed; },
+        onPayload: async (payload: unknown, selected: Model<Api>) => { const streamed = withGoogleToolSchemaFix(selected, withBedrockToolStreaming(selected, payload)); return await shape.onPayload(streamed, selected) ?? streamed; },
         // A provider that sends without our fetch (Bedrock's and Google's SDKs) reports its answer here.
         onResponse: async (response: { status: number; headers: Record<string, string> }) => { if (!observed) reports.push({ type: 'response', status: response.status, headers: response.headers }); },
       };
@@ -271,18 +280,55 @@ export function attemptEventStream(run: (signal: AbortSignal) => AsyncIterable<A
   });
 }
 
-/** The events of `attemptEventStream`'s stream; aborting `signal` cancels it, and with it the attempt. */
-export async function* attemptEvents(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<AttemptEvent> {
+/** Maximum silence between stream chunks before treating a remote inference stream as dead (5 minutes). */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/** The events of `attemptEventStream`'s stream; aborting `signal` cancels it, and with it the attempt.
+ * Guards against dead/half-open remote streams with an idle timeout and never blocks teardown on a hung `reader.cancel()`. */
+export async function* attemptEvents(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+  options?: { idleTimeoutMs?: number },
+): AsyncGenerator<AttemptEvent> {
+  const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  const cancel = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  const aborted = Promise.withResolvers<{ kind: 'aborted' }>();
+  const cancel = () => {
+    void reader.cancel(signal?.reason).catch(() => undefined);
+    aborted.resolve({ kind: 'aborted' });
+  };
+  if (signal?.aborted) {
+    cancel();
+    return;
+  }
   signal?.addEventListener('abort', cancel, { once: true });
   let finished = false;
   let partial: AssistantMessage | undefined;
   try {
     let buffer = '';
     for (;;) {
-      const { done, value } = await reader.read();
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+        if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
+          idleTimer = setTimeout(() => {
+            void reader.cancel(new Error('stream idle timeout')).catch(() => undefined);
+            reject(new Error(`Model stream idle for ${Math.max(1, Math.round(idleTimeoutMs / 1000))} s without an event`));
+          }, idleTimeoutMs);
+        }
+      });
+      let outcome: { kind: 'read'; result: ReadableStreamReadResult<Uint8Array> } | { kind: 'aborted' };
+      try {
+        outcome = await Promise.race([
+          reader.read().then(result => ({ kind: 'read' as const, result })),
+          aborted.promise,
+          timedOut,
+        ]);
+      } finally {
+        clearTimeout(idleTimer);
+      }
+      if (outcome.kind === 'aborted') break;
+      const { done, value } = outcome.result;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
@@ -297,6 +343,6 @@ export async function* attemptEvents(stream: ReadableStream<Uint8Array>, signal?
     finished = true;
   } finally {
     signal?.removeEventListener('abort', cancel);
-    if (!finished) await reader.cancel().catch(() => undefined);
+    if (!finished) void reader.cancel(signal?.reason).catch(() => undefined);
   }
 }
