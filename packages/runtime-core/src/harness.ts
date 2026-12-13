@@ -163,7 +163,7 @@ function droppedSummarySource(messages: readonly Message[]): Message[] {
 export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
   const lifecycleReady = Promise.withResolvers<ConversationLifecycle>();
   const deliver: ConversationLifecycle['deliver'] = async input => (await lifecycleReady.promise).deliver(input);
-  const jobs: JobServices = { ...options.operations, deliverConversationEvent: deliver };
+  const jobs: JobServices = { ...options.operations, deliverConversationEvent: deliver, results: options.tools.results };
   const backgroundAgentTask = createBackgroundAgentTask(deliver);
   // MCP calls a server paused for input, continued once answered (`mcp-elicitation.ts`).
   const mcpCallTask = createMcpCallTask({ invoke: options.tools.invoke, deliver, wakeAt: options.operations.wakeAt, windowMs: options.tools.mcpElicitationWindowMs ?? MCP_ELICITATION_WINDOW_MS });

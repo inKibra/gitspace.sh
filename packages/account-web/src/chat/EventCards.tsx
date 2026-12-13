@@ -92,13 +92,41 @@ function Disclosure({ label, children }: { label: string; children: ReactNode })
   </div>;
 }
 
+/** Strips terminal ANSI CSI/OSC escape sequences so captured command output reads cleanly. */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu, '');
+}
+
+/** Keeps collapsed cards lightweight in the DOM instead of parsing hundreds of KB of hidden output on every scroll. */
+function foldPreview(text: string, maxChars = 1_200, maxLines = 12): string {
+  const lines = text.split('\n');
+  const sliced = lines.length > maxLines ? lines.slice(0, maxLines).join('\n') : text;
+  return sliced.length > maxChars ? `${sliced.slice(0, maxChars)}…` : sliced;
+}
+
 /** Markdown that folds to its first lines until opened. */
 function FoldedMarkdown({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const long = text.length > 420;
+  const visible = long && !open ? foldPreview(text) : text;
   return <>
     <div className={`relative ${long && !open ? 'max-h-40 overflow-hidden' : ''}`}>
-      <GitSpaceMarkdown>{text}</GitSpaceMarkdown>
+      <GitSpaceMarkdown>{visible}</GitSpaceMarkdown>
+      {long && !open ? <span aria-hidden className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-card to-transparent" /> : null}
+    </div>
+    {long ? <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-caption text-muted-foreground hover:text-foreground">{open ? 'Show less' : 'Show all'}</button> : null}
+  </>;
+}
+
+/** Terminal/command output that strips ANSI codes and only mounts the full log when expanded. */
+function FoldedPre({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const clean = stripAnsi(text);
+  const long = clean.length > 420 || clean.split('\n').length > 8;
+  const visible = long && !open ? foldPreview(clean) : clean;
+  return <>
+    <div className={`relative ${long && !open ? 'max-h-40 overflow-hidden' : ''}`}>
+      <pre className="whitespace-pre-wrap break-words font-mono text-caption text-foreground/90">{visible}</pre>
       {long && !open ? <span aria-hidden className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-card to-transparent" /> : null}
     </div>
     {long ? <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-caption text-muted-foreground hover:text-foreground">{open ? 'Show less' : 'Show all'}</button> : null}
@@ -165,7 +193,7 @@ export function EventCard({ item }: { item: InterruptionBlock }) {
   const style = EVENT_KIND[item.kind ?? ''] ?? { tone: badgeColors.violet, icon: <Zap {...ICON} />, kind: (source: string) => source };
   return <div data-event={item.kind ?? 'event'}><OriginCard tone={style.tone} icon={style.icon} kind={style.kind(item.title)} source={SOURCED_EVENT[item.kind ?? ''] ? item.title : undefined}
     footer={<><span className="ml-auto pr-1">Delivered to the agent</span><ItemTime at={item.at} className="pr-1" /></>}>
-    {structured ? <>{head ? <p className="[overflow-wrap:anywhere]">{head}</p> : null}<Disclosure label="Details"><JsonTree value={structured} name={item.kind ?? 'event'} /></Disclosure></> : <FoldedMarkdown text={text} />}
+    {structured ? <>{head ? <p className="[overflow-wrap:anywhere]">{head}</p> : null}<Disclosure label="Details"><JsonTree value={structured} name={item.kind ?? 'event'} /></Disclosure></> : item.kind === 'command-completed' ? <FoldedPre text={text} /> : <FoldedMarkdown text={text} />}
   </OriginCard></div>;
 }
 

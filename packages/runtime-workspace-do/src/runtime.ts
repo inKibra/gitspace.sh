@@ -17,7 +17,7 @@ import { RuntimeSnapshotCommitInputSchema, type RuntimeBrowsersDocument, type Ru
 import { createAutomationRequests, PlanDoc, UNANSWERED_INPUT, type RuntimeAutomationInput, type RuntimeRequestStatus } from '@gitspace/runtime-core';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { createSessionHistory } from './session-history.js';
-import { createReplicaStore, replicaEvents } from './replica-store.js';
+import { boundSnapshotMessages, createReplicaStore, replicaEvents } from './replica-store.js';
 import { WorkspaceDraftStore } from './draft.js';
 import type { WorkspaceDraftSave, WorkspaceDraftSaveResult } from '@gitspace/protocol-runtime/draft';
 import { CloudFileStore } from './cloud-files.js';
@@ -468,9 +468,10 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       ...(retry ? { retry: { at: new Date(retry.at).toISOString(), error: providerErrorText(retry.error) } } : {}),
       ...(streamed ? { streamed } : {}),
       subagent: child ? { conversationId: String(record.id), ...child } : null,
-      // The snapshot paints the conversation until its transcript page loads, which draws tool results from stored rows.
-      // Carrying them here made a busy workspace's snapshot pass the 1 MB response limit, failing every watch.
-      messages: shown.flatMap(entry => entry.model.flatMap<RuntimeSnapshot['conversations'][number]['messages'][number]>((message, index) => message.role === 'toolResult' ? [] : [{ id: `${entry.id}:${index}`, role: message.role, content: typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content.flatMap(block => block.type === 'text' ? [{ type: 'text', text: block.text }] : []), createdAt: new Date(message.timestamp).toISOString() }])),
+      // The snapshot paints the conversation until its transcript page loads, which draws tool results and long rows
+      // from stored entries. Dropping tool results and bounding message text keeps the snapshot well under the 1 MB
+      // response limit even when large user events (like background command completions) land in the transcript.
+      messages: boundSnapshotMessages(shown.flatMap(entry => entry.model.flatMap<RuntimeSnapshot['conversations'][number]['messages'][number]>((message, index) => message.role === 'toolResult' ? [] : [{ id: `${entry.id}:${index}`, role: message.role, content: typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content.flatMap(block => block.type === 'text' ? [{ type: 'text', text: block.text }] : []), createdAt: new Date(message.timestamp).toISOString() }]))),
     };
   }
   async function refreshConversations(): Promise<void> {

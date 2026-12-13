@@ -85,3 +85,43 @@ export function replicaEvents(current: RuntimeSnapshot, after: number | null, re
   }
   return cursor === current.cursor ? deltas : [{ type: 'reset', reason: 'cursor-expired', snapshot: current }];
 }
+
+/** Maximum characters kept per message text part in `RuntimeSnapshot` (first-paint preview before paginated transcript
+ * loads); prevents oversized user events (such as background command output) from pushing the snapshot over the 1 MB
+ * response limit. */
+export const SNAPSHOT_MESSAGE_MAX_CHARS = 8_192;
+/** Maximum total message text characters kept per conversation in `RuntimeSnapshot`. */
+export const SNAPSHOT_CONVERSATION_MAX_CHARS = 128_000;
+
+function cutSnapshotText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${text.slice(0, end)}…`;
+}
+
+/** Caps per-message and per-conversation text carried in `RuntimeSnapshot`, keeping the newest messages within budget. */
+export function boundSnapshotMessages(
+  messages: RuntimeSnapshot['conversations'][number]['messages'],
+  perMessageMax = SNAPSHOT_MESSAGE_MAX_CHARS,
+  conversationMax = SNAPSHOT_CONVERSATION_MAX_CHARS,
+): RuntimeSnapshot['conversations'][number]['messages'] {
+  const kept: RuntimeSnapshot['conversations'][number]['messages'] = [];
+  let used = 0;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    let remaining = perMessageMax;
+    const content = message.content.map(part => {
+      if (part.type !== 'text') return part;
+      const text = cutSnapshotText(part.text, Math.max(0, remaining));
+      remaining = Math.max(0, remaining - text.length);
+      return text === part.text ? part : { ...part, text };
+    });
+    const chars = content.reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0);
+    if (kept.length > 0 && used + chars > conversationMax) break;
+    used += chars;
+    kept.push({ ...message, content });
+  }
+  return kept.reverse();
+}

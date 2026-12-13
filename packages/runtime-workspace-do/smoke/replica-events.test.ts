@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
-import { replicaEvents } from '../src/replica-store.js';
+import { boundSnapshotMessages, replicaEvents } from '../src/replica-store.js';
 
 const snapshot = (cursor: number) => RuntimeSnapshotSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', cursor, conversations: [], tasks: [], attachments: [], questions: [], documents: {} });
 const delta = (cursor: number) => ({ type: 'delta' as const, baseCursor: cursor - 1, cursor, ops: [['s', ['documents', 'n'], cursor]] });
@@ -27,4 +27,14 @@ test('a reader further behind than one bounded read resets instead of receiving 
   const cursors = Array.from({ length: 300 }, (_, index) => index + 1);
   expect(replicaEvents(snapshot(300), 44, retained(cursors))).toHaveLength(256);
   expect(replicaEvents(snapshot(300), 43, retained(cursors))).toEqual([{ type: 'reset', reason: 'cursor-expired', snapshot: snapshot(300) }]);
+});
+
+test('boundSnapshotMessages caps oversized user events and respects the per-conversation budget newest-first', () => {
+  const make = (id: string, text: string) => ({ id, role: 'user' as const, content: [{ type: 'text' as const, text }], createdAt: '2026-12-13T00:00:00.000Z' });
+  const huge = 'x'.repeat(20_000);
+  const bounded = boundSnapshotMessages([make('1', 'a'.repeat(5_000)), make('2', huge), make('3', 'latest')], 1_000, 1_500);
+  expect(bounded.map(message => message.id)).toEqual(['2', '3']);
+  expect(bounded[0]!.content[0]!.text).toHaveLength(1_001);
+  expect(bounded[0]!.content[0]!.text.endsWith('…')).toBe(true);
+  expect(bounded[1]!.content[0]!.text).toBe('latest');
 });
