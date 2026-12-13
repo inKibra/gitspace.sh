@@ -80,6 +80,42 @@ Settings and Project settings; their live state moved to the dashboards and Need
 - **Every Settings action is a real dialog or wizard**, built from account-web's Dialog components with a step
   indicator. The mock's `flows/` folder is the reference for each one.
 
+### Who sees what, where (proposed 2026-12-12; not built)
+
+Replaces the **Team | Yours** bullet and the **Member sees the team pages they use read-only** bullet above once
+built (#268). The heading a page sits under says whose it is.
+
+| Where | A Member | An Owner or Admin |
+|---|---|---|
+| Settings › **User · You** | Their own setup | Their own setup |
+| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, and on each page with personal counterparts an **Everyone** section: each person's, by name, states only, never a secret value or key |
+| Top-level pages (Board, Projects, People, Services, Machines, Browsers, Sessions, AI) | Their own and the team's | The team's and everyone's |
+
+- **User · You** gains the personal half of every Team | Yours page: Plugins, Skills, Secrets & values, Approved
+  scripts (yours), Browsers (your Chromes), Machines (yours). Inference leaves Settings for the AI page.
+- **Team** keeps People & roles, Inference (profiles, team accounts, which kinds of a person's own accounts each
+  profile lets pay), Plugins, Skills, Secrets & values, Approved scripts, Browsers, Machines, Machine profiles, GitHub,
+  Domains, Source, Runtime, Audit log. The Team | Yours toggle and the read-only Member renderings go.
+- **Each thing is edited in one place.** A personal plugin is edited under You › Plugins; the AI page shows it
+  read-only with a link there.
+- **The AI page** replaces Usage in the sidebar:
+  - **Your accounts:** connect, remove, usage per account, and the profiles that let each kind pay (today's My
+    inference). An account a profile doesn't let pay says so and names who can change it.
+  - **What your agents get**, per project you're in: the profile, its model per role, and the team's, the project's and
+    your plugins and skills, read-only.
+  - **Usage:** yours, and the team's totals; for Owners and Admins, by person, and who has which provider connected.
+  - **Who paid**, per turn on the workspace too: the payer the inference object already records per conversation
+    (`runtime-inference.ts`, `payer`), named as "Team" or the person.
+  - For Owners and Admins, a warning when a profile in use has no team account that can pay: a turn no person started
+    (an automation's, the project agent's) pays with team accounts only (section 7), so it can't run.
+- **First connect asks whose.** Connecting a provider from the Inbox or onboarding asks "for you or for the team"; the
+  team choice is an Owner's or Admin's. A subscription connected for the team warns that every turn in the team, and
+  automations, may use it.
+- **An Owner's account already in a team profile** shows on their AI page with **Move to mine**, refused while it is
+  the only account that profile pays automations with.
+- **Open:** whether a Member should see which team plugins and skills exist beyond the ones their projects enable.
+  Proposed: no; "What your agents get" shows what reaches their projects.
+
 ### Project settings
 
 A full page with **"← Back to <project>"**. Sections: **Members, Repositories, Inference, Plugins, Secrets,
@@ -106,6 +142,37 @@ roles. **Owners count as Admins in every rule** in this doc.
 | **Owner** | Everything, including billing, integrations, and making, changing or removing Owners. The last Owner can't be demoted or removed. Owners are implicitly **Lead in every project**. |
 | **Admin** | People, invites, allowed domains, bots (and sponsoring them), project roles, inference profiles, team secrets, team machines, browsers and machine profiles, the audit log. Admins **edit roles**. Admins are not implicit members of projects: they **Join project** explicitly, which shows in the member list and the audit log. |
 | **Member** | Account pages read-only, and their own personal section. |
+
+### Onboarding (proposed 2026-12-12; not built)
+
+Today one wizard (Profile, Machine, Inference, Voice, Advanced, Git, Defaults) runs for the first Owner only. Its
+Inference step edits the team's Default profile, so the Owner's own subscription becomes the team's without saying so
+(#268). A person who joins by invite gets no setup at all: `applyTeamJoins` marks their onboarding complete. A new
+team's Default profile lets no one's own account pay (`providers.personal` is `[]`).
+
+Two flows replace it:
+
+1. **Team setup**, once, by the first Owner; every step says it is for the team:
+   - the team's name and hostname;
+   - the GitHub App, installed on the team's repositories: GitHub access goes through it (section 11);
+   - **how the team pays for AI:** GitSpace credits, a team API key, or each person's own accounts. The choice sets
+     the Default profile's team accounts and `providers.personal`. A subscription is offered only as a person's own
+     here, since every turn in the team would use it; Settings › Team › Inference still allows one, with that warning.
+     Choosing each person's own warns that automations need a team account (section 2, the AI page);
+   - a machine: a cloud machine, or **Add a computer**;
+   - invites (optional).
+2. **Your setup**, for everyone, the first Owner right after team setup, and each person on their first sign-in,
+   invited ones included:
+   - your name;
+   - your Git identity and your GitHub sign-in;
+   - your own AI accounts (optional), saying when they pay ("while you hold a workspace or start its turn"), or that
+     the team doesn't let them pay;
+   - a second passkey or the recovery key;
+   - agent preferences (optional).
+
+   It ends on the AI page.
+
+Voice, the Advanced runtime settings and Defaults leave the wizard; they stay settings.
 
 ## 4. Project roles
 
