@@ -33,6 +33,7 @@ function actionReadback(automation: AutomationView, project: AutomationsProject 
     case 'messageWorkspace': return <>Message workspace <span className="font-mono text-caption">{workspaceLabel(project, automation.projectId, action.workspaceId)}</span></>;
     case 'startWorkspace': return <>Start a workspace for {subjectNoun(automation.trigger)} · starts in <strong className="font-semibold">{action.mode ? MODE_LABEL[action.mode] : 'the label\'s mode'}</strong>{action.role ? <> with model role <strong className="font-semibold">{MODEL_ROLE_LABELS[action.role] ?? action.role}</strong></> : null}</>;
     case 'sendToLinked': return <>Send to its linked workspace{action.orProjectAgent ? ', or to the project agent when it has none' : ''}{action.wake ? <> · <strong className="font-semibold">wakes the agent</strong></> : ' as a notice · the agent stays asleep'}</>;
+    case 'codemode': return <>Run stateful codemode reducer{action.allow.models !== 'none' ? <> · <strong className="font-semibold">{action.allow.models === 'completion-and-judge' ? 'judge + fast' : 'judge'}</strong></> : null}</>;
   }
 }
 
@@ -119,7 +120,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
           </span> : null}
         </span></Row>
         <Row label="Then">{actionReadback(automation, project)}</Row>
-        <Row label="Instruction"><span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{action.instruction}</span></Row>
+        <Row label={action.kind === 'codemode' ? 'Summary' : 'Instruction'}><span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{action.kind === 'codemode' ? (action.explanation?.summary ?? action.code) : action.instruction}</span></Row>
       </dl>
     </CardContent>
     {proposal ? <CardFooter><div className="flex w-full min-w-0 flex-col gap-3">

@@ -1,0 +1,436 @@
+/**
+ * Shared protocol, static capability analysis, and visualization types for GitSpace Codemode Units:
+ * - Project-level Codemode Automations (`AutomationAction` `kind: 'codemode'`, pure reducer `onEvent`)
+ * - Workspace-level singleton Hosted Mini-APIs (`space_api`, `onRequest` + `onTimer`)
+ *
+ * Hard invariant: NO isolate nesting. A Codemode Unit's isolate only ever sees leaf capabilities
+ * (`judge`, `completion`, `webSearch`, `generateImage`, `artifacts`, `github`, `state`, `timer`)
+ * and never `codemode`, `space_automations`, `space_api`, `bash`, repo writes, or raw network `fetch`.
+ */
+import { z } from 'zod';
+import { wire } from './json-wire.js';
+
+export const CODEMODE_CODE_MAX_BYTES = 32 * 1024;
+export const CODEMODE_STATE_MAX_BYTES = 64 * 1024;
+export const CODEMODE_CHANNEL_MAX = 160;
+export const CODEMODE_TIMER_KEY_MAX = 80;
+export const CODEMODE_MIN_TIMER_MS = 1_000;
+export const CODEMODE_MAX_TIMER_MS = 7 * 24 * 60 * 60_000;
+export const CODEMODE_MAX_TIMERS_PER_STEP = 4;
+export const CODEMODE_MAX_SUMMARY_CHARS = 400;
+
+export const CODEMODE_MODES = ['plan', 'code', 'review', 'ship'] as const;
+
+/** Explicit capability grants reviewed at proposal/approval time and enforced both statically and at runtime. */
+export const CodemodeAllowSchema = z.object({
+  models: z.enum(['none', 'judge', 'completion-and-judge']).default('judge')
+    .describe('Model helpers exposed inside the isolate: none, judge (project Decisions service with fast fallback), or completion-and-judge (adds completion defaulting to fast).'),
+  webSearch: z.boolean().default(false)
+    .describe('Expose ctx.webSearch backed by the project inference profile search service.'),
+  generateImage: z.boolean().default(false)
+    .describe('Expose ctx.generateImage backed by the project inference profile image service.'),
+  artifacts: z.enum(['none', 'read', 'read-write']).default('none')
+    .describe('Scoped Drive (drive://) access for the workspace/project. Never grants repo file or shell access.'),
+  github: z.enum(['none', 'read']).default('none')
+    .describe('Read-only GitHub PR/check/commit helpers (prSnapshot, listCommits, listCheckRuns).'),
+  workspaces: z.enum(['none', 'wake', 'manage-phase-and-wake']).default('none')
+    .describe('Declarative workspace actions an automation reducer may return (none, wake/notice/start, or also setPhase).'),
+}).strict();
+export type CodemodeAllow = z.infer<typeof CodemodeAllowSchema>;
+export type CodemodeAllowInput = z.input<typeof CodemodeAllowSchema>;
+
+/** Shared branching-logic visualization used identically during Approval, Live State inspection, and Replay. */
+export const CodemodeFlowNodeKindSchema = z.enum(['trigger', 'logic', 'state', 'timer', 'model', 'action', 'skip']);
+export const CodemodeFlowNodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(120),
+  detail: z.string().max(240).optional(),
+  kind: CodemodeFlowNodeKindSchema,
+}).strict();
+export const CodemodeFlowEdgeSchema = z.object({
+  from: z.string().min(1).max(64),
+  to: z.string().min(1).max(64),
+  label: z.string().max(80).optional(),
+}).strict();
+export const CodemodeExplanationSchema = z.object({
+  summary: z.string().min(1).max(600),
+  pseudocode: z.array(z.string().min(1).max(240)).min(1).max(16),
+  nodes: z.array(CodemodeFlowNodeSchema).max(24).default([]),
+  edges: z.array(CodemodeFlowEdgeSchema).max(32).default([]),
+}).strict();
+export type CodemodeExplanation = z.infer<typeof CodemodeExplanationSchema>;
+
+/** Code + declared capability manifest covered by `codemodeVersionHash`. */
+export const CodemodeManifestSchema = z.object({
+  code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES)
+    .describe('JavaScript module body exporting onEvent / onRequest / onTimer (or a default async function).'),
+  allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }),
+  maxModelCalls: z.number().int().min(0).max(16).default(4)
+    .describe('Maximum judge/completion/webSearch/generateImage calls allowed in a single invocation.'),
+  timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000)
+    .describe('Wall-clock limit for one isolate invocation in milliseconds.'),
+  explanation: CodemodeExplanationSchema.optional()
+    .describe('Human-friendly summary, numbered pseudocode, and branching graph shown during approval and live inspection.'),
+}).strict();
+export type CodemodeManifest = z.infer<typeof CodemodeManifestSchema>;
+export type CodemodeManifestInput = z.input<typeof CodemodeManifestSchema>;
+
+/** A timer directive returned by a codemode step: arm/reset a debounce timer, or cancel one. */
+export const CodemodeTimerDirectiveSchema = z.union([
+  z.object({
+    key: z.string().min(1).max(CODEMODE_TIMER_KEY_MAX),
+    delayMs: z.number().int().min(CODEMODE_MIN_TIMER_MS).max(CODEMODE_MAX_TIMER_MS),
+    channel: z.string().min(1).max(CODEMODE_CHANNEL_MAX).optional(),
+    payload: z.unknown().optional(),
+  }).strict(),
+  z.object({
+    key: z.string().min(1).max(CODEMODE_TIMER_KEY_MAX),
+    channel: z.string().min(1).max(CODEMODE_CHANNEL_MAX).optional(),
+    cancel: z.literal(true),
+  }).strict(),
+]);
+export type CodemodeTimerDirective = z.infer<typeof CodemodeTimerDirectiveSchema>;
+
+/** Declarative action a Codemode Automation reducer may return (never executed imperatively inside the isolate). */
+export const CodemodeReturnedActionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('sendToLinked'),
+    instruction: z.string().min(1).max(16_000),
+    wake: z.boolean().default(true),
+    when: z.enum(['queue', 'steer']).default('steer'),
+    orProjectAgent: z.boolean().default(false),
+  }).strict(),
+  z.object({
+    kind: z.literal('messageWorkspace'),
+    workspaceId: z.string().min(1).max(200),
+    instruction: z.string().min(1).max(16_000),
+    when: z.enum(['queue', 'steer']).default('steer'),
+  }).strict(),
+  z.object({
+    kind: z.literal('messageProjectAgent'),
+    instruction: z.string().min(1).max(16_000),
+    when: z.enum(['queue', 'steer']).default('steer'),
+  }).strict(),
+  z.object({
+    kind: z.literal('startWorkspace'),
+    mode: z.enum(CODEMODE_MODES),
+    role: z.string().min(1).max(100).optional(),
+    instruction: z.string().min(1).max(16_000),
+  }).strict(),
+  z.object({
+    kind: z.literal('setPhase'),
+    workspaceId: z.string().min(1).max(200).optional(),
+    phase: z.enum(CODEMODE_MODES),
+  }).strict(),
+]);
+export type CodemodeReturnedAction = z.infer<typeof CodemodeReturnedActionSchema>;
+
+/** What an automation reducer (`onEvent` / `onTimer`) returns to `ProjectAutomationsDO`. */
+export const CodemodeAutomationStepResultSchema = z.object({
+  state: z.unknown().optional(),
+  channel: z.string().min(1).max(CODEMODE_CHANNEL_MAX).optional(),
+  timer: CodemodeTimerDirectiveSchema.nullish(),
+  timers: z.array(CodemodeTimerDirectiveSchema).max(CODEMODE_MAX_TIMERS_PER_STEP).optional(),
+  action: CodemodeReturnedActionSchema.nullish(),
+  summary: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
+  reason: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
+  branchNodeId: z.string().min(1).max(64).optional(),
+}).strict();
+export type CodemodeAutomationStepResult = z.infer<typeof CodemodeAutomationStepResultSchema>;
+
+/** What a workspace Space API handler (`onRequest` / `onTimer`) returns. */
+export const CodemodeApiStepResultSchema = z.object({
+  state: z.unknown().optional(),
+  channel: z.string().min(1).max(CODEMODE_CHANNEL_MAX).optional(),
+  timer: CodemodeTimerDirectiveSchema.nullish(),
+  timers: z.array(CodemodeTimerDirectiveSchema).max(CODEMODE_MAX_TIMERS_PER_STEP).optional(),
+  status: z.number().int().min(200).max(599).default(200),
+  headers: z.record(z.string(), z.string()).optional(),
+  response: z.unknown().optional(),
+  summary: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
+  branchNodeId: z.string().min(1).max(64).optional(),
+}).strict();
+export type CodemodeApiStepResult = z.infer<typeof CodemodeApiStepResultSchema>;
+
+/** Trace of one host capability call made inside a codemode step (recorded in receipts). */
+export const CodemodeCallTraceSchema = z.object({
+  capability: z.string(),
+  detail: z.string().max(240),
+  durationMs: z.number().nonnegative(),
+  ok: z.boolean(),
+}).strict();
+export type CodemodeCallTrace = z.infer<typeof CodemodeCallTraceSchema>;
+
+export const CodemodeStepOutcomeSchema = z.enum(['acted', 'debounced', 'skipped', 'responded', 'failed']);
+export type CodemodeStepOutcome = z.infer<typeof CodemodeStepOutcomeSchema>;
+
+/** Compact receipt persisted for each codemode invocation (automation or space_api). */
+export const CodemodeStepReceiptSchema = z.object({
+  id: z.string(),
+  unitId: z.string(),
+  channel: z.string(),
+  trigger: z.string(),
+  outcome: CodemodeStepOutcomeSchema,
+  summary: z.string(),
+  durationMs: z.number().nonnegative(),
+  modelCalls: z.number().int().nonnegative(),
+  stateChanged: z.boolean(),
+  timerKey: z.string().nullable(),
+  actionKind: z.string().nullable(),
+  branchNodeId: z.string().nullable(),
+  calls: z.array(CodemodeCallTraceSchema),
+  at: z.number().int(),
+}).strict();
+export type CodemodeStepReceipt = z.infer<typeof CodemodeStepReceiptSchema>;
+
+export const CodemodeTimerViewSchema = z.object({
+  key: z.string(),
+  channel: z.string(),
+  fireAt: z.number().int(),
+  payload: z.unknown().nullable(),
+}).strict();
+export type CodemodeTimerView = z.infer<typeof CodemodeTimerViewSchema>;
+
+export const CodemodeChannelViewSchema = z.object({
+  channel: z.string(),
+  summary: z.string().nullable(),
+  state: z.unknown(),
+  updatedAt: z.number().int(),
+  timers: z.array(CodemodeTimerViewSchema),
+}).strict();
+export type CodemodeChannelView = z.infer<typeof CodemodeChannelViewSchema>;
+
+/** Singleton per-workspace Hosted Codemode API (`space_api`) draft and view. */
+export const SpaceApiVisibilitySchema = z.enum(['workspace', 'project']);
+export type SpaceApiVisibility = z.infer<typeof SpaceApiVisibilitySchema>;
+
+export const SpaceApiDraftSchema = CodemodeManifestSchema.extend({
+  description: z.string().min(1).max(500).describe('Short description of what this workspace API serves.'),
+  routes: z.array(z.string().regex(/^\/[A-Za-z0-9/_:-]*$/u, 'Route must start with /')).min(1).max(32)
+    .describe('Declared route paths this mini-API handles (e.g. ["/score-source", "/status"]).'),
+  visibility: SpaceApiVisibilitySchema.default('workspace')
+    .describe('Who may call this API with a valid GitSpace session or service token: workspace (default) or project.'),
+  enabled: z.boolean().default(true),
+}).strict();
+export type SpaceApiDraft = z.infer<typeof SpaceApiDraftSchema>;
+export type SpaceApiDraftInput = z.input<typeof SpaceApiDraftSchema>;
+
+export const SpaceApiProposalSchema = z.object({
+  draft: SpaceApiDraftSchema,
+  versionHash: z.string(),
+  proposedBy: z.string(),
+  reason: z.string().max(1_000),
+  proposedAt: z.number().int(),
+}).strict();
+export type SpaceApiProposal = z.infer<typeof SpaceApiProposalSchema>;
+
+export const SpaceApiViewSchema = z.object({
+  workspaceId: z.string(),
+  projectId: z.string(),
+  revision: z.number().int().nonnegative(),
+  enabled: z.boolean(),
+  versionHash: z.string().nullable(),
+  active: SpaceApiDraftSchema.nullable(),
+  proposal: SpaceApiProposalSchema.nullable(),
+  approvedBy: z.string().nullable(),
+  approvedAt: z.number().int().nullable(),
+  channels: z.array(CodemodeChannelViewSchema),
+  updatedAt: z.number().int(),
+}).strict();
+export type SpaceApiView = z.infer<typeof SpaceApiViewSchema>;
+
+export const CodemodeStepReceiptCodec = wire.serializable(
+  (value): value is CodemodeStepReceipt => CodemodeStepReceiptSchema.safeParse(value).success,
+  { id: 'gitspace/codemode-step-receipt/v1', jsonSchema: CodemodeStepReceiptSchema },
+);
+export const CodemodeChannelViewCodec = wire.serializable(
+  (value): value is CodemodeChannelView => CodemodeChannelViewSchema.safeParse(value).success,
+  { id: 'gitspace/codemode-channel-view/v1', jsonSchema: CodemodeChannelViewSchema },
+);
+
+// ── Canonical version hash (mirrors approved-scripts.ts) ──
+
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonical(entry)}`).join(',')}}`;
+}
+
+/** Content hash covering code, capability grants, and limits (changing any requires re-approval). */
+export async function codemodeVersionHash(manifest: Pick<CodemodeManifest, 'code' | 'allow' | 'maxModelCalls' | 'timeoutMs'>): Promise<string> {
+  const payload = canonical({
+    code: manifest.code,
+    allow: manifest.allow,
+    maxModelCalls: manifest.maxModelCalls,
+    timeoutMs: manifest.timeoutMs,
+  });
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`codemode-unit\n${payload}`));
+  return `sha256:${Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+// ── Static capability & no-nesting analyzer ──
+
+export interface CodemodeStaticViolation {
+  readonly code: 'FORBIDDEN_API' | 'UNDECLARED_CAPABILITY' | 'NESTED_CODEMODE';
+  readonly message: string;
+}
+
+export interface CodemodeStaticAnalysis {
+  readonly ok: boolean;
+  readonly violations: readonly CodemodeStaticViolation[];
+  readonly usedCapabilities: readonly string[];
+}
+
+/** Strip JS comments and string/template contents so static identifier checks don't false-positive on prompt prose. */
+export function stripCommentsAndStrings(source: string): string {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    // Line comment
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    // Single or double quoted string
+    if (ch === '\'' || ch === '"') {
+      const quote = ch;
+      out += quote;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue; }
+        if (source[i] === quote) { i += 1; break; }
+        i += 1;
+      }
+      out += quote;
+      continue;
+    }
+    // Template literal: blank static text, keep `${ ... }` expressions intact so code inside interpolations is still checked!
+    if (ch === '`') {
+      out += '`';
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue; }
+        if (source[i] === '`') { i += 1; break; }
+        if (source[i] === '$' && source[i + 1] === '{') {
+          out += '${';
+          i += 2;
+          let depth = 1;
+          let expr = '';
+          while (i < source.length && depth > 0) {
+            const c = source[i]!;
+            if (c === '{') depth += 1;
+            else if (c === '}') { depth -= 1; if (depth === 0) { i += 1; break; } }
+            expr += c;
+            i += 1;
+          }
+          out += stripCommentsAndStrings(expr) + '}';
+          continue;
+        }
+        i += 1;
+      }
+      out += '`';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+const FORBIDDEN_NESTING: ReadonlyArray<{ pattern: RegExp; label: string }> = [
+  { pattern: /\bspace_automations\b/u, label: 'space_automations' },
+  { pattern: /\bspace_api\b/u, label: 'space_api' },
+  { pattern: /\bspace_codemode\b/u, label: 'space_codemode' },
+  { pattern: /\bcodemode\s*\(/u, label: 'codemode()' },
+];
+
+const FORBIDDEN_ESCAPES: ReadonlyArray<{ pattern: RegExp; label: string }> = [
+  { pattern: /(?<![.\w$])fetch\s*\(/u, label: 'fetch()' },
+  { pattern: /\bXMLHttpRequest\b/u, label: 'XMLHttpRequest' },
+  { pattern: /\bWebSocket\b/u, label: 'WebSocket' },
+  { pattern: /(?<![.\w$])eval\s*\(/u, label: 'eval()' },
+  { pattern: /\bnew\s+Function\b/u, label: 'new Function()' },
+  { pattern: /(?<![.\w$])import\s*\(/u, label: 'dynamic import()' },
+];
+
+/**
+ * Statically verifies a Codemode Unit script before saving/proposing or executing:
+ * 1. Enforces max isolate depth = 1 (forbids nested codemode/automation/space_api calls).
+ * 2. Refuses raw network / dynamic-eval escapes (`fetch`, `WebSocket`, `eval`, `new Function`, dynamic `import()`).
+ * 3. Verifies every `ctx.<capability>` reference is declared in `allow`.
+ */
+export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): CodemodeStaticAnalysis {
+  const scrubbed = stripCommentsAndStrings(code);
+  const violations: CodemodeStaticViolation[] = [];
+  const used = new Set<string>();
+
+  for (const rule of FORBIDDEN_NESTING) {
+    if (rule.pattern.test(scrubbed)) {
+      violations.push({
+        code: 'NESTED_CODEMODE',
+        message: `Nested codemode is forbidden: script references ${rule.label}. Isolates may only invoke leaf capabilities.`,
+      });
+    }
+  }
+
+  for (const rule of FORBIDDEN_ESCAPES) {
+    if (rule.pattern.test(scrubbed)) {
+      violations.push({
+        code: 'FORBIDDEN_API',
+        message: `Forbidden API in codemode unit: ${rule.label}. Network and dynamic evaluation are disabled in codemode isolates.`,
+      });
+    }
+  }
+
+  const checkCtx = (pattern: RegExp, capability: string, permitted: boolean, needed: string) => {
+    if (!pattern.test(scrubbed)) return;
+    used.add(capability);
+    if (!permitted) {
+      violations.push({
+        code: 'UNDECLARED_CAPABILITY',
+        message: `Script calls ${capability} without declaring ${needed} in allow.`,
+      });
+    }
+  };
+
+  checkCtx(/\bctx\s*\.\s*judge(?:Batch)?\b/u, 'ctx.judge', allow.models === 'judge' || allow.models === 'completion-and-judge', 'allow.models = "judge" or "completion-and-judge"');
+  checkCtx(/\bctx\s*\.\s*completion\b/u, 'ctx.completion', allow.models === 'completion-and-judge', 'allow.models = "completion-and-judge"');
+  checkCtx(/\bctx\s*\.\s*webSearch\b/u, 'ctx.webSearch', allow.webSearch, 'allow.webSearch = true');
+  checkCtx(/\bctx\s*\.\s*generateImage\b/u, 'ctx.generateImage', allow.generateImage, 'allow.generateImage = true');
+  checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*read\b/u, 'ctx.artifacts.read', allow.artifacts === 'read' || allow.artifacts === 'read-write', 'allow.artifacts = "read" or "read-write"');
+  checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');
+  checkCtx(/\bctx\s*\.\s*github\b/u, 'ctx.github', allow.github === 'read', 'allow.github = "read"');
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    usedCapabilities: [...used].sort(),
+  };
+}
+
+/** Validates whether a returned declarative action is permitted by `allow.workspaces`. */
+export function codemodeActionPermitted(action: CodemodeReturnedAction | null | undefined, allow: CodemodeAllow): string | null {
+  if (!action) return null;
+  if (action.kind === 'setPhase') {
+    return allow.workspaces === 'manage-phase-and-wake'
+      ? null
+      : 'Returning setPhase requires allow.workspaces = "manage-phase-and-wake"';
+  }
+  return allow.workspaces === 'wake' || allow.workspaces === 'manage-phase-and-wake'
+    ? null
+    : `Returning ${action.kind} requires allow.workspaces = "wake" or "manage-phase-and-wake"`;
+}

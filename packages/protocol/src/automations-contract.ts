@@ -1,6 +1,7 @@
 import { defineErrors, type InputOf } from 'result-rpc';
 import { z } from 'zod';
 import { wire } from './json-wire.js';
+import { CodemodeAllowSchema, CodemodeExplanationSchema, CODEMODE_CODE_MAX_BYTES } from './codemode-unit.js';
 
 /** A queued run older than this is skipped ("Skipped: waited more than a day for a slot"). */
 export const AUTOMATION_MAX_QUEUE_MS = 24 * 60 * 60_000;
@@ -414,6 +415,15 @@ export const AutomationActionSchema = z.discriminatedUnion('kind', [
    * linked workspace the run is skipped, or with `orProjectAgent` goes to the project agent. `when` applies to a message
    * that wakes an agent: with `wake` true, or sent to the project agent. */
   z.object({ kind: z.literal('sendToLinked').describe('Send the event to the workspace linked to its subject.'), wake: z.boolean().describe('true starts its agent; false leaves a notice.'), orProjectAgent: z.boolean().describe('With no linked workspace: true sends it to the project agent; false skips the run.'), instruction: automationInstruction, when: automationWhen.describe('Only when wake is true (or it goes to the project agent): steer (the default) into the agent\'s running turn at its next tool boundary; queue: after it ends.') }).strict(),
+  /** Stateful reducer running in an isolated V8 worker with leaf capabilities (judge, completion, github:read, state & debounce timers). Returns declarative actions and next state; never mutates mid-flight or nests isolates. */
+  z.object({
+    kind: z.literal('codemode').describe('Run a stateful codemode reducer to evolve channel state, arm debounce timers, call judge/fast models, and return a declarative action (or null to skip).'),
+    code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES).describe('JavaScript module exporting onEvent(event, state, ctx) (or default function).'),
+    allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' }),
+    maxModelCalls: z.number().int().min(0).max(16).default(4),
+    timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000),
+    explanation: CodemodeExplanationSchema.optional(),
+  }).strict(),
 ]).describe('What the automation does.');
 /** A parsed action: a message action always names `when`. */
 export type AutomationAction = z.infer<typeof AutomationActionSchema>;
@@ -636,7 +646,7 @@ export const AutomationRunViewCodec = wire.object({
   projectId: wire.string,
   automationId: wire.string,
   automationName: wire.string,
-  trigger: wire.enum(['schedule', 'manual', 'github', 'label']),
+  trigger: wire.enum(['schedule', 'manual', 'github', 'label', 'timer']),
   /** The GitHub event and action, `pull_request.opened`; null for a schedule or manual run. */
   event: wire.nullable(wire.string),
   subject: wire.nullable(AutomationSubjectCodec),

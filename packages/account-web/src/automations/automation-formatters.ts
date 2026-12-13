@@ -27,7 +27,7 @@ export const TRIGGER_ACTIONS: Record<AutomationTriggerKind, readonly ActionKind[
 export const WATCH_ONS: readonly AutomationWatchOn[] = ['release', 'tag', 'deployment'];
 export const WATCH_EVERY: readonly AutomationWatchEvery[] = ['daily', 'every-6-hours', 'hourly', 'every-15-minutes'];
 export const WATCH_NOUN: Record<AutomationWatchOn, string> = { release: 'releases', tag: 'tags', deployment: 'deployments' };
-export const ACTION_LABEL: Record<ActionKind, string> = { startWorkspace: 'Start a workspace for the subject', sendToLinked: 'Send to the linked workspace', messageWorkspace: 'Message a workspace', messageProjectAgent: 'Message the project agent' };
+export const ACTION_LABEL: Record<ActionKind, string> = { startWorkspace: 'Start a workspace for the subject', sendToLinked: 'Send to the linked workspace', messageWorkspace: 'Message a workspace', messageProjectAgent: 'Message the project agent', codemode: 'Run stateful codemode reducer' };
 /** The Mode choice that leaves the mode to the label; only a label trigger offers it. */
 export const LABEL_MODE = 'label';
 /** The role a started workspace runs as when the action names none. */
