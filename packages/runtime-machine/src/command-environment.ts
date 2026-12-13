@@ -61,11 +61,28 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
  * none), and the project (null for a checkout with none) and workspace. */
 export type WorkspaceCommandScope = { roots: CheckoutRoots; revision: EnvironmentRevisionTerminal | null; projectId: string | null; workspaceId: string };
 
+/** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL`, when the machine knows its account origin. */
+export function spaceApiCommandEnvironment(workspaceId: string, controlUrl = process.env.GITSPACE_CONTROL_URL): Record<string, string> {
+  const trimmed = controlUrl?.trim().replace(/\/+$/u, '');
+  if (!trimmed) return {};
+  const encoded = encodeURIComponent(workspaceId);
+  return {
+    GITSPACE_SPACE_API_URL: `${trimmed}/api/spaces/${encoded}/api`,
+    GITSPACE_OIDC_DISCOVERY_URL: `${trimmed}/api/spaces/${encoded}/.well-known/openid-configuration`,
+    GITSPACE_OIDC_TOKEN_URL: `${trimmed}/api/spaces/${encoded}/oidc/token`,
+  };
+}
+
 /** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`),
- * `GITSPACE_PROJECT_ID` (with a project), `GITSPACE_WORKSPACE_ID` and the machine's platform
- * (`machinePlatformEnvironment`), with the project's command environment applied (`checkoutTerminalEnvironment`). */
+ * `GITSPACE_PROJECT_ID` (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL`
+ * is set, and the machine's platform (`machinePlatformEnvironment`), with the project's command environment applied
+ * (`checkoutTerminalEnvironment`). */
 export function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
   return checkoutTerminalEnvironment(scope.roots, scope.revision, {
-    ...inheritedCommandEnvironment(), ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }), GITSPACE_WORKSPACE_ID: scope.workspaceId, ...machinePlatformEnvironment(),
+    ...inheritedCommandEnvironment(),
+    ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }),
+    GITSPACE_WORKSPACE_ID: scope.workspaceId,
+    ...spaceApiCommandEnvironment(scope.workspaceId),
+    ...machinePlatformEnvironment(),
   });
 }

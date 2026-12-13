@@ -2184,6 +2184,11 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return this.codemodeState.listChannels(input.automationId);
   }
 
+  /** JSON-encoded live channel states for Cloudflare DO RPC callers (avoids recursive type expansion on Rpc.Stub). */
+  codemodeChannelsJson(input: { projectId: string; automationId: string }): string {
+    return JSON.stringify(this.codemodeChannels(input));
+  }
+
   /** Lists recent codemode step receipts for one automation, newest first. */
   codemodeReceipts(input: { projectId: string; automationId: string; limit?: number }): CodemodeStepReceipt[] {
     this.ensureProject(input.projectId);

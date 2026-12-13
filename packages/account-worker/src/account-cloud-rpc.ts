@@ -588,7 +588,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer),
     inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
     speech: speechCloudProcedures(env, userId, deviceId, viewer),
-    secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations,
+    secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations, spaceApi: configuration.spaceApi,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },

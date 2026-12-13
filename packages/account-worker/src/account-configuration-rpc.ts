@@ -66,8 +66,22 @@ import {
   automationsOverviewContract,
   listAutomationExceptionsContract,
   setAutomationExceptionContract,
+  automationCodemodeChannelsContract,
+  automationCodemodeReceiptsContract,
+  resetAutomationCodemodeChannelContract,
+  fireAutomationCodemodeTimerContract,
+  spaceApiGetContract,
+  spaceApiApproveContract,
+  spaceApiDeclineContract,
+  spaceApiSaveContract,
+  spaceApiDisableContract,
+  spaceApiTestContract,
+  spaceApiResetChannelContract,
+  spaceApiMintOidcTokenContract,
+  spaceApiRotateOidcKeysContract,
 } from '@gitspace/protocol/rpc-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
+import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
 import type { AuditConfirmation } from './audit-batch.js';
 import { appendAuditBestEffort } from './turn-starters.js';
@@ -900,6 +914,143 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'setAutomationException', message: failure(error) }));
     }
   });
+  const automationCodemodeChannels = server.implement(automationCodemodeChannelsContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      return ok(JSON.parse(await automations(input.projectId).codemodeChannelsJson(input)) as CodemodeChannelView[]);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'automationCodemodeChannels', message: failure(error) }));
+    }
+  });
+  const automationCodemodeReceipts = server.implement(automationCodemodeReceiptsContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      return ok(await automations(input.projectId).codemodeReceipts(input));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'automationCodemodeReceipts', message: failure(error) }));
+    }
+  });
+  const resetAutomationCodemodeChannel = server.implement(resetAutomationCodemodeChannelContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      return ok({ reset: await automations(input.projectId).resetCodemodeChannel(input) });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'resetAutomationCodemodeChannel', message: failure(error) }));
+    }
+  });
+  const fireAutomationCodemodeTimer = server.implement(fireAutomationCodemodeTimerContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const outcome = await automations(input.projectId).fireCodemodeTimerNow(input);
+      if (outcome.status === 'ok') return ok({ receipt: outcome.value });
+      const refused = outcome.failure;
+      if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
+      if (refused.kind === 'notFound') return err(errors.AutomationNotFound({ projectId: input.projectId, automationId: refused.automationId }));
+      return err(errors.OperationFailed({ operation: 'fireAutomationCodemodeTimer', message: automationFailureMessage(refused) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'fireAutomationCodemodeTimer', message: failure(error) }));
+    }
+  });
+  const spaceAuthority = (spaceId: string) => accountObject(env.SPACE_AUTHORITY, `${userId}:${spaceId}`);
+  const spaceApiBaseOrigin = origin.replace(/\/+$/u, '');
+  const spaceApiUrls = (spaceId: string) => ({
+    apiUrl: `${spaceApiBaseOrigin}/api/spaces/${encodeURIComponent(spaceId)}/api`,
+    oidcDiscoveryUrl: `${spaceApiBaseOrigin}/api/spaces/${encodeURIComponent(spaceId)}/.well-known/openid-configuration`,
+    oidcTokenUrl: `${spaceApiBaseOrigin}/api/spaces/${encodeURIComponent(spaceId)}/oidc/token`,
+  });
+  const spaceApiGet = server.implement(spaceApiGetContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const space = spaceAuthority(input.spaceId);
+      const id = { projectId: input.projectId, workspaceId: input.spaceId };
+      const [viewJson, receipts] = await Promise.all([space.spaceApiView(id), space.spaceApiReceipts(id, 20)]);
+      const view = JSON.parse(viewJson) as SpaceApiView;
+      return ok({ view, receipts, ...spaceApiUrls(input.spaceId) });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiGet', message: failure(error) }));
+    }
+  });
+  const spaceApiApprove = server.implement(spaceApiApproveContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const approvedBy = await person();
+      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiApprove({ projectId: input.projectId, workspaceId: input.spaceId }, { versionHash: input.versionHash, approvedBy })) as SpaceApiView;
+      return ok(view);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiApprove', message: failure(error) }));
+    }
+  });
+  const spaceApiDecline = server.implement(spaceApiDeclineContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiDecline({ projectId: input.projectId, workspaceId: input.spaceId })) as SpaceApiView;
+      return ok(view);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiDecline', message: failure(error) }));
+    }
+  });
+  const spaceApiSave = server.implement(spaceApiSaveContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const approvedBy = await person();
+      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiSaveDirect({ projectId: input.projectId, workspaceId: input.spaceId }, { draft: input.draft, approvedBy })) as SpaceApiView;
+      return ok(view);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiSave', message: failure(error) }));
+    }
+  });
+  const spaceApiDisable = server.implement(spaceApiDisableContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const view = JSON.parse(await spaceAuthority(input.spaceId).spaceApiDisable({ projectId: input.projectId, workspaceId: input.spaceId })) as SpaceApiView;
+      return ok(view);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiDisable', message: failure(error) }));
+    }
+  });
+  const spaceApiTest = server.implement(spaceApiTestContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const result = JSON.parse(await spaceAuthority(input.spaceId).spaceApiTest(
+        { projectId: input.projectId, workspaceId: input.spaceId },
+        JSON.stringify({ draft: input.draft, request: input.request, ...(input.shadowState === undefined ? {} : { shadowState: input.shadowState }) }),
+      )) as SpaceApiDryRunResponse;
+      return ok(result);
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiTest', message: failure(error) }));
+    }
+  });
+  const spaceApiResetChannel = server.implement(spaceApiResetChannelContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const reset = await spaceAuthority(input.spaceId).spaceApiResetChannel({ projectId: input.projectId, workspaceId: input.spaceId }, input.channel);
+      return ok({ reset });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiResetChannel', message: failure(error) }));
+    }
+  });
+  const spaceApiMintOidcToken = server.implement(spaceApiMintOidcTokenContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const grant = await spaceAuthority(input.spaceId).spaceApiMintOidcToken(
+        { projectId: input.projectId, workspaceId: input.spaceId },
+        { issuer: spaceApiBaseOrigin, subject: `workspace:${input.spaceId}:service:${input.subject}`, ...(input.ttlSeconds === undefined ? {} : { ttlSeconds: input.ttlSeconds }) },
+      );
+      const { apiUrl, oidcDiscoveryUrl } = spaceApiUrls(input.spaceId);
+      return ok({ ...grant, apiUrl, oidcDiscoveryUrl });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiMintOidcToken', message: failure(error) }));
+    }
+  });
+  const spaceApiRotateOidcKeys = server.implement(spaceApiRotateOidcKeysContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const jwks = await spaceAuthority(input.spaceId).spaceApiRotateOidcKeys({ projectId: input.projectId, workspaceId: input.spaceId });
+      return ok({ keyCount: jwks.keys.length });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'spaceApiRotateOidcKeys', message: failure(error) }));
+    }
+  });
   return {
     secrets: {
       list: listSecrets, put: putSecret, delete: deleteSecret,
@@ -911,7 +1062,8 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill },
-    automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException } },
+    automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
+    spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
     mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

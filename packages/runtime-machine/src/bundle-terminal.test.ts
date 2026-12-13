@@ -129,3 +129,14 @@ test('bash runs with the workspace command environment: the machine variables it
     expect(ran).toMatchObject({ BUNDLE_MODE: 'revision', GITSPACE_MACHINE_PLATFORM: `${process.platform}-${process.arch}` });
   } finally { delete process.env.GITSPACE_MACHINE_TOOLS; }
 });
+
+test('workspaceCommandEnvironment injects Space API and OIDC URLs when GITSPACE_CONTROL_URL is configured', async () => {
+  const root = await checkout(null);
+  process.env.GITSPACE_CONTROL_URL = 'https://studio.crumbco.example/';
+  try {
+    const env = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-orders-1' });
+    expect(env.GITSPACE_SPACE_API_URL).toBe('https://studio.crumbco.example/api/spaces/ws-orders-1/api');
+    expect(env.GITSPACE_OIDC_DISCOVERY_URL).toBe('https://studio.crumbco.example/api/spaces/ws-orders-1/.well-known/openid-configuration');
+    expect(env.GITSPACE_OIDC_TOKEN_URL).toBe('https://studio.crumbco.example/api/spaces/ws-orders-1/oidc/token');
+  } finally { delete process.env.GITSPACE_CONTROL_URL; }
+});

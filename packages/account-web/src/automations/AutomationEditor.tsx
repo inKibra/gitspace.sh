@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { AUTOMATION_EVENT_ACTIONS, AUTOMATION_EVENT_LABEL, AUTOMATION_GITHUB_EVENTS, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, automationAuthorEvents, automationConditionKinds, automationErrors, automationFields, describeAutomationSchedule, nextAutomationRunAt, parseAutomationSchedule, unknownAutomationPlaceholders, type AutomationAction, type AutomationCondition, type AutomationDraft, type AutomationGitHub, type AutomationMode, type AutomationRunView, type AutomationTest, type AutomationTrigger, type AutomationTriggerKind, type AutomationWatchEvery, type AutomationWatchOn, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
+import { analyzeCodemodeScript, type CodemodeAllow } from '@gitspace/protocol/codemode-unit';
+import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -42,7 +44,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [watchOn, setWatchOn] = useState<AutomationWatchOn>(watchSource?.on ?? 'release');
   const [watchEvery, setWatchEvery] = useState<AutomationWatchEvery>(watchSource?.every ?? 'daily');
   const [conditions, setConditions] = useState<readonly AutomationCondition[]>(source?.conditions ?? []);
-  const [actionKind, setActionKind] = useState<ActionKind>(source && source.action.kind !== 'codemode' ? source.action.kind : (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
+  const [actionKind, setActionKind] = useState<ActionKind>(source?.action.kind ?? (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
   const [mode, setMode] = useState<AutomationMode | null>(source?.action.kind === 'startWorkspace' ? source.action.mode : initialTrigger === 'label' ? null : 'review');
   const [role, setRole] = useState(source?.action.kind === 'startWorkspace' ? source.action.role ?? DEFAULT_ROLE : DEFAULT_ROLE);
   const [wake, setWake] = useState(source?.action.kind === 'sendToLinked' ? source.action.wake : true);
@@ -50,6 +52,16 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [workspaceId, setWorkspaceId] = useState(source?.action.kind === 'messageWorkspace' ? source.action.workspaceId : '');
   const [when, setWhen] = useState(source !== null && 'when' in source.action ? source.action.when : 'steer');
   const [instruction, setInstruction] = useState(source && 'instruction' in source.action ? source.action.instruction : '');
+  const defaultCodemodeCode = 'export async function onEvent(event, state, ctx) {\n  return { state: state ?? {}, action: null, summary: "No-op" };\n}\n';
+  const [codemodeCode, setCodemodeCode] = useState(source?.action.kind === 'codemode' ? source.action.code : defaultCodemodeCode);
+  const [codemodeAllow, setCodemodeAllow] = useState<CodemodeAllow>(
+    source?.action.kind === 'codemode'
+      ? source.action.allow
+      : { models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' },
+  );
+  const [codemodeMaxCalls, setCodemodeMaxCalls] = useState(source?.action.kind === 'codemode' ? source.action.maxModelCalls : 4);
+  const [codemodeTimeoutMs, setCodemodeTimeoutMs] = useState(source?.action.kind === 'codemode' ? source.action.timeoutMs : 15_000);
+  const codemodeExplanation = source?.action.kind === 'codemode' ? source.action.explanation : undefined;
   /** Null: every phase. */
   const [phases, setPhases] = useState<readonly AutomationMode[] | null>(source?.phases ?? null);
   const [deliveryChoice, setDeliveryChoice] = useState<string | null>(null);
@@ -97,7 +109,8 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const action: AutomationAction = actionKind === 'messageWorkspace' ? { kind: 'messageWorkspace', workspaceId, instruction, when }
     : actionKind === 'startWorkspace' ? { kind: 'startWorkspace', mode, ...(role === DEFAULT_ROLE ? {} : { role }), instruction }
       : actionKind === 'sendToLinked' ? { kind: 'sendToLinked', wake, orProjectAgent, instruction, when }
-        : { kind: 'messageProjectAgent', instruction, when };
+        : actionKind === 'codemode' ? { kind: 'codemode', code: codemodeCode, allow: codemodeAllow, maxModelCalls: codemodeMaxCalls, timeoutMs: codemodeTimeoutMs, ...(codemodeExplanation ? { explanation: codemodeExplanation } : {}) }
+          : { kind: 'messageProjectAgent', instruction, when };
   // A notice that goes to no agent meets no running turn.
   const messagesAgent = actionKind === 'messageWorkspace' || actionKind === 'messageProjectAgent' || (actionKind === 'sendToLinked' && (wake || orProjectAgent));
   // A person's automation runs at once; a proposal edited here is switched on when saved. Phases apply only to an action
@@ -105,10 +118,11 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const draft: AutomationDraft = { name: name.trim(), trigger, conditions: shownConditions, action, enabled: source === null || proposal !== null || source.enabled, ...(phases && PHASE_ACTIONS.includes(actionKind) ? { phases: [...phases] } : {}) };
   const key = JSON.stringify(draft);
   const savedKey = useRef(key).current;
-  const unknown = unknownAutomationPlaceholders(instruction, trigger);
+  const unknown = actionKind === 'codemode' ? [] : unknownAutomationPlaceholders(instruction, trigger);
+  const codemodeAnalysis = actionKind === 'codemode' ? analyzeCodemodeScript(codemodeCode, codemodeAllow) : null;
   const missingActions = triggerKind === 'github' ? events.filter(entry => AUTOMATION_EVENT_ACTIONS[entry.event].length > 0 && entry.actions.length === 0) : [];
   const emptyConditions = shownConditions.filter(missingValues);
-  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || (actionKind === 'messageWorkspace' && !workspaceId) || !instruction.trim() || unknown.length > 0;
+  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || (actionKind === 'messageWorkspace' && !workspaceId) || (actionKind === 'codemode' ? !codemodeCode.trim() || !(codemodeAnalysis?.ok ?? false) : !instruction.trim() || unknown.length > 0);
   const errors: Partial<Record<EditorField, string>> = {};
   if (attempted && !draft.name) errors.name = 'Name the automation.';
   if (cronError) errors.cron = cronError;
@@ -359,23 +373,62 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           </div>
           <p aria-label="Phases readback" className="text-caption text-muted-foreground"><span className="font-medium text-foreground">{phasesLabel(phases)}</span>. A workspace in another phase skips it, unless you make an exception for that workspace and phase under By workspace.</p>
         </div> : null}
-        <Field label="Instruction" error={errors.instruction}>
-          <textarea ref={instructionRef} aria-label="Instruction" aria-invalid={errors.instruction !== undefined || undefined} rows={5} value={instruction}
-            placeholder={eventTrigger ? 'What the agent should do, e.g. Review {{pull_request.html_url}} against {{pull_request.base.ref}}.' : 'What the agent should do, e.g. Check for outdated dependencies and open a pull request for the ones whose tests pass.'}
-            onFocus={() => { instructionFocused.current = true; }}
-            onChange={event => setInstruction(event.currentTarget.value)}
-            className={`${shape.input} w-full min-w-0 resize-y border bg-surface-2 p-2 text-body text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] ${errors.instruction ? 'border-destructive' : 'border-border'}`} />
-        </Field>
-        <div className="flex flex-wrap items-center gap-2">
-          <DropdownMenu>
-            <DropdownTrigger render={<Button variant="secondary" size="compact" type="button" leadingIcon={PlusGlyph}>Insert a field</Button>} />
-            <DropdownContent align="start" className="min-w-[280px] w-[280px]">
-              {automationFields(trigger).map((field, index) => <MenuItem key={field.path} index={index} label={`${field.label} · {{${field.path}}}`} onSelect={() => insertField(field.path)} />)}
-            </DropdownContent>
-          </DropdownMenu>
-          <span className="min-w-0 text-caption text-muted-foreground">A field in <span className="font-mono">{'{{…}}'}</span> is {eventTrigger ? 'replaced by the event\'s value; Test with a past event shows the result.' : 'filled in when it runs; Test shows the result.'}</span>
-        </div>
-        {actionKind === 'startWorkspace' ? <p className="text-caption text-muted-foreground">The event arrives with the instruction as the workspace's first message, run with the chosen model role of the project's inference profile, and the workspace is linked to {subjectNoun(trigger)}.</p> : null}
+        {actionKind === 'codemode' ? <div className="flex min-w-0 flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Field label="Models">
+              <Select value={codemodeAllow.models} onValueChange={v => setCodemodeAllow(c => ({ ...c, models: v as CodemodeAllow['models'] }))}>
+                <SelectTrigger aria-label="Models" />
+                {options([{ value: 'none', label: 'None' }, { value: 'judge', label: 'Judge (Decision)' }, { value: 'completion-and-judge', label: 'Judge + Fast completion' }])}
+              </Select>
+            </Field>
+            <Field label="GitHub">
+              <Select value={codemodeAllow.github} onValueChange={v => setCodemodeAllow(c => ({ ...c, github: v as CodemodeAllow['github'] }))}>
+                <SelectTrigger aria-label="GitHub" />
+                {options([{ value: 'none', label: 'None' }, { value: 'read', label: 'Read-only PR/checks' }])}
+              </Select>
+            </Field>
+            <Field label="Workspaces">
+              <Select value={codemodeAllow.workspaces} onValueChange={v => setCodemodeAllow(c => ({ ...c, workspaces: v as CodemodeAllow['workspaces'] }))}>
+                <SelectTrigger aria-label="Workspaces" />
+                {options([{ value: 'none', label: 'None' }, { value: 'wake', label: 'Message / wake / start' }, { value: 'manage-phase-and-wake', label: 'Phase + wake / start' }])}
+              </Select>
+            </Field>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <Switch label="Web search" checked={codemodeAllow.webSearch} onToggle={() => setCodemodeAllow(c => ({ ...c, webSearch: !c.webSearch }))} />
+            <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
+            <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
+              <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
+            </label>
+            <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Timeout (ms)
+              <input type="number" min={1000} max={30000} step={1000} value={codemodeTimeoutMs} onChange={e => setCodemodeTimeoutMs(Math.max(1000, Math.min(30000, Number(e.target.value) || 15000)))} className="w-20 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
+            </label>
+          </div>
+          <Field label="Codemode reducer script (export async function onEvent(event, state, ctx))">
+            <textarea aria-label="Codemode reducer script" rows={10} value={codemodeCode}
+              onChange={event => setCodemodeCode(event.currentTarget.value)}
+              className={`${shape.input} w-full min-w-0 resize-y border border-border bg-surface-2 p-2.5 font-mono text-caption text-foreground outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]`} />
+          </Field>
+          <CodemodeInspector code={codemodeCode} allow={codemodeAllow} maxModelCalls={codemodeMaxCalls} timeoutMs={codemodeTimeoutMs} explanation={codemodeExplanation ?? null} />
+        </div> : <>
+          <Field label="Instruction" error={errors.instruction}>
+            <textarea ref={instructionRef} aria-label="Instruction" aria-invalid={errors.instruction !== undefined || undefined} rows={5} value={instruction}
+              placeholder={eventTrigger ? 'What the agent should do, e.g. Review {{pull_request.html_url}} against {{pull_request.base.ref}}.' : 'What the agent should do, e.g. Check for outdated dependencies and open a pull request for the ones whose tests pass.'}
+              onFocus={() => { instructionFocused.current = true; }}
+              onChange={event => setInstruction(event.currentTarget.value)}
+              className={`${shape.input} w-full min-w-0 resize-y border bg-surface-2 p-2 text-body text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] ${errors.instruction ? 'border-destructive' : 'border-border'}`} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <DropdownMenu>
+              <DropdownTrigger render={<Button variant="secondary" size="compact" type="button" leadingIcon={PlusGlyph}>Insert a field</Button>} />
+              <DropdownContent align="start" className="min-w-[280px] w-[280px]">
+                {automationFields(trigger).map((field, index) => <MenuItem key={field.path} index={index} label={`${field.label} · {{${field.path}}}`} onSelect={() => insertField(field.path)} />)}
+              </DropdownContent>
+            </DropdownMenu>
+            <span className="min-w-0 text-caption text-muted-foreground">A field in <span className="font-mono">{'{{…}}'}</span> is {eventTrigger ? 'replaced by the event\'s value; Test with a past event shows the result.' : 'filled in when it runs; Test shows the result.'}</span>
+          </div>
+          {actionKind === 'startWorkspace' ? <p className="text-caption text-muted-foreground">The event arrives with the instruction as the workspace's first message, run with the chosen model role of the project's inference profile, and the workspace is linked to {subjectNoun(trigger)}.</p> : null}
+        </>}
       </section>
 
       {eventTrigger ? <section ref={testSection} aria-label="Test with a past event" className={`${shape.container} flex min-w-0 flex-col gap-3 border border-border p-4`}>

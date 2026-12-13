@@ -6,9 +6,9 @@ import { AUTOMATION_DEFAULT_SETTINGS, automationErrors, parseAutomationSchedule,
 import { Toasts } from '../toasts.js';
 import { AutomationsPage, type AutomationWorkspace } from './AutomationsPage.js';
 
-const rpc = vi.hoisted(() => ({ approve: vi.fn(), create: vi.fn(), update: vi.fn(), test: vi.fn(), runOnEvent: vi.fn(), link: vi.fn(), updateSettings: vi.fn(), setException: vi.fn(), retryRun: vi.fn() }));
+const rpc = vi.hoisted(() => ({ approve: vi.fn(), create: vi.fn(), update: vi.fn(), test: vi.fn(), runOnEvent: vi.fn(), link: vi.fn(), updateSettings: vi.fn(), setException: vi.fn(), retryRun: vi.fn(), resetCodemodeChannel: vi.fn(), fireCodemodeTimer: vi.fn() }));
 const queries = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('../rpc-client.js', () => ({ rpcClient: { automations: { list: 'list', runs: 'runs', overview: 'overview', events: 'events', authors: 'authors', exceptions: { list: 'exceptions', set: rpc.setException }, ...rpc } } }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { automations: { list: 'list', runs: 'runs', overview: 'overview', events: 'events', authors: 'authors', codemodeChannels: 'codemodeChannels', codemodeReceipts: 'codemodeReceipts', exceptions: { list: 'exceptions', set: rpc.setException }, ...rpc } } }));
 vi.mock('result-rpc/react', async () => ({
   ...await vi.importActual<object>('result-rpc/react'),
   useResultQuery: (procedure: string) => ({ state: 'success', value: queries.get(procedure), fetch: 'idle', refetch: async () => {} }),
