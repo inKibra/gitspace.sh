@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
 import { createWorkspaceRuntime, type SentDecisions } from '@gitspace/runtime-workspace-do';
 import { journalMessageDecisions } from '../src/message-decisions.js';
+import { spaceContextName } from '../src/account-objects.js';
 import { createWorkspaceMetadataTables } from '../src/workspace-metadata.js';
 import type { SpaceContextDO } from '../src/space-context.js';
 
@@ -56,7 +57,7 @@ async function decisionsFixture(ctx: DurableObjectState, failFirst = false) {
     while (waits.length) await Promise.all(waits.splice(0));
     if (failures.length) throw new AggregateError(failures, 'The runtime reported failures');
   };
-  const journal = () => runInDurableObject(env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId])), (context: SpaceContextDO) => context.listJournal({ projectId: identity.projectId, spaceId: identity.workspaceId }));
+  const journal = () => runInDurableObject(env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)), (context: SpaceContextDO) => context.listJournal({ projectId: identity.projectId, spaceId: identity.workspaceId }));
   /** The entry id the session's history lists for a message. */
   const messageId = async (text: string) => (await runtime.session(undefined, { type: 'control' })).control.history.find(entry => entry.text === text)?.entryId;
   /** How many prompts' decisions the runtime still holds. */

@@ -213,7 +213,7 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
   }
   for (const { workspaceId, projectId } of locations) {
     names.set(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`);
-    const context = spaceContextName(env.ACCOUNT_ID, projectId, workspaceId);
+    const context = spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId);
     names.set(env.SPACE_CONTEXT.idFromName(context).toString(), context);
   }
   return incidents.map(incident => incident.name !== null ? incident : { ...incident, name: names.get(incident.objectId) ?? null });

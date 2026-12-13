@@ -10,7 +10,7 @@ import { buildReadOnlyCatalog } from '@gitspace/mcp-server/catalog';
 import { STEP_UP_CONFIRM } from '@gitspace/protocol/confirmations';
 import { ASSISTANT_MAX_ROUNDS } from '../src/assistant-agent.js';
 import { assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, PROMPTING, project, rpc, teamModel, toolResults, vault, type TestClient } from './assistant-fixtures.js';
+import { client, PROMPTING, project, rpc, teamModel, threadObject, toolResults, vault, type TestClient } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const AnswerSchema = z.object({
@@ -60,7 +60,7 @@ describe('assistant.ask (A11)', () => {
     const again = await ask(maya, 'anyone else on it?', first.thread);
     expect(again).toMatchObject({ answer: 'Still just that one.', thread: first.thread });
     expect(model.agent.at(-1)).toContain(`You lead ${mine.name}.`);
-    await runInDurableObject(await assistantThread(env, mcpKey(maya, first.thread)), (_instance, state) => {
+    await runInDurableObject(await threadObject(mcpKey(maya, first.thread)), (_instance, state) => {
       for (const table of ['assistant_thread', 'assistant_calls', 'assistant_answers', 'assistant_suggestions']) {
         expect(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain('who else is on them');
       }
@@ -79,7 +79,7 @@ describe('assistant.ask (A11)', () => {
     expect(answered.suggestions).toEqual([{ tool: 'gitspace_project_archive', arguments: archive, why: 'It is finished.' }]);
     expect(toolResults(model.agent[1] ?? '').join('')).toContain(`Kept for the asker to make themselves: Archive project ${name}. Nothing was changed`);
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
-    await runInDurableObject(await assistantThread(env, mcpKey(maya, answered.thread)), (_instance, state) => {
+    await runInDurableObject(await threadObject(mcpKey(maya, answered.thread)), (_instance, state) => {
       expect(state.storage.sql.exec('SELECT tool, title, state FROM assistant_suggestions').toArray()).toEqual([{ tool: 'project.archive', title: `Archive project ${name}`, state: 'open' }]);
     });
     // Made by the client itself, the change waits on the person's passkey as any client's would.
@@ -207,7 +207,7 @@ describe('assistant.ask (A11)', () => {
     expect(await ask(theo, 'how is the release going?', thread)).toMatchObject({ answer: 'Theo\'s answer.', thread });
     expect(model.agent[1]).not.toContain('Maya\'s answer.');
     // Maya's thread object answers no one else.
-    await runInDurableObject(await assistantThread(env, mcpKey(maya, thread)), async (instance) => {
+    await runInDurableObject(await threadObject(mcpKey(maya, thread)), async (instance) => {
       expect(() => instance.calls(theo.principalId)).toThrow('This assistant thread is someone else’s');
       await expect(instance.answer({ principalId: theo.principalId, actor: { surface: 'mcp', deviceId: theo.deviceId }, surface: 'mcp', question: 'what did Maya ask?', brief: '', context: null })).rejects.toThrow('This assistant thread is someone else’s');
     });
@@ -234,7 +234,7 @@ describe('assistant.ask (A11)', () => {
     const answered = await rpc(maya, 'assistant.ask', { question: 'get the slot-hold test fixed', thread: 'fix-tests' });
     const { suggestions } = z.object({ status: z.literal('ok'), value: z.object({ suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), task: z.unknown() })) }) }).parse(answered.body).value;
     expect(toolResults(model.agent[1] ?? '').join('')).toContain('The assistant sends prompts to a workspace\'s main conversation only, whose outcome it reports: suggest gitspace_runtime_session without conversationId.');
-    const nonce = await runInDurableObject(await assistantThread(env, mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions').one().nonce);
+    const nonce = await runInDurableObject(await threadObject(mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions').one().nonce);
     const requestId = `assistant:${await assistantThreadId(mcpKey(maya, 'fix-tests'))}:${nonce}`;
     expect(suggestions).toEqual([{ tool: 'gitspace_runtime_session', arguments: { ...prompt, command: { ...prompt.command, requestId } }, task: { projectId, workspaceId: 'w-slot-holds', requestId } }]);
   });

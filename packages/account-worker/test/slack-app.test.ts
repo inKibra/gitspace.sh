@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { auditEntry } from '@gitspace/protocol/audit';
 import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol/project-authority';
-import { assistantThread } from '../src/assistant-thread.js';
+import { threadObject } from './assistant-fixtures.js';
 import { migrateSlackTables, slackManifest } from '../src/slack-app.js';
 import { network } from './network.js';
 
@@ -500,7 +500,7 @@ describe('@GitSpace answers (K2)', () => {
   });
 
   it('keeps Slack manifest descriptions within Slack’s 140-character limit', () => {
-    const manifest = slackManifest('https://work.infspace.dev', true);
+    const manifest = slackManifest('https://work.example.dev', true);
     expect(manifest.display_information.description.length).toBeLessThanOrEqual(140);
     expect((manifest.features as { assistant_view?: { assistant_description: string } }).assistant_view?.assistant_description.length).toBeLessThanOrEqual(140);
   });
@@ -508,13 +508,13 @@ describe('@GitSpace answers (K2)', () => {
   it('finds bot channels via users.conversations even when conversations.list does not return them', async () => {
     const seen = slackApi(200);
     network.use(
-      http.post(`${API}/users.conversations`, () => HttpResponse.json({ ok: true, channels: [{ id: 'C0DEEP', name: 'banking-ai-core' }], response_metadata: { next_cursor: '' } })),
+      http.post(`${API}/users.conversations`, () => HttpResponse.json({ ok: true, channels: [{ id: 'C0DEEP', name: 'crumb-core' }], response_metadata: { next_cursor: '' } })),
       http.post(`${API}/conversations.list`, () => HttpResponse.json({ ok: true, channels: [], response_metadata: { next_cursor: '' } })),
     );
     const ids = await projects();
     await install();
-    const state = await vault().setSlackChannel(env.ACCOUNT_ID, { channel: '#banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] });
-    expect(state.channels).toEqual([expect.objectContaining({ channelId: 'C0DEEP', name: 'banking-ai-core', projectIds: [ids.crumb], kinds: ['phase'] })]);
+    const state = await vault().setSlackChannel(env.ACCOUNT_ID, { channel: '#crumb-core', projectIds: [ids.crumb], kinds: ['phase'] });
+    expect(state.channels).toEqual([expect.objectContaining({ channelId: 'C0DEEP', name: 'crumb-core', projectIds: [ids.crumb], kinds: ['phase'] })]);
     await vault().slackPost({ kind: 'phase', projectId: ids.crumb, workspace: 'PR #42', workspaceId: 'w-42', to: 'review' });
     expect(seen.posts).toEqual([{ channel: 'C0DEEP', text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-42|PR #42> moved into Review` }]);
   });
@@ -701,7 +701,7 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await vi.waitFor(() => expect(seen.replies).toHaveLength(3), { timeout: 10_000 });
     expect(seen.replies[2]?.text).toBe('• *Crumb* · oven: Code, idle');
 
-    const thread = await assistantThread(env, { surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
+    const thread = await threadObject({ surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
     const stored = await runInDurableObject(thread, (_instance, state) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'assistant_%'").toArray()
       .map((table) => state.storage.sql.exec(`SELECT * FROM ${table.name}`).toArray())));
     expect(stored).toContain('ledger-close-');

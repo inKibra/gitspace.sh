@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { exports } from 'cloudflare:workers';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createCloudCodemode } from '../src/runtime-codemode.js';
+import { spaceContextName } from '../src/account-objects.js';
 import { invokeRuntimeSpaceTool } from '../src/runtime-space-tools.js';
 import { z } from 'zod';
 import { storedImages } from '../src/runtime-images.js';
@@ -303,7 +304,7 @@ test('a script edits one section of a Change Guide larger than 64 KiB through sp
       return { revision: written.revision, order: written.sections.slice(0, 2).map(item => item.id), toAdd: written.toAdd ?? null };
     `);
     expect(edited).toStrictEqual({ revision: 2, order: ['s7', 's0'], toAdd: null });
-    const stored = await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId])).getChangeGuide({ projectId: identity.projectId, spaceId: identity.workspaceId });
+    const stored = await env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).getChangeGuide({ projectId: identity.projectId, spaceId: identity.workspaceId });
     expect(stored?.sections).toHaveLength(25);
     expect(stored?.sections[0]).toMatchObject({ id: 's7', explanation: 'Rewritten.' });
     expect(stored?.createdBy).toBe('conversation:agent-a');

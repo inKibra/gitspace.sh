@@ -5,7 +5,7 @@ import type { Conversation, ConversationId, ConversationRecord, Cursor, EntryRec
 import { AssistantEntry, GenerationTask, LiveDoc, ToolResultEntry, UserEntry } from '@earendil-works/pi-durable';
 import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { diffRevisions } from '@earendil-works/chord/delta';
+import { diffRevisions, type Op } from '@earendil-works/chord/delta';
 import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, exportCloneContext, buildSelectedContext, importWorkspaceContext, type DriveTextReader, type ExportedWorkspaceContext, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
 import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
@@ -590,12 +590,15 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     lookupRevision = lookup?.revision ?? 0;
     const comments: CommentsDocument = { staged: staged?.items ?? [], answers: staged?.answers ?? [], lookupRevision, window: commentTurns[0] ?? null };
     const next = RuntimeSnapshotSchema.parse({ version: 1, ...options.identity, cursor: snapshot.cursor + 1, conversations, tasks, attachments: attachments.list(), questions: questions?.items ?? [], documents: { 'gitspace.workspace': workspace ?? null, 'gitspace.agents': subagents, 'gitspace.code': committedCode ?? null, 'gitspace.status': status, 'gitspace.draft': drafts.snapshot(), 'gitspace.comments': comments, 'gitspace.browsers': options.browsers ? await options.browsers() : null } });
-    const ops = diffRevisions(snapshot, next);
+    // The cursor always advances, so the projection's changes are its difference from `snapshot` at the next cursor.
+    const changes = diffRevisions({ ...snapshot, cursor: next.cursor }, next);
     const owed = Boolean(options.statusOwed?.());
     // An unchanged projection publishes nothing unless the host still owes a status delivery to the account index.
-    if (ops.length === 0 && !owed) return;
-    const publishedSnapshot = ops.length > 0 ? next : snapshot;
-    if (ops.length > 0) {
+    if (changes.length === 0 && !owed) return;
+    const publishedSnapshot = changes.length > 0 ? next : snapshot;
+    if (changes.length > 0) {
+      // A replacement carries the new cursor; other changes are followed by it.
+      const ops: Op[] = changes[0]?.[0] === 'r' ? changes : [...changes, ['s', ['cursor'], next.cursor]];
       const event = RuntimeWatchEventSchema.parse({ type: 'delta', baseCursor: snapshot.cursor, cursor: next.cursor, ops });
       replica.commit(next.cursor, placeholder ? null : JSON.stringify(event));
       placeholder = false;
@@ -621,7 +624,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       model: agent.model ? { role: controls?.role ?? null, provider: agent.model.provider, id: agent.model.modelId } : null,
       code: committedCode ? { branch: committedCode.branch ?? null, headCommit: committedCode.headCommit ?? null, uncommitted: committedCode.worktreeCommit !== committedCode.headCommit } : null,
     }, reply);
-    if (ops.length > 0) snapshot = next;
+    if (changes.length > 0) snapshot = next;
   }
   function publish() {
     // Keep at most one rebuild queued behind the active one. Commits during a rebuild

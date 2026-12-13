@@ -68,7 +68,8 @@ type BrowserEnvironment = {
   CREDENTIALS?: { getByName(name: string): { secureInputRecord(record: Omit<SecureInputRecord, 'state'>): unknown } };
   ACCOUNT_STATE: { getByName(name: string): Pick<AccountStateDO, 'certifyBrowserAuthority'> };
   FLEET_CATALOG: { getByName(name: string): { getMachine(id: string): Promise<Pick<FleetMachineDefinition, 'kind' | 'desiredState'> | null> } };
-  /** Each workspace's cloud browser lives in its own object (`BrowserSessionDO`), named `<account>:<project>:<workspace>`. */
+  CELL_OBJECT_KEYS?: Env['CELL_OBJECT_KEYS'];
+  /** Each workspace's cloud browser lives in its own object (`BrowserSessionDO`), named by `browserSessionName`. */
   BROWSER_SESSION?: { getByName(name: string): { execute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; overview(): Promise<{ tabs: { targetId: string; url: string; title: string }[]; running: number; held: RuntimeBrowserHolder[] }>; preview(targetId: string): Promise<RuntimeBrowserPreview>; closeTab(targetId: string): Promise<void>; captureStart(input: { projectId: string; workspaceId: string; captureId: string; groupId: string; targetId: string }): Promise<RuntimeBrowserCapture>; captureStop(input: { projectId: string; workspaceId: string; captureId: string }): Promise<RuntimeBrowserCapture>;
     holders(): Promise<RuntimeBrowserHolder[]>; takeOver(input: { projectId: string; workspaceId: string; targetId: string; device: string | null }): Promise<BrowserHoldChange>; resume(input: { projectId: string; workspaceId: string; targetId: string }): Promise<BrowserHoldChange>;
     secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
@@ -191,7 +192,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
   /** Who holds a tab when you do (docs/APERTURE-DESIGN.md §7.2): for the cloud browser's group its session, for one of
    * your Chromes' groups that Chrome's last report; undefined while the agent does. */
   async function holder(target: BrowserTabTarget): Promise<RuntimeBrowserHolder | undefined> {
-    if (target.groupId === await liveGroup('cloud')) return env.BROWSER_SESSION ? (await env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).holders()).find(item => item.targetId === target.targetId) : undefined;
+    if (target.groupId === await liveGroup('cloud')) return env.BROWSER_SESSION ? (await env.BROWSER_SESSION.getByName(browserSessionName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).holders()).find(item => item.targetId === target.targetId) : undefined;
     return (await workspaceBrowsersDocument(storage)).chrome.find(group => group.groupId === target.groupId)?.held.find(item => item.targetId === target.targetId);
   }
   const account = createAccountBrowserAuthority(options, signing, holder);
@@ -486,7 +487,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const conversation = await options.runtime().browserConversation(conversationId);
     const approved = await options.approvedSites();
     const cloudGroup = await liveGroup('cloud');
-    const cloud = cloudGroup && env.BROWSER_SESSION ? await env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).overview() : { tabs: [], running: 0, held: [] };
+    const cloud = cloudGroup && env.BROWSER_SESSION ? await env.BROWSER_SESSION.getByName(browserSessionName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).overview() : { tabs: [], running: 0, held: [] };
     const machines = await Promise.all((await headlessMachines()).slice(0, 16).map(async (placement): Promise<RuntimeBrowserOverview['machines'][number]> => {
       try {
         const answer = machineOverview.parse(await control(conversationId, placement, { action: 'overview' }));
@@ -730,7 +731,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
    * person takes over or fills (`what` says which). */
   async function cloudTab(targetId: string, what: string) {
     const groupId = await liveGroup('cloud');
-    const cloud = groupId && env.BROWSER_SESSION ? await env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).overview() : null;
+    const cloud = groupId && env.BROWSER_SESSION ? await env.BROWSER_SESSION.getByName(browserSessionName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).overview() : null;
     const tab = cloud?.tabs.find(item => item.targetId === targetId);
     if (!groupId || !cloud || !tab) throw new Error((await headlessMachines()).length ? `The cloud browser has no tab ${targetId}. Tabs of a machine's headless browser cannot ${what}: open the page on the cloud browser (web_browser without on, or source "relay" on the user's Chrome) and ask for that tab.` : `The cloud browser has no tab ${targetId}: web_browser tabs lists its tabs.`);
     return { groupId, tab, held: cloud.held.some(item => item.targetId === tab.targetId) };

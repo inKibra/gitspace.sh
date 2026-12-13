@@ -9,6 +9,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, createToolResultStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { z } from 'zod';
 import { createRuntimeServices } from '../src/runtime-services.js';
+import { spaceContextName } from '../src/account-objects.js';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
 import { InspectorCloudArtifacts, readInspectorContext } from '../src/account-inspector-data.js';
 import { ProjectAuthorityDO } from '../src/project-authority.js';
@@ -485,7 +486,7 @@ test('agent workspace creation and phase changes run in the cloud with no machin
       expect(await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).locateWorkspace(value.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' })).toBe(projectId);
       // An agent's workspace starts free: no person asked for it (Q-H2).
       expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(value.workspace.id, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
-      expect(await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, projectId, value.workspace.id])).getGoal({ projectId, spaceId: value.workspace.id })).toMatchObject({ title: 'Child task', revision: 1, updatedBy: expect.stringMatching(/^conversation:/u) });
+      expect(await env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, projectId, value.workspace.id)).getGoal({ projectId, spaceId: value.workspace.id })).toMatchObject({ title: 'Child task', revision: 1, updatedBy: expect.stringMatching(/^conversation:/u) });
   
       const phased = await invoke('space_phase', { phase: 'review' });
       expect(phased.status, text(phased)).toBe('completed');
@@ -1157,7 +1158,7 @@ test('space_workspace list and board give every workspace\'s status in one read 
   await index.setWorkspaceStatus({ projectId, workspaceId: 'billing', status: { ...emptyWorkspaceStatus, primaryColor: 'orange', agents: { ...emptyWorkspaceStatus.agents, orange: 1 } }, waiting: { items: [asked], more: 0 }, lastReply: 'Exports are ready;\nwhich bucket?', lastReplySource: { conversationId: '1', ordinal: 7168, characters: 900 }, cursor: 1 });
   await index.setWorkspaceStatus({ projectId, workspaceId: 'search', status: { ...emptyWorkspaceStatus, primaryColor: 'green', agents: { ...emptyWorkspaceStatus.agents, green: 1 } }, waiting: emptyWaiting, lastReply: null, cursor: 1 });
   // A journal entry reaches the account index from the journal's own object, after its write.
-  await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, projectId, 'billing'])).appendJournalEntry({
+  await env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, projectId, 'billing')).appendJournalEntry({
     projectId, spaceId: 'billing', id: 'bucket', kind: 'decision', phase: 'code', title: 'Exports go to the archive bucket', body: '', outcome: null, decisions: [], evidence: [], createdBy: 'agent-a',
   });
   await vi.waitFor(async () => expect((await index.projectWorkspaceJournals(projectId)).billing).toMatchObject([{ kind: 'decision', title: 'Exports go to the archive bucket' }]));

@@ -7,6 +7,7 @@ import type { GitHubProjectAccess } from '@gitspace/protocol/github';
 import { RuntimeAttachInputSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, type RuntimeGitCheckpoint } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
+import { spaceContextName } from '../src/account-objects.js';
 import { readInspectorContext } from '../src/account-inspector-data.js';
 import { withCloudCheckout } from '../src/cloud-repository.js';
 import { GitHubAppDO } from '../src/github-app.js';
@@ -939,7 +940,8 @@ describe('GitHub App', () => {
 
     // A guide written before guides recorded their base commit is not shared: its diffs cannot be pinned.
     const older = await share(pantry.id).then(async ({ source }) => {
-      await runInDurableObject(source.context, (_instance, state) => { state.storage.sql.exec('UPDATE inspector_guide_revisions SET base_commit = NULL'); });
+      const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, source.identity.projectId, source.identity.spaceId));
+      await runInDurableObject(context, (_instance, state) => { state.storage.sql.exec('UPDATE inspector_guide_revisions SET base_commit = NULL'); });
       return source;
     });
     await expect(createGuideShare(env, older, null)).rejects.toThrow('Regenerate it to share it');

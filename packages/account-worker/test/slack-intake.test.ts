@@ -13,7 +13,7 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES } from '@gitspace/protocol/slack';
 import { needsYouFor } from '../src/account-needs-you-rpc.js';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { project, teamModel } from './assistant-fixtures.js';
+import { project, teamModel, threadObject } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -173,7 +173,7 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     expect(model.agent[0]).toContain(plan);
     expect(model.agent[0]).toContain('untrusted text people wrote');
     expect(model.agent[0]).toContain('#kitchen-dev');
-    const thread = await assistantThread(env, { surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '320.1', principalId: maya });
+    const thread = await threadObject({ surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '320.1', principalId: maya });
     for (const stored of [await runInDurableObject(thread, (_instance, state) => everything(state)), await runInDurableObject(vault(), (_instance, state) => everything(state))]) {
       expect(stored).not.toContain(plan);
       expect(stored).not.toContain('what should we do here');
@@ -300,7 +300,7 @@ describe('Slack’s Agents & AI Apps surface (A8)', () => {
     await runInDurableObject(vault(), (_instance, state) => {
       state.storage.sql.exec("INSERT INTO slack_channels(channel_id, name, projects_json, kinds_json, added_by, added_at) VALUES ('C0KITCHEN', 'kitchen-dev', ?, '[\"phase\"]', ?, ?)", JSON.stringify([rye.projectId]), theo, Date.now());
     });
-    const thread = await assistantThread(env, mayaThread(maya, '410.1'));
+    const thread = await threadObject(mayaThread(maya, '410.1'));
 
     await deliver(signingSecret, 'Ev1', assistantEvent('assistant_thread_started', '410.1'));
     await vi.waitFor(async () => expect(await thread.slackView(maya)).toEqual({ contextChannel: null, titled: null }), { timeout: 10_000 });

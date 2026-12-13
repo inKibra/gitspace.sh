@@ -7,6 +7,7 @@ import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema } from '@gitspace/pro
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { addendaAfterCompaction, WorkspaceDoc } from '@gitspace/runtime-core';
 import { createRuntimeServices } from '../src/runtime-services.js';
+import { spaceContextName } from '../src/account-objects.js';
 import { inferenceKey } from '../src/acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { WorkspaceEnvironment } from '../src/space-environment.js';
@@ -136,7 +137,7 @@ test('after a compaction the summary ends with the current sender\'s preferences
 test('the workspace line, a service URL and the Goal arrive as messages, once each and again when they change, leaving the system instructions as they were', async () => {
   const { projectId, workspaceId } = await project();
   // A stub per call: the workspace object's turn makes calls of its own in between.
-  const goals = () => env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId]));
+  const goals = () => env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId));
   const requirement = { description: '', required: true, workflowNodeId: null, criterionId: null, evidence: [] };
   const goal = (expectedRevision: number, title: string) => goals().putGoal({ projectId, spaceId: workspaceId, expectedRevision, goal: { id: 'menu', title, summary: '', phase: 'code', updatedBy: 'agent', requirements: [{ ...requirement, id: 'bake', title: 'Bake it', status: 'missing' }] } });
   const leaseExpiresAt = new Date(Date.now() + 600_000).toISOString();

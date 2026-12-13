@@ -8,6 +8,7 @@ import {
   ASSISTANT_ANSWERS_KEPT, ASSISTANT_CALLS_KEPT, ASSISTANT_SUGGESTIONS_KEPT, ASSISTANT_THREAD_TABLES, ASSISTANT_THREAD_TTL_MS,
   assistantThread, assistantThreadId, type AssistantThreadKey,
 } from '../src/assistant-thread.js';
+import { threadObject } from './assistant-fixtures.js';
 
 const TABLES = ['assistant_answers', 'assistant_calls', 'assistant_suggestions', 'assistant_thread'];
 
@@ -18,7 +19,7 @@ function slackKey(principalId: string, threadTs = `${Date.now()}.000100`): Assis
 
 /** Each table's row count in the thread's object. */
 async function counts(key: AssistantThreadKey): Promise<Record<string, number>> {
-  return runInDurableObject(await assistantThread(env, key), (_instance, state) => Object.fromEntries(TABLES.map((table) => [
+  return runInDurableObject(await threadObject(key), (_instance, state) => Object.fromEntries(TABLES.map((table) => [
     table, state.storage.sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`).one().count,
   ])));
 }
@@ -46,7 +47,7 @@ describe('the assistant thread object (A3)', () => {
     expect(await (await assistantThread(env, theos)).open(theos)).toEqual({ subject: null, lastAnswer: null });
     expect(await (await assistantThread(env, theos)).calls(theo)).toEqual([]);
     // Theo cannot reach Maya's thread object with his own id.
-    await runInDurableObject(await assistantThread(env, mayas), async (instance) => {
+    await runInDurableObject(await threadObject(mayas), async (instance) => {
       expect(() => instance.calls(theo)).toThrow('This assistant thread is someone else’s');
       await expect(instance.open(theos)).rejects.toThrow('This assistant thread is someone else’s');
       expect(instance.calls(maya).map((call) => call.tool)).toEqual(['projects.list']);
@@ -86,7 +87,7 @@ describe('the assistant thread object (A3)', () => {
   it('uses a suggestion once, and refuses one past its expiry', async () => {
     const maya = `p-maya-${crypto.randomUUID()}`;
     const key = slackKey(maya);
-    const thread = await assistantThread(env, key);
+    const thread = await threadObject(key);
     await thread.open(key);
     const made = await thread.suggest(maya, { tool: 'workspace.create', args: { name: 'oven-timer' }, title: 'Create oven-timer' });
     expect(await thread.useSuggestion(maya, made.nonce)).toEqual(made);
@@ -103,7 +104,7 @@ describe('the assistant thread object (A3)', () => {
   it('drops every row at the thread’s deadline, and keeps them while activity moved it', async () => {
     const maya = `p-maya-${crypto.randomUUID()}`;
     const key = slackKey(maya);
-    const thread = await assistantThread(env, key);
+    const thread = await threadObject(key);
     await thread.open(key);
     await thread.setSubject(maya, { kind: 'project', id: 'crumb' });
     await thread.recordCall(maya, { tool: 'projects.list', args: {}, outcome: 'ok', resultBytes: 10, runId: null });
@@ -128,7 +129,7 @@ describe('the assistant thread object (A3)', () => {
   it('lists its tables to inspection, and starts beside an object holding only the thread table', async () => {
     const maya = `p-maya-${crypto.randomUUID()}`;
     const key = slackKey(maya);
-    const thread = await assistantThread(env, key);
+    const thread = await threadObject(key);
     await thread.open(key);
     expect((await thread.inspectStorage()).tables.map((table) => table.name).sort()).toEqual(expect.arrayContaining(TABLES));
     await runInDurableObject(thread, (_instance, state) => {
@@ -144,7 +145,7 @@ describe('the assistant thread object (A3)', () => {
   it('starts beside an object from before Slack’s Agents & AI Apps surface, then keeps a thread’s channel and title until its deadline', async () => {
     const maya = `p-maya-${crypto.randomUUID()}`;
     const key = slackKey(maya);
-    const thread = await assistantThread(env, key);
+    const thread = await threadObject(key);
     await thread.open(key);
     await thread.setSubject(maya, { kind: 'project', id: 'crumb' });
     await runInDurableObject(thread, (_instance, state) => {

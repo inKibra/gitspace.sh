@@ -19,7 +19,7 @@ export async function journalMessageDecisions(env: Env, identity: RuntimeIdentit
   const createdBy = (await attributedPrincipals(env))(sent.deviceId);
   const { profile } = await principalObject(env.USER_SETTINGS, createdBy).get(sent.deviceId);
   const who = (profile.displayName.trim() || profile.handle || 'A person').slice(0, 512);
-  const space = accountObject(env.SPACE_CONTEXT, spaceContextName(env.ACCOUNT_ID, owned.projectId, owned.spaceId));
+  const space = accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId));
   const project = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   // People read the message without its staged choices' data, which only the agent needs.
   const shown = sent.text.replace(STAGED_CHOICE_DATA, '$1');

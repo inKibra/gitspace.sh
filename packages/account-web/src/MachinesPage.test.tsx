@@ -67,17 +67,17 @@ it('lists cloud workspaces attached to a machine as execution caches alongside l
     placements={[]}
     workspaces={[
       { id: 'bac-ws-1', projectId: 'bac', name: 'PR #109', attachedMachineIds: ['team-1'] },
-      { id: 'bac', projectId: 'bac', name: 'banking-ai-core', attachedMachineIds: ['team-1'] },
+      { id: 'bac', projectId: 'bac', name: 'bakery-core', attachedMachineIds: ['team-1'] },
       { id: 'bac-closed', projectId: 'bac', name: 'Archived ws', lifecycle: 'archived', archivedAt: '2026-12-09T00:00:00Z', attachedMachineIds: ['team-1'] },
     ]}
-    projects={[{ id: 'bac', name: 'banking-ai-core' }]}
+    projects={[{ id: 'bac', name: 'bakery-core' }]}
     deployment={deploymentStatusFixture} error={null} onOpenWorkspace={onOpenWorkspace} onConfigure={vi.fn()} />));
   const card = container.querySelector<HTMLElement>('[data-machine="team-1"]')!;
   expect(card.textContent).toContain('Runs 2 workspaces');
-  expect(Array.from(card.querySelectorAll('button'), (button) => button.textContent)).toEqual(['PR #109', 'banking-ai-core', 'Configure']);
+  expect(Array.from(card.querySelectorAll('button'), (button) => button.textContent)).toEqual(['PR #109', 'bakery-core', 'Configure']);
   await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'PR #109')!.click());
   expect(onOpenWorkspace).toHaveBeenCalledWith('bac', 'bac-ws-1');
-  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'banking-ai-core')!.click());
+  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'bakery-core')!.click());
   expect(onOpenWorkspace).toHaveBeenLastCalledWith('bac', null);
 });
 

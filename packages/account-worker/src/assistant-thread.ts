@@ -78,7 +78,7 @@ interface TaskRow extends Record<string, SqlStorageValue> {
  * (`assistant:<threadId>:<nonce>`). */
 export function assistantTurnChanged(env: Env, report: AutomationTurnReport): Promise<void> {
   const threadId = report.requestId.slice(ASSISTANT_REQUEST_PREFIX.length).split(':')[0] ?? '';
-  return accountObject(env.ASSISTANT_THREADS, `${env.ACCOUNT_ID}:assistant:${threadId}`).runTurnChanged(report);
+  return accountObject(env.ASSISTANT_THREADS, assistantThreadName(env.ACCOUNT_ID, threadId)).runTurnChanged(report);
 }
 
 /** What a thread is about: one workspace or one project. */
@@ -114,9 +114,14 @@ export async function assistantThreadId(key: AssistantThreadKey): Promise<string
   return base64url(await sha256(`mcp|${key.principalId}|${key.client}`));
 }
 
+/** The name of thread `threadId`'s object in account `accountId`. */
+export function assistantThreadName(accountId: string, threadId: string): string {
+  return `${accountId}:assistant:${threadId}`;
+}
+
 /** The object of the thread `key` names. */
 export async function assistantThread(env: Env, key: AssistantThreadKey): Promise<DurableObjectStub<AssistantThreadDO>> {
-  return accountObject(env.ASSISTANT_THREADS, `${env.ACCOUNT_ID}:assistant:${await assistantThreadId(key)}`);
+  return accountObject(env.ASSISTANT_THREADS, assistantThreadName(env.ACCOUNT_ID, await assistantThreadId(key)));
 }
 
 interface ThreadRow extends Record<string, SqlStorageValue> {

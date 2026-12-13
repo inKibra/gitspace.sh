@@ -17,12 +17,18 @@ export function compactObjectName(legacy: string, plainFallback: string): string
   return `h.${createHash('sha256').update(legacy).digest('hex')}`;
 }
 
-export function spaceContextName(accountId: string, projectId: string, spaceId: string): string {
-  return compactObjectName(JSON.stringify([accountId, projectId, spaceId]), `ctx.${accountId}.${projectId}.${spaceId}`);
+/** A workspace's context object's name: its legacy JSON name, or on a Cell install (`CELL_OBJECT_KEYS`) a compact one
+ * where the legacy name is past Cell's key limit. Cloudflare has no such limit, and its objects keep their legacy names:
+ * a compact name there would open an empty object beside the one holding the workspace's goals, journal and reviews. */
+export function spaceContextName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId: string, projectId: string, spaceId: string): string {
+  const legacy = JSON.stringify([accountId, projectId, spaceId]);
+  return env.CELL_OBJECT_KEYS === 'true' ? compactObjectName(legacy, `ctx.${accountId}.${projectId}.${spaceId}`) : legacy;
 }
 
-export function browserSessionName(accountId: string, projectId: string, workspaceId: string): string {
-  return compactObjectName(`${accountId}:${projectId}:${workspaceId}`, `bs.${accountId}.${projectId}.${workspaceId}`);
+/** A workspace's cloud browser session object's name, kept as `spaceContextName` keeps a context object's. */
+export function browserSessionName(env: Pick<Env, 'CELL_OBJECT_KEYS'>, accountId: string, projectId: string, workspaceId: string): string {
+  const legacy = `${accountId}:${projectId}:${workspaceId}`;
+  return env.CELL_OBJECT_KEYS === 'true' ? compactObjectName(legacy, `bs.${accountId}.${projectId}.${workspaceId}`) : legacy;
 }
 
 // How the Worker names its Durable Objects. A per-principal object (settings, MCP connections, skills) is named by

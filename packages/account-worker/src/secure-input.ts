@@ -102,6 +102,7 @@ export async function secureInputAuthorized(env: Env, request: Request, body: Ui
 /** What `secureFillTab` reaches: the workspace's cloud browser session, and the relay to your Chromes. */
 export type SecureFillEnvironment = RuntimeBrowserSigningEnvironment & {
   RELAY_NAME: string;
+  CELL_OBJECT_KEYS?: Env['CELL_OBJECT_KEYS'];
   BROWSER_SESSION?: { getByName(name: string): { secureFill(input: { projectId: string; workspaceId: string; targetId: string; origin: string; field: RuntimeSecureInputField; value: string }): Promise<RuntimeSecureFillResult> } };
   RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> } };
 };
@@ -118,7 +119,7 @@ export async function secureFillTab(input: { storage: RuntimeBrowserKeyStorage; 
   if (!field) return { refused: 'The request names no field' };
   if (request.source === 'cloud') {
     if (!env.BROWSER_SESSION) throw new Error('Browser session unavailable');
-    return env.BROWSER_SESSION.getByName(browserSessionName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).secureFill({ ...identity, targetId: request.targetId, origin: request.origin, field, value: input.value });
+    return env.BROWSER_SESSION.getByName(browserSessionName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId)).secureFill({ ...identity, targetId: request.targetId, origin: request.origin, field, value: input.value });
   }
   if (!env.RELAY || request.pairingId === null) throw new Error('Account Chrome relay unavailable');
   if (await input.storage.get(`runtime.browser.revoked:${request.groupId}`)) return { refused: `The workspace's group on ${request.browser} has ended` };

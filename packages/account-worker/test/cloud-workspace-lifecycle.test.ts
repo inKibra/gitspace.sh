@@ -3,7 +3,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, signDeviceInvite, type DeviceCapability } from '@gitspace/protocol';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
-import { RuntimeAttachmentSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, GitDiscoveryError, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { createBrowserClient } from 'result-rpc/client';
 import { HttpResponse, http } from 'msw';
@@ -16,12 +16,14 @@ import { readCloudSpaceView } from '../src/cloud-project.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { WORKER_VERSION } from '../src/storage-quarantine.js';
 import { readSourceCheckpoint, readWorkspaceMetadata } from '../src/workspace-metadata.js';
+import { spaceContextName } from '../src/account-objects.js';
 import { artifactsRepositoryOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { GitHubAppDO } from '../src/github-app.js';
 import { MAX_CONCURRENT_WORKSPACE_OPERATIONS, ProjectAuthorityDO, selectRunnableOperations, UserProjectIndexDO } from '../src/project-authority.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
+import { applyImmutable } from '@earendil-works/chord/delta';
 import { network } from './network.js';
 import { confirmingStepUps } from './fixtures/passkeys.js';
 
@@ -67,15 +69,27 @@ function cloudArtifacts() {
   vi.spyOn(ArtifactsCodeStore.prototype, 'readCommit').mockImplementation(async (name, hash) => [...refs].some(([key, value]) => key.startsWith(`${name} `) && value === hash)
     ? { hash, treeHash: commit('9'), parents: [], message: 'source', author: { name: 'a', email: 'a@test' }, committer: { name: 'a', email: 'a@test' }, authoredAt: 0, committedAt: 0 }
     : null);
+  // `destination` is disjoint from `source` when `source` holds none of the commits `destination`'s refs name (`from`, when given).
+  vi.spyOn(ArtifactsCodeStore.prototype, 'isDisjoint').mockImplementation(async (source, destination, from) => {
+    const held = (name: string) => [...refs].flatMap(([key, value]) => key.startsWith(`${name} `) ? [value] : []);
+    const shared = held(source);
+    return (from === null ? held(destination) : [from]).every(hash => !shared.includes(hash));
+  });
   const setBranch = vi.spyOn(ArtifactsCodeStore.prototype, 'setBranch').mockImplementation(async (name, branch, value) => { refs.set(ref(name, branch), value); });
   vi.spyOn(ArtifactsCodeStore.prototype, 'initialCheckpoint').mockImplementation(async (name, workspaceId, branch) => {
     const head = refs.get(ref(name, branch));
     return head ? { checkpointRef: `refs/gitspace/spaces/${workspaceId}/checkpoints`, headCommit: head, branch, indexCommit: head, trackedWorktreeCommit: head, worktreeCommit: head, indexTree: commit('9'), worktreeTree: commit('9') } : null;
   });
   vi.spyOn(ArtifactsCodeStore.prototype, 'deleteRepository').mockImplementation(async (name) => { deleted.push(name); return true; });
+  // A re-forked base repository holds only its branch and checkpoint, both at the commit asked for.
+  const refork = vi.spyOn(ArtifactsCodeStore.prototype, 'reforkBaseRepository').mockImplementation(async ({ destination, branch, checkpointRef, commit: head }) => {
+    for (const key of [...refs.keys()]) if (key.startsWith(`${destination} `)) refs.delete(key);
+    refs.set(ref(destination, branch), head);
+    refs.set(ref(destination, checkpointRef), head);
+  });
   // An opened runtime indexes its snapshot for code_search; these source trees are empty.
   vi.spyOn(ArtifactsCodeStore.prototype, 'reader').mockImplementation(() => ({ readTree: async () => [], readBlob: async () => null, readCommit: async () => null, log: async () => [], close: async () => {} }));
-  return { refs, forks, named, deleted, setBranch, copyCommit, createRepository };
+  return { refs, forks, named, deleted, setBranch, copyCommit, createRepository, refork };
 }
 
 /** Commit graphs the cloud compares, readable from any repository: each commit's parents, newer digits committed later. */
@@ -221,6 +235,13 @@ describe('cloud workspace lifecycle with no machines', () => {
     const published = read.value.map(event => event.type === 'delta' ? event.cursor : -1);
     expect(published.every(version => version > cursor)).toBe(true);
     expect(JSON.stringify(read.value)).toContain('noticed draft');
+    // A reader applying each delta to its snapshot reaches that delta's cursor, as the web's replica requires.
+    let replica: RuntimeSnapshot = initial.snapshot;
+    for (const event of read.value) {
+      if (event.type !== 'delta') continue;
+      replica = RuntimeSnapshotSchema.parse(applyImmutable(replica, event.ops));
+      expect(replica.cursor).toBe(event.cursor);
+    }
     // Every publication noticed so far is noticed once, naming the cursor it published.
     const versions = noticed.map(notice => notice.version);
     expect(new Set(versions).size).toBe(versions.length);
@@ -580,6 +601,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(discard).toHaveBeenCalledTimes(1);
     expect(await run(client.project.setBaseBranch({ projectId: project.id, expectedRevision: again.value.revision, baseBranch: 'trunk' }))).toMatchObject({ state: 'succeeded' });
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ branch: 'trunk', headCommit: commit('2') });
+    // The base checkout shares no history with the new origin, so its repository is forked again rather than pushed to.
+    expect(artifacts.refork).toHaveBeenCalledWith({ workspaceId: project.id, source: `project-${project.id}`, destination: `workspace-${project.id}`, branch: 'trunk', checkpointRef: `refs/gitspace/spaces/${project.id}/checkpoints`, commit: commit('2') });
     expect(imports.mock.calls.map(([, source]) => source)).toContainEqual({ url: 'https://github.com/example/moved.git', branch: 'trunk' });
     expect(await authority.getProject()).toMatchObject({ repositoryReference: 'https://github.com/example/moved.git', baseBranch: 'trunk' });
   });
@@ -982,6 +1005,8 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await space.runtimeRepositoryCheckpoint(identity)).toMatchObject({ branch: 'develop', headCommit: commit('2'), indexCommit: commit('2'), worktreeCommit: commit('2') });
     expect((await authority.listWorkspaces()).find(workspace => workspace.kind === 'base')).toMatchObject({ branch: 'develop', sourceRef: 'develop', sourceCommit: commit('2') });
     expect(artifacts.refs.get(`workspace-${project.id} refs/heads/develop`)).toBe(commit('2'));
+    // The base checkout shares the project's history, so the new branch is pushed into its repository.
+    expect(artifacts.refork).not.toHaveBeenCalled();
     await runInDurableObject(space, async (instance: SpaceAuthorityDO, state) => {
       const reopened = await createAccountWorkspaceRuntime(state, env, RuntimeIdentitySchema.parse(identity), async () => {}, noAttach, instance, noHeldSettles);
       expect(await reopened.cloudFiles.initializeSnapshot()).toMatchObject({ branch: 'develop', headCommit: commit('2') });
@@ -1138,7 +1163,7 @@ describe('cloud workspace lifecycle with no machines', () => {
         (await tx.doc(QuestionsDoc)).items.push({ id: 'rejected-plan', conversationId: String(root.id), kind: 'approval', prompt: 'Approve this revision?', choices: [], answer: null });
       }, BACKGROUND_CONTEXT);
       await runtime.answer({ ...identity, questionId: 'rejected-plan', answer: { approved: false, note: 'Keep the flag.' } }, { deviceId: 'browser', canApprove: true, person: true });
-      const journal = await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, project.id, identity.workspaceId])).listJournal({ projectId: project.id, spaceId: identity.workspaceId });
+      const journal = await env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, project.id, identity.workspaceId)).listJournal({ projectId: project.id, spaceId: identity.workspaceId });
       expect(journal.filter(entry => entry.kind === 'decision').map(entry => [entry.title, entry.body, entry.createdBy])).toEqual([
         ['Approved plan revision 1', 'Keep the badge behind the flag.', env.ACCOUNT_ID],
         ['Rejected the proposed plan', 'Keep the flag.', env.ACCOUNT_ID],

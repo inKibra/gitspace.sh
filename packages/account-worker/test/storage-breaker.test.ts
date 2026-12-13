@@ -4,6 +4,7 @@ import { expect, test, vi } from 'vitest';
 import { STORAGE_BREAKER_ROWS } from '@gitspace/protocol/storage-breaker';
 import type { UserSettingsDO } from '../src/user-settings.js';
 import { namedIncidents } from '../src/storage-quarantine.js';
+import { spaceContextName } from '../src/account-objects.js';
 
 // One statement writes one row more than the budget allows.
 const RUNAWAY = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= ${STORAGE_BREAKER_ROWS}) INSERT INTO runaway SELECT i FROM n`;
@@ -156,11 +157,11 @@ test('an incident the watchdog recorded by id alone is named after the workspace
   const at = new Date().toISOString();
   const incident = (objectId: string, className: string) => ({ objectId, className, name: null, kind: 'alert' as const, reason: 'rows written', at, resolvedAt: null });
   const space = env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString();
-  const context = env.SPACE_CONTEXT.idFromName(JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId])).toString();
+  const context = env.SPACE_CONTEXT.idFromName(spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId)).toString();
   const chatter = env.PROJECT_CHATTER.idFromName(`${env.ACCOUNT_ID}:${projectId}`).toString();
   const unknown = env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:elsewhere`).toString();
   const named = await namedIncidents(env, [incident(space, 'SpaceAuthorityDO'), incident(context, 'SpaceContextDO'), incident(chatter, 'ProjectChatterDO'), incident(unknown, 'SpaceAuthorityDO')]);
-  expect(named.map(item => item.name)).toEqual([`${env.ACCOUNT_ID}:${workspaceId}`, JSON.stringify([env.ACCOUNT_ID, projectId, workspaceId]), `${env.ACCOUNT_ID}:${projectId}`, null]);
+  expect(named.map(item => item.name)).toEqual([`${env.ACCOUNT_ID}:${workspaceId}`, spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId), `${env.ACCOUNT_ID}:${projectId}`, null]);
 });
 
 test('an incident on a personal object is named after the principal it belongs to, for every principal in the vault', async () => {

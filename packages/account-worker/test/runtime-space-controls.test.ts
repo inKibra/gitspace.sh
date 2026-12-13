@@ -6,6 +6,7 @@ import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { invokeRuntimeSpaceTool } from '../src/runtime-space-tools.js';
+import { spaceContextName } from '../src/account-objects.js';
 import { createWorkspaceMetadataTables, storeWorkspaceReport } from '../src/workspace-metadata.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -23,7 +24,7 @@ async function fixture() {
   for (const id of ['workspace-a', 'workspace-b']) {
     await authority.putWorkspace({ id, projectId: identity.projectId, kind: 'worktree', name: id, branch: 'main', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
   }
-  const context = env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, identity.projectId, identity.workspaceId]));
+  const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
   const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
   const call = (tool: string, args: Parameters<typeof invokeRuntimeSpaceTool>[2]['args']) => invokeRuntimeSpaceTool(env, identity, { tool, args, conversationId: 'agent-a', attemptId: crypto.randomUUID() });
   return { call, context, owned, authority };

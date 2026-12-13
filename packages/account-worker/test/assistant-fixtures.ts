@@ -12,8 +12,14 @@ import { browser } from './fixtures/passkeys.js';
 import { network } from './network.js';
 import { actAs } from './principals.js';
 import { tenantRootPrivateKey } from './setup.js';
+import { assistantThreadId, assistantThreadName, type AssistantThreadDO, type AssistantThreadKey } from '../src/assistant-thread.js';
 
 export const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+/** The object of the thread `key` names, as its binding gives it: `runInDurableObject` takes only such a stub, not the
+ * overload-retrying one `assistantThread` gives. */
+export async function threadObject(key: AssistantThreadKey): Promise<DurableObjectStub<AssistantThreadDO>> {
+  return env.ASSISTANT_THREADS.getByName(assistantThreadName(env.ACCOUNT_ID, await assistantThreadId(key)));
+}
 export const PROMPTING: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
 /** An MCP client's device and the person it acts for. */
 export interface TestClient { principalId: string; deviceId: string; key: Uint8Array }

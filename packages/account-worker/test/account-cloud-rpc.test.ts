@@ -47,7 +47,7 @@ import { deliverSecrets, secretUser } from '../src/secret-delivery.js';
 import { QuestionsDoc } from '@gitspace/runtime-core';
 import { enrollPasskey, passkeyChallenge, passkeyProof } from './fixtures/passkeys.js';
 import { softwareAuthenticator } from '../../protocol/test/software-authenticator.js';
-import { principalObject } from '../src/account-objects.js';
+import { principalObject, spaceContextName } from '../src/account-objects.js';
 import { automationValue } from '../src/project-automations.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
@@ -172,7 +172,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     await index.setWorkspaceStatus({ projectId, workspaceId: spaceId, status: blue, waiting: none, planStep: { index: 2, count: 3, title: 'Print the stamp on the receipt' }, lastReply: null, cursor: 1 });
     await index.setWorkspaceStatus({ projectId, workspaceId: projectId, status: blue, waiting: none, planStep: null, lastReply: null, cursor: 1 });
     const requirement = { description: '', required: true, workflowNodeId: null, criterionId: null, evidence: [] };
-    await env.SPACE_CONTEXT.getByName(JSON.stringify([fixture.userId, projectId, spaceId])).putGoal({ projectId, spaceId, expectedRevision: 0, goal: {
+    await env.SPACE_CONTEXT.getByName(spaceContextName(env, fixture.userId, projectId, spaceId)).putGoal({ projectId, spaceId, expectedRevision: 0, goal: {
       id: 'stamps', title: '🥐 Loyalty stamps on the receipt', summary: '', phase: 'code', updatedBy: 'agent',
       requirements: [{ ...requirement, id: 'earn', title: 'A paid order earns a stamp', status: 'accepted' }, { ...requirement, id: 'refund', title: 'A refund takes it back', status: 'missing' }],
     } });
@@ -428,7 +428,7 @@ describe('Inspector administrative authority', () => {
     const review = { ...identity, revision: 1, headCommit, reviewerId: 'forged-browser' };
     expect(await invoke(owner, 'inspector.guide.markSectionRead', { ...review, sectionId: 'section' })).toMatchObject({ status: 'ok', value: { reviewerStates: [{ reviewerId: owner.userId }] } });
     // Stored, not only read back folded: the rows name the principal.
-    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([owner.userId, projectId, spaceId]));
+    const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, owner.userId, projectId, spaceId));
     expect(await runInDurableObject(context, (_instance, state) => state.storage.sql.exec<{ reviewer_id: string }>('SELECT DISTINCT reviewer_id FROM inspector_guide_section_reads').toArray())).toEqual([{ reviewer_id: owner.userId }]);
     expect((await SELF.fetch(ordinary.request(single('inspector.guide.setApproval', { expectedGeneration: 0, input: { ...review, decision: 'approved', note: null } })))).status).toBe(403);
     // Approving a guide decides as the person: account administration alone does not.
@@ -493,7 +493,7 @@ describe('the people the Inspector names', () => {
     expect(await invoke(owner, 'inspector.guide.put', { ...identity, expectedRevision: 0, guide: { headCommit, baseRef: 'main', baseCommit: 'b'.repeat(40), title: 'Review', createdBy: 'narrator', sections: [{ id: 'section', title: 'Change', kind: 'behavior', explanation: 'Changed', why: '', exhibits: [], requirementIds: [] }] } })).toMatchObject({ status: 'ok' });
     expect(await invoke(member, 'inspector.guide.markSectionRead', { ...identity, revision: 1, headCommit, reviewerId: member.deviceId, sectionId: 'section' })).toMatchObject({ status: 'ok' });
     // An earlier worker recorded the retired device's acceptance, guide read and approval under its own ID.
-    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([owner.userId, projectId, spaceId]));
+    const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, owner.userId, projectId, spaceId));
     await runInDurableObject(context, (_instance, state) => {
       state.storage.sql.exec("UPDATE inspector_goal_requirements SET acceptance_json = ? WHERE requirement_id = 'by-retired'", JSON.stringify({ acceptedBy: retired.deviceId, acceptedAt: '2026-11-01T00:00:00.000Z' }));
       state.storage.sql.exec("INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (1, ?, ?, 'approved', NULL, '2026-11-01T00:00:00.000Z')", headCommit, retired.deviceId);
@@ -592,7 +592,7 @@ describe('Change Guide revisions', () => {
     const sections = ['first', 'second'].map(id => ({ id, title: `Section ${id}`, kind: 'behavior', explanation: 'Changed', why: '', exhibits: [], requirementIds: [] }));
     expect(await invoke('inspector.guide.put', { ...identity, expectedRevision: 0, guide: { headCommit, baseRef: 'main', baseCommit: 'b'.repeat(40), title: 'Review', createdBy: 'narrator', sections } })).toMatchObject({ status: 'ok' });
     // An earlier worker keyed the person's review by their device.
-    const context = env.SPACE_CONTEXT.getByName(JSON.stringify([person.userId, projectId, spaceId]));
+    const context = env.SPACE_CONTEXT.getByName(spaceContextName(env, person.userId, projectId, spaceId));
     await runInDurableObject(context, (_instance, state) => {
       state.storage.sql.exec("INSERT INTO inspector_guide_reviewer_state (revision, head_commit, reviewer_id, decision, note, updated_at) VALUES (1, ?, ?, 'approved', 'Looks right', '2026-11-01T00:00:00.000Z')", headCommit, person.deviceId);
       state.storage.sql.exec("INSERT INTO inspector_guide_section_reads (revision, reviewer_id, section_id, read_at) VALUES (1, ?, 'first', '2026-11-01T00:00:00.000Z')", person.deviceId);
@@ -1730,7 +1730,7 @@ describe('machine-independent Inspector', () => {
       crumb: { ...line, path: 'crumb/README.md', repoId: 'crumb', baseCommit: crumbBase, headCommit: crumbHead },
       legacy: { ...line, path: 'app/README.md', baseCommit: appBase, headCommit: appHead },
     };
-    await runInDurableObject(env.SPACE_CONTEXT.getByName(JSON.stringify([userId, projectId, spaceId])), (context: SpaceContextDO, state) => {
+    await runInDurableObject(env.SPACE_CONTEXT.getByName(spaceContextName(env, userId, projectId, spaceId)), (context: SpaceContextDO, state) => {
       context.listReviewThreads({ projectId, spaceId });
       for (const [threadId, anchor] of Object.entries(anchors)) {
         state.storage.sql.exec("INSERT INTO inspector_review_threads (thread_id, revision, anchor_json, decision, resolved, created_at, updated_at) VALUES (?, 1, ?, 'pending', 0, ?, ?)", threadId, JSON.stringify(anchor), at, at);

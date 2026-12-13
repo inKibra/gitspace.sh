@@ -9,7 +9,7 @@ import { ASSISTANT_MAX_ROUNDS, assistantInstructions, runAssistantAgent, type As
 import { ASSISTANT_RESULT_BYTES, createAssistantTools, rankTools } from '../src/assistant-tools.js';
 import { buildReadOnlyCatalog, type CatalogEntry } from '@gitspace/mcp-server/catalog';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
-import { client, project, PROMPTING, teamModel, vault, type TestClient } from './assistant-fixtures.js';
+import { client, project, PROMPTING, teamModel, threadObject, vault, type TestClient } from './assistant-fixtures.js';
 
 const usage = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 } };
 function reply(content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason']): AssistantMessage {
@@ -73,14 +73,14 @@ describe('the assistant\'s agent (A4)', () => {
       ], 'toolUse'),
       () => reply([{ type: 'text', text: 'I suggested archiving it.' }], 'stop'),
     ]);
-    const { result, thread } = await answer(maya, model);
+    const { result, key } = await answer(maya, model);
     const results = toolText(contexts[1]);
     expect(results[0]).toContain('gitspace_project_archive changes something, so you cannot call it');
     expect(results[1]).toBe('gitspace_secrets_personal_set carries a secret value, which a suggestion never holds: the asker enters it in GitSpace themselves.');
     expect(results[2]).toContain(`Kept for the asker to make themselves: Archive project ${name}.`);
     expect(result).toMatchObject({ status: 'answered', suggestions: [{ tool: 'gitspace_project_archive', argumentsJson: JSON.stringify({ projectId, expectedRevision: revision }), why: 'It is done.', title: `Archive project ${name}` }] });
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).list()).find((entry) => entry.id === projectId)).toMatchObject({ lifecycle: 'active' });
-    await runInDurableObject(thread, (_instance, state) => {
+    await runInDurableObject(await threadObject(key), (_instance, state) => {
       expect(state.storage.sql.exec('SELECT tool, state FROM assistant_suggestions').toArray()).toEqual([{ tool: 'project.archive', state: 'open' }]);
       for (const table of ['assistant_calls', 'assistant_suggestions']) expect(JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).not.toContain(secret);
     });

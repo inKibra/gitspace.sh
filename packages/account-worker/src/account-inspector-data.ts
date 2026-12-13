@@ -77,7 +77,7 @@ export async function readInspectorContext(env: Env, userId: string, spaceId: st
   const generation = placement?.generation ?? 0;
   if (expectedGeneration !== undefined && generation !== expectedGeneration) throw new InspectorGenerationConflict(spaceId, expectedGeneration, generation);
   const identity = { projectId: project.id, spaceId };
-  const context = accountObject(env.SPACE_CONTEXT, spaceContextName(userId, project.id, spaceId));
+  const context = accountObject(env.SPACE_CONTEXT, spaceContextName(env, userId, project.id, spaceId));
   return { identity, project, workspace, workspaces, placement, authority, context };
 }
 

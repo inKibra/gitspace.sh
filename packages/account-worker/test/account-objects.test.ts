@@ -35,7 +35,7 @@ describe('object naming', () => {
   });
 });
 
-describe('Cell-safe Durable Object naming', () => {
+describe('Durable Object names: Cloudflare keeps every name, a Cell install compacts long ones', () => {
   const CELL_PLAIN = /^[A-Za-z0-9_.-]+$/u;
   const CELL_MAX_KEY = 160;
   const cellKeyLength = (name: string): number =>
@@ -43,38 +43,47 @@ describe('Cell-safe Durable Object naming', () => {
       ? name.length
       : 2 + Buffer.from(name, 'utf8').toString('base64url').length;
   const userId = 'u-5c614c339d9033fb27da1066b5f7a4ba';
+  const cloudflare = {};
+  const cell = { CELL_OBJECT_KEYS: 'true' };
+  const longProject = 'riverbend-core-63b74aeb';
+  const longSpace = 'proofing-schedule-sync-drops-overnight-batches-10a1504e';
+  const gitspaceSource = 'gitspace-source-dc980e4a-c586-4070-9eb9-f7c30fe97a84';
 
-  it('preserves legacy keys for existing workspaces within 118 bytes', () => {
-    const projectId = 'banking-ai-core-63b74aeb';
-    const spaceId = 'preview-smoke-9ebf19c4';
-    expect(spaceContextName(userId, projectId, spaceId)).toBe(JSON.stringify([userId, projectId, spaceId]));
-    expect(browserSessionName(userId, projectId, spaceId)).toBe(`${userId}:${projectId}:${spaceId}`);
-    expect(cellKeyLength(spaceContextName(userId, projectId, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
-    expect(cellKeyLength(browserSessionName(userId, projectId, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
+  it('keeps every legacy name on Cloudflare, the GitSpace source project\'s and a long workspace\'s past 118 bytes too', () => {
+    for (const [projectId, spaceId] of [[longProject, longSpace], [gitspaceSource, gitspaceSource]]) {
+      expect(spaceContextName(cloudflare, userId, projectId, spaceId)).toBe(JSON.stringify([userId, projectId, spaceId]));
+      expect(browserSessionName(cloudflare, userId, projectId, spaceId)).toBe(`${userId}:${projectId}:${spaceId}`);
+    }
   });
 
-  it('compacts >118-byte SPACE_CONTEXT and BROWSER_SESSION names to plain Cell keys <= 160 chars', () => {
-    const longWorkspace = spaceContextName(userId, 'banking-ai-core-63b74aeb', 'sso-incorrect-group-object-mapping-in-records-10a1504e');
+  it('keeps a Cell install\'s legacy name within 118 bytes', () => {
+    const spaceId = 'preview-smoke-9ebf19c4';
+    expect(spaceContextName(cell, userId, longProject, spaceId)).toBe(JSON.stringify([userId, longProject, spaceId]));
+    expect(browserSessionName(cell, userId, longProject, spaceId)).toBe(`${userId}:${longProject}:${spaceId}`);
+    expect(cellKeyLength(spaceContextName(cell, userId, longProject, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
+    expect(cellKeyLength(browserSessionName(cell, userId, longProject, spaceId))).toBeLessThanOrEqual(CELL_MAX_KEY);
+  });
+
+  it('compacts a Cell install\'s >118-byte SPACE_CONTEXT and BROWSER_SESSION names to plain Cell keys <= 160 chars', () => {
+    const longWorkspace = spaceContextName(cell, userId, longProject, longSpace);
     expect(CELL_PLAIN.test(longWorkspace)).toBe(true);
     expect(cellKeyLength(longWorkspace)).toBeLessThanOrEqual(CELL_MAX_KEY);
-
-    const gitspaceSource = 'gitspace-source-dc980e4a-c586-4070-9eb9-f7c30fe97a84';
-    const sourceCtx = spaceContextName(userId, gitspaceSource, gitspaceSource);
-    const sourceBrowser = browserSessionName(userId, gitspaceSource, gitspaceSource);
+    const sourceCtx = spaceContextName(cell, userId, gitspaceSource, gitspaceSource);
+    const sourceBrowser = browserSessionName(cell, userId, gitspaceSource, gitspaceSource);
     expect(CELL_PLAIN.test(sourceCtx)).toBe(true);
     expect(CELL_PLAIN.test(sourceBrowser)).toBe(true);
     expect(cellKeyLength(sourceCtx)).toBeLessThanOrEqual(CELL_MAX_KEY);
     expect(cellKeyLength(sourceBrowser)).toBeLessThanOrEqual(CELL_MAX_KEY);
   });
 
-  it('falls back to a deterministic sha256 key when even the plain fallback exceeds 160 chars', () => {
+  it('falls back on a Cell install to a deterministic sha256 key when even the plain fallback exceeds 160 chars', () => {
     const huge = 'w'.repeat(180);
-    const a = spaceContextName(userId, huge, `${huge}-1`);
-    const b = spaceContextName(userId, huge, `${huge}-2`);
+    const a = spaceContextName(cell, userId, huge, `${huge}-1`);
+    const b = spaceContextName(cell, userId, huge, `${huge}-2`);
     expect(a).toMatch(/^h\.[0-9a-f]{64}$/u);
     expect(b).toMatch(/^h\.[0-9a-f]{64}$/u);
     expect(a).not.toBe(b);
-    expect(a).toBe(spaceContextName(userId, huge, `${huge}-1`));
+    expect(a).toBe(spaceContextName(cell, userId, huge, `${huge}-1`));
     expect(cellKeyLength(a)).toBe(66);
     expect(compactObjectName('simple-id', 'fallback')).toBe('simple-id');
   });

@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { EnvironmentError, applyMachineProfiles, approvedBrowserOrigins, approvedBrowserSites, browserOriginHash, type LifecycleActor, type LifecycleMutation, type LifecycleState } from '@gitspace/protocol-environment';
-import { accountObject } from '../src/account-objects.js';
+import { accountObject, spaceContextName } from '../src/account-objects.js';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { SpaceEnvironmentStore } from '../src/space-environment.js';
 import { LiveChanges } from '../src/live-changes.js';
@@ -343,7 +343,7 @@ describe('workspace environment', () => {
     expect((await run('destroy', 'cloud/destroy', [destroyHash], {})).bindings).toEqual({});
     expect((await p.get('workspace')).runs.find((entry) => entry.id === 'copy')?.bindings).toEqual({});
     const workspaceId = (await p.space('workspace')).identity.workspaceId;
-    const journal = await env.SPACE_CONTEXT.getByName(JSON.stringify([env.ACCOUNT_ID, p.projectId, workspaceId])).listJournal({ projectId: p.projectId, spaceId: workspaceId });
+    const journal = await env.SPACE_CONTEXT.getByName(spaceContextName(env, env.ACCOUNT_ID, p.projectId, workspaceId)).listJournal({ projectId: p.projectId, spaceId: workspaceId });
     expect(journal).toHaveLength(2);
     const [failed, deleted] = journal;
     expect(failed).toMatchObject({ phase: 'cloud/destroy', title: 'cloud/destroy failed; recorded resources may remain' });

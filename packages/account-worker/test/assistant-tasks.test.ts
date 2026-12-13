@@ -17,6 +17,7 @@ import { AssistantThreadDO, assistantThread, assistantThreadId, type AssistantTh
 import { automationTurnHooks, submitWatchedTurn, type AutomationTurnHooks } from '../src/automation-turns.js';
 import type { AutomationTurnReport } from '../src/project-automations.js';
 import { createWorkspaceMetadataTables } from '../src/workspace-metadata.js';
+import { threadObject } from './assistant-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -85,7 +86,7 @@ async function doIt(key: AssistantThreadKey, nonce = crypto.randomUUID()) {
 
 /** Sets what the thread object reads of a task's run. */
 async function runReads(key: AssistantThreadKey, run: Partial<RuntimeRun> | null): Promise<void> {
-  await runInDurableObject(await assistantThread(env, key), (instance) => {
+  await runInDurableObject(await threadObject(key), (instance) => {
     instance.readTaskRun = async (_actor, task) => run === null ? null : { conversationId: 'c-main', requestId: task.requestId, state: 'finished', text: null, question: null, ...run };
   });
 }
@@ -174,7 +175,7 @@ describe('assistant tasks in Slack (A9)', () => {
     const second = `assistant:${await assistantThreadId(key)}:${nonce}`;
     await (await assistantThread(env, key)).runTurnChanged(ended(second, 'finished'));
     expect(seen.replies).toHaveLength(2);
-    await runInDurableObject(await assistantThread(env, key), async (_instance, state) => {
+    await runInDurableObject(await threadObject(key), async (_instance, state) => {
       // A new instance on the same storage is the object after a reset: nothing in memory survives.
       const restarted = new AssistantThreadDO(state, env);
       restarted.readTaskRun = async (_actor, task) => ({ conversationId: 'c-main', requestId: task.requestId, state: 'finished', text: 'Done again.', question: null });
@@ -206,7 +207,7 @@ describe('assistant tasks in Slack (A9)', () => {
     expect(seen.replies).toEqual([]);
     expect(seen.says).toEqual([]);
     // The client follows its run with MCP Tasks; the thread keeps nothing of it.
-    expect(await runInDurableObject(await assistantThread(env, key), (_instance, state) => state.storage.sql.exec('SELECT request_id FROM assistant_tasks').toArray())).toEqual([]);
+    expect(await runInDurableObject(await threadObject(key), (_instance, state) => state.storage.sql.exec('SELECT request_id FROM assistant_tasks').toArray())).toEqual([]);
   });
 });
 
@@ -251,7 +252,7 @@ describe('the workspace watch of assistant tasks (A9)', () => {
 
   it('starts an assistant thread object that already holds the earlier tables', async () => {
     const key = await thread('C0KITCHEN');
-    await runInDurableObject(await assistantThread(env, key), (_instance, state) => {
+    await runInDurableObject(await threadObject(key), (_instance, state) => {
       state.storage.sql.exec('DROP TABLE assistant_tasks');
       const restarted = new AssistantThreadDO(state, env);
       expect(restarted).toBeInstanceOf(AssistantThreadDO);

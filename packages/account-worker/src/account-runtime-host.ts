@@ -215,7 +215,7 @@ export async function createAccountWorkspaceRuntime(
       const owned = { projectId: identity.projectId, spaceId: identity.workspaceId };
       try {
         const createdBy = (await attributedPrincipals(env))(decision.deviceId);
-        const entry = await accountObject(env.SPACE_CONTEXT, spaceContextName(env.ACCOUNT_ID, owned.projectId, owned.spaceId)).appendJournalEntry({
+        const entry = await accountObject(env.SPACE_CONTEXT, spaceContextName(env, env.ACCOUNT_ID, owned.projectId, owned.spaceId)).appendJournalEntry({
           ...owned, id: `plan-decision:${crypto.randomUUID()}`, kind: 'decision', phase: 'plan', title: decision.title, body: decision.body,
           outcome: null, decisions: decision.decisions, evidence: [], createdBy,
         });
