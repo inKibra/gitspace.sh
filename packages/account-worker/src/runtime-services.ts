@@ -19,7 +19,7 @@ import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsS
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
 import { isSubagentToolCallAllowed, runtimeOperationIsReadOnly, workspaceActivity, workspaceBoard, RuntimeBashCommandArgumentsSchema, RuntimeSyncArgumentsSchema, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema } from '@gitspace/protocol-runtime';
-import { RuntimeAutomationsArgumentsSchema, RuntimeWorkspaceArgumentsSchema } from '@gitspace/protocol/inspector-contract';
+import { RuntimeAutomationsArgumentsSchema, RuntimeSpaceApiArgumentsSchema, RuntimeWorkspaceArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { AUTOMATION_REQUEST_PREFIX, automationValue } from './project-automations.js';
 import { confirmMachinePresence } from './machine-notices.js';
 import { readInspectorContext, InspectorCloudArtifacts } from './account-inspector-data.js';
@@ -1363,6 +1363,23 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           case 'propose': return completed(input, automationValue(await automations.propose({ projectId, automationId: args.automationId, draft: { ...args.draft, enabled: false }, conversationId: input.conversationId, asked: args.asked, reason: args.reason })));
           case 'disable': return completed(input, automationValue(await automations.disable({ projectId, automationId: args.automationId })));
           case 'delete': return completed(input, automationValue(await automations.delete({ projectId, automationId: args.automationId })));
+        }
+      }
+      if (input.tool === 'space_api') {
+        const args = RuntimeSpaceApiArgumentsSchema.parse(input.args);
+        const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${identity.workspaceId}`);
+        const origin = new URL(env.ACCOUNT_URL).origin;
+        const apiUrl = `${origin}/api/spaces/${encodeURIComponent(identity.workspaceId)}/api`;
+        const oidcDiscoveryUrl = `${origin}/api/spaces/${encodeURIComponent(identity.workspaceId)}/.well-known/openid-configuration`;
+        switch (args.method) {
+          case 'get': return completed(input, { ...(JSON.parse(await space.spaceApiView(identity)) as Record<string, unknown>), apiUrl, oidcDiscoveryUrl });
+          case 'test': return completed(input, JSON.parse(await space.spaceApiTest(identity, JSON.stringify({ draft: args.draft, request: args.request, ...(args.shadowState === undefined ? {} : { shadowState: args.shadowState }) }))));
+          case 'propose': return completed(input, { ...(JSON.parse(await space.spaceApiPropose(identity, { draft: args.draft, proposedBy: `workspace:${identity.workspaceId}`, reason: args.reason })) as Record<string, unknown>), apiUrl, oidcDiscoveryUrl });
+          case 'mintOidcToken': return completed(input, { ...await space.spaceApiMintOidcToken(identity, { issuer: origin, subject: `workspace:${identity.workspaceId}:service:${args.subject}`, ...(args.ttlSeconds === undefined ? {} : { ttlSeconds: args.ttlSeconds }) }), apiUrl, oidcDiscoveryUrl });
+          case 'state': return completed(input, JSON.parse(await space.spaceApiChannels(identity)));
+          case 'resetChannel': return completed(input, { channel: args.channel, reset: await space.spaceApiResetChannel(identity, args.channel) });
+          case 'runs': return completed(input, await space.spaceApiReceipts(identity, args.limit ?? 25));
+          case 'disable': return completed(input, JSON.parse(await space.spaceApiDisable(identity)));
         }
       }
       if (input.tool === 'space_phase') {

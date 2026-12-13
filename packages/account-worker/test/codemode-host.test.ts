@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { expect, test } from 'vitest';
 import { CodemodeAllowSchema, CodemodeAutomationStepResultSchema, codemodeVersionHash } from '@gitspace/protocol/codemode-unit';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from '../src/codemode-host.js';
@@ -281,4 +281,61 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     await api.rotateOidcKeys();
     expect(await api.verifyOidcBearer(`Bearer ${fresh.token}`, { issuer })).toBeNull();
   });
+});
+
+test('HTTP routes serve /.well-known/openid-configuration, per-space JWKS, and OIDC-authenticated /api/spaces/:id/api/*', async () => {
+  const workspaceId = `space-http-${crypto.randomUUID().slice(0, 8)}`;
+  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
+  const id = { projectId: 'banking-ai-core', workspaceId };
+
+  // Activate a simple Space API on this workspace
+  await space.spaceApiSaveDirect(id, {
+    approvedBy: 'brad',
+    draft: {
+      description: 'HTTP OIDC echo + counter API',
+      routes: ['/ping'],
+      visibility: 'workspace',
+      enabled: true,
+      allow: CodemodeAllowSchema.parse({ models: 'none' }),
+      maxModelCalls: 0,
+      timeoutMs: 5_000,
+      code: `export async function onRequest(req, state = { hits: 0 }) {
+        const hits = state.hits + 1;
+        return { state: { hits }, response: { pong: true, hits, sub: req.caller.sub, tenant: req.channel, msg: req.body?.msg }, summary: 'Ping #' + hits };
+      }`,
+    },
+  });
+
+  const origin = 'https://work.infspace.dev';
+  // 1. Account-level and workspace-level OIDC discovery + JWKS
+  const disc = await SELF.fetch(`${origin}/.well-known/openid-configuration`);
+  expect(disc.status).toBe(200);
+  expect(await disc.json()).toMatchObject({ issuer: origin, id_token_signing_alg_values_supported: ['ES256'] });
+
+  const wsDisc = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/.well-known/openid-configuration`);
+  expect(wsDisc.status).toBe(200);
+  expect(await wsDisc.json()).toMatchObject({ jwks_uri: `${origin}/api/spaces/${workspaceId}/.well-known/jwks.json` });
+
+  // 2. Unauthenticated request is rejected with 401
+  const unauth = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping`, { method: 'POST', body: JSON.stringify({ msg: 'hi' }) });
+  expect(unauth.status).toBe(401);
+
+  // 3. Mint short-lived ES256 OIDC JWT and call /api/spaces/:id/api/ping
+  const grant = await space.spaceApiMintOidcToken(id, { issuer: origin, subject: `workspace:${workspaceId}:service:console` });
+  const ok1 = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping?channel=dupaco`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ msg: 'hello' }),
+  });
+  expect(ok1.status).toBe(200);
+  expect(await ok1.json()).toEqual({ pong: true, hits: 1, sub: `workspace:${workspaceId}:service:console`, tenant: 'dupaco', msg: 'hello' });
+
+  // 4. Second request increments durable DO SQLite state on channel 'dupaco'
+  const ok2 = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${grant.token}`, 'x-gitspace-channel': 'dupaco', 'content-type': 'application/json' },
+    body: JSON.stringify({ msg: 'again' }),
+  });
+  expect(ok2.status).toBe(200);
+  expect(await ok2.json()).toMatchObject({ pong: true, hits: 2, tenant: 'dupaco', msg: 'again' });
 });
