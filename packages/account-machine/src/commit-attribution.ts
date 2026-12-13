@@ -115,13 +115,15 @@ export class CommitHooks {
       await writeFile(path, WRAPPER, { mode: READ_ONLY });
       await chmod(path, READ_ONLY);
     }));
-    await chmod(staging, READ_ONLY);
+    // macOS refuses to rename a directory its owner cannot write (EACCES), where Linux allows it: each directory is
+    // writable while it moves, and the set is made read-only once it is in place.
     const aside = join(this.root, `.discarded-${randomUUID()}`);
-    const moved = await rename(this.directory, aside).then(() => true, (error: unknown) => {
+    const moved = await chmod(this.directory, 0o700).then(() => rename(this.directory, aside)).then(() => true, (error: unknown) => {
       if (missing(error)) return false;
       throw error;
     });
     await rename(staging, this.directory);
+    await chmod(this.directory, READ_ONLY);
     if (moved) await remove(aside);
     return this.directory;
   }
