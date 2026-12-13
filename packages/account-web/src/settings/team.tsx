@@ -10,7 +10,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { DeviceView } from '@gitspace/protocol';
 import type { AllowedDomain, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import {
-  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountRoleName, isAccountRole, lastOwnerRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole,
+  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountRoleName, allowedEntryLabel, isAccountRole, lastOwnerRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole,
 } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
@@ -185,16 +185,16 @@ function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }
   const manage = whyAccount(role, 'account.team');
   const open = (invites ?? []).filter((invite) => invite.status === 'pending' || invite.status === 'expired');
   return <>
-    <Section title="Allowed email domains" scope="Team" readOnly={manage ? `${manage}: Owners and Admins change the list` : null}
+    <Section title="Allowed email domains and addresses" scope="Team" readOnly={manage ? `${manage}: Owners and Admins change the list` : null}
       description="Invites go only to addresses at these domains. Everyone signs in with their own passkeys. Owners and Admins change the list.">
       <Rows label="Allowed email domains">
         <Row title="Domains" description={domains.length
-          ? <span className="flex flex-wrap items-center gap-1.5 pt-1">{domains.map(({ domain }) => <span key={domain} data-domain={domain} className="inline-flex h-6 items-center gap-1 rounded-full bg-surface-2 pl-2.5 pr-1 font-mono text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)]">@{domain}
-            {manage ? null : <Tooltip content={`Stop allowing ${domain}`}><button type="button" aria-label={`Remove ${domain}`} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover"
+          ? <span className="flex flex-wrap items-center gap-1.5 pt-1">{domains.map(({ domain }) => <span key={domain} data-domain={domain} className="inline-flex h-6 items-center gap-1 rounded-full bg-surface-2 pl-2.5 pr-1 font-mono text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)]">{allowedEntryLabel(domain)}
+            {manage ? null : <Tooltip content={`Stop allowing ${allowedEntryLabel(domain)}`}><button type="button" aria-label={`Remove ${domain}`} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover"
               onClick={() => setRemoving(domain)}><XClose width={12} height={12} /></button></Tooltip>}
           </span>)}</span>
           : 'No domain is allowed yet, so no one can be invited. An Owner or Admin adds one here.'}>
-          {manage ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain</Button>}
+          {manage ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain or address</Button>}
         </Row>
       </Rows>
     </Section>

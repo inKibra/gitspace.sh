@@ -2863,13 +2863,13 @@ describe('team management', () => {
     const admin = await person('admin', true);
     const member = await person('member', true);
     const audit = await auditFrom();
-    expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('Add an allowed email domain first');
+    expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).text).toContain('Add an allowed email domain or address first');
     await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
     expect(await invite(member, { email: 'ada@studio.crumbco.example', accountRole: 'member' })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
     expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'owner' })).text).toContain('Your team role (Admin) can\'t change Owners');
     expect((await invite(admin, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }] })).text).toContain('join it first');
     expect((await invite(owner, { email: 'ada@other.example', accountRole: 'member' })).text).toContain('@other.example isn’t an allowed email domain');
-    expect((await invite(owner, { email: 'ada@gmail.com', accountRole: 'member' })).text).toContain('@gmail.com isn’t an allowed email domain');
+    expect((await invite(owner, { email: 'ada@gmail.com', accountRole: 'member' })).text).toContain('@gmail.com is a public email provider');
     expect((await invite(owner, { email: 'ada@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'custom-gone' }] })).text).toContain('Project role custom-gone does not exist');
     expect((await invite(owner, { email: 'grace@studio.crumbco.example', accountRole: 'owner', projects: [{ projectId, roleId: 'engineer' }] })).text).toContain('an Owner invitation names no projects');
     // The link takes the inviter's passkey, naming exactly that link.

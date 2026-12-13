@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import type { DeviceView } from '@gitspace/protocol';
 import type { AllowedDomain, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import {
-  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, PUBLIC_EMAIL_DOMAINS, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, whyAccount, whyMembers,
+  ACCOUNT_PERMISSIONS, ACCOUNT_ROLE_ACTIONS, ACCOUNT_ROLES, PROJECT_PERMISSIONS, accountChangeNeedsStepUp, accountRoleName, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, whyAccount, whyMembers,
   type AccountRole, type PersonCredentialKind,
 } from '@gitspace/protocol/teams';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
@@ -184,26 +184,26 @@ export function RemovePersonFlow({ person, people, viewerId, onClose, onChanged 
   </FlowDialog>;
 }
 
-/** Allow an email domain: checked against the shared rules first, then sent. */
+/** Allow an email domain, or one address: checked against the shared rules first, then sent. */
 export function AllowDomainDialog({ domains, onClose, onChanged }: { domains: readonly AllowedDomain[]; onClose(): void; onChanged(): void }) {
   const [draft, setDraft] = useState('');
   const [added, setAdded] = useState<string | null>(null);
   const change = useConfirmedChange(null, async () => {
     const domain = draft.trim().toLowerCase().replace(/^@/u, '');
-    if (!domain) return 'Enter a domain, like studio.example.com.';
+    if (!domain) return 'Enter a domain, like studio.example.com, or one person’s address.';
     const refusal = allowedDomainRefusal(domain, domains.map((entry) => entry.domain));
     if (refusal) return refusal;
     const result = await rpcClient.team.domains.add({ domain });
-    if (result.status === 'error') return refusalOf(result.error, 'Allow domain');
+    if (result.status === 'error') return refusalOf(result.error, 'Allow');
     setAdded(result.value.domain);
     onChanged();
     return null;
   });
-  return <FlowDialog id="allow-domain" title={added ? `@${added} allowed` : 'Allow an email domain'} done={added !== null} onClose={onClose}
-    description={added ? undefined : 'Invites accept only addresses at the allowed domains. People already in keep their users whatever the list says.'}
-    footer={added ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Allow domain</Button></>}>
-    {added ? <FlowSuccess title={`Invites may now go to @${added}`}>Recorded in the audit log. Remove it here whenever invites there should stop.</FlowSuccess>
-      : <Field label="Domain" placeholder="studio.example.com" value={draft} onChange={(value) => { setDraft(value); change.setError(null); }} error={change.error} onEnter={change.confirm} hint="Your company’s own domain. Public email providers can’t be allowed." />}
+  return <FlowDialog id="allow-domain" title={added ? `${allowedEntryLabel(added)} allowed` : 'Allow an email domain or address'} done={added !== null} onClose={onClose}
+    description={added ? undefined : 'Invites accept only addresses at the allowed domains, and the single addresses allowed here. People already in keep their users whatever the list says.'}
+    footer={added ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Allow</Button></>}>
+    {added ? <FlowSuccess title={`Invites may now go to ${allowedEntryLabel(added)}`}>Recorded in the audit log. Remove it here whenever invites there should stop.</FlowSuccess>
+      : <Field label="Domain or address" placeholder="studio.example.com or name@gmail.com" value={draft} onChange={(value) => { setDraft(value); change.setError(null); }} error={change.error} onEnter={change.confirm} hint="Your company’s own domain, or one person’s address. A public email provider’s domain can’t be allowed; one address there can." />}
   </FlowDialog>;
 }
 
@@ -217,9 +217,9 @@ export function RemoveDomainDialog({ domain, onClose, onChanged }: { domain: str
     onChanged();
     return null;
   });
-  return <FlowDialog id="remove-allowed-domain" title={removed ? `@${domain} removed` : `Stop allowing @${domain}?`} done={removed} onClose={onClose}
-    footer={removed ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Stop allowing @{domain}</Button></>}>
-    {removed ? <FlowSuccess title={`Invites to @${domain} stopped`}>People already in keep their users.</FlowSuccess> : <>
+  return <FlowDialog id="remove-allowed-domain" title={removed ? `${allowedEntryLabel(domain)} removed` : `Stop allowing ${allowedEntryLabel(domain)}?`} done={removed} onClose={onClose}
+    footer={removed ? done(onClose) : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button variant="primary" loading={change.busy} disabled={change.busy} onClick={change.confirm}>Stop allowing {allowedEntryLabel(domain)}</Button></>}>
+    {removed ? <FlowSuccess title={`Invites to ${allowedEntryLabel(domain)} stopped`}>People already in keep their users.</FlowSuccess> : <>
       <Facts title="What happens" items={['New invites can’t go to its addresses.', 'People already in with an address there keep their users and passkeys.']} />
       {change.error ? <FlowError>{change.error}</FlowError> : null}
     </>}
@@ -351,11 +351,7 @@ export function InviteFlow({ viewer, view, projects, onClose, onSent }: {
   const next = () => {
     change.setError(null);
     if (step === 0) {
-      const domain = address.split('@')[1] ?? '';
-      // A public provider can never be allowed, so its refusal says so rather than asking for the domain to be added.
-      const refusal = !address ? 'Enter their email address.' : PUBLIC_EMAIL_DOMAINS.includes(domain)
-        ? `${allowedDomainRefusal(domain, context?.domains ?? [])}. Invite their work address instead.`
-        : inviteEmailRefusal(address, context?.domains ?? []);
+      const refusal = !address ? 'Enter their email address.' : inviteEmailRefusal(address, context?.domains ?? []);
       if (refusal) { change.setError(refusal); return; }
     }
     if (step === 3) { change.confirm(); return; }
@@ -377,8 +373,8 @@ export function InviteFlow({ viewer, view, projects, onClose, onSent }: {
       <FlowSuccess title="The invite link is ready">GitSpace doesn’t email it: send it to {sent.email} yourself. It works once, for 7 days. Resend or revoke it under Invites.</FlowSuccess>
       <InputCopy label="Invite link" value={sent.link} />
     </> : null}
-    {!sent && step === 0 ? <Field label="Email address" placeholder={`name@${context?.domains[0] ?? 'studio.example.com'}`} value={email} onChange={(value) => { setEmail(value); change.setError(null); }} onEnter={next}
-      hint={context === null ? 'Loading the allowed email domains…' : context.domains.length ? `Allowed: ${context.domains.map((domain) => `@${domain}`).join(', ')}.` : 'No email domain is allowed yet: an Owner or Admin adds one under Invites first.'} /> : null}
+    {!sent && step === 0 ? <Field label="Email address" placeholder={`name@${context?.domains.find((entry) => !entry.includes('@')) ?? 'studio.example.com'}`} value={email} onChange={(value) => { setEmail(value); change.setError(null); }} onEnter={next}
+      hint={context === null ? 'Loading the allowed email domains…' : context.domains.length ? `Allowed: ${context.domains.map(allowedEntryLabel).join(', ')}.` : 'No email domain or address is allowed yet: an Owner or Admin adds one under Invites first.'} /> : null}
     {!sent && step === 1 ? <div role="radiogroup" aria-label="Team role" className="flex flex-col gap-2">{ACCOUNT_ROLES.map((entry) => {
       const refused = entry === 'owner' && ownerReason ? `${ownerReason}: only Owners invite Owners` : null;
       return <button key={entry} type="button" role="radio" aria-checked={entry === accountRole} data-choice={entry} disabled={refused !== null} title={refused ?? undefined} onClick={() => setAccountRole(entry)}

@@ -152,7 +152,7 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { accountChangeNeedsStepUp, allowedDomainRefusal, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
+import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, TEAM_INVITE_TTL_MS, teamSubscriptionRefusal, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
@@ -2212,12 +2212,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const domain = input.domain.trim().toLowerCase().replace(/^@/u, '');
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ domain: string; revokedInvites: number }> => {
       const domains = this.allowedDomains().map((entry) => entry.domain);
-      if (!domains.includes(domain)) return publicError('DOMAIN_NOT_FOUND', `@${domain} is not an allowed domain`);
+      if (!domains.includes(domain)) return publicError('DOMAIN_NOT_FOUND', `${allowedEntryLabel(domain)} is not on the allowed list`);
       const pending = this.teamInviteRows(null).filter((row) => row.status === 'pending');
       if (domains.length === 1 && pending.length > 0) {
-        return publicError('LAST_DOMAIN', `@${domain} is the last allowed domain and ${pending.length === 1 ? '1 invitation is' : `${pending.length} invitations are`} pending: revoke ${pending.length === 1 ? 'it' : 'them'} first`);
+        return publicError('LAST_DOMAIN', `${allowedEntryLabel(domain)} is the last allowed entry and ${pending.length === 1 ? '1 invitation is' : `${pending.length} invitations are`} pending: revoke ${pending.length === 1 ? 'it' : 'them'} first`);
       }
-      const revoked = pending.filter((row) => row.email.endsWith(`@${domain}`));
+      const revoked = pending.filter((row) => domain.includes('@') ? row.email === domain : row.email.endsWith(`@${domain}`));
       this.ctx.storage.sql.exec('DELETE FROM allowed_domains WHERE domain = ?', domain);
       this.closeTeamInvites(revoked);
       this.audit({ actor: input.actor, action: 'domain.remove', subject: null, detail: { domain, revokedInvites: revoked.map((row) => row.invite_id) } });

@@ -237,27 +237,30 @@ it('removes a sponsor with a Bots step that hands each bot on, and asks nothing 
   expect(rpc.remove).toHaveBeenLastCalledWith({ principalId: 'cleo' });
 });
 
-it('refuses a public email provider before sending, and shows the server’s refusal of a domain as is', async () => {
+it('refuses a public email provider’s domain before sending, allows one address there, and shows the server’s refusal as is', async () => {
   await open('ada', 'owner', [ada], 'invites');
-  await click(button('Add domain'));
-  await type('Domain', 'Gmail.com');
-  await click(button('Allow domain'));
+  await click(button('Add domain or address'));
+  await type('Domain or address', 'Gmail.com');
+  await click(button('Allow'));
   expect(document.body.querySelector('[data-flow="allow-domain"]')?.textContent).toContain('@gmail.com is a public email provider');
   expect(rpc.addDomain).not.toHaveBeenCalled();
   rpc.addDomain.mockResolvedValue(refused('@crumb.example is reserved by another account'));
-  await type('Domain', '@crumb.example');
-  await click(button('Allow domain'));
+  await type('Domain or address', '@crumb.example');
+  await click(button('Allow'));
   expect(rpc.addDomain).toHaveBeenCalledWith({ domain: 'crumb.example' });
   expect(document.body.querySelector('[data-flow="allow-domain"]')?.textContent).toContain('@crumb.example is reserved by another account');
+  await type('Domain or address', 'Ben@Gmail.com');
+  await click(button('Allow'));
+  expect(rpc.addDomain).toHaveBeenLastCalledWith({ domain: 'ben@gmail.com' });
 });
 
 it('names who adds a domain when none is allowed, and refuses a Member with their role', async () => {
   rpc.domains.mockResolvedValue(ok([]));
   await open('cleo', 'member', [ada, cleo], 'invites');
   expect(document.body.textContent).toContain('No domain is allowed yet, so no one can be invited. An Owner or Admin adds one here.');
-  expect(document.body.querySelector('[aria-label="Allowed email domains"] [data-read-only], section[aria-label="Allowed email domains"] [data-read-only]')?.getAttribute('data-read-only'))
+  expect(document.body.querySelector('section[aria-label="Allowed email domains and addresses"] [data-read-only]')?.getAttribute('data-read-only'))
     .toBe('Your team role (Member) can\'t manage the team: Owners and Admins change the list');
-  expect(button('Add domain')).toBeUndefined();
+  expect(button('Add domain or address')).toBeUndefined();
 });
 
 it('shows a Member the people read only, with every change refused by their account role', async () => {
@@ -341,7 +344,7 @@ it('invites someone: refuses a public provider, signs a 7-day delegating link, s
   await settle();
   await type('Email address', 'kim@gmail.com');
   await click(button('Next'));
-  expect(alert()).toBe('@gmail.com is a public email provider: allowing it would let anyone with a free address be invited. Invite their work address instead.');
+  expect(alert()).toBe('@gmail.com is a public email provider: an Owner or Admin allows the one address kim@gmail.com first, under Invites');
   await type('Email address', 'Kim@studio.example.com');
   await click(button('Next'));
   const owner = document.body.querySelector<HTMLButtonElement>('[data-choice="owner"]');
@@ -380,10 +383,10 @@ it('refuses an invitation while no email domain is allowed, naming who adds one'
   await act(() => root.render(<InvitePeopleAction devices={[view]} projects={projects} />));
   await click(button('Invite people'));
   await settle();
-  expect(document.body.textContent).toContain('No email domain is allowed yet: an Owner or Admin adds one under Invites first.');
+  expect(document.body.textContent).toContain('No email domain or address is allowed yet: an Owner or Admin adds one under Invites first.');
   await type('Email address', 'kim@studio.example.com');
   await click(button('Next'));
-  expect(alert()).toBe('Add an allowed email domain first: invitations go only to addresses at allowed domains');
+  expect(alert()).toBe('Add an allowed email domain or address first: invitations go only to addresses allowed there');
   expect(document.body.querySelector('[data-flow="invite"]')?.getAttribute('data-flow-step')).toBe('0');
 });
 

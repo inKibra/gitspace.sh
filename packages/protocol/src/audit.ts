@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { PHASE_LABEL, WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
-import { accountRoleName, isAccountRole } from './teams.js';
+import { accountRoleName, allowedEntryLabel, isAccountRole } from './teams.js';
 import { botActorLabel } from './bots.js';
 
 /** The log's kinds. `agent` (per-person MCP grants) has no actions yet (TEAMS-DESIGN step 9); `bot` holds bots' own
@@ -671,8 +671,8 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'credential.revoke': said = text(detail, 'reason') === 'api-clients-ended'
       ? `Revoked ${possessive(subject)} API client ${text(detail, 'label')}: API clients ended 30 days after bots replaced them`
       : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
-    case 'domain.add': said = `Allowed invitations to @${text(detail, 'domain')}`; break;
-    case 'domain.remove': said = `Stopped allowing invitations to @${text(detail, 'domain')}`; break;
+    case 'domain.add': said = `Allowed invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
+    case 'domain.remove': said = `Stopped allowing invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'invite.create': {
       const projects = projectsOf(detail.projects);
       said = `Invited ${text(detail, 'email')} with team role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;

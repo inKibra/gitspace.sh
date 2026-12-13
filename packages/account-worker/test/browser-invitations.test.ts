@@ -353,9 +353,10 @@ describe('team invitations', () => {
     const admin = await browser();
     await actAs(admin.deviceId, 'p-admin-ledger', 'admin');
     const email = `ada@${DOMAIN}`;
-    expect(await create(laptop, env.ACCOUNT_ID, { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: 'Add an allowed email domain first: invitations go only to addresses at allowed domains' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: 'Add an allowed email domain or address first: invitations go only to addresses allowed there' } });
     await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
-    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com isn’t an allowed email domain: an Owner or Admin adds it first' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com is a public email provider: an Owner or Admin allows the one address ada@gmail.com first, under Invites' } });
+    expect(await vault().addAllowedDomain({ domain: 'gmail.com', actor: env.ACCOUNT_ID })).toMatchObject({ error: { code: 'DOMAIN_REFUSED' } });
     expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '“ada” isn’t an email address' } });
     expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Admin) can\'t change Owners' } });
     const invite = link(laptop);
@@ -366,6 +367,17 @@ describe('team invitations', () => {
     expect(await create(admin, 'p-admin-ledger', { email: email.toUpperCase() })).toMatchObject({ error: { code: 'INVITE_EMAIL_TAKEN', message: `${email} already has a pending invitation: resend it instead` } });
     expect((await join(invite)).status).toBe(200);
     expect(await create(admin, 'p-admin-ledger', { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_TAKEN', message: `${email} is already on the team` } });
+  });
+
+  it('admits one allowed address at a public provider and no other address there; removing it revokes its invitation', async () => {
+    const laptop = await browser();
+    await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
+    expect(await vault().addAllowedDomain({ domain: 'Ben@Gmail.com', actor: env.ACCOUNT_ID })).toMatchObject({ status: 'ok', value: { domain: 'ben@gmail.com' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'cal@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED' } });
+    const ben = await created(laptop, env.ACCOUNT_ID, { email: 'ben@gmail.com' });
+    expect(ben).toMatchObject({ email: 'ben@gmail.com', status: 'pending' });
+    expect(await vault().removeAllowedDomain({ domain: 'ben@gmail.com', actor: env.ACCOUNT_ID })).toMatchObject({ status: 'ok', value: { revokedInvites: 1 } });
+    expect((await vault().teamInvites()).find((invite) => invite.inviteId === ben.inviteId)?.status).not.toBe('pending');
   });
 
   it('replaces the link on a resend, cancels a removed person\'s invitation, and invites a returning address back as the same person', async () => {

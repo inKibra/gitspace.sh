@@ -338,26 +338,40 @@ export function credentialRevokeNeedsStepUp(kind: PersonCredentialKind): boolean
 /** Free email providers: allowing one would let anyone with a free address be invited. */
 export const PUBLIC_EMAIL_DOMAINS: readonly string[] = ['gmail.com', 'outlook.com', 'hotmail.com', 'yahoo.com', 'icloud.com', 'proton.me'];
 const DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/u;
+const EMAIL = /^[^\s@]+@([^\s@]+)$/u;
 
-/** Null when `domain` (lowercase, without the @) may be added to the allowed email domains `allowed`, else why not. */
-export function allowedDomainRefusal(domain: string, allowed: readonly string[]): string | null {
-  if (!DOMAIN.test(domain)) return `“${domain}” isn’t a domain: use the part after the @, like studio.crumbco.example`;
-  if (allowed.includes(domain)) return `@${domain} is already allowed`;
-  if (PUBLIC_EMAIL_DOMAINS.includes(domain)) return `@${domain} is a public email provider: allowing it would let anyone with a free address be invited`;
+/** An allowed-list entry as people read it: `@domain` for a domain, the address itself for one address. */
+export function allowedEntryLabel(entry: string): string {
+  return entry.includes('@') ? entry : `@${entry}`;
+}
+
+/** Null when `entry` (lowercase, without a leading @) may be added to the allowed list `allowed`, else why not. An entry
+ * is a domain, which admits every address there, or one address, which admits only itself, a public provider's too. */
+export function allowedDomainRefusal(entry: string, allowed: readonly string[]): string | null {
+  const addressDomain = EMAIL.exec(entry)?.[1];
+  if (addressDomain !== undefined) {
+    if (!DOMAIN.test(addressDomain)) return `“${entry}” isn’t an email address`;
+    return allowed.includes(entry) ? `${entry} is already allowed` : null;
+  }
+  if (!DOMAIN.test(entry)) return `“${entry}” isn’t a domain or an address: use the part after the @, like studio.crumbco.example, or one person’s address`;
+  if (allowed.includes(entry)) return `@${entry} is already allowed`;
+  if (PUBLIC_EMAIL_DOMAINS.includes(entry)) return `@${entry} is a public email provider: allowing it would let anyone with a free address be invited. Allow the one address instead, like name@${entry}`;
   return null;
 }
 
 /** A team invitation's link lasts seven days (TEAMS-DESIGN question 2). */
 export const TEAM_INVITE_TTL_MS = 7 * 24 * 60 * 60_000;
-const EMAIL = /^[^\s@]+@([^\s@]+)$/u;
 
-/** Null when `email` (lowercase) may be invited while `allowed` are the allowed email domains, else why not. A public
- * provider is never allowed, so its addresses are refused too. */
+/** Null when `email` (lowercase) may be invited while `allowed` is the allowed list, else why not: the address itself is
+ * on it, or its domain is. A public provider's domain is never on it, so its addresses need their own entry. */
 export function inviteEmailRefusal(email: string, allowed: readonly string[]): string | null {
   const domain = EMAIL.exec(email)?.[1];
   if (domain === undefined || !DOMAIN.test(domain)) return `“${email}” isn’t an email address`;
-  if (allowed.length === 0) return 'Add an allowed email domain first: invitations go only to addresses at allowed domains';
-  if (!allowed.includes(domain)) return `@${domain} isn’t an allowed email domain: an Owner or Admin adds it first`;
+  if (allowed.includes(email)) return null;
+  if (allowed.length === 0) return 'Add an allowed email domain or address first: invitations go only to addresses allowed there';
+  if (!allowed.includes(domain)) return PUBLIC_EMAIL_DOMAINS.includes(domain)
+    ? `@${domain} is a public email provider: an Owner or Admin allows the one address ${email} first, under Invites`
+    : `@${domain} isn’t an allowed email domain: an Owner or Admin adds it first`;
   return null;
 }
 
