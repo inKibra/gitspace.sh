@@ -384,6 +384,10 @@ const drive = { project: 'workspace.claim', drive: true } as const satisfies Pro
 const workspaceWrite = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
 const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
 const inference = { account: 'account.inference' } as const satisfies ProcedurePolicy;
+/** Opening, typing into or stopping a terminal: a holder of the workspace, and on a team machine, or someone else's,
+ * an Owner or Admin. A shell runs unsandboxed as the machine's user, which reads the machine's key, the team SSH key and
+ * every checkout on it; on their own machine (`ownedMachineOf`) the holder alone (`drive`). */
+const terminalDrive = { account: 'account.resources', project: 'workspace.claim', drive: true } as const satisfies ProcedurePolicy;
 const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
 const settings = { project: 'project.settings' } as const satisfies ProcedurePolicy;
 const environment = { project: 'environment.approve' } as const satisfies ProcedurePolicy;
@@ -786,14 +790,14 @@ export const PROCEDURE_POLICY = {
   'workspace.notes.include': visible,
   'workspace.notes.takeBack': visible,
   // Terminals run on a ready machine already attached to the workspace (`runtimeTerminalMachine`): reading is any
-  // project member's (`visible`), and opening, typing into or stopping one is the handle holder's (`drive`).
+  // project member's (`visible`); opening, typing into or stopping one is `terminalDrive`.
   'terminals.events': visible,
   'terminals.live': visible,
   'terminals.list': visible,
-  'terminals.create': drive,
+  'terminals.create': terminalDrive,
   'terminals.read': visible,
-  'terminals.send': drive,
-  'terminals.stop': drive,
+  'terminals.send': terminalDrive,
+  'terminals.stop': terminalDrive,
   'people.list': view,
   'people.get': personal,
   // Presence is filtered per viewer. Connections and revocations are anyone's own; another person's take the handler's
@@ -918,10 +922,11 @@ const TEAM_CONNECTION_PROCEDURES: Readonly<Record<string, true>> = {
   'mcp.composio.authorize': true, 'mcp.composio.reconnect': true, 'mcp.composio.refresh': true, 'mcp.composio.updateTools': true, 'mcp.composio.disconnect': true,
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 
-/** The `machine.*` procedures a person may call on their own machine (P5) with no account action; on a team machine,
- * or someone else's, they need the table's `account.resources`. */
+/** The procedures that need no account action on the caller's own machine (P5): `machine.*`, and terminals, which still
+ * need the workspace's handle (`terminalDrive`); on a team machine, or someone else's, they need the table's. */
 const MACHINE_OWNER_PROCEDURES: Readonly<Record<string, true>> = {
   'machine.updateNotes': true, 'machine.updateAgentAttach': true, 'machine.sleep': true, 'machine.resume': true, 'machine.destroy': true, 'machine.remove': true,
+  'terminals.create': true, 'terminals.send': true, 'terminals.stop': true,
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 
 /** The machine whose owner decides the policy of a call to `path` (`procedurePolicyFor`), or null. */

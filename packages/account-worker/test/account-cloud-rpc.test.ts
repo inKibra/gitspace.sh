@@ -2195,6 +2195,13 @@ describe('the account policy by account role', () => {
       expect(await call(member, 'machine.updateNotes', notes(team))).toEqual(forbidden);
       expect(await call(member, 'machine.updateNotes', notes(theirs))).toEqual(forbidden);
       expect(await call(member, 'machine.remove', { machineId: theirs })).toEqual(forbidden);
+      // A shell runs unsandboxed as the machine's user: opening, typing into or stopping a terminal on a team machine, or
+      // someone else's, is Owners' and Admins'; on their own machine only the workspace's handle decides.
+      const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });
+      expect(await call(member, 'terminals.create', terminal(team))).toEqual(forbidden);
+      expect(await call(member, 'terminals.send', { ...terminal(theirs), name: 'shell', data: 'ls\r' })).toEqual(forbidden);
+      expect(await call(member, 'terminals.stop', { ...terminal(team), name: 'shell' })).toEqual(forbidden);
+      expect(await call(member, 'terminals.create', terminal(own))).not.toEqual(forbidden);
       // Giving a machine, even their own, is Owners' and Admins'.
       expect(await call(member, 'machine.setOwner', { machineId: own, owner: null })).toEqual(forbidden);
       expect(parse((await call(admin, 'machine.setOwner', { machineId: team, owner: member.principalId })).text)).toMatchObject({ status: 'ok', value: { id: team, owner: member.principalId } });
