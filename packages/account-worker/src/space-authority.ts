@@ -1453,6 +1453,63 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         deliver: (workspaceId, answer) => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).projectAnswer({ projectId: input.projectId, workspaceId }, answer) });
       return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, text);
     }
+    if (open && asked.tool?.name === 'space_api') {
+      if (!actor.canApprove) throw new Error('Human approval capability required');
+      const decision = RuntimeApprovalAnswerSchema.safeParse(input.answer);
+      if (!decision.success) throw new Error('An approval answer is { approved, note }');
+      const payload = z.object({
+        versionHash: z.string().min(1),
+        apiUrl: z.string().optional(),
+        oidcDiscoveryUrl: z.string().optional(),
+      }).safeParse(asked.tool.args);
+      if (!payload.success) throw new Error('Invalid Space API approval card payload');
+      const { profile } = await principalObject(this.env.USER_SETTINGS, actor.principalId).get(actor.deviceId);
+      const personName = profile.displayName.trim() || profile.handle || 'the user';
+      const { api, id } = this.spaceApiController(input);
+      const note = decision.data.note?.trim() || null;
+      let replyText: string;
+      if (decision.data.approved) {
+        await api.approve({ versionHash: payload.data.versionHash, approvedBy: personName });
+        replyText = `Space API approved and activated (${payload.data.versionHash}) by ${personName}.${payload.data.apiUrl ? ` Endpoint: ${payload.data.apiUrl}.` : ''}${payload.data.oidcDiscoveryUrl ? ` OIDC discovery: ${payload.data.oidcDiscoveryUrl}.` : ''}${note ? ` Note: ${note}` : ''} You may now mint OIDC tokens and wire up your service.`;
+      } else {
+        api.declineProposal();
+        replyText = note
+          ? `Changes requested on Space API proposal (${payload.data.versionHash}) by ${personName}: ${note}`
+          : `Space API proposal (${payload.data.versionHash}) was declined by ${personName}.`;
+      }
+      this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+      this.auditPrompt({ actor: actor.principalId, action: 'approval.space_api', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { versionHash: payload.data.versionHash, decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
+      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, replyText);
+    }
+    if (open && asked.tool?.name === 'space_automations') {
+      if (!actor.canApprove) throw new Error('Human approval capability required');
+      const decision = RuntimeApprovalAnswerSchema.safeParse(input.answer);
+      if (!decision.success) throw new Error('An approval answer is { approved, note }');
+      const payload = z.object({
+        projectId: z.string().min(1),
+        automationId: z.string().min(1),
+        revision: z.number().int().min(1),
+        name: z.string().min(1),
+      }).safeParse(asked.tool.args);
+      if (!payload.success) throw new Error('Invalid codemode automation approval card payload');
+      const { profile } = await principalObject(this.env.USER_SETTINGS, actor.principalId).get(actor.deviceId);
+      const personName = profile.displayName.trim() || profile.handle || 'the user';
+      const automations = accountObject(this.env.PROJECT_AUTOMATIONS, `${this.env.ACCOUNT_ID}:${payload.data.projectId}`);
+      const note = decision.data.note?.trim() || null;
+      let replyText: string;
+      if (decision.data.approved) {
+        const outcome = await automations.approve({ projectId: payload.data.projectId, automationId: payload.data.automationId, revision: payload.data.revision, by: { principalId: actor.principalId, name: personName } });
+        if (outcome.status !== 'ok') throw new Error('Automation proposal could not be approved (it may have been superseded)');
+        replyText = `Codemode automation "${payload.data.name}" approved and switched on by ${personName}.${note ? ` Note: ${note}` : ''}`;
+      } else {
+        await automations.delete({ projectId: payload.data.projectId, automationId: payload.data.automationId });
+        replyText = note
+          ? `Changes requested on codemode automation "${payload.data.name}" by ${personName}: ${note}`
+          : `Codemode automation "${payload.data.name}" proposal was declined by ${personName}.`;
+      }
+      this.auditPrompt({ actor: actor.principalId, action: 'approval.codemode_automation', subject: null, viaDevice: actor.deviceId, projectId: input.projectId, workspaceId: input.workspaceId, detail: { automationId: payload.data.automationId, revision: String(payload.data.revision), decision: decision.data.approved ? 'approved' : note ? 'changes_requested' : 'declined' } }, input);
+      return runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person }, replyText);
+    }
     const result = await runtime.answer(input, { deviceId: actor.deviceId, canApprove: actor.canApprove, person });
     // A proposed plan is an approval question with no tool; deciding it is recorded once the runtime took the answer.
     const plan = open && asked.kind === 'approval' && asked.tool === undefined ? RuntimeApprovalAnswerSchema.safeParse(input.answer) : null;
@@ -2080,6 +2137,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   private spaceApiServices(id: { projectId: string; workspaceId: string }): CodemodeHostServices {
     const base = createProjectCodemodeServices(this.env, id.projectId, id.workspaceId);
     const drive = workspaceDrive(this.env, id);
+    const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
+    const projectRepo = async (): Promise<string | null> => {
+      const summary = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${id.projectId}`).getProject();
+      const ref = summary?.repositoryReference ?? null;
+      if (!ref) return null;
+      const { githubRepositoryOf } = await import('@gitspace/protocol/github');
+      return githubRepositoryOf(ref);
+    };
     return {
       ...base,
       artifacts: {
@@ -2092,6 +2157,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
           const clean = path.replace(/^\/+/u, '');
           return drive.write(`space-api/${clean}`, contentType ?? 'application/json', new TextEncoder().encode(content));
         },
+      },
+      github: {
+        prSnapshot: async (num?: number) => {
+          const repo = await projectRepo();
+          if (!repo || num === undefined) return null;
+          const settling = await githubApp.pullRequestSettling(repo, num, []);
+          const copy = structuredClone(settling);
+          settling[Symbol.dispose]();
+          return { repository: repo, number: num, headSha: copy.headSha, suites: copy.suites, reviewBots: copy.reviewBots };
+        },
+        listCommits: async (num?: number) => {
+          const repo = await projectRepo();
+          if (!repo || num === undefined) return [];
+          return githubApp.pullRequestFiles(repo, num);
+        },
+        listCheckRuns: async () => [],
       },
     };
   }
@@ -2110,25 +2191,39 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   async spaceApiPropose(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; proposedBy: string; reason: string }): Promise<string> {
-    return JSON.stringify(await this.spaceApiController(identity).api.propose(input));
+    const { api, id } = this.spaceApiController(identity);
+    const view = await api.propose(input);
+    this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+    return JSON.stringify(view);
   }
 
   async spaceApiApprove(identity: { projectId: string; workspaceId: string }, input: { versionHash: string; approvedBy: string }): Promise<string> {
-    return JSON.stringify(await this.spaceApiController(identity).api.approve(input));
+    const { api, id } = this.spaceApiController(identity);
+    const view = await api.approve(input);
+    this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+    return JSON.stringify(view);
   }
 
   async spaceApiSaveDirect(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; approvedBy: string }): Promise<string> {
-    return JSON.stringify(await this.spaceApiController(identity).api.saveDirect(input));
+    const { api, id } = this.spaceApiController(identity);
+    const view = await api.saveDirect(input);
+    this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+    return JSON.stringify(view);
   }
 
   spaceApiDecline(identity?: { projectId: string; workspaceId: string }): string {
-    return JSON.stringify(this.spaceApiController(identity).api.declineProposal());
+    const { api, id } = this.spaceApiController(identity);
+    const view = api.declineProposal();
+    this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+    return JSON.stringify(view);
   }
 
   spaceApiDisable(identity?: { projectId: string; workspaceId: string }): string {
-    return JSON.stringify(this.spaceApiController(identity).api.disable());
+    const { api, id } = this.spaceApiController(identity);
+    const view = api.disable();
+    this.liveNotify([{ ...workspaceLiveKey(id.workspaceId, 'space-api', id.projectId), version: Date.now() }]);
+    return JSON.stringify(view);
   }
-
   async spaceApiTest(identity: { projectId: string; workspaceId: string }, inputJson: string): Promise<string> {
     const input = JSON.parse(inputJson) as { draft: SpaceApiDraftInput; request: SpaceApiInvokeRequest; shadowState?: CodemodeJson };
     const { api, id } = this.spaceApiController(identity);

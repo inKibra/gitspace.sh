@@ -57,7 +57,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [codemodeAllow, setCodemodeAllow] = useState<CodemodeAllow>(
     source?.action.kind === 'codemode'
       ? source.action.allow
-      : { models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' },
+      : { models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' },
   );
   const [codemodeMaxCalls, setCodemodeMaxCalls] = useState(source?.action.kind === 'codemode' ? source.action.maxModelCalls : 4);
   const [codemodeTimeoutMs, setCodemodeTimeoutMs] = useState(source?.action.kind === 'codemode' ? source.action.timeoutMs : 15_000);
@@ -396,6 +396,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           </div>
           <div className="flex flex-wrap items-center gap-4">
             <Switch label="Web search" checked={codemodeAllow.webSearch} onToggle={() => setCodemodeAllow(c => ({ ...c, webSearch: !c.webSearch }))} />
+            <Switch label="Web fetch" checked={codemodeAllow.webFetch} onToggle={() => setCodemodeAllow(c => ({ ...c, webFetch: !c.webFetch }))} />
             <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />

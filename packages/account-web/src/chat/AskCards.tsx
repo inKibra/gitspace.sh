@@ -16,6 +16,7 @@ import { CLOSED_REASON, QuestionCardsContext } from '../QuestionCards.js';
 import { TakeoverCard } from '../TakeoverCard.js';
 import { SecureInputCard } from '../SecureInputCard.js';
 import { McpElicitationCard } from '../McpElicitationCard.js';
+import { CodemodeApprovalCard } from '../codemode/CodemodeApprovalCard.js';
 import { ToolGroup } from './ToolGroup.js';
 import type { ItemInteractionProps, TranscriptItemState } from './TranscriptItemView.js';
 import type { TurnTranscriptProps } from './TurnTranscript.js';
@@ -176,6 +177,9 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
     if (onStateChange) onStateChange({ answers: undefined });
     else setLocal((previous) => ({ ...previous, answers: undefined }));
   }, [stagedAt, onStateChange]);
+  if (cards && question?.kind === 'approval' && (question.tool?.name === 'space_api' || question.tool?.name === 'space_automations')) {
+    return <CodemodeApprovalCard question={question} cards={cards} />;
+  }
   const stored = question ? questionState(question) : 'open';
   if (question && stored !== 'open') {
     const ended = stored === 'closed' && question.closed ? CLOSED_REASON[question.closed.reason] : 'answered';

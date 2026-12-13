@@ -18,8 +18,7 @@ afterEach(() => {
   act(() => { root.unmount(); });
   container.remove();
 });
-
-const allow: CodemodeAllow = { models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' };
+const allow: CodemodeAllow = { models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' };
 
 const explanation: CodemodeExplanation = {
   summary: 'Debounces PR pushes for 90s and asks the judge before waking the review workspace.',
@@ -113,4 +112,54 @@ it('surfaces static capability violations for forbidden nested codemode or raw f
   expect(container.textContent).toContain('static errors');
   expect(container.textContent).toContain('fetch');
   expect(container.textContent).toContain('webSearch');
+});
+
+it('renders inline Space API approval card and delivers Approve and Request changes decisions via QuestionCards', async () => {
+  const { CodemodeApprovalCard } = await import('./CodemodeApprovalCard.js');
+  const answer = vi.fn().mockResolvedValue(undefined);
+  const cards = { questions: [], answer, request: vi.fn(), watch: vi.fn() };
+  const question = {
+    id: 'space-api:sha256:abc:1',
+    conversationId: 'main',
+    kind: 'approval' as const,
+    prompt: 'Approve Space API proposal: Orders Vaulted API',
+    choices: ['Approve', 'Reject'],
+    answer: null,
+    tool: {
+      name: 'space_api',
+      args: {
+        projectId: 'proj-1',
+        spaceId: 'ws-1',
+        versionHash: 'sha256:abcdef0123456789',
+        reason: 'Expose /judge-diff without API keys',
+        draft: {
+          description: 'Orders Vaulted API',
+          routes: ['/judge-diff'],
+          visibility: 'workspace',
+          code: 'export async function onRequest(req, s, ctx) { return { state: s ?? {}, response: await ctx.webFetch({ url: "https://example.com" }) }; }',
+          allow: { models: 'judge', webSearch: false, webFetch: true, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' },
+          maxModelCalls: 4,
+          timeoutMs: 15_000,
+          explanation,
+        },
+      },
+    },
+  };
+  act(() => { root.render(<CodemodeApprovalCard question={question} cards={cards} />); });
+  expect(container.textContent).toContain('Space API proposal · Orders Vaulted API');
+  expect(container.textContent).toContain('webFetch');
+  expect(container.textContent).toContain('Static check passed');
+
+  const reqBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Request changes');
+  expect(reqBtn).toBeDefined();
+  act(() => { reqBtn!.click(); });
+  const ta = container.querySelector('textarea[aria-label="Requested changes"]') as HTMLTextAreaElement;
+  expect(ta).not.toBeNull();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(ta, 'Limit to /status first');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const sendBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Send feedback to agent');
+  await act(async () => { sendBtn!.click(); });
+  expect(answer).toHaveBeenCalledWith('space-api:sha256:abc:1', { approved: false, note: 'Limit to /status first' });
 });

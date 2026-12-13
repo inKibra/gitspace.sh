@@ -4,6 +4,9 @@ import { useState, type ReactElement } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import type { SpaceApiDryRunResponse, SpaceApiOidcTokenGrant } from '@gitspace/protocol/codemode-unit';
 import { rpcClient } from '../rpc-client.js';
+import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
+import { useLiveChanges } from '../live-notices.js';
+import { useEventRefresh } from '../SynchronizationProvider.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
 import { SectionTitle } from './inspector-shared.js';
@@ -17,6 +20,7 @@ export interface SpaceApiPanelProps {
 export function SpaceApiPanel({ projectId, spaceId }: SpaceApiPanelProps): ReactElement {
   const shape = useShape();
   const query = useResultQuery(rpcClient.spaceApi.get, { projectId, spaceId });
+  useEventRefresh(useLiveChanges(workspaceLiveKey(spaceId, 'space-api', projectId)), () => query.refetch());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<SpaceApiOidcTokenGrant | null>(null);
@@ -134,7 +138,7 @@ export function SpaceApiPanel({ projectId, spaceId }: SpaceApiPanelProps): React
     {!active && !proposal ? <div className={`${shape.container} flex flex-col gap-1.5 border border-border bg-surface-1 p-3 text-caption text-muted-foreground`}>
       <p>No Space API is installed on this workspace yet.</p>
       <p>Ask the workspace agent to propose one with <span className="font-mono text-foreground">tools.space_api({'{ method: "propose", ... }'})</span> — it gives local apps and Playwright runners a zero-API-key, ES256 OIDC-authenticated endpoint backed by the project inference profile and Durable Object SQLite state.</p>
-      {data ? <p className="font-mono text-[11px] text-foreground">GITSPACE_SPACE_API_URL={data.apiUrl}</p> : null}
+      {data ? <p className="break-all font-mono text-[11px] text-foreground">GITSPACE_SPACE_API_URL={data.apiUrl}</p> : null}
     </div> : null}
 
     {proposal ? <div className={`${shape.container} flex flex-col gap-3 border border-amber-500/40 bg-amber-500/5 p-3`}>

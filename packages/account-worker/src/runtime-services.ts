@@ -1369,7 +1369,25 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         switch (args.method) {
           case 'list': return completed(input, await automations.list(projectId));
           case 'test': return completed(input, automationValue(await automations.testDraft({ projectId, draft: { ...args.draft, enabled: true }, requestedBy: 'a person' })));
-          case 'propose': return completed(input, automationValue(await automations.propose({ projectId, automationId: args.automationId, draft: { ...args.draft, enabled: false }, conversationId: input.conversationId, asked: args.asked, reason: args.reason })));
+          case 'propose': {
+            const proposed = automationValue(await automations.propose({ projectId, automationId: args.automationId, draft: { ...args.draft, enabled: false }, conversationId: input.conversationId, asked: args.asked, reason: args.reason }));
+            if (args.draft.action.kind === 'codemode' && typeof proposed === 'object' && proposed !== null && 'id' in proposed && 'revision' in proposed) {
+              const auto = proposed as { id: string; revision: number; name: string; action: unknown };
+              const questionId = `space-automation:${auto.id}:${auto.revision}:${crypto.randomUUID()}`;
+              await options.runtime().harness.commit(async tx => {
+                await postQuestion(tx, {
+                  id: questionId,
+                  conversationId: input.conversationId,
+                  kind: 'approval',
+                  prompt: `Approve codemode automation "${auto.name}"?`,
+                  choices: [APPROVE, REJECT],
+                  tool: { name: 'space_automations', args: { projectId, automationId: auto.id, revision: auto.revision, name: auto.name, reason: args.reason, asked: args.asked, action: auto.action as never } },
+                });
+              }, BACKGROUND_CONTEXT);
+              return completed(input, { ...auto, approvalQuestionId: questionId, awaitingApproval: true });
+            }
+            return completed(input, proposed);
+          }
           case 'disable': return completed(input, automationValue(await automations.disable({ projectId, automationId: args.automationId })));
           case 'delete': return completed(input, automationValue(await automations.delete({ projectId, automationId: args.automationId })));
         }
@@ -1383,7 +1401,48 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         switch (args.method) {
           case 'get': return completed(input, { ...(JSON.parse(await space.spaceApiView(identity)) as Record<string, unknown>), apiUrl, oidcDiscoveryUrl });
           case 'test': return completed(input, JSON.parse(await space.spaceApiTest(identity, JSON.stringify({ draft: args.draft, request: args.request, ...(args.shadowState === undefined ? {} : { shadowState: args.shadowState }) }))));
-          case 'propose': return completed(input, { ...(JSON.parse(await space.spaceApiPropose(identity, { draft: args.draft, proposedBy: `workspace:${identity.workspaceId}`, reason: args.reason })) as Record<string, unknown>), apiUrl, oidcDiscoveryUrl });
+          case 'propose': {
+            const view = JSON.parse(await space.spaceApiPropose(identity, { draft: args.draft, proposedBy: `workspace:${identity.workspaceId}`, reason: args.reason })) as {
+              active?: { code?: string } | null;
+              proposal?: { versionHash: string; draft: Record<string, unknown>; reason: string } | null;
+            };
+            let approvalQuestionId: string | null = null;
+            if (view.proposal) {
+              const proposal = view.proposal;
+              approvalQuestionId = await options.runtime().harness.commit(async tx => {
+                const doc = await tx.doc(QuestionsDoc);
+                const nowIso = new Date().toISOString();
+                for (const item of doc.items) {
+                  if (item.conversationId === input.conversationId && questionState(item) === 'open' && item.tool?.name === 'space_api') {
+                    item.closed = { reason: 'dismissed', at: nowIso };
+                  }
+                }
+                const id = `space-api:${proposal.versionHash}:${crypto.randomUUID()}`;
+                await postQuestion(tx, {
+                  id,
+                  conversationId: input.conversationId,
+                  kind: 'approval',
+                  prompt: `Approve Space API proposal: ${String(proposal.draft.description ?? 'Workspace Space API')}`,
+                  choices: [APPROVE, REJECT],
+                  tool: {
+                    name: 'space_api',
+                    args: {
+                      projectId: identity.projectId,
+                      spaceId: identity.workspaceId,
+                      versionHash: proposal.versionHash,
+                      draft: proposal.draft as never,
+                      previousCode: view.active?.code ?? null,
+                      reason: args.reason,
+                      apiUrl,
+                      oidcDiscoveryUrl,
+                    },
+                  },
+                });
+                return id;
+              }, BACKGROUND_CONTEXT);
+            }
+            return completed(input, { ...view, apiUrl, oidcDiscoveryUrl, approvalQuestionId, awaitingApproval: true, note: 'An inline Approval Card has been posted in chat and added to Needs you; your workspace will be notified automatically once approved or if changes are requested.' });
+          }
           case 'mintOidcToken': return completed(input, { ...await space.spaceApiMintOidcToken(identity, { issuer: origin, subject: `workspace:${identity.workspaceId}:service:${args.subject}`, ...(args.ttlSeconds === undefined ? {} : { ttlSeconds: args.ttlSeconds }) }), apiUrl, oidcDiscoveryUrl });
           case 'state': return completed(input, JSON.parse(await space.spaceApiChannels(identity)));
           case 'resetChannel': return completed(input, { channel: args.channel, reset: await space.spaceApiResetChannel(identity, args.channel) });

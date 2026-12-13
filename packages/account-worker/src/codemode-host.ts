@@ -21,7 +21,7 @@ import {
   type CodemodeTimerView,
 } from '@gitspace/protocol/codemode-unit';
 import { accountObject } from './account-objects.js';
-import type { Models } from '@earendil-works/pi-ai';
+import type { ProfileModels } from '@gitspace/runtime-core/inference';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 
 const MAX_OUTPUT_BYTES = 65_536;
@@ -278,6 +278,7 @@ export interface CodemodeHostServices {
   judge?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   completion?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   webSearch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
+  webFetch?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   generateImage?(args: unknown, signal?: AbortSignal): Promise<unknown>;
   artifacts?: {
     read(path: string): Promise<unknown>;
@@ -432,6 +433,14 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
       });
     }
 
+    webFetch(args: unknown) {
+      return runCap('ctx.webFetch', 'web fetch', false, async () => {
+        if (!allow.webFetch) throw new Error('ctx.webFetch is not granted by allow.webFetch');
+        if (!params.services.webFetch) throw new Error('Web fetch service is not configured');
+        return params.services.webFetch(args, controller.signal);
+      });
+    }
+
     generateImage(args: unknown) {
       return runCap('ctx.generateImage', 'image generation', true, async () => {
         if (!allow.generateImage) throw new Error('ctx.generateImage is not granted by allow.generateImage');
@@ -506,6 +515,7 @@ export default class Sandbox extends WorkerEntrypoint {
       judgeBatch: items => unwrap(cap.judgeBatch(items)),
       completion: args => unwrap(cap.completion(args)),
       webSearch: args => unwrap(cap.webSearch(args)),
+      webFetch: args => unwrap(cap.webFetch(args)),
       generateImage: args => unwrap(cap.generateImage(args)),
       artifacts: Object.freeze({
         read: path => unwrap(cap.artifactsRead(path)),
@@ -579,7 +589,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
   let loaded: Promise<{
     profileId: string;
     settings: InferenceProfile['settings'];
-    models: Models;
+    models: ProfileModels;
   }> | null = null;
 
   const ensureModels = () => {
@@ -649,6 +659,92 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         ensureModels(),
       ]);
       return runProfileCompletion(runtime.models, args, signal, runtime.settings);
+    },
+    async webSearch(rawArgs, signal) {
+      const parsed = z.object({
+        query: z.string().min(1).max(1_000),
+        limit: z.number().int().min(1).max(20).optional(),
+      }).parse(rawArgs);
+      const [{ DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch }, { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, parseServiceSelector }, runtime] = await Promise.all([
+        import('agents/websearch'),
+        import('@gitspace/protocol/inference'),
+        ensureModels(),
+      ]);
+      const configured = runtime.settings.search;
+      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Services.');
+      const selector = typeof configured === 'string' ? configured : DEFAULT_SEARCH_SELECTOR;
+      const target = parseServiceSelector(selector);
+      if (!target) throw new Error(`Invalid search selector: ${selector}`);
+      const limit = parsed.limit ?? DEFAULT_WEB_SEARCH_LIMIT;
+      if (target.provider === 'cloudflare') {
+        const providers: Readonly<Record<string, 'ceramic' | 'linkup' | 'exa'>> = { ceramic: 'ceramic', linkup: 'linkup', exa: 'exa' };
+        const provider = Object.hasOwn(providers, target.id) ? providers[target.id] : undefined;
+        if (!provider) throw new Error(`Unknown websearch provider: ${target.id}`);
+        const response = await createAIWebSearch({ binding: env.AI, provider }).search({ query: parsed.query, limit }, { ...(signal ? { signal } : {}) });
+        return {
+          query: parsed.query,
+          provider: selector,
+          answer: null,
+          results: response.items.slice(0, limit).map(item => ({
+            title: item.title,
+            url: item.url,
+            ...(item.description ? { description: item.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : {}),
+            ...(item.lastModifiedDate ? { lastModified: item.lastModifiedDate } : {}),
+          })),
+        };
+      }
+      const model = runtime.models.getModel(target.provider, target.id);
+      if (!model || !(await runtime.models.getAvailable(target.provider)).some(a => a.id === target.id)) {
+        throw new Error(`Web search uses ${selector}: no credential of this profile can use that model`);
+      }
+      const found = await runtime.models.webSearch(model, { query: parsed.query, limit }, signal);
+      return {
+        query: parsed.query,
+        provider: selector,
+        answer: found.answer,
+        results: found.results.slice(0, limit).map(r => r.description ? { ...r, description: r.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : r),
+      };
+    },
+    async webFetch(rawArgs, signal) {
+      const [{ RuntimeWebFetchArgumentsSchema }, { publicFetch }, { fetchWeb, windowWebFetchPage }] = await Promise.all([
+        import('@gitspace/protocol-runtime'),
+        import('./public-fetch.js'),
+        import('agents/webfetch'),
+      ]);
+      const parsed = RuntimeWebFetchArgumentsSchema.parse(rawArgs);
+      const page = await fetchWeb(
+        { url: parsed.url, ...(parsed.format ? { format: parsed.format } : {}) },
+        { binding: env.AI, fetch: publicFetch, ...(signal ? { signal } : {}) },
+      );
+      const windowed = windowWebFetchPage(page, parsed.offset === undefined ? {} : { offset: parsed.offset });
+      return { ...windowed, url: page.url, status: page.status, contentType: page.contentType };
+    },
+    async generateImage(rawArgs, signal) {
+      const parsed = z.object({
+        prompt: z.string().min(1).max(4_000),
+        model: z.string().min(1).max(200).optional(),
+        aspectRatio: z.string().max(32).optional(),
+        size: z.string().max(32).optional(),
+      }).parse(rawArgs);
+      const [{ SERVICE_OFF, defaultServiceSelector, parseServiceSelector }, { chooseProfileImageModel, generateProfileImage }, { workersAiImage }, { aiOffers }, runtime] = await Promise.all([
+        import('@gitspace/protocol/inference'),
+        import('@gitspace/runtime-core/inference'),
+        import('./workers-ai-images.js'),
+        import('./ai-offer.js'),
+        ensureModels(),
+      ]);
+      const configured = runtime.settings.images;
+      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Services.');
+      const selected = parsed.model ?? (typeof configured === 'string' ? configured : undefined);
+      const target = selected === undefined ? null : parseServiceSelector(selected);
+      const selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));
+      if (target?.provider !== 'cloudflare') {
+        const model = await chooseProfileImageModel(runtime.models, runtime.settings, selected, signal);
+        if (model) return generateProfileImage(runtime.models, model, parsed as never, signal);
+        if (selected !== undefined) throw new Error(`Image generation uses ${selector}: no credential of this profile can use that model`);
+      }
+      if (selector === SERVICE_OFF) throw new Error("This install's AI offers no image model and this profile has none");
+      return [await workersAiImage(env.AI, selector.slice('cloudflare/'.length), parsed as never, signal)];
     },
   };
 }
