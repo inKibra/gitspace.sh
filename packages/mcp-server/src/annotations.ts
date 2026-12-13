@@ -862,6 +862,76 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "automations.codemodeChannels": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "automations.codemodeReceipts": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "automations.resetCodemodeChannel": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "automations.fireCodemodeTimer": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "spaceApi.get": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.approve": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.decline": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.save": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.disable": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.test": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.resetChannel": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "spaceApi.mintOidcToken": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "spaceApi.rotateOidcKeys": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
   "chatter.watch": {
     "readOnlyHint": true,
     "openWorldHint": false

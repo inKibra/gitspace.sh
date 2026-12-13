@@ -4,6 +4,9 @@ import { useState, type ReactElement, type ReactNode } from 'react';
 import { AUTOMATION_EVENT_LABEL, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, describeAutomationSchedule, type AutomationException, type AutomationMode, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
 import { formatRelativeTime } from '../relative-time.js';
+import { useResultQuery } from 'result-rpc/react';
+import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
+import { rpcClient } from '../rpc-client.js';
 import { Code, CodeList, ConditionReadback } from './AutomationConditions.js';
 import { RunBadge, TestResults } from './AutomationRuns.js';
 import { type AutomationsProject } from './AutomationsPage.js';
@@ -50,6 +53,49 @@ export interface CardHandlers {
   setException(automation: AutomationView, workspaceId: string, phase: AutomationMode, enabled: boolean | null): void;
 }
 
+
+/** Expandable Codemode Inspector inside an AutomationCard: auto-open for proposals, lazy-loads live channels & receipts. */
+function CodemodeAutomationDetails({ automation, busy, now }: { automation: AutomationView; busy: boolean; now: number }): ReactElement | null {
+  const [open, setOpen] = useState(automation.proposal !== null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const action = automation.action;
+  const loadLive = open && action.kind === 'codemode' && automation.proposal === null;
+  const channels = useResultQuery(rpcClient.automations.codemodeChannels, { projectId: automation.projectId, automationId: automation.id }, { enabled: loadLive });
+  const receipts = useResultQuery(rpcClient.automations.codemodeReceipts, { projectId: automation.projectId, automationId: automation.id, limit: 15 }, { enabled: loadLive });
+  if (action.kind !== 'codemode') return null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const refresh = () => { void channels.refetch(); void receipts.refetch(); };
+  const resetChannel = (channel: string) => {
+    setActionBusy(true);
+    void rpcClient.automations.resetCodemodeChannel({ projectId: automation.projectId, automationId: automation.id, channel })
+      .finally(() => { setActionBusy(false); refresh(); });
+  };
+  const fireTimer = (channel: string, key: string) => {
+    setActionBusy(true);
+    void rpcClient.automations.fireCodemodeTimer({ projectId: automation.projectId, automationId: automation.id, channel, key })
+      .finally(() => { setActionBusy(false); refresh(); });
+  };
+  return <div className="mt-3 flex min-w-0 flex-col gap-2 border-t border-border pt-3">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1 self-start text-caption font-medium text-muted-foreground hover:text-foreground">
+      <Chevron width={13} height={13} strokeWidth={1.75} />
+      {open ? 'Hide codemode flow, script & live state' : 'Inspect codemode flow, script & live state'}
+    </button>
+    {open ? <CodemodeInspector
+      code={action.code}
+      allow={action.allow}
+      maxModelCalls={action.maxModelCalls}
+      timeoutMs={action.timeoutMs}
+      explanation={action.explanation ?? null}
+      channels={channels.state === 'success' ? channels.value : []}
+      receipts={receipts.state === 'success' ? receipts.value : []}
+      busy={busy || actionBusy}
+      now={now}
+      onRefresh={loadLive ? refresh : undefined}
+      onResetChannel={loadLive ? resetChannel : undefined}
+      onFireTimer={loadLive ? fireTimer : undefined}
+    /> : null}
+  </div>;
+}
 /** The workspace exceptions to one automation, listed under a disclosure, each removable. */
 function Exceptions({ automation, exceptions, project, busy, now, onRemove }: { automation: AutomationView; exceptions: readonly AutomationException[]; project: AutomationsProject | undefined; busy: boolean; now: number; onRemove(exception: AutomationException): void }): ReactElement {
   const [open, setOpen] = useState(false);
@@ -122,6 +168,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
         <Row label="Then">{actionReadback(automation, project)}</Row>
         <Row label={action.kind === 'codemode' ? 'Summary' : 'Instruction'}><span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{action.kind === 'codemode' ? (action.explanation?.summary ?? action.code) : action.instruction}</span></Row>
       </dl>
+      <CodemodeAutomationDetails automation={automation} busy={busy} now={now} />
     </CardContent>
     {proposal ? <CardFooter><div className="flex w-full min-w-0 flex-col gap-3">
       <p className="flex items-start gap-2 text-body"><MessageChatCircle className="mt-0.5 shrink-0 text-muted-foreground" width={16} height={16} strokeWidth={1.5} /><span className="min-w-0 [overflow-wrap:anywhere]"><span className="text-muted-foreground">You asked: </span>“{proposal.asked}”</span></p>

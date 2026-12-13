@@ -69,6 +69,9 @@ export const CodemodeExplanationSchema = z.object({
   nodes: z.array(CodemodeFlowNodeSchema).max(24).default([]).describe('Nodes of the shared branching flow graph.'),
   edges: z.array(CodemodeFlowEdgeSchema).max(32).default([]).describe('Directed edges connecting nodes in the branching flow graph.'),
 }).strict();
+export type CodemodeFlowNodeKind = z.infer<typeof CodemodeFlowNodeKindSchema>;
+export type CodemodeFlowNode = z.infer<typeof CodemodeFlowNodeSchema>;
+export type CodemodeFlowEdge = z.infer<typeof CodemodeFlowEdgeSchema>;
 export type CodemodeExplanation = z.infer<typeof CodemodeExplanationSchema>;
 
 /** Code + declared capability manifest covered by `codemodeVersionHash`. */
@@ -445,3 +448,46 @@ export function codemodeActionPermitted(action: CodemodeReturnedAction | null | 
     ? null
     : `Returning ${action.kind} requires allow.workspaces = "wake" or "manage-phase-and-wake"`;
 }
+
+// ── Result-RPC Wire Codecs ──
+export const CodemodeJsonCodec = wire.serializable((value): value is CodemodeJson => CodemodeJsonSchema.safeParse(value).success, { id: 'gitspace/codemode-json/v1', jsonSchema: CodemodeJsonSchema });
+export const SpaceApiDraftCodec = wire.serializable((value): value is SpaceApiDraftInput => SpaceApiDraftSchema.safeParse(value).success, { id: 'gitspace/space-api-draft/v1', jsonSchema: SpaceApiDraftSchema });
+export const SpaceApiViewCodec = wire.serializable((value): value is SpaceApiView => SpaceApiViewSchema.safeParse(value).success, { id: 'gitspace/space-api-view/v1', jsonSchema: SpaceApiViewSchema });
+export const SpaceApiDryRunRequestSchema = z.object({
+  route: z.string().min(1).max(200),
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('POST'),
+  channel: z.string().min(1).max(CODEMODE_CHANNEL_MAX).optional(),
+  query: z.record(z.string(), z.string()).optional(),
+  body: CodemodeJsonSchema.optional(),
+}).strict();
+export type SpaceApiDryRunRequest = z.infer<typeof SpaceApiDryRunRequestSchema>;
+export const SpaceApiDryRunRequestCodec = wire.serializable((value): value is SpaceApiDryRunRequest => SpaceApiDryRunRequestSchema.safeParse(value).success, { id: 'gitspace/space-api-dry-run-request/v1', jsonSchema: SpaceApiDryRunRequestSchema });
+
+export const SpaceApiDryRunResponseSchema = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+  status: z.number().int(),
+  response: CodemodeJsonSchema.nullable(),
+  state: CodemodeJsonSchema.nullable(),
+  summary: z.string(),
+  timerKey: z.string().nullable(),
+  calls: z.array(CodemodeCallTraceSchema),
+  modelCalls: z.number().int().min(0),
+  durationMs: z.number().min(0),
+}).strict();
+export type SpaceApiDryRunResponse = z.infer<typeof SpaceApiDryRunResponseSchema>;
+export const SpaceApiDryRunResponseCodec = wire.serializable((value): value is SpaceApiDryRunResponse => SpaceApiDryRunResponseSchema.safeParse(value).success, { id: 'gitspace/space-api-dry-run-response/v1', jsonSchema: SpaceApiDryRunResponseSchema });
+
+export const SpaceApiOidcTokenGrantSchema = z.object({
+  token: z.string(),
+  jti: z.string(),
+  issuer: z.string(),
+  audience: z.string(),
+  subject: z.string(),
+  issuedAt: z.number().int(),
+  expiresAt: z.number().int(),
+  apiUrl: z.string(),
+  oidcDiscoveryUrl: z.string(),
+}).strict();
+export type SpaceApiOidcTokenGrant = z.infer<typeof SpaceApiOidcTokenGrantSchema>;
+export const SpaceApiOidcTokenGrantCodec = wire.serializable((value): value is SpaceApiOidcTokenGrant => SpaceApiOidcTokenGrantSchema.safeParse(value).success, { id: 'gitspace/space-api-oidc-token-grant/v1', jsonSchema: SpaceApiOidcTokenGrantSchema });

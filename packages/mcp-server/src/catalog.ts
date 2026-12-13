@@ -142,7 +142,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'github.state', 'github.person.get', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
   'slack.get', 'slack.links.get',
   'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list',
-  'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list',
+  'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list', 'automations.codemodeChannels', 'automations.codemodeReceipts', 'spaceApi.get', 'spaceApi.test',
   'chatter.topics', 'chatter.issues', 'chatter.volumes', 'chatter.hearings', 'chatter.digestPreview',
   'skills.list',
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list',

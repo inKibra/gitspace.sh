@@ -47,6 +47,16 @@ import {
   AutomationViewCodec,
   automationErrors,
 } from './automations-contract.js';
+import {
+  CodemodeChannelViewCodec,
+  CodemodeJsonCodec,
+  CodemodeStepReceiptCodec,
+  SpaceApiDraftCodec,
+  SpaceApiDryRunRequestCodec,
+  SpaceApiDryRunResponseCodec,
+  SpaceApiOidcTokenGrantCodec,
+  SpaceApiViewCodec,
+} from './codemode-unit.js';
 import { CHATTER_KINDS, CHATTER_LEVELS, ChatterDigestCodec, ChatterFileActionCodec, ChatterHearingsCodec, ChatterPageCodec, ChatterPostCodec, ChatterProjectMuteLineCodec, ChatterTopicActionCodec, ChatterTopicCodec, ChatterTopicLineCodec, ChatterVolumeLineCodec, ChatterVolumesCodec, chatterErrors } from './chatter-contract.js';
 import {
   AppendJournalEntryInputCodec,
@@ -3272,6 +3282,112 @@ export const automationEventsContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** Live SQLite channel states and armed timers for one stateful codemode automation. */
+export const automationCodemodeChannelsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(automationTarget))
+  .output(wire.array(CodemodeChannelViewCodec))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Recent codemode step receipts for one automation, newest first. */
+export const automationCodemodeReceiptsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...automationTarget, limit: wire.optional(wire.integer({ min: 1, max: 100 })) }))
+  .output(wire.array(CodemodeStepReceiptCodec))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Resets one channel's state and cancels its armed timers. */
+export const resetAutomationCodemodeChannelContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...automationTarget, channel: wire.string }))
+  .output(wire.object({ reset: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Fires an armed debounce or scheduled timer immediately for one codemode automation channel. */
+export const fireAutomationCodemodeTimerContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...automationTarget, channel: wire.string, key: wire.string }))
+  .output(wire.object({ receipt: wire.nullable(CodemodeStepReceiptCodec) }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+const spaceApiTarget = { projectId: wire.string, spaceId: wire.string };
+
+/** Reads one workspace's singleton Space API view, live endpoint URL, and OIDC discovery/token URLs. */
+export const spaceApiGetContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(spaceApiTarget))
+  .output(wire.object({ view: SpaceApiViewCodec, receipts: wire.array(CodemodeStepReceiptCodec), apiUrl: wire.string, oidcDiscoveryUrl: wire.string, oidcTokenUrl: wire.string }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Approves a pending Space API proposal pinned to its canonical versionHash. */
+export const spaceApiApproveContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, versionHash: wire.string }))
+  .output(SpaceApiViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Declines a pending Space API proposal without touching the active API. */
+export const spaceApiDeclineContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(spaceApiTarget))
+  .output(SpaceApiViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Saves and approves a Space API draft directly (human edit). */
+export const spaceApiSaveContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, draft: SpaceApiDraftCodec }))
+  .output(SpaceApiViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Disables a workspace's active Space API. */
+export const spaceApiDisableContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(spaceApiTarget))
+  .output(SpaceApiViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Dry-runs a Space API draft against a sample request without mutating live DO SQLite state. */
+export const spaceApiTestContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, draft: SpaceApiDraftCodec, request: SpaceApiDryRunRequestCodec, shadowState: wire.optional(CodemodeJsonCodec) }))
+  .output(SpaceApiDryRunResponseCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Resets one Space API channel's state and cancels its armed timers. */
+export const spaceApiResetChannelContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, channel: wire.string }))
+  .output(wire.object({ reset: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Mints a short-lived ES256 OIDC Bearer JWT scoped to this workspace's Space API. */
+export const spaceApiMintOidcTokenContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...spaceApiTarget, subject: wire.string, ttlSeconds: wire.optional(wire.integer({ min: 60, max: 3600 })) }))
+  .output(SpaceApiOidcTokenGrantCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Rotates the workspace's ES256 OIDC signing keypair (immediately invalidating prior tokens). */
+export const spaceApiRotateOidcKeysContract = gitspaceRpc
+  .procedure()
+  .input(wire.object(spaceApiTarget))
+  .output(wire.object({ keyCount: wire.integer({ min: 1 }) }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 /** The distinct authors of the project's repository's latest recorded deliveries of `events`, people apart from bots,
  * each with how many of those deliveries they wrote and the newest one's arrival, newest first: the People and Bots
  * conditions suggest them. */
@@ -4305,6 +4421,21 @@ export const gitspaceContract = gitspaceRpc.contract({
     updateSettings: updateAutomationSettingsContract,
     overview: automationsOverviewContract,
     exceptions: { list: listAutomationExceptionsContract, set: setAutomationExceptionContract },
+    codemodeChannels: automationCodemodeChannelsContract,
+    codemodeReceipts: automationCodemodeReceiptsContract,
+    resetCodemodeChannel: resetAutomationCodemodeChannelContract,
+    fireCodemodeTimer: fireAutomationCodemodeTimerContract,
+  },
+  spaceApi: {
+    get: spaceApiGetContract,
+    approve: spaceApiApproveContract,
+    decline: spaceApiDeclineContract,
+    save: spaceApiSaveContract,
+    disable: spaceApiDisableContract,
+    test: spaceApiTestContract,
+    resetChannel: spaceApiResetChannelContract,
+    mintOidcToken: spaceApiMintOidcTokenContract,
+    rotateOidcKeys: spaceApiRotateOidcKeysContract,
   },
   chatter: {
     watch: chatterWatchContract, post: chatterPostContract, topics: chatterTopicsContract, topicAct: chatterTopicActContract, issues: chatterIssuesContract, fileIssue: chatterFileIssueContract,
