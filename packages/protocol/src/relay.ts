@@ -14,6 +14,7 @@ export const RELAY_NOTICE_MODE = 'notice-v1';
 export const RELAY_HEARTBEAT_INTERVAL_MS = 15_000;
 export const RELAY_HEARTBEAT_TIMEOUT_MS = 10_000;
 export const RELAY_HEARTBEAT_LEASE_MS = 35_000;
+export const RELAY_TELEMETRY_INTERVAL_MS = 60_000;
 export const TUNNEL_CHUNK_BYTES = 32 * 1024;
 export const MAX_ROUTED_PAYLOAD_CHARS = 900_000;
 
@@ -64,10 +65,40 @@ export type LiveNoticeMessage = z.infer<typeof liveNoticeMessageSchema>;
  * resource until a tab reads it again. */
 const liveUnwatchedMessageSchema = machineLiveNoticeSchema.extend({ version: z.literal(RELAY_PROTOCOL_VERSION), type: z.literal('live.unwatched') });
 export type LiveUnwatchedMessage = z.infer<typeof liveUnwatchedMessageSchema>;
+const resourceBytesSchema = z.object({
+  totalBytes: z.number().int().nonnegative(),
+  usedBytes: z.number().int().nonnegative(),
+  availableBytes: z.number().int().nonnegative(),
+  percent: z.number().int().min(0).max(100),
+});
+/** Instantaneous host resource sample reported by a connected machine (held in memory in the cloud, never persisted to SQLite). */
+export const machineTelemetrySampleSchema = z.object({
+  measuredAt: z.iso.datetime(),
+  cpu: z.object({
+    load1m: z.number().finite().nonnegative(),
+    cores: z.number().int().positive(),
+    percent: z.number().int().min(0).max(100),
+  }),
+  memory: resourceBytesSchema,
+  disk: resourceBytesSchema,
+});
+export type MachineTelemetrySample = z.infer<typeof machineTelemetrySampleSchema>;
+/** Machine telemetry as returned to clients, including a short in-memory load history for sparklines. */
+export const machineTelemetrySchema = machineTelemetrySampleSchema.extend({
+  loadHistory: z.array(z.number().int().min(0).max(100)).max(24).optional(),
+});
+export type MachineTelemetry = z.infer<typeof machineTelemetrySchema>;
+const machineTelemetryMessageSchema = z.object({
+  version: z.literal(RELAY_PROTOCOL_VERSION),
+  type: z.literal('machine.telemetry'),
+  telemetry: machineTelemetrySampleSchema,
+});
+export type MachineTelemetryMessage = z.infer<typeof machineTelemetryMessageSchema>;
 
 export const relaySocketMessageSchema = z.discriminatedUnion('type', [
   relayFrameMessageSchema,
   liveNoticeMessageSchema,
+  machineTelemetryMessageSchema,
   z.object({ version: z.literal(RELAY_PROTOCOL_VERSION), type: z.literal('tunnel.websocket.open'), requestId }),
   z.object({ version: z.literal(RELAY_PROTOCOL_VERSION), type: z.literal('tunnel.websocket.data'), requestId, data: z.string().max(MAX_ROUTED_PAYLOAD_CHARS), binary: z.boolean() }),
   z.object({ version: z.literal(RELAY_PROTOCOL_VERSION), type: z.literal('tunnel.websocket.close'), requestId, code: z.number().int(), reason: z.string().max(123) }),
@@ -97,7 +128,7 @@ export const relaySocketMessageSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type RelaySocketMessage = z.infer<typeof relaySocketMessageSchema>;
-export type TunnelResponseMessage = Exclude<RelaySocketMessage, { type: 'frame' | 'live.notice' }>;
+export type TunnelResponseMessage = Exclude<RelaySocketMessage, { type: 'frame' | 'live.notice' | 'machine.telemetry' }>;
 
 export const tunnelRequestMessageSchema = z.discriminatedUnion('type', [
   z.object({ version: z.literal(RELAY_PROTOCOL_VERSION), type: z.literal('tunnel.websocket.data'), requestId, data: z.string().max(MAX_ROUTED_PAYLOAD_CHARS), binary: z.boolean() }),

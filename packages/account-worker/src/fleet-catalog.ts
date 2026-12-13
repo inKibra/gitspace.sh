@@ -3,6 +3,7 @@ import { LiveChanges } from './live-changes.js';
 import { notifyBrowsers } from './live-notices.js';
 import { confirmMachinePresence, notifyMachines } from './machine-notices.js';
 import { z } from 'zod';
+import { machineTelemetrySampleSchema, type MachineTelemetry, type MachineTelemetrySample } from '@gitspace/protocol';
 import { cloudImageChoiceSchema, cloudImageOperationActive, cloudImageOperationCancellable, cloudImageProviderStatusSchema, cloudImageSelectionSchema, cloudImageStateSchema, type CloudImageChoice, type CloudImageSelection, type CloudImageState } from '@gitspace/protocol/cloud-image';
 import { machineDiscardConfirmationSchema, machineDiscardScopeSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { cloudImageProviderCall, prepareCloudImage, resolveCloudImage, runCloudImageOperation, type CloudImageOperationStore } from './sandbox-rollout.js';
@@ -116,6 +117,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   /** Single-flight presence confirmations and last-confirmed timestamps per machine (prevents 128-call stampedes on deploy/reconnect). */
   private readonly presenceConfirmInFlight = new Map<string, Promise<void>>();
   private readonly presenceConfirmedAt = new Map<string, number>();
+  /** Ephemeral host telemetry per machine (kept strictly in memory — never written to SQLite). */
+  private readonly machineTelemetry = new Map<string, { current: MachineTelemetrySample; history: number[] }>();
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.changes = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
@@ -923,12 +926,29 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   async getMachine(machineId: string): Promise<FleetMachineDefinition | null> {
     validateId(machineId);
     await this.confirmPresence(machineId);
-    return this.storedMachine(machineId);
+    const machine = this.storedMachine(machineId);
+    return machine ? this.withTelemetry(machine) : null;
   }
 
   async listMachines(): Promise<FleetMachineDefinition[]> {
     await this.confirmPresence(null);
-    return this.storedMachines();
+    return this.storedMachines().map((machine) => this.withTelemetry(machine));
+  }
+
+  /** Records a live CPU/memory/disk sample strictly in memory (zero SQLite writes). */
+  recordMachineTelemetry(machineId: string, rawSample: MachineTelemetrySample): void {
+    validateId(machineId);
+    const sample = machineTelemetrySampleSchema.parse(rawSample);
+    const prior = this.machineTelemetry.get(machineId);
+    const history = [...(prior?.history ?? []), sample.cpu.percent].slice(-20);
+    this.machineTelemetry.set(machineId, { current: sample, history });
+  }
+
+  private withTelemetry(machine: FleetMachineDefinition): FleetMachineDefinition {
+    const entry = this.machineTelemetry.get(machine.id);
+    if (!entry) return machine;
+    const telemetry: MachineTelemetry = { ...entry.current, loadHistory: entry.history };
+    return { ...machine, telemetry };
   }
 
   /** One-time migration: attachments written before the index existed are indexed from every workspace once. A
@@ -1094,7 +1114,8 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return z.array(machineDiscardScopeSchema).parse(JSON.parse(issued.workspaces_json));
   }
 
-  private saveMachine(input: FleetMachineDefinition): FleetMachineDefinition {
+  private saveMachine(rawInput: FleetMachineDefinition): FleetMachineDefinition {
+    const { telemetry: _telemetry, ...input } = rawInput;
     validateId(input.id);
     if (!input.label || !['provisioning', 'online', 'sleeping', 'offline', 'resuming', 'deleting', 'error'].includes(input.state) || !['online', 'offline', 'removed'].includes(input.desiredState) || !Number.isInteger(input.lifecycleRevision) || input.lifecycleRevision < 0 || !['physical', 'sandbox'].includes(input.kind) || !['physical', 'cloudflare-sandbox'].includes(input.provider) || input.notes.length > 4_000) throw new Error('Machine definition is invalid');
     if (input.rpcEndpoint !== null && !input.rpcEndpoint.startsWith('/')) new URL(input.rpcEndpoint);
@@ -1160,6 +1181,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       return removed;
     });
     if (removed) {
+      this.machineTelemetry.delete(machineId);
       this.publishFleetDirectory();
       this.changes.wake();
     }

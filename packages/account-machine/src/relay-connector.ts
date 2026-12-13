@@ -16,6 +16,8 @@ import {
   encodeTunnelChunk,
   parseMachineRelayMessage,
   type MachineLiveNotice,
+  RELAY_TELEMETRY_INTERVAL_MS,
+  type MachineTelemetrySample,
   type RelayNotice,
   type RelayNoticeTopic,
   type RelaySocketMessage,
@@ -42,6 +44,8 @@ export interface MachineRelayConnectorOptions {
   onNotice?: (notices: RelayNotice[]) => Promise<void>;
   /** The relay found no tab watching a `liveNotice`; the observer of that resource may stop. */
   onUnwatched?: (notice: MachineLiveNotice) => void;
+  /** Optional host telemetry sampler; when supplied, sends a snapshot on connect and every `RELAY_TELEMETRY_INTERVAL_MS`. */
+  sampleTelemetry?: () => MachineTelemetrySample | null;
   onError?: (error: unknown) => void;
 }
 
@@ -73,6 +77,7 @@ export class MachineRelayConnector {
   private socket: BunWebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private livenessTimer: ReturnType<typeof setTimeout> | null = null;
+  private telemetryTimer: ReturnType<typeof setInterval> | null = null;
   private awaitingPong = false;
   private reconnectDelayMs = 500;
   private openedAt: number | null = null;
@@ -131,6 +136,7 @@ export class MachineRelayConnector {
         console.log(JSON.stringify({ event: 'relay_connected', at: new Date(this.openedAt).toISOString(), origin: url.origin }));
         this.heartbeat(socket);
         this.notice({ topics: [...RELAY_NOTICE_TOPICS] });
+        this.startTelemetry(socket);
       });
       socket.addEventListener('message', (event) => {
         if (this.socket !== socket) return;
@@ -168,6 +174,8 @@ export class MachineRelayConnector {
     this.openedAt = null;
     clearTimeout(this.livenessTimer ?? undefined);
     this.livenessTimer = null;
+    clearInterval(this.telemetryTimer ?? undefined);
+    this.telemetryTimer = null;
     this.awaitingPong = false;
     this.pending.clear();
     for (const forwarded of this.forwarding.values()) if (new URL(forwarded.path, this.options.localOrigin).pathname !== '/runtime/execute') forwarded.controller.abort();
@@ -230,6 +238,22 @@ export class MachineRelayConnector {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) return;
     this.send(socket, { version: RELAY_PROTOCOL_VERSION, type: 'live.notice', ...notice });
+  }
+
+  private sendTelemetry(socket: BunWebSocket): void {
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN || !this.options.sampleTelemetry) return;
+    try {
+      const telemetry = this.options.sampleTelemetry();
+      if (telemetry) this.send(socket, { version: RELAY_PROTOCOL_VERSION, type: 'machine.telemetry', telemetry });
+    } catch { /* Telemetry is best-effort and must never disrupt the relay socket. */ }
+  }
+
+  private startTelemetry(socket: BunWebSocket): void {
+    clearInterval(this.telemetryTimer ?? undefined);
+    this.telemetryTimer = null;
+    if (!this.options.sampleTelemetry) return;
+    this.sendTelemetry(socket);
+    this.telemetryTimer = setInterval(() => this.sendTelemetry(socket), RELAY_TELEMETRY_INTERVAL_MS);
   }
 
   private async handleMessage(socket: BunWebSocket, input: string): Promise<void> {
