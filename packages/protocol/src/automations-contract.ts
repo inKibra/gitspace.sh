@@ -419,7 +419,7 @@ export const AutomationActionSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('codemode').describe('Run a stateful codemode reducer to evolve channel state, arm debounce timers, call judge/fast models, and return a declarative action (or null to skip).'),
     code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES).describe('JavaScript module exporting onEvent(event, state, ctx) (or default function).'),
-    allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
+    allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
     maxModelCalls: z.number().int().min(0).max(16).default(4).describe('Maximum model/search/image calls allowed in one invocation.'),
     timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000).describe('Wall-clock execution limit for one isolate step in milliseconds.'),
     explanation: CodemodeExplanationSchema.optional().describe('Human-friendly summary, numbered pseudocode, and branching graph shown during approval and live runs.'),

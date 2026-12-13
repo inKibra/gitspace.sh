@@ -191,6 +191,7 @@ export function CodemodeInspector({
     { label: `workspaces: ${allow.workspaces}`, color: allow.workspaces === 'none' ? 'gray' : 'green' },
     { label: `artifacts: ${allow.artifacts}`, color: allow.artifacts === 'none' ? 'gray' : 'blue' },
     ...(allow.webSearch ? [{ label: 'webSearch', color: 'blue' as const }] : []),
+    ...(allow.webFetch ? [{ label: 'webFetch', color: 'blue' as const }] : []),
     ...(allow.generateImage ? [{ label: 'generateImage', color: 'purple' as const }] : []),
     { label: `max ${maxModelCalls} model calls`, color: 'gray' },
     { label: `timeout ${Math.round(timeoutMs / 1000)}s`, color: 'gray' },
@@ -280,7 +281,7 @@ export function CodemodeInspector({
         <ol className="flex flex-col gap-1.5 text-caption text-foreground">
           {explanation.pseudocode.map((step, index) => <li key={index} className="flex gap-2">
             <span className="shrink-0 font-mono text-muted-foreground tabular-nums">{index + 1}.</span>
-            <span className="min-w-0 [overflow-wrap:anywhere]">{step}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{step.replace(/^\s*\d+[.)]\s+/u, '')}</span>
           </li>)}
         </ol>
       </section> : null}

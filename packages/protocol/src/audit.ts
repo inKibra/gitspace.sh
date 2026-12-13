@@ -63,6 +63,8 @@ const DIRECT_ACTIONS = {
   'approval.lifecycle': 'approval',
   'approval.plan': 'approval',
   'approval.guide': 'approval',
+  'approval.space_api': 'approval',
+  'approval.codemode_automation': 'approval',
   'site-credential.use': 'resource',
   'mcp.call': 'resource',
   'secret.create': 'resource',

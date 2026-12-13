@@ -37,7 +37,9 @@ export const CodemodeAllowSchema = z.object({
   models: z.enum(['none', 'judge', 'completion-and-judge']).default('judge')
     .describe('Model helpers exposed inside the isolate: none, judge (project Decisions service with fast fallback), or completion-and-judge (adds completion defaulting to fast).'),
   webSearch: z.boolean().default(false)
-    .describe('Expose ctx.webSearch backed by the project inference profile search service.'),
+    .describe('Expose ctx.webSearch backed by the project inference profile search service (or AWS Cell Firecrawl/Exa websearch).'),
+  webFetch: z.boolean().default(false)
+    .describe('Expose host-mediated SSRF-safe ctx.webFetch({ url, format?, offset? }) converting public HTML/PDFs to Markdown.'),
   generateImage: z.boolean().default(false)
     .describe('Expose ctx.generateImage backed by the project inference profile image service.'),
   artifacts: z.enum(['none', 'read', 'read-write']).default('none')
@@ -78,7 +80,7 @@ export type CodemodeExplanation = z.infer<typeof CodemodeExplanationSchema>;
 export const CodemodeManifestSchema = z.object({
   code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES)
     .describe('JavaScript module body exporting onEvent / onRequest / onTimer (or a default async function).'),
-  allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
+  allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
   maxModelCalls: z.number().int().min(0).max(16).default(4)
     .describe('Maximum judge/completion/webSearch/generateImage calls allowed in a single invocation.'),
   timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000)
@@ -424,6 +426,7 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*judge(?:Batch)?\b/u, 'ctx.judge', allow.models === 'judge' || allow.models === 'completion-and-judge', 'allow.models = "judge" or "completion-and-judge"');
   checkCtx(/\bctx\s*\.\s*completion\b/u, 'ctx.completion', allow.models === 'completion-and-judge', 'allow.models = "completion-and-judge"');
   checkCtx(/\bctx\s*\.\s*webSearch\b/u, 'ctx.webSearch', allow.webSearch, 'allow.webSearch = true');
+  checkCtx(/\bctx\s*\.\s*webFetch\b/u, 'ctx.webFetch', allow.webFetch, 'allow.webFetch = true');
   checkCtx(/\bctx\s*\.\s*generateImage\b/u, 'ctx.generateImage', allow.generateImage, 'allow.generateImage = true');
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*read\b/u, 'ctx.artifacts.read', allow.artifacts === 'read' || allow.artifacts === 'read-write', 'allow.artifacts = "read" or "read-write"');
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');

@@ -2261,11 +2261,25 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   /** Builds read-only GitHub + project-profile inference services scoped to one codemode automation step. */
-  private buildCodemodeServices(projectId: string, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
+  private buildCodemodeServices(projectId: string, automationId: string, event: AutomationEvent | null, linked: LinkedTarget | null): CodemodeHostServices {
     const base = createProjectCodemodeServices(this.env, projectId, linked?.workspaceId ?? null);
     const githubApp = accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID);
+    const driveTarget = { projectId, workspaceId: linked?.workspaceId ?? projectId };
     return {
       ...base,
+      artifacts: {
+        read: async (path: string) => {
+          const { workspaceDrive } = await import('./workspace-drive.js');
+          const clean = path.replace(/^\/+/u, '');
+          const obj = await workspaceDrive(this.env, driveTarget).read(`automations/${automationId}/${clean}`);
+          return obj ? new TextDecoder().decode(obj) : null;
+        },
+        write: async (path: string, content: string, contentType?: string) => {
+          const { workspaceDrive } = await import('./workspace-drive.js');
+          const clean = path.replace(/^\/+/u, '');
+          return workspaceDrive(this.env, driveTarget).write(`automations/${automationId}/${clean}`, contentType ?? 'application/json', new TextEncoder().encode(content));
+        },
+      },
       github: {
         prSnapshot: async (num?: number) => {
           const repo = event?.repository ?? await this.repository(projectId);
@@ -2326,7 +2340,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const actionConfig = automation.action;
     const unitId = automation.id || 'dry-run';
     const priorState = automation.id ? this.codemodeState.getState(automation.id, defaultChannel) : {};
-    const services = this.buildCodemodeServices(projectId, event, linked);
+    const services = this.buildCodemodeServices(projectId, automation.id, event, linked);
     const entry = trigger === 'timer' ? 'onTimer' : 'onEvent';
     const result = await executeCodemodeUnit({
       loader: this.env.CODEMODE_LOADER,
