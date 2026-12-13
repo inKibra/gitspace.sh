@@ -595,6 +595,31 @@ test('machine deltas merge onto cloud files and index with clean text merges, ex
   } finally { await f.close(); }
 });
 
+test('new text files added on both cloud and machine merge with inline conflict markers instead of spawning .gitspace-machine-* siblings', async () => {
+  const f = await fixture();
+  try {
+    const reader = { ...f.repo, readBlob: async (oid: string) => new Blob([Uint8Array.from((await git.readBlob({ fs, dir: f.dir, oid })).blob)]) };
+    const snapshot = async (files: Record<string, string>): Promise<RuntimeGitCheckpoint> => {
+      const tree = async (entries: Record<string, string>) => git.writeTree({ fs, dir: f.dir, tree: await Promise.all(Object.entries(entries).map(async ([path, value]) => ({ path, mode: '100644', type: 'blob' as const, oid: await git.writeBlob({ fs, dir: f.dir, blob: text.encode(value) }) }))) });
+      const worktreeTree = await tree(files), indexTree = worktreeTree;
+      const commit = async (tree: string, message: string) => git.writeCommit({ fs, dir: f.dir, commit: { tree, parent: [f.previous.worktreeCommit], author, committer: author, message } });
+      const indexCommit = await commit(indexTree, 'index\n'), worktreeCommit = await commit(worktreeTree, 'worktree\n');
+      return { ...f.previous, worktreeTree, indexTree, indexCommit, worktreeCommit, trackedWorktreeCommit: worktreeCommit };
+    };
+    const base = await snapshot({ existing: 'keep\n' });
+    const cloud = await snapshot({ existing: 'keep\n', 'schema.ts': 'export const a = 1;\n' });
+    const machine = await snapshot({ existing: 'keep\n', 'schema.ts': 'export const a = 2;\n' });
+    const plan = await planSnapshotMerge(reader, base, cloud, machine);
+    expect(plan.conflicts).toContain('schema.ts');
+    expect(plan.mutations.some(mutation => mutation.path.includes('.gitspace-machine-'))).toBe(false);
+    const merged = plan.mutations.find(mutation => mutation.path === 'schema.ts');
+    expect(merged?.content).toBeDefined();
+    const mergedText = new TextDecoder().decode(merged!.content!);
+    expect(mergedText).toContain('<<<<<<< cloud\nexport const a = 1;\n');
+    expect(mergedText).toContain('=======\nexport const a = 2;\n>>>>>>> machine\n');
+  } finally { await f.close(); }
+});
+
 test('a held-back file the machine now sends leaves the cloud\'s record; one only the cloud recorded stays', async () => {
   const f = await fixture();
   try {

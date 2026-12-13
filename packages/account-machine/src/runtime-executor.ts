@@ -118,7 +118,10 @@ export async function createMachineExecutor(options: {
       AbortSignal.any([stopping.signal, timeoutSignal(ms, `Reading ${what} timed out after ${ms / 1000} s`)]));
   };
   const snapshots = new Database(join(directory, 'snapshots.sqlite'));
-  snapshots.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS snapshots (attachment TEXT PRIMARY KEY, revision INTEGER NOT NULL, pending TEXT, committed TEXT)');
+  snapshots.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS snapshots (attachment TEXT PRIMARY KEY, revision INTEGER NOT NULL, pending TEXT, committed TEXT, pending_install TEXT)');
+  if (!snapshots.query<{ name: string }, []>('PRAGMA table_info(snapshots)').all().some(col => col.name === 'pending_install')) {
+    snapshots.exec('ALTER TABLE snapshots ADD COLUMN pending_install TEXT');
+  }
   snapshots.exec('DROP TABLE IF EXISTS snapshot_rejections; DROP TABLE IF EXISTS attachment_failures');
   // Consecutive failed syncs per checkout, and the cloud version last offered to it: a restart must not hand a failing
   // sync its attempts back.
@@ -127,10 +130,29 @@ export async function createMachineExecutor(options: {
   /** The snapshot journal's key for one repository of a checkout. `repoId` is absent for the first repository, whose
    * key is the attachment's own, as journaled before workspaces had several repositories. */
   const keyOf = (attachment: RuntimeAttachment, repoId?: string) => repoId === undefined ? `${attachment.attachmentId}:${attachment.generation}` : `${attachment.attachmentId}:${attachment.generation}:${JSON.stringify(repoId)}`;
-  const snapshotRow = (key: string) => snapshots.query<{ committed: string | null; pending: string | null }, [string]>('SELECT committed,pending FROM snapshots WHERE attachment=?').get(key);
+  const snapshotRow = (key: string) => snapshots.query<{ committed: string | null; pending: string | null; pending_install: string | null }, [string]>('SELECT committed,pending,pending_install FROM snapshots WHERE attachment=?').get(key);
   const committedOf = (key: string) => {
     const row = snapshotRow(key);
     return row?.committed ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.committed)) : null;
+  };
+  const PendingInstallSchema = z.object({ from: RuntimeGitCheckpointSchema, target: RuntimeGitCheckpointSchema });
+  const pendingInstallOf = (key: string) => {
+    const row = snapshotRow(key);
+    if (!row?.pending_install) return null;
+    const parsed = PendingInstallSchema.safeParse(JSON.parse(row.pending_install));
+    if (parsed.success) return parsed.data;
+    snapshots.query('UPDATE snapshots SET pending_install=NULL WHERE attachment=?').run(key);
+    return null;
+  };
+  /** Drains an accepted cloud merge whose local install was interrupted, so the next capture never uploads against a superseded base. */
+  const drainPendingInstall = async (local: LocalAttachment, key: string, signal: AbortSignal, target: CheckoutRepository): Promise<boolean> => {
+    const pendingInstall = pendingInstallOf(key);
+    if (!pendingInstall) return false;
+    await install(local, pendingInstall.from, pendingInstall.target, false, signal, target);
+    snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=NULL, committed=? WHERE attachment=?').run(JSON.stringify(pendingInstall.target), key);
+    await saveGitCacheBase(target.root, pendingInstall.target);
+    synced(local);
+    return true;
   };
   const captures = new Map<string, IncrementalGitSnapshots>();
   const captureAborts = new Map<string, AbortController>();
@@ -180,7 +202,7 @@ export async function createMachineExecutor(options: {
   /** Sends what changed in one repository of the checkout, the first unless `target` names another. A capture still
    * running when `deadline` ends, `publishMs` without one, is dropped without waiting for it, which stops the git and
    * cloud calls it runs; the snapshot it journaled is sent by the next capture. */
-  const capture = async (local: LocalAttachment, deadline?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)): Promise<GitIntermediateCheckpoint | null> => {
+  const capture = async (local: LocalAttachment, deadline?: AbortSignal, target: CheckoutRepository = checkpointRepository(local), immediate = false): Promise<GitIntermediateCheckpoint | null> => {
     if (local.attachment.state === 'detached') return null;
     stopping.signal.throwIfAborted();
     deadline?.throwIfAborted();
@@ -226,14 +248,12 @@ export async function createMachineExecutor(options: {
         commit: async (checkpoint, base) => {
           const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${duration(SNAPSHOT_COMMIT_MS)}`)]), repoId);
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
-            try { await install(local, checkpoint, accepted, false, streamSignal, target); }
-            catch (error) {
-              // Keep human edits made during fetch/apply against the actual uploaded base; the next capture retries.
-              snapshots.query('UPDATE snapshots SET pending=NULL, committed=? WHERE attachment=?').run(JSON.stringify(checkpoint), key);
-              throw error;
-            }
+            // Persist the accepted merge target BEFORE installing: if install is aborted or fails, leave pending_install
+            // armed rather than rolling committed back to the superseded checkpoint (cloud-machine-sync.qnt Fix 4).
+            snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=? WHERE attachment=?').run(JSON.stringify({ from: checkpoint, target: accepted }), key);
+            await install(local, checkpoint, accepted, false, streamSignal, target);
           }
-          snapshots.query('UPDATE snapshots SET pending=NULL, committed=? WHERE attachment=?').run(JSON.stringify(accepted), key);
+          snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=NULL, committed=? WHERE attachment=?').run(JSON.stringify(accepted), key);
           await saveGitCacheBase(target.root, accepted);
           synced(local);
           return accepted;
@@ -249,7 +269,7 @@ export async function createMachineExecutor(options: {
       };
       signal.addEventListener('abort', end, { once: true });
       let checkpoint: GitIntermediateCheckpoint;
-      try { checkpoint = await Promise.race([stream.capture(), ended]); }
+      try { checkpoint = await Promise.race([stream.capture({ immediate }), ended]); }
       finally { signal.removeEventListener('abort', end); }
       const operation = journal.attachment(local.attachment.attachmentId)?.attachment.failure?.operation;
       if (operation === 'sync' || operation === 'publish') clearFailure(local.attachment);
@@ -271,18 +291,19 @@ export async function createMachineExecutor(options: {
   /** Publishes one repository's local changes, then applies a newer cloud version of it. One reconciliation per
    * repository of a checkout runs at a time, and each repository's runs apart from the others'. `signal` ending stops
    * the capture and the cloud version's download. */
-  const reconcile = (local: LocalAttachment, incoming?: GitIntermediateCheckpoint | null, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local)): Promise<void> => {
+  const reconcile = (local: LocalAttachment, incoming?: GitIntermediateCheckpoint | null, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local), immediate = false): Promise<void> => {
     const key = keyOf(local.attachment, extraRepoId(local, target));
     const prior = reconciling.get(key) ?? Promise.resolve();
     const run = prior.catch(() => {}).then(async () => {
       const base = snapshotRow(key);
-      if (!base?.committed && !base?.pending && incoming) throw new Error('Cache reconciliation requires its durable applied base');
+      if (!base?.committed && !base?.pending && !base?.pending_install && incoming) throw new Error('Cache reconciliation requires its durable applied base');
+      // Drain any interrupted post-merge install before capturing so we never upload against a superseded base.
+      await drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target);
       const before = committedOf(key);
       let accepted: GitIntermediateCheckpoint | null;
-      try { accepted = await capture(local, signal, target); }
+      try { accepted = await capture(local, signal, target, immediate); }
       catch (error) {
         // Local changes the cloud refuses (an oversized file) never reached it, so they must not keep cloud changes out:
-        // the incoming version, say a new .gitignore, is applied over them and the next capture tries again with it.
         if (incoming && before && artifactsPublicationRejection(error) && await install(local, before, incoming, true, signal, target)) {
           snapshots.query('UPDATE snapshots SET committed=? WHERE attachment=?').run(JSON.stringify(incoming), key);
           await saveGitCacheBase(target.root, incoming);
@@ -550,6 +571,29 @@ export async function createMachineExecutor(options: {
     },
     operations: {
       ...options.operations,
+      ...(options.operations?.bash ? {
+        bash: async (dispatch, local, signal) => {
+          const isCommand = typeof dispatch.args === 'object' && dispatch.args !== null && !Array.isArray(dispatch.args) && 'command' in dispatch.args;
+          if (isCommand) {
+            // Pre-bash fence (cloud-machine-sync.qnt Fix 1): materialize dispatch.snapshot (or drain pending_install)
+            // before mutating disk so bash never runs on a stale checkout behind a cloud write/edit.
+            const key = keyOf(local.attachment);
+            if (pendingInstallOf(key) || (dispatch.snapshot && committedOf(key)?.worktreeCommit !== dispatch.snapshot.worktreeCommit)) {
+              await reconcile(local, dispatch.snapshot, AbortSignal.any([signal, timeoutSignal(15_000, 'Pre-bash sync timed out')]), checkpointRepository(local), true).catch(error => console.error('[runtime-bash-presync]', message(error)));
+            }
+          }
+          const content = await options.operations!.bash!(dispatch, local, signal);
+          if (isCommand && !signal.aborted && !stopping.signal.aborted) {
+            // Post-bash capture fence (cloud-machine-sync.qnt Fix 2): flush local bash mutations immediately before
+            // returning the tool result so the agent's next cloud write/edit builds on top of them cleanly.
+            const deadline = AbortSignal.any([stopping.signal, timeoutSignal(15_000, 'Post-bash sync timed out')]);
+            await Promise.all(checkpointRepositories(local).map(target =>
+              reconcile(local, undefined, deadline, target, true).catch(error => console.error('[runtime-bash-postsync]', message(error))),
+            ));
+          }
+          return content;
+        },
+      } : {}),
       sync_machine: (dispatch, local) => syncMachine(dispatch, local),
       checkpoint: async (_dispatch, local) => {
         const checkpoint = await syncNow(local, () => capture(local));
@@ -575,7 +619,7 @@ export async function createMachineExecutor(options: {
     if (!entry || !local || stopped || local.attachment.state === 'detached') return;
     const materializedOf = (key: string) => {
       const row = snapshotRow(key);
-      return row?.committed && !row.pending ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.committed)).worktreeCommit : null;
+      return row?.committed && !row.pending && !row.pending_install ? RuntimeGitCheckpointSchema.parse(JSON.parse(row.committed)).worktreeCommit : null;
     };
     const materializedCommit = materializedOf(keyOf(local.attachment));
     // A checkout of several repositories reports each other repository's version as well.
