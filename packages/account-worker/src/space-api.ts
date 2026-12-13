@@ -19,6 +19,7 @@ import {
   analyzeCodemodeScript,
   codemodeVersionHash,
   type CodemodeChannelView,
+  type CodemodeJson,
   type CodemodeStepReceipt,
   type SpaceApiDraft,
   type SpaceApiDraftInput,
@@ -73,7 +74,7 @@ export interface SpaceApiInvokeRequest {
   readonly channel?: string;
   readonly query?: Record<string, string>;
   readonly headers?: Record<string, string>;
-  readonly body?: unknown;
+  readonly body?: CodemodeJson;
   readonly caller?:
     | { readonly kind: 'person'; readonly subject: string }
     | VerifiedOidcCaller;
@@ -82,7 +83,7 @@ export interface SpaceApiInvokeRequest {
 export interface SpaceApiInvokeResult {
   readonly status: number;
   readonly headers: Record<string, string>;
-  readonly body: unknown;
+  readonly body: CodemodeJson;
   readonly summary: string;
   readonly receipt: CodemodeStepReceipt;
 }
@@ -91,8 +92,8 @@ export interface SpaceApiDryRunResult {
   readonly ok: boolean;
   readonly error?: string;
   readonly status: number;
-  readonly response: unknown;
-  readonly state: unknown;
+  readonly response: CodemodeJson;
+  readonly state: CodemodeJson;
   readonly summary: string;
   readonly timerKey: string | null;
   readonly calls: CodemodeStepReceipt['calls'];
@@ -493,7 +494,7 @@ export class SpaceApiController {
   async testDraft(input: {
     draft: SpaceApiDraftInput;
     request: SpaceApiInvokeRequest;
-    shadowState?: unknown;
+    shadowState?: CodemodeJson;
     services: CodemodeHostServices;
   }): Promise<SpaceApiDryRunResult> {
     const draft = validateSpaceApiDraft(input.draft);
@@ -504,7 +505,7 @@ export class SpaceApiController {
         error: `Route "${input.request.route}" is not declared in draft.routes (${draft.routes.join(', ')})`,
         status: 404,
         response: null,
-        state: input.shadowState ?? {},
+        state: (input.shadowState ?? {}) as CodemodeJson,
         summary: 'Route not declared',
         timerKey: null,
         calls: [],
@@ -544,7 +545,7 @@ export class SpaceApiController {
         error: run.error,
         status: 500,
         response: null,
-        state: priorState,
+        state: (priorState ?? null) as CodemodeJson,
         summary: `Failed: ${run.error}`,
         timerKey: null,
         calls: [...run.calls],
@@ -559,7 +560,7 @@ export class SpaceApiController {
         error: `Invalid onRequest return value: ${parsed.error.issues[0]?.message ?? 'schema mismatch'}`,
         status: 500,
         response: null,
-        state: priorState,
+        state: (priorState ?? null) as CodemodeJson,
         summary: 'Invalid handler return shape',
         timerKey: null,
         calls: [...run.calls],
@@ -572,8 +573,8 @@ export class SpaceApiController {
     return {
       ok: true,
       status: parsed.data.status,
-      response: parsed.data.response ?? null,
-      state: parsed.data.state !== undefined ? parsed.data.state : priorState,
+      response: (parsed.data.response ?? null) as CodemodeJson,
+      state: (parsed.data.state !== undefined ? parsed.data.state : (priorState ?? null)) as CodemodeJson,
       summary: parsed.data.summary ?? `HTTP ${parsed.data.status} ${input.request.route}`,
       timerKey: armed?.key ?? null,
       calls: [...run.calls],
@@ -717,7 +718,7 @@ export class SpaceApiController {
     return {
       status: parsed.data.status,
       headers: parsed.data.headers ?? {},
-      body: parsed.data.response ?? null,
+      body: (parsed.data.response ?? null) as CodemodeJson,
       summary,
       receipt,
     };

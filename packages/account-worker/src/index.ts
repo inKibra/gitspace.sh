@@ -45,6 +45,8 @@ import application, { REQUEST_MAX_BYTES } from './application.js';
 import { CHANNEL_PREFIX, releaseFile } from './channel.js';
 import { forwardTunnelRequest, relayRequest, tunnelTarget, verifiedTunnelBody, TUNNEL_MAX_BODY_BYTES, TunnelBodyProofSchema, INTERNAL_TUNNEL_BODY_PROOF, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION } from './relay-request.js';
 import { handleMcpRequest } from './mcp-server.js';
+import { buildOpenIdConfiguration } from './space-api.js';
+import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
 import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname } from './service-access.js';
@@ -1190,6 +1192,85 @@ export default {
       // OAuth for `/mcp` loads on its own routes; the Worker's startup stays free of it.
       const { serveMcpAuthorization } = await import('./mcp-authorization.js');
       return serveMcpAuthorization(request, env, (page) => application.fetch(page, env));
+    }
+    // Standard OpenID Connect Discovery for GitSpace workload identity & per-workspace Space APIs.
+    if (url.pathname === '/.well-known/openid-configuration' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return Response.json(buildOpenIdConfiguration(url.origin), { headers: { 'cache-control': 'public, max-age=300' } });
+    }
+    const spaceOidcMatch = /^\/api\/spaces\/([^/]+)\/\.well-known\/(openid-configuration|jwks\.json)$/u.exec(url.pathname);
+    if (spaceOidcMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+      const workspaceId = decodeURIComponent(spaceOidcMatch[1]!);
+      const kind = spaceOidcMatch[2]!;
+      if (kind === 'openid-configuration') {
+        const doc = buildOpenIdConfiguration(url.origin);
+        return Response.json({ ...doc, jwks_uri: `${url.origin}/api/spaces/${encodeURIComponent(workspaceId)}/.well-known/jwks.json` }, { headers: { 'cache-control': 'public, max-age=300' } });
+      }
+      try {
+        const jwks = await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`).spaceApiJwks();
+        return Response.json(jwks, { headers: { 'cache-control': 'public, max-age=60' } });
+      } catch {
+        return jsonError(404, 'SPACE_NOT_FOUND', 'Workspace OIDC JWKS not found');
+      }
+    }
+    const spaceOidcTokenMatch = /^\/api\/spaces\/([^/]+)\/oidc\/token$/u.exec(url.pathname);
+    if (spaceOidcTokenMatch) {
+      if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'OIDC token mint requires POST');
+      const workspaceId = decodeURIComponent(spaceOidcTokenMatch[1]!);
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      if (rawBytes.byteLength > 16_384) return jsonError(413, 'REQUEST_TOO_LARGE', 'OIDC token request exceeds size limit');
+      const machineId = request.headers.get('x-gitspace-machine');
+      let subjectPrefix = 'device';
+      if (machineId) {
+        const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), `POST\n${url.pathname}${url.search}`, machineId, now));
+        if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        subjectPrefix = `machine:${machineId}`;
+      } else {
+        const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.write'], browserOnly: false, accountScope: true }, now));
+        if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === 'RPC_FORBIDDEN' ? 403 : auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        subjectPrefix = `device:${auth.value.device.deviceId}`;
+      }
+      let parsedBody: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] } = {};
+      if (rawBytes.byteLength > 0) {
+        try { parsedBody = z.object({ subject: z.string().min(1).max(120).optional(), audience: z.string().min(1).max(200).optional(), ttlSeconds: z.number().int().min(60).max(3_600).optional(), scopes: z.array(z.string().min(1).max(80)).max(16).optional() }).parse(JSON.parse(new TextDecoder().decode(rawBytes))); }
+        catch { return jsonError(400, 'INVALID_REQUEST', 'Invalid OIDC token request JSON'); }
+      }
+      const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
+      const view = JSON.parse(await space.spaceApiView()) as { projectId: string };
+      const grant = await space.spaceApiMintOidcToken({ projectId: view.projectId, workspaceId }, {
+        issuer: url.origin,
+        subject: parsedBody.subject ? `workspace:${workspaceId}:${parsedBody.subject}` : `workspace:${workspaceId}:${subjectPrefix}`,
+        ...(parsedBody.audience ? { audience: parsedBody.audience } : {}),
+        ...(parsedBody.ttlSeconds ? { ttlSeconds: parsedBody.ttlSeconds } : {}),
+        ...(parsedBody.scopes ? { scopes: parsedBody.scopes } : {}),
+      });
+      return Response.json({ status: 'ok', value: grant }, { headers: { 'cache-control': 'no-store' } });
+    }
+    const spaceApiMatch = /^\/api\/spaces\/([^/]+)\/api(\/.*)?$/u.exec(url.pathname);
+    if (spaceApiMatch) {
+      const workspaceId = decodeURIComponent(spaceApiMatch[1]!);
+      const route = spaceApiMatch[2] || '/';
+      const rawBytes = request.method === 'GET' || request.method === 'HEAD' ? new Uint8Array() : new Uint8Array(await request.arrayBuffer());
+      if (rawBytes.byteLength > REQUEST_MAX_BYTES) return jsonError(413, 'REQUEST_TOO_LARGE', 'Space API request exceeds size limit');
+      const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
+      const authHeader = request.headers.get('authorization');
+      let caller: { kind: 'person'; subject: string } | Awaited<ReturnType<typeof space.spaceApiVerifyOidc>> = null;
+      if (authHeader?.toLowerCase().startsWith('bearer ')) {
+        caller = await space.spaceApiVerifyOidc(undefined, authHeader, url.origin);
+      } else if (request.headers.has('x-gitspace-device')) {
+        const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: request.method, target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.read'], browserOnly: false, accountScope: true }, now));
+        if (auth.status === 'ok') caller = { kind: 'person', subject: auth.value.device.deviceId };
+      }
+      if (!caller) return jsonError(401, 'SPACE_API_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or signed GitSpace device header is required');
+      let body: CodemodeJson = null;
+      if (rawBytes.byteLength > 0) {
+        const text = new TextDecoder().decode(rawBytes);
+        try { body = JSON.parse(text) as CodemodeJson; } catch { body = text; }
+      }
+      const query: Record<string, string> = {};
+      url.searchParams.forEach((value, key) => { query[key] = value; });
+      const channel = request.headers.get('x-gitspace-channel') ?? url.searchParams.get('channel') ?? 'default';
+      const result = JSON.parse(await space.spaceApiInvoke(undefined, JSON.stringify({ route, method: request.method, channel, query, body, caller }))) as { status: number; headers: Record<string, string>; body: unknown };
+      return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store', ...result.headers } });
     }
     if (url.pathname === '/v1/accounts/bootstrap' || url.pathname === '/v1/accounts/recover') {
       const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type', 'cache-control': 'private, no-store' };

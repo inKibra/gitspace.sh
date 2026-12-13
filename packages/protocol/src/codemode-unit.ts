@@ -11,6 +11,17 @@ import { z } from 'zod';
 import { wire } from './json-wire.js';
 
 export const CODEMODE_CODE_MAX_BYTES = 32 * 1024;
+
+/** JSON-serializable value compatible with Cloudflare Durable Object RPC boundaries. */
+export type CodemodeJson = string | number | boolean | null | CodemodeJson[] | { [key: string]: CodemodeJson };
+export const CodemodeJsonSchema: z.ZodType<CodemodeJson> = z.lazy(() => z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(CodemodeJsonSchema),
+  z.record(z.string(), CodemodeJsonSchema),
+]));
 export const CODEMODE_STATE_MAX_BYTES = 64 * 1024;
 export const CODEMODE_CHANNEL_MAX = 160;
 export const CODEMODE_TIMER_KEY_MAX = 80;
@@ -42,21 +53,21 @@ export type CodemodeAllowInput = z.input<typeof CodemodeAllowSchema>;
 /** Shared branching-logic visualization used identically during Approval, Live State inspection, and Replay. */
 export const CodemodeFlowNodeKindSchema = z.enum(['trigger', 'logic', 'state', 'timer', 'model', 'action', 'skip']);
 export const CodemodeFlowNodeSchema = z.object({
-  id: z.string().min(1).max(64),
-  label: z.string().min(1).max(120),
-  detail: z.string().max(240).optional(),
-  kind: CodemodeFlowNodeKindSchema,
+  id: z.string().min(1).max(64).describe('Unique node identifier in the branching graph.'),
+  label: z.string().min(1).max(120).describe('Short human-readable node label.'),
+  detail: z.string().max(240).optional().describe('Optional secondary subtitle shown inside the node.'),
+  kind: CodemodeFlowNodeKindSchema.describe('Visual role of the node: trigger, logic, state, timer, model, action, or skip.'),
 }).strict();
 export const CodemodeFlowEdgeSchema = z.object({
-  from: z.string().min(1).max(64),
-  to: z.string().min(1).max(64),
-  label: z.string().max(80).optional(),
+  from: z.string().min(1).max(64).describe('Source node id.'),
+  to: z.string().min(1).max(64).describe('Target node id.'),
+  label: z.string().max(80).optional().describe('Optional branch condition label on the edge.'),
 }).strict();
 export const CodemodeExplanationSchema = z.object({
-  summary: z.string().min(1).max(600),
-  pseudocode: z.array(z.string().min(1).max(240)).min(1).max(16),
-  nodes: z.array(CodemodeFlowNodeSchema).max(24).default([]),
-  edges: z.array(CodemodeFlowEdgeSchema).max(32).default([]),
+  summary: z.string().min(1).max(600).describe('Plain-English 1-2 sentence summary of what this script does.'),
+  pseudocode: z.array(z.string().min(1).max(240)).min(1).max(16).describe('Numbered plain-English steps shown on the approval card.'),
+  nodes: z.array(CodemodeFlowNodeSchema).max(24).default([]).describe('Nodes of the shared branching flow graph.'),
+  edges: z.array(CodemodeFlowEdgeSchema).max(32).default([]).describe('Directed edges connecting nodes in the branching flow graph.'),
 }).strict();
 export type CodemodeExplanation = z.infer<typeof CodemodeExplanationSchema>;
 
@@ -64,7 +75,7 @@ export type CodemodeExplanation = z.infer<typeof CodemodeExplanationSchema>;
 export const CodemodeManifestSchema = z.object({
   code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES)
     .describe('JavaScript module body exporting onEvent / onRequest / onTimer (or a default async function).'),
-  allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }),
+  allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
   maxModelCalls: z.number().int().min(0).max(16).default(4)
     .describe('Maximum judge/completion/webSearch/generateImage calls allowed in a single invocation.'),
   timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000)
@@ -187,14 +198,14 @@ export const CodemodeTimerViewSchema = z.object({
   key: z.string(),
   channel: z.string(),
   fireAt: z.number().int(),
-  payload: z.unknown().nullable(),
+  payload: CodemodeJsonSchema.nullable(),
 }).strict();
 export type CodemodeTimerView = z.infer<typeof CodemodeTimerViewSchema>;
 
 export const CodemodeChannelViewSchema = z.object({
   channel: z.string(),
   summary: z.string().nullable(),
-  state: z.unknown(),
+  state: CodemodeJsonSchema,
   updatedAt: z.number().int(),
   timers: z.array(CodemodeTimerViewSchema),
 }).strict();
@@ -210,7 +221,7 @@ export const SpaceApiDraftSchema = CodemodeManifestSchema.extend({
     .describe('Declared route paths this mini-API handles (e.g. ["/score-source", "/status"]).'),
   visibility: SpaceApiVisibilitySchema.default('workspace')
     .describe('Who may call this API with a valid GitSpace session or service token: workspace (default) or project.'),
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(true).describe('Whether the Space API should serve traffic immediately upon approval.'),
 }).strict();
 export type SpaceApiDraft = z.infer<typeof SpaceApiDraftSchema>;
 export type SpaceApiDraftInput = z.input<typeof SpaceApiDraftSchema>;

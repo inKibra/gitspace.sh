@@ -67,6 +67,11 @@ import { forwardPosition } from './cloud-stack-status.js';
 import { originAccess, originReadCredentials } from './origin-access.js';
 import { BudgetedDurableObject, WORKER_VERSION, type ReleaseRestart } from './storage-quarantine.js';
 import { createRuntimeStarts, RuntimeStartWaiting, START_SETTLE_MS, type RuntimeStarts } from './runtime-starts.js';
+import { SpaceApiController, type SpaceApiInvokeRequest, type SpaceApiInvokeResult, type SpaceApiDryRunResult, type VerifiedOidcCaller } from './space-api.js';
+import { createProjectCodemodeServices, type CodemodeHostServices } from './codemode-host.js';
+import type { CodemodeChannelView, CodemodeStepReceipt, SpaceApiDraftInput, SpaceApiView } from '@gitspace/protocol/codemode-unit';
+import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
+import type { ManagedJwks } from './service-tokens.js';
 const PortableLfsRetentionSchema = RetainedLfsSnapshotSchema.extend({ publicationId: z.string().optional() });
 /** A legacy LFS retention that keeps failing stays pending (its objects stay retained) and stops retrying here. */
 const PORTABLE_LFS_MAX_ATTEMPTS = 12;
@@ -168,7 +173,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS runtime_qa_items; DROP TABLE IF EXISTS runtime_qa_moved');
     // Owners of earlier releases have no handler: their wakes would fire forever.
-    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles')");
+    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles','space-api')");
     createCreditSettleTable(this.ctx.storage.sql);
     createWorkspaceMetadataTables(this.ctx.storage);
   }
@@ -216,6 +221,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (due.some(row => row.owner === 'presence-notice')) await this.noticeOfflineMachines();
     if (due.some(row => row.owner === 'assignments')) await this.publishMachineAssignments();
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
+    if (due.some(row => row.owner === 'space-api')) await this.fireSpaceApiTimers();
     const wake = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
     if (wake && wake.timestamp <= Date.now()) {
       // Push the runtime alarm forward as a safety net BEFORE calling getRuntime().wake() so a crash or DO eviction
@@ -2047,5 +2053,128 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   private save(state: SpaceAuthorityRecord): void {
     this.ctx.storage.sql.exec('INSERT INTO space_authority (id, project_id, space_id, resume_machine_id, record_json) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET resume_machine_id = excluded.resume_machine_id, record_json = excluded.record_json', state.projectId, state.spaceId, state.resumeMachineId, JSON.stringify(state));
+  }
+
+  // ── Singleton Workspace Hosted Codemode API (`space_api`) ──
+
+  private resolveSpaceApiIdentity(identity?: { projectId: string; workspaceId: string }): { projectId: string; workspaceId: string } {
+    if (identity) return identity;
+    const state = this.get();
+    if (state) return { projectId: state.projectId, workspaceId: state.spaceId };
+    if (this.cloudRuntime) return { projectId: this.cloudRuntime.projectId, workspaceId: this.cloudRuntime.workspaceId };
+    const hasTable = this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='space_api_config'").toArray().length > 0;
+    const stored = hasTable
+      ? this.ctx.storage.sql.exec<{ project_id: string; workspace_id: string }>('SELECT project_id, workspace_id FROM space_api_config WHERE id=1').toArray()[0]
+      : undefined;
+    if (stored) return { projectId: stored.project_id, workspaceId: stored.workspace_id };
+    throw new Error('Space identity is not initialized for space_api');
+  }
+
+  private spaceApiController(identity?: { projectId: string; workspaceId: string }): { api: SpaceApiController; id: { projectId: string; workspaceId: string } } {
+    const id = this.resolveSpaceApiIdentity(identity);
+    const api = new SpaceApiController(this.ctx.storage, this.env.CODEMODE_LOADER, id);
+    api.initTables();
+    return { api, id };
+  }
+
+  private spaceApiServices(id: { projectId: string; workspaceId: string }): CodemodeHostServices {
+    const base = createProjectCodemodeServices(this.env, id.projectId, id.workspaceId);
+    const drive = workspaceDrive(this.env, id);
+    return {
+      ...base,
+      artifacts: {
+        read: async (path: string) => {
+          const clean = path.replace(/^\/+/u, '');
+          const obj = await drive.read(`space-api/${clean}`);
+          return obj ? new TextDecoder().decode(obj) : null;
+        },
+        write: async (path: string, content: string, contentType?: string) => {
+          const clean = path.replace(/^\/+/u, '');
+          return drive.write(`space-api/${clean}`, contentType ?? 'application/json', new TextEncoder().encode(content));
+        },
+      },
+    };
+  }
+
+  private async fireSpaceApiTimers(): Promise<void> {
+    const state = this.get();
+    const id = state ? { projectId: state.projectId, workspaceId: state.spaceId } : this.cloudRuntime;
+    if (!id) return this.scheduleAlarm('space-api', null);
+    const { api } = this.spaceApiController(id);
+    await api.fireDueTimers(this.spaceApiServices(id), Date.now());
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
+  }
+
+  spaceApiView(identity?: { projectId: string; workspaceId: string }): string {
+    return JSON.stringify(this.spaceApiController(identity).api.view());
+  }
+
+  async spaceApiPropose(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; proposedBy: string; reason: string }): Promise<string> {
+    return JSON.stringify(await this.spaceApiController(identity).api.propose(input));
+  }
+
+  async spaceApiApprove(identity: { projectId: string; workspaceId: string }, input: { versionHash: string; approvedBy: string }): Promise<string> {
+    return JSON.stringify(await this.spaceApiController(identity).api.approve(input));
+  }
+
+  async spaceApiSaveDirect(identity: { projectId: string; workspaceId: string }, input: { draft: SpaceApiDraftInput; approvedBy: string }): Promise<string> {
+    return JSON.stringify(await this.spaceApiController(identity).api.saveDirect(input));
+  }
+
+  spaceApiDecline(identity?: { projectId: string; workspaceId: string }): string {
+    return JSON.stringify(this.spaceApiController(identity).api.declineProposal());
+  }
+
+  spaceApiDisable(identity?: { projectId: string; workspaceId: string }): string {
+    return JSON.stringify(this.spaceApiController(identity).api.disable());
+  }
+
+  async spaceApiTest(identity: { projectId: string; workspaceId: string }, inputJson: string): Promise<string> {
+    const input = JSON.parse(inputJson) as { draft: SpaceApiDraftInput; request: SpaceApiInvokeRequest; shadowState?: CodemodeJson };
+    const { api, id } = this.spaceApiController(identity);
+    return JSON.stringify(await api.testDraft({ ...input, services: this.spaceApiServices(id) }));
+  }
+
+  async spaceApiInvoke(identity: { projectId: string; workspaceId: string } | undefined, requestJson: string): Promise<string> {
+    const request = JSON.parse(requestJson) as SpaceApiInvokeRequest;
+    const { api, id } = this.spaceApiController(identity);
+    const res = await api.handleRequest({ request, services: this.spaceApiServices(id) });
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
+    return JSON.stringify(res);
+  }
+
+  async spaceApiJwks(identity?: { projectId: string; workspaceId: string }): Promise<ManagedJwks> {
+    return this.spaceApiController(identity).api.jwks();
+  }
+
+  async spaceApiMintOidcToken(identity: { projectId: string; workspaceId: string }, input: { issuer: string; subject: string; audience?: string; ttlSeconds?: number; scopes?: readonly string[] }) {
+    return this.spaceApiController(identity).api.mintOidcToken(input);
+  }
+
+  async spaceApiVerifyOidc(identity: { projectId: string; workspaceId: string } | undefined, authorizationHeader: string | null, issuer: string): Promise<VerifiedOidcCaller | null> {
+    return this.spaceApiController(identity).api.verifyOidcBearer(authorizationHeader, { issuer });
+  }
+
+  spaceApiRevokeOidcJti(identity: { projectId: string; workspaceId: string } | undefined, jti: string, expiresAt?: number): void {
+    this.spaceApiController(identity).api.revokeOidcJti(jti, expiresAt);
+  }
+
+  async spaceApiRotateOidcKeys(identity?: { projectId: string; workspaceId: string }): Promise<ManagedJwks> {
+    return this.spaceApiController(identity).api.rotateOidcKeys();
+  }
+
+  spaceApiChannels(identity?: { projectId: string; workspaceId: string }): string {
+    return JSON.stringify(this.spaceApiController(identity).api.channels());
+  }
+
+  async spaceApiResetChannel(identity: { projectId: string; workspaceId: string } | undefined, channel: string): Promise<boolean> {
+    const { api } = this.spaceApiController(identity);
+    const removed = api.resetChannel(channel);
+    await this.scheduleAlarm('space-api', api.nextTimerAt());
+    return removed;
+  }
+
+  spaceApiReceipts(identity?: { projectId: string; workspaceId: string }, limit = 25): CodemodeStepReceipt[] {
+    return this.spaceApiController(identity).api.receipts(limit);
   }
 }

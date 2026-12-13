@@ -1,4 +1,5 @@
 import { wire } from './json-wire.js'
+import { CodemodeJsonSchema, SpaceApiDraftSchema } from './codemode-unit.js';
 import { z } from 'zod';
 import { cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
@@ -947,4 +948,36 @@ export const RuntimeAutomationsArgumentsSchema = z.union([
   z.object({ method: z.literal('propose').describe('Propose a new automation, or a change to one; it runs once a person approves it.'), automationId: z.string().min(1).optional().describe('The automation to change; a new one when omitted.'), draft: RuntimeAutomationDraftSchema.describe('The automation; a person\'s approval turns it on.'), asked: z.string().trim().min(1).max(4_000).describe('What the user asked for, in their words.'), reason: z.string().trim().min(1).max(4_000).describe('Why this automation does that.') }).strict(),
   z.object({ method: z.literal('test').describe('What a draft would do: its next run times, or what it would do with recent GitHub events.'), draft: RuntimeAutomationDraftSchema.describe('The automation to test.') }).strict(),
   z.object({ method: z.enum(['delete', 'disable']).describe('Delete or switch off an automation, at once.'), automationId: z.string().min(1).describe('The automation.') }).strict(),
+]);
+
+/** Singleton workspace Hosted Codemode API (`space_api`): each workspace gets at most one narrow, approved mini-API
+ * (`onRequest` + `onTimer`) authenticated via short-lived ES256 OIDC JWTs and backed by the project's inference profile. */
+export const RuntimeSpaceApiArgumentsSchema = z.union([
+  z.object({ method: z.literal('get').describe('Read this workspace\'s Space API config, active versionHash, pending proposal, live URL, OIDC discovery URL, and channel state summary.') }).strict(),
+  z.object({
+    method: z.literal('test').describe('Dry-run a Space API draft against one sample request using shadow state (zero live mutations).'),
+    draft: SpaceApiDraftSchema.describe('The Space API draft to dry-run.'),
+    request: z.object({
+      route: z.string().min(1).max(200).describe('Declared route path to invoke, e.g. "/score".'),
+      method: z.string().min(1).max(16).default('POST').describe('HTTP method (GET, POST, etc.).'),
+      channel: z.string().min(1).max(160).optional().describe('Channel key for isolated state (defaults to "default").'),
+      query: z.record(z.string(), z.string()).optional().describe('Optional query string key/value pairs.'),
+      body: CodemodeJsonSchema.optional().describe('Optional JSON request body.'),
+    }).strict().describe('Sample HTTP request to test the draft against.'),
+    shadowState: CodemodeJsonSchema.optional().describe('Optional initial shadow state for the channel during dry-run.'),
+  }).strict(),
+  z.object({
+    method: z.literal('propose').describe('Propose a new or updated singleton Space API for this workspace; waits for human approval on versionHash.'),
+    draft: SpaceApiDraftSchema.describe('The Space API code, declared routes, capability grants, and optional explanation/graph.'),
+    reason: z.string().trim().min(1).max(1_000).describe('Why this workspace needs this Space API.'),
+  }).strict(),
+  z.object({
+    method: z.literal('mintOidcToken').describe('Mint a short-lived ES256 OIDC JWT (aud=space-api:<workspaceId>) for a local workspace service/process to call this Space API.'),
+    subject: z.string().trim().min(1).max(120).describe('Service/process subject name (e.g. "orders-riverbend-console").'),
+    ttlSeconds: z.number().int().min(60).max(3_600).optional().describe('Token lifetime in seconds (default 900, max 3600).'),
+  }).strict(),
+  z.object({ method: z.literal('state').describe('List all channel states and armed timers on this workspace\'s Space API.') }).strict(),
+  z.object({ method: z.literal('resetChannel').describe('Clear one channel\'s state and cancel its timers.'), channel: z.string().min(1).max(160).describe('Channel key to clear.') }).strict(),
+  z.object({ method: z.literal('runs').describe('List recent step receipts for this workspace\'s Space API.'), limit: z.number().int().min(1).max(50).optional().describe('Maximum number of newest receipts to return (1-50).') }).strict(),
+  z.object({ method: z.literal('disable').describe('Disable this workspace\'s Space API immediately.') }).strict(),
 ]);
