@@ -9,6 +9,7 @@ import {
 } from '@gitspace/protocol';
 import { guideVisualGaps } from '@gitspace/protocol/guide-walkthrough';
 import { RuntimeIdentitySchema, RuntimeJsonSchema } from '@gitspace/protocol-runtime';
+import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { readInspectorContext } from './account-inspector-data.js';
 import { guideState, reviewAnchorContextOf } from './cloud-repository.js';
 
@@ -80,6 +81,13 @@ export async function invokeRuntimeSpaceTool(env: Env, identity: z.infer<typeof 
       const pin = await space.runtimeWorkspaceStatePin(workspace);
       const state = pin && await guideState(env, await readInspectorContext(env, env.ACCOUNT_ID, target, identity.projectId), parsed.guide, pin);
       const stored = await publish('change-guide', await context.putChangeGuide(parsed, state));
+      if (stored.revision === 1) {
+        const ws = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(target).catch(() => null);
+        void slackNotifyThreadMilestoneBestEffort(env, {
+          kind: 'change-guide', projectId: identity.projectId, workspaceId: target,
+          workspaceName: ws?.name ?? target, revision: stored.revision, title: stored.title,
+        });
+      }
       const toAdd = guideVisualGaps(guide);
       return toAdd.length > 0 ? { toAdd, ...stored } : stored;
     }

@@ -129,20 +129,26 @@ async function respond(click: Click, text: string, options?: { blocks?: readonly
   if (!response.ok) throw new Error(`Slack answered the response URL with HTTP ${response.status}`);
 }
 
-/** Extracts a clickable GitSpace workspace link from an RPC result when it created or named a workspace. */
-function workspaceLink(accountUrl: string, value: unknown): string | null {
+/** Extracts `{ projectId, workspaceId }` from an RPC result when it created or named a workspace. */
+function workspaceRef(value: unknown): { projectId: string; workspaceId: string } | null {
   if (value === null || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
   const nested = record.workspace !== null && typeof record.workspace === 'object' ? record.workspace as Record<string, unknown> : null;
   const projectId = typeof nested?.projectId === 'string' ? nested.projectId : typeof record.projectId === 'string' ? record.projectId : null;
   const workspaceId = typeof nested?.id === 'string' ? nested.id : typeof record.workspaceId === 'string' ? record.workspaceId : null;
   if (projectId === null || workspaceId === null) return null;
-  const url = new URL('/', accountUrl);
-  url.searchParams.set('project', projectId);
-  url.searchParams.set('workspace', workspaceId);
-  return `<${escaped(url.href)}|Open in GitSpace>`;
+  return { projectId, workspaceId };
 }
 
+/** Extracts a clickable GitSpace workspace link from an RPC result when it created or named a workspace. */
+function workspaceLink(accountUrl: string, value: unknown): string | null {
+  const ref = workspaceRef(value);
+  if (ref === null) return null;
+  const url = new URL('/', accountUrl);
+  url.searchParams.set('project', ref.projectId);
+  url.searchParams.set('workspace', ref.workspaceId);
+  return `<${escaped(url.href)}|Open in GitSpace>`;
+}
 type ExecutedSuggestion =
   | { status: 'done'; title: string; line: string; link: string | null }
   | { status: 'confirm' | 'refused' | 'failed' | 'spent'; line: string };
@@ -238,7 +244,11 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
       failure = detail;
       refused = /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(code) || /not allowed|permission|forbidden|only a |does not belong to this account|not a member|not visible/iu.test(detail);
     } else {
+      const ref = workspaceRef(answered.value);
       link = workspaceLink(env.ACCOUNT_URL, answered.value);
+      if (ref !== null && !action.channel.startsWith('D')) {
+        await vault.slackSubscribeThread({ channelId: action.channel, threadTs: action.threadTs, projectId: ref.projectId, workspaceIds: [ref.workspaceId] }).catch(() => undefined);
+      }
     }
   }
   if (failure !== null) {

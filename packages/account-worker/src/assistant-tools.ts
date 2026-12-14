@@ -12,14 +12,17 @@ import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, t
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { requiresOperatorDecision, scopeAllowsProject } from '@gitspace/protocol/device-grant';
+import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { procedureStepUp } from '@gitspace/protocol/teams';
+import { GHOST_QUESTION_MAX } from '@gitspace/protocol-runtime';
 import { runtimeToolParameters } from '@gitspace/runtime-core';
 import { accountObject } from './account-objects.js';
 import { assistantCaller, runAssistantCalls, type AssistantActor } from './assistant-caller.js';
 import { ASSISTANT_ARGS_CHARACTERS, type AssistantCall, type AssistantSuggestion } from './assistant-thread.js';
+import type { GhostAgentRequest } from './ghost.js';
+import { acrossRelease } from './release-worker.js';
 import { readProjectWorkspaces } from './workspace-board.js';
-
 /** Bytes of one tool result the model reads; past it the result is cut and says so. */
 export const ASSISTANT_RESULT_BYTES = 24_576;
 /** Tools one search returns. */
@@ -65,6 +68,42 @@ const FindWorkspacesSchema = z.object({
   includeArchived: z.boolean().optional().describe('Include archived workspaces (default false).'),
   limit: z.number().int().positive().max(100).optional().describe('Maximum workspaces to return (default 30, max 100).'),
 });
+const AskGhostSchema = z.object({
+  projectId: z.string().min(1).describe('Project id containing the workspace or project agent.'),
+  workspaceId: z.string().min(1).optional().describe('Workspace id to ask. Omit to ask the project agent (base space) ghost.'),
+  question: z.string().trim().min(1).max(GHOST_QUESTION_MAX).describe('Concrete question for the read-only ghost about its transcript, files, diff, tests, or Change Guide.'),
+  ghostId: z.uuid().optional().describe('Optional ghostId returned by a previous ask_ghost call in this answer to ask a follow-up.'),
+});
+
+/** Asks one read-only workspace or project-agent ghost (`GhostDO.ask`) using the team Default inference profile.
+ * Caller must already have verified the target project is authorized. */
+export async function askSessionGhost(env: Env, input: {
+  projectId: string;
+  workspaceId?: string | null;
+  workspaceName: string;
+  archived?: boolean;
+  question: string;
+  askerId: string;
+  ghostId?: string;
+}): Promise<{ ok: true; ghostId: string; workspaceId: string; workspaceName: string; answer: string; expiresAt: string } | { ok: false; error: string }> {
+  const ghostId = input.ghostId ?? crypto.randomUUID();
+  const targetWorkspaceId = input.workspaceId ?? input.projectId;
+  const open: GhostAgentRequest['open'] = input.ghostId !== undefined ? null : {
+    workspaceId: targetWorkspaceId,
+    workspace: input.workspaceName,
+    conversationId: null,
+    until: null,
+    archived: input.archived ?? false,
+    profileId: DEFAULT_INFERENCE_PROFILE_ID,
+  };
+  const asker = { projectId: input.projectId, workspaceId: input.projectId, conversationId: input.askerId };
+  const reply = await acrossRelease(async () => await accountObject(env.GHOSTS, `${env.ACCOUNT_ID}:ghost:${ghostId}`).ask({
+    ghostId, asker, question: input.question.slice(0, GHOST_QUESTION_MAX), open,
+  }));
+  if (reply.status === 'faded') return { ok: false, error: 'That ghost has faded; call ask_ghost without ghostId to start a new one.' };
+  if (reply.status === 'failed') return { ok: false, error: reply.message };
+  return { ok: true, ghostId: reply.result.ghostId, workspaceId: targetWorkspaceId, workspaceName: input.workspaceName, answer: reply.result.answer, expiresAt: reply.result.expiresAt };
+}
 /** A model's arguments: an object, or an object sent as JSON text. */
 function argumentsOf(value: unknown): unknown {
   if (typeof value !== 'string') return value ?? {};
@@ -138,6 +177,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     { name: 'find_tools', description: 'Search the GitSpace tools you may call (all read-only) by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'call_tool', description: `Call one read-only GitSpace tool found with find_tools, as the asker, with their permissions. Returns its result as JSON, cut at ${ASSISTANT_RESULT_BYTES} bytes. A tool that changes anything is refused: suggest it with suggest_change.`, parameters: runtimeToolParameters(CallToolSchema) },
     { name: 'find_workspaces', description: 'Search workspaces and linked GitHub PRs across projects the asker can see by PR numbers, query (name/branch/id), or phase. Returns compact rows (id, name, phase, branch, pullRequests, url) and an exact byPr map when prNumbers is given — use this instead of dumping an entire project\'s workspace list.', parameters: runtimeToolParameters(FindWorkspacesSchema) },
+    { name: 'ask_ghost', description: 'Ask a read-only ghost of a workspace (or of the project agent when workspaceId is omitted) a technical question about its actual transcript, code, diff, tests, or Change Guide. Never disturbs the live agent. Use this when answering technical questions instead of stopping at surface status rows.', parameters: runtimeToolParameters(AskGhostSchema) },
     { name: 'read_skill', description: `Read a GitSpace assistant playbook: which tools answer a kind of question and how to answer it. Playbooks: ${skills}.`, parameters: runtimeToolParameters(ReadSkillSchema) },
     { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
@@ -275,6 +315,41 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       ...(byPr !== undefined ? { byPr } : {}),
     }));
   }
+  async function askGhostTool(raw: unknown): Promise<AssistantToolResult> {
+    const parsed = AskGhostSchema.safeParse(raw ?? {});
+    if (!parsed.success) return record('ask_ghost', raw, 'refused', 'Invalid ask_ghost arguments: provide projectId and question (plus optional workspaceId, ghostId).');
+    const { projectId, workspaceId, question, ghostId } = parsed.data;
+    const admitted = await assistantCaller(env, actor, false);
+    if (admitted.status === 'refused') return record('ask_ghost', parsed.data, 'refused', `${admitted.code}: ${admitted.message}`);
+    const viewer = { principalId: admitted.caller.principalId, accountRole: admitted.caller.accountRole };
+    const { directory } = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).viewerDirectory(viewer);
+    const project = directory.projects.find((candidate) => candidate.id === projectId && candidate.archivedAt === null && candidate.lifecycle !== 'deleting');
+    if (!project || !scopeAllowsProject(grant.scope, projectId)) {
+      return record('ask_ghost', parsed.data, 'refused', `Project ${projectId} is not visible to the asker.`);
+    }
+    let workspaceName = project.name;
+    let archived = false;
+    if (workspaceId !== undefined && workspaceId !== projectId) {
+      const authority = accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${projectId}`);
+      const ws = await authority.getWorkspace(workspaceId);
+      if (!ws) return record('ask_ghost', parsed.data, 'refused', `Workspace ${workspaceId} was not found in project ${project.name}.`);
+      workspaceName = ws.name;
+      archived = ws.lifecycle !== 'active';
+    }
+    const res = await askSessionGhost(env, {
+      projectId,
+      workspaceId: workspaceId ?? projectId,
+      workspaceName,
+      archived,
+      question,
+      askerId: `assistant:${principalId}`,
+      ...(ghostId !== undefined ? { ghostId } : {}),
+    });
+    if (!res.ok) return record('ask_ghost', parsed.data, 'failed', res.error);
+    return record('ask_ghost', parsed.data, 'ok', JSON.stringify({
+      ghostId: res.ghostId, projectId, workspaceId: res.workspaceId, workspaceName: res.workspaceName, answer: res.answer,
+    }));
+  }
 
   async function readSkill(raw: unknown): Promise<AssistantToolResult> {
     const name = ReadSkillSchema.safeParse(raw).data?.name ?? '';
@@ -317,10 +392,11 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       if (call.name === 'find_tools') return search('find_tools', readable, args);
       if (call.name === 'call_tool') return callTool(args);
       if (call.name === 'find_workspaces') return findWorkspaces(args);
+      if (call.name === 'ask_ghost') return askGhostTool(args);
       if (call.name === 'read_skill') return readSkill(args);
       if (call.name === 'find_changes') return search('find_changes', changes(), args);
       if (call.name === 'suggest_change') return suggestChange(args);
-      return { text: `There is no tool ${call.name}: use find_tools, call_tool, find_workspaces, read_skill, find_changes or suggest_change.`, isError: true };
+      return { text: `There is no tool ${call.name}: use find_tools, call_tool, find_workspaces, ask_ghost, read_skill, find_changes or suggest_change.`, isError: true };
     },
   };
 }

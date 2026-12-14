@@ -6,7 +6,7 @@
 import type { AuditFilter } from '@gitspace/protocol/rpc-contract';
 import { AUDIT_RETENTION_MS, AuditDetailSchema, isAuditAction, isAuditGroup, type AuditEntry } from '@gitspace/protocol/audit';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
-import { slackPostBestEffort } from './slack-app.js';
+import { slackNotifyThreadMilestoneBestEffort, slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 /** Rows one alarm deletes; a full batch brings the next alarm forward. */
@@ -86,6 +86,9 @@ export class AccountAuditDO extends BudgetedDurableObject {
       const workspace = move.detail.workspace;
       if (move.projectId === null || !to.success || typeof workspace !== 'string') continue;
       this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'phase', projectId: move.projectId, workspace, ...(move.workspaceId ? { workspaceId: move.workspaceId } : {}), to: to.data }));
+      if (move.workspaceId && (to.data === 'review' || to.data === 'ship')) {
+        this.ctx.waitUntil(slackNotifyThreadMilestoneBestEffort(this.env, { kind: 'phase', projectId: move.projectId, workspaceId: move.workspaceId, workspaceName: workspace, to: to.data }));
+      }
     }
     return added;
   }

@@ -3545,7 +3545,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** Takes a delivery: false when its event or its message was already taken. */
   slackClaim(eventId: string, channel: string, ts: string) { return this.slack.claim(eventId, channel, ts); }
   /** The conversation a message was sent in, read from Slack for its answer and not stored. */
-  slackConversation(input: { channel: string; threadTs: string | null; ts: string }) { return this.slack.conversation(input); }
+  slackConversation(input: { channel: string; threadTs: string | null; ts: string; includeCurrent?: boolean }) { return this.slack.conversation(input); }
   /** A Do it button's signed value for suggestion `nonce` in the asker's thread, until `expiresAt`; null when it cannot
    * be signed or is past Slack's limit (the suggestion is then shown without a button). */
   slackActionValue(input: { teamId: string; channelId: string; threadTs: string; principalId: string; slackUserId: string; nonce: string; tool: string; argumentsJson: string; expiresAt: number }) {
@@ -3563,11 +3563,21 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackAssistantThread(method: 'setStatus' | 'setSuggestedPrompts' | 'setTitle', input: { channel: string; threadTs: string; fields: Readonly<Record<string, string>> }) { return this.slack.assistantThread(method, input); }
   /** The projects whose updates a Slack channel receives (the assistant's channel default). */
   slackChannelProjects(channelId: string) { return this.slack.channelProjects(channelId); }
+  slackTeamId() { return this.slack.teamId(); }
+  slackSubscribeThread(input: { channelId: string; threadTs: string; projectId: string; workspaceIds?: readonly string[]; prNumbers?: readonly number[] }) { this.slack.subscribeThread(input); }
+  slackNotifyThreadMilestone(milestone: import('./slack-app.js').SlackThreadMilestone) { return this.slack.notifyThreadMilestone(milestone); }
+  async slackQueueChannelActivity(input: { teamId: string; channel: string; threadTs: string; ts: string; user: string; settleMs?: number; maxWaitMs?: number }) {
+    const result = this.slack.queueChannelActivity(input);
+    if (result.settleAt !== null) await this.scheduleAlarm(result.settleAt);
+    return result;
+  }
+  slackDuePulseThreads(now = Date.now()) { return this.slack.duePulseThreads(now); }
+  slackRecordPulseOutcome(input: { channelId: string; threadTs: string; checkedTs: string; postedHash?: string | null; now?: number }) { this.slack.recordPulseOutcome(input); }
+  slackLinkedUserInfo(teamId: string, slackUserId: string) { return this.slack.linkedUserInfo(teamId, slackUserId); }
   slackLinkOffer(token: string) { return this.slack.linkOffer(token); }
   confirmSlackLink(principalId: string, token: string) { return this.slack.confirmLink(principalId, token); }
   slackLinks(principalId: string) { return this.slack.links(principalId); }
   unlinkSlack(principalId: string, slackUserId: string) { return this.slack.unlink(principalId, slackUserId); }
-
   /** The App's secrets from its manifest conversion, sealed; the private key never leaves the vault. */
   async putGitHubApp(input: GitHubAppSecrets): Promise<void> {
     await importGitHubAppPrivateKey(input.privateKey);
@@ -4308,6 +4318,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.forwardAudit();
     const bots = await this.advanceBlockedBots();
     const apiClients = await this.advanceApiClientCutover();
+    const duePulse = this.slack.duePulseThreads(Date.now());
+    for (const item of duePulse) {
+      this.ctx.waitUntil((async () => {
+        const { processSlackPulse } = await import('./slack-pulse.js');
+        await processSlackPulse(this.env, item);
+      })().catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'slack_pulse_failed', channel: item.channelId, threadTs: item.threadTs, message: error instanceof Error ? error.message : String(error) }));
+      }));
+    }
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -4330,6 +4349,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const state = loginStateSchema.parse(JSON.parse(await openVaultText(row.sealed_state, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, row.revision]))));
         next = Math.min(next, Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity);
       }
+      const nextPulse = this.slack.nextPulseAlarm();
+      if (nextPulse !== null) next = Math.min(next, nextPulse);
       if (this.ctx.storage.sql.exec('SELECT 1 FROM account_audit WHERE forwarded_at IS NULL LIMIT 1').toArray().length) next = Math.min(next, Date.now() + AUDIT_FORWARD_RETRY_MS);
       if (next === Infinity) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(Math.max(Date.now() + 1_000, next));

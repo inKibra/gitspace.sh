@@ -26,7 +26,7 @@ const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
   ['channels:read, groups:read', 'Find a channel you add by its name, and check that GitSpace is in it.'],
   ['app_mentions:read', 'Hear when someone mentions @GitSpace.'],
   ['users:read, users:read.email', 'Know who is asking: their Slack name, and the email Slack confirmed for them, matched to a person of the team.'],
-  ['channels:history, groups:history, im:history, mpim:history', 'Read the thread, or the latest messages before the question, only when someone mentions @GitSpace or messages it, and only for that answer. GitSpace does not subscribe to message.channels or message.groups, so it is never sent channel messages that do not mention it.'],
+  ['channels:history, groups:history, im:history, mpim:history', 'Read threads and recent messages when @GitSpace is mentioned, and in channels you explicitly opt into Slack → Project Chatter or Ghost thread updates (message.channels / message.groups). Raw Slack messages are never stored.'],
   ['mpim:read', 'See the group DMs @GitSpace is in; a group DM message is answered only when it mentions @GitSpace.'],
   ['assistant:write', 'Only with Agents & AI Apps on: set an assistant thread’s starter questions, its “is thinking…” status and its title.'],
 ];
@@ -101,7 +101,7 @@ export function SlackAppSettings({ projects }: { projects: readonly SlackProject
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
   return <Section title="Slack app" scope="Team"
-    description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned in a channel or group DM, it answers the person alone; sent a direct message, it answers there. It answers with what that person can see in GitSpace and changes nothing itself: a change it suggests is made only when that person confirms it.">
+    description="One Slack bot for the team. It posts project updates to added channels, answers @GitSpace mentions publicly in the thread (with optional private details sent ephemerally first; DM @GitSpace for private convos), and can optionally ingest linked-user decisions into Project Chatter or post ghost-backed updates on settled threads. Changes suggested via Do it buttons run only when a linked teammate clicks them.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
