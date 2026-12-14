@@ -51,7 +51,7 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { BOT_ACT_PARAM, PROCEDURE_POLICY, isBotManagedProcedure, isGitSpaceProcedurePath, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, teamReaches, whyAccount, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { BOT_ACT_PARAM, PROCEDURE_POLICY, accountChangeNeedsStepUp, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
@@ -110,7 +110,7 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
  * `confirmation`: the step-up `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call, and the client it came
  * through, for the audit rows its handler writes. `through`: the client, or the manager acting for a bot, that the
  * batch's own audit rows name as `via`. */
-function accountRouter(env: Env, userId: string, deviceId: string, scope: DeviceScope, principalId: string, accountRole: AccountRole, bot: boolean, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null, through: { via: string | null; viaDevice: string | null }) {
+function accountRouter(env: Env, userId: string, deviceId: string, scope: DeviceScope, principalId: string, accountRole: AccountRole, bot: boolean, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null, through: { via: string | null; viaDevice: string | null }, confirmingInvite: { token: string; signerDeviceId: string } | null = null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -586,7 +586,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished }, providers: providerCloudProcedures(env, userId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
-    ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation),
+    ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite),
     ...needsYouCloudProcedures(env, userId, viewer),
     scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
@@ -779,7 +779,7 @@ const AUDIT_UNAVAILABLE = 'The audit log could not record this change, so nothin
  * way, and given an aborted signal the RPC server then throws its answer away: an MCP tool's call budget aborts an
  * in-process dispatch that cannot be cut short, so a change that was made answered nothing and its rows stayed
  * pending, read as `unknown` (SIMPLIFICATION 526). */
-async function answerInCloud(env: Env, userId: string, request: Request, envelope: RpcEnvelope, caller: Caller, confirmedWith: string | null): Promise<Response | null> {
+async function answerInCloud(env: Env, userId: string, request: Request, envelope: RpcEnvelope, caller: Caller, confirmedWith: string | null, confirmingInvite: { token: string; signerDeviceId: string } | null = null): Promise<Response | null> {
   const audit = await openBatchAudit(env, userId, envelope.items, caller, confirmedWith);
   if (!audit) return null;
   const { device } = caller;
@@ -787,7 +787,7 @@ async function answerInCloud(env: Env, userId: string, request: Request, envelop
   const confirmation = confirmedWith === null ? null : { confirmedWith, via: client ? device.label : null, viaDevice: client ? device.deviceId : null };
   const through = caller.via ? { via: caller.via, viaDevice: device.deviceId } : client ? { via: device.label, viaDevice: device.deviceId } : { via: null, viaDevice: null };
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, device.deviceId, device.scope, caller.principalId, caller.accountRole, caller.bot, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation, through), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, device.deviceId, device.scope, caller.principalId, caller.accountRole, caller.bot, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation, through, confirmingInvite), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
@@ -826,18 +826,52 @@ async function pendingConfirmation(env: Env, userId: string, call: { body: strin
 
 /** Answers `envelope` (of `contentType`) as an admitted `caller` without a signature: the procedure policy, then the
  * cloud answer with its audit rows, `confirmedWith` the passkey that confirmed it, if one did. */
-export async function answerAdmitted(env: Env, userId: string, envelope: RpcEnvelope, contentType: string, caller: Caller, confirmedWith: string | null): Promise<Response> {
+export async function answerAdmitted(env: Env, userId: string, envelope: RpcEnvelope, contentType: string, caller: Caller, confirmedWith: string | null, confirmingInvite: { token: string; signerDeviceId: string } | null = null): Promise<Response> {
   const refused = await procedurePolicyRefusal(env, userId, envelope.items, caller);
   if (refused) return transportError(403, refused.code, refused.message);
   const request = new Request(new URL('/rpc', env.ACCOUNT_URL), { method: 'POST', headers: { 'content-type': contentType } });
-  return await answerInCloud(env, userId, request, envelope, caller, confirmedWith) ?? transportError(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+  return await answerInCloud(env, userId, request, envelope, caller, confirmedWith, confirmingInvite) ?? transportError(503, 'AUDIT_UNAVAILABLE', AUDIT_UNAVAILABLE);
+}
+
+/** Finds the first call in `items` that needs a passkey step-up (`PROCEDURE_STEP_UP`). For `people.setAccountRole` and
+ * `people.remove`, whether a passkey is needed depends on the target's current account role (`accountChangeNeedsStepUp`):
+ * demoting an Admin to Member or removing a non-Owner takes none. */
+export async function resolveStepUp<T extends { path: string; input: unknown }>(env: Env, userId: string, items: readonly T[], actor: { principalId: string; accountRole: AccountRole }): Promise<{ item: T; stepUp: ProcedureStepUp } | undefined> {
+  for (const item of items) {
+    const stepUp = procedureStepUp(item.path, item.input);
+    if (!stepUp) continue;
+    if (item.path === 'people.setAccountRole' || item.path === 'people.remove') {
+      const targetId = stepUp.action.targets[0];
+      if (targetId) {
+        const people = await accountObject(env.CREDENTIALS, userId).teamPeople();
+        const target = people.find((person) => person.principalId === targetId);
+        const next = item.path === 'people.remove' ? 'removed' : (stepUp.action.targets[1] as AccountRole | undefined);
+        if (!target || !next) continue;
+        if (whyChangeAccountRole({ actor: actor.accountRole, current: target.accountRole, next }) !== null) continue;
+        const activeOwners = people.filter((person) => person.kind === 'person' && person.status === 'active' && person.accountRole === 'owner').length;
+        if (target.status === 'active' && lastOwnerRefusal({ activeOwners, current: target.accountRole, next }) !== null) continue;
+        if (!accountChangeNeedsStepUp({ current: target.accountRole, next })) continue;
+      }
+    } else if (item.path === 'people.revoke') {
+      const targetId = stepUp.action.targets[0];
+      if (targetId) {
+        const target = (await accountObject(env.CREDENTIALS, userId).teamPeople()).find((person) => person.principalId === targetId);
+        if (!target || whyRevokeCredential({ actor: actor.accountRole, target: target.accountRole, own: actor.principalId === targetId }) !== null) continue;
+      }
+    } else if (item.path === 'invites.create') {
+      const accountRole = item.input && typeof item.input === 'object' ? (item.input as { accountRole?: unknown }).accountRole : undefined;
+      if (accountRole === 'owner' && whyAccount(actor.accountRole, 'account.owners') !== null) continue;
+    }
+    return { item, stepUp };
+  }
+  return undefined;
 }
 
 /** Runs a confirmed call once (`confirm-action.ts`), as the client that asked for it acts now: its grant verified again,
  * its scope and capabilities (`deviceRefusal`) and procedure policy checked again, and its audit rows recording the
  * passkey that confirmed it and the client it came through. A call the assistant asked for a Slack user
  * (`slackDeviceId`) runs as the active person that user is still linked to, who must be the person who confirmed it. */
-export async function answerConfirmedCall(env: Env, userId: string, call: ConfirmedCall): Promise<Response> {
+export async function answerConfirmedCall(env: Env, userId: string, call: ConfirmedCall, confirmingInvite: { token: string; signerDeviceId: string } | null = null): Promise<Response> {
   const envelope = readRpcEnvelope(call.body, MAX_BATCH_ITEMS);
   if (!envelope) return transportError(400, 'RPC_ENVELOPE_INVALID', 'RPC request envelope is invalid');
   let caller: Caller;
@@ -853,7 +887,7 @@ export async function answerConfirmedCall(env: Env, userId: string, call: Confir
   }
   const outside = await deviceRefusal(env, userId, caller, envelope.items);
   if (outside !== null) return transportError(403, 'RPC_FORBIDDEN', outside);
-  return await answerAdmitted(env, userId, envelope, call.contentType, caller, call.confirmedWith);
+  return await answerAdmitted(env, userId, envelope, call.contentType, caller, call.confirmedWith, confirmingInvite);
 }
 
 /** Called after the account's active-state and tenant-hostname checks. */
@@ -913,10 +947,7 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (managed) return reject(409, managed.code, managed.message);
   // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
   // proof names one change. Any other device's call waits for its person as a pending confirmation.
-  const stepped = items.flatMap((item) => {
-    const stepUp = procedureStepUp(item.path, item.input);
-    return stepUp ? [{ item, stepUp }] : [];
-  })[0];
+  const stepped = await resolveStepUp(env, userId, items, caller);
   let confirmedWith: string | null = null;
   if (stepped) {
     if (items.length > 1) return reject(400, 'STEP_UP_SEPARATE_BATCH', `${stepped.item.path} is confirmed with a passkey, so it is sent in a batch of its own`);

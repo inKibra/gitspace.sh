@@ -22,11 +22,11 @@ export function confirmationUrl(accountUrl: string, id: string): string {
 }
 
 const ConfirmationIdSchema = z.string().regex(CONFIRMATION_ID);
-/** What the page asks: the confirmation (`view`), to run it (`confirm`, with a `confirm.action` step-up naming it), or
- * to drop it (`cancel`). */
+/** What the page asks: the confirmation (`view`), to run it (`confirm`, with a `confirm.action` step-up naming it, and
+ * `invite` signed by the confirming browser when confirming `invites.create` or `invites.resend`), or to drop it (`cancel`). */
 export const ConfirmationPageRequestSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('view'), id: ConfirmationIdSchema }),
-  z.strictObject({ op: z.literal('confirm'), id: ConfirmationIdSchema }),
+  z.strictObject({ op: z.literal('confirm'), id: ConfirmationIdSchema, invite: z.string().min(1).optional() }),
   z.strictObject({ op: z.literal('cancel'), id: ConfirmationIdSchema }),
 ]);
 export type ConfirmationPageRequest = z.infer<typeof ConfirmationPageRequestSchema>;

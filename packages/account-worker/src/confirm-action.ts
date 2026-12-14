@@ -15,7 +15,7 @@ import { slackDeviceUser } from './slack-app.js';
  * the client's same call sent again.
  */
 
-const BODY_MAX_BYTES = 4 * 1024;
+const BODY_MAX_BYTES = 8 * 1024;
 
 function failure(status: number, code: string, message: string): Response {
   return Response.json({ status: 'error', error: { code, message } }, { status, headers: { 'cache-control': 'no-store' } });
@@ -60,10 +60,11 @@ export async function serveConfirmation(request: Request, env: Env): Promise<Res
   if (page.op === 'view') result = await acrossRelease(async () => vault.confirmationView(page.id, principalId));
   else if (page.op === 'cancel') result = await acrossRelease(async () => vault.cancelConfirmation(page.id, principalId));
   else {
-    const taken = await acrossRelease(async () => vault.confirmConfirmation({ id: page.id, deviceId, principalId, proof: request.headers.get(STEP_UP_HEADER) }));
+    const taken = await acrossRelease(async () => vault.confirmConfirmation({ id: page.id, deviceId, principalId, proof: request.headers.get(STEP_UP_HEADER), hasInvite: page.invite !== undefined }));
     if (taken.status === 'error') result = taken;
     else {
-      const response = await answerConfirmedCall(env, env.ACCOUNT_ID, taken.value);
+      const confirmingInvite = page.invite ? { token: page.invite, signerDeviceId: deviceId } : null;
+      const response = await answerConfirmedCall(env, env.ACCOUNT_ID, taken.value, confirmingInvite);
       const text = await response.text();
       result = await vault.settleConfirmation(page.id, { ...outcomeOf(response.status, text), answer: { status: response.status, body: text, contentType: response.headers.get('content-type') ?? 'application/json' } });
       // A Slack user cannot send the call again to read its answer: the outcome is sent to them.
@@ -74,7 +75,7 @@ export async function serveConfirmation(request: Request, env: Env): Promise<Res
   }
   if (result.status === 'error') {
     const { code, message } = result.error;
-    return failure(code === 'CONFIRMATION_NOT_FOUND' ? 404 : code === 'CONFIRMATION_NOT_OPEN' ? 409 : 403, code, message);
+    return failure(code === 'CONFIRMATION_NOT_FOUND' ? 404 : code === 'CONFIRMATION_NOT_OPEN' ? 409 : code === 'INVITE_SIGNATURE_REQUIRED' ? 400 : 403, code, message);
   }
   return Response.json({ status: 'ok', value: result.value }, { headers: { 'cache-control': 'no-store' } });
 }

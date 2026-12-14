@@ -7,9 +7,8 @@ import { stringify } from 'devalue';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import type { ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
-import { procedureStepUp } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
-import { answerAdmitted, askStepUp, clientCaller, deviceRefusal, procedurePolicyRefusal, slackPersonCaller, type Caller } from './account-cloud-rpc.js';
+import { answerAdmitted, askStepUp, clientCaller, deviceRefusal, procedurePolicyRefusal, resolveStepUp, slackPersonCaller, type Caller } from './account-cloud-rpc.js';
 import { readRpcEnvelope } from '@gitspace/protocol/rpc-envelope';
 import { slackDeviceId } from './slack-app.js';
 
@@ -72,10 +71,7 @@ export async function runAssistantCalls(env: Env, actor: AssistantActor, calls: 
   const { caller } = admitted;
   const outside = await deviceRefusal(env, env.ACCOUNT_ID, caller, items);
   if (outside !== null) return { status: 'refused', code: 'RPC_FORBIDDEN', message: outside };
-  const stepped = items.flatMap((call) => {
-    const stepUp = procedureStepUp(call.path, call.input);
-    return stepUp ? [{ item: call, stepUp }] : [];
-  })[0];
+  const stepped = await resolveStepUp(env, env.ACCOUNT_ID, items, caller);
   if (stepped === undefined) return { status: 'answered', response: await answerAdmitted(env, env.ACCOUNT_ID, envelope, CONTENT_TYPE, caller, null) };
   if (items.length > 1) return { status: 'refused', code: 'STEP_UP_SEPARATE_BATCH', message: `${stepped.item.path} is confirmed with a passkey, so it is made on its own` };
   const refused = await procedurePolicyRefusal(env, env.ACCOUNT_ID, items, caller);

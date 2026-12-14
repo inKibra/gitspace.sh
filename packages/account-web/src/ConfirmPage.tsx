@@ -3,7 +3,9 @@ import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } fro
 import { CONFIRM_API_PATH, CONFIRMATION_TTL_MS, ConfirmationViewSchema, type ConfirmationPageRequest, type ConfirmationView } from '@gitspace/protocol/confirmations';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { z } from 'zod';
+import { signTeamInvitation } from './browser-enrollment.js';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice } from './device.js';
+import { rpcClient } from './rpc-client.js';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useStepUp } from './StepUpPrompt.js';
 import { STANDALONE_PAGE } from './standalonePage.js';
 import { SCRIPT_SCOPES } from '@gitspace/protocol/approved-scripts';
@@ -92,7 +94,15 @@ function ScriptConfirmation({ procedure, input, actions }: { procedure: string; 
  * runs the call once, as the person, through that client; Cancel drops it. Then the page shows how the change ended.
  * Only the person it belongs to sees it.
  */
-export function ConfirmPage({ id, scripts = liveScriptActions }: { id: string; scripts?: ScriptCardActions }) {
+/** Signs a team invitation token using this enrolled browser's delegating device key. */
+async function liveSignInvite(): Promise<string> {
+  const listed = await rpcClient.devices.list({});
+  if (listed.status === 'error') throw new Error('GitSpace could not read this browser’s device status to sign the invitation.');
+  const current = listed.value.find(device => device.current);
+  return (await signTeamInvitation(new URL(window.location.origin), current)).token;
+}
+
+export function ConfirmPage({ id, scripts = liveScriptActions, signInvite = liveSignInvite }: { id: string; scripts?: ScriptCardActions; signInvite?: () => Promise<string> }) {
   const [view, setView] = useState<{ confirmation: ConfirmationView } | { error: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +110,7 @@ export function ConfirmPage({ id, scripts = liveScriptActions }: { id: string; s
   const confirmation = view && 'confirmation' in view ? view.confirmation : null;
   const left = confirmation ? Date.parse(confirmation.expiresAt) - now : 0;
   const open = confirmation?.state === 'open' && left > 0;
+  const needsInvite = confirmation?.procedure === 'invites.create' || confirmation?.procedure === 'invites.resend';
   const confirming = useStepUp(open ? { purpose: 'confirm.action', targets: [id] } : null);
   const challenge = confirming.value;
   useEffect(() => {
@@ -119,7 +130,9 @@ export function ConfirmPage({ id, scripts = liveScriptActions }: { id: string; s
     setBusy(true); setError(null);
     try {
       const header = proof ? await proof : null;
-      setView({ confirmation: await post({ op, id }, header ? { [STEP_UP_HEADER]: header } : {}) });
+      const invite = op === 'confirm' && needsInvite ? await signInvite() : undefined;
+      const body: ConfirmationPageRequest = op === 'confirm' ? { op: 'confirm', id, ...(invite ? { invite } : {}) } : { op: 'cancel', id };
+      setView({ confirmation: await post(body, header ? { [STEP_UP_HEADER]: header } : {}) });
     } catch (failure) {
       setError(stepUpErrorMessage(failure, op === 'confirm' ? 'GitSpace could not confirm this change.' : 'GitSpace could not cancel this confirmation.'));
     } finally {

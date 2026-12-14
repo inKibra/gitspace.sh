@@ -8,7 +8,7 @@ import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
-import type { StepUpAction, StepUpPurpose } from './device-grant.js';
+import { decodeDeviceInviteToken, type StepUpAction, type StepUpPurpose } from './device-grant.js';
 export type { AuditGroup } from './audit.js';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
@@ -994,6 +994,11 @@ export const PROCEDURE_STEP_UP = {
   'machine.profiles.approveForTeam': 'machine-profile.approve',
   'machine.profiles.machineDecision': 'machine-profile.machine',
   'bots.secretRequests.decide': 'secret.sponsor.approve',
+  'people.setAccountRole': 'team.account-role.set',
+  'people.remove': 'team.person.remove',
+  'people.revoke': 'team.credential.revoke',
+  'invites.create': 'team.invite.create',
+  'invites.resend': 'team.invite.create',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -1020,6 +1025,11 @@ const StepUpProfileSaveInput = z.object({ id: z.string().min(1).optional(), name
 const StepUpProfileProposalInput = z.object({ proposalId: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileTeamInput = z.object({ id: z.string().min(1), hash: z.string().min(1) });
 const StepUpProfileMachineInput = z.object({ machineId: z.string().min(1), profileId: z.string().min(1), hash: z.string().min(1), decision: z.enum(['approved', 'declined']) });
+const StepUpAccountRoleInput = z.object({ principalId: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']) });
+const StepUpRemovePersonInput = z.object({ principalId: z.string().min(1) });
+const StepUpRevokeCredentialInput = z.object({ principalId: z.string().min(1), kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string().min(1) });
+const StepUpInviteCreateInput = z.object({ email: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']), invite: z.string().min(1).optional() });
+const StepUpInviteResendInput = z.object({ inviteId: z.string().min(1), invite: z.string().min(1).optional() });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
 
 /** The step-up `path` needs for `input`, or null when it needs none. Targets: the project id (and, for a base branch,
@@ -1035,6 +1045,40 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
   const purpose = STEP_UP_PATHS[path];
   if (purpose === undefined) return null;
   const refused: ProcedureStepUp = { action: { purpose, targets: [] }, projectId: null, change: () => path };
+  if (path === 'people.setAccountRole') {
+    const parsed = StepUpAccountRoleInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { principalId, accountRole } = parsed.data;
+    return { action: { purpose, targets: [principalId, accountRole] }, projectId: null, change: () => `Change ${principalId}’s account role to ${accountRole}` };
+  }
+  if (path === 'people.remove') {
+    const parsed = StepUpRemovePersonInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { principalId } = parsed.data;
+    return { action: { purpose, targets: [principalId] }, projectId: null, change: () => `Remove ${principalId} from the account` };
+  }
+  if (path === 'people.revoke') {
+    const parsed = StepUpRevokeCredentialInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { principalId, kind, id } = parsed.data;
+    // MCP clients and plugin sign-ins revoke without a passkey (`credentialRevokeNeedsStepUp`).
+    if (!credentialRevokeNeedsStepUp(kind)) return null;
+    return { action: { purpose, targets: [principalId, kind, id] }, projectId: null, change: () => `Revoke ${kind} ${id} for ${principalId}` };
+  }
+  if (path === 'invites.create') {
+    const parsed = StepUpInviteCreateInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { email, accountRole, invite } = parsed.data;
+    const inviteId = invite === undefined ? null : decodeDeviceInviteToken(invite)?.invite.inviteId ?? null;
+    return { action: { purpose, targets: inviteId ? [inviteId] : [] }, projectId: null, change: () => `Invite ${email} as ${accountRole}` };
+  }
+  if (path === 'invites.resend') {
+    const parsed = StepUpInviteResendInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { inviteId, invite } = parsed.data;
+    const nextId = invite === undefined ? null : decodeDeviceInviteToken(invite)?.invite.inviteId ?? null;
+    return { action: { purpose, targets: nextId ? [nextId] : [] }, projectId: null, change: () => `Resend invitation ${inviteId}` };
+  }
   if (path === 'scripts.approve') {
     const parsed = StepUpScriptApproveInput.safeParse(input);
     if (!parsed.success) return refused;

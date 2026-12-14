@@ -369,12 +369,16 @@ const AUDIT_FORWARD_RETRY_MS = 60_000;
 /** Forwarded outbox rows are kept this long, then deleted: the audit log is the record. */
 const AUDIT_OUTBOX_KEEP_MS = 30 * 24 * 60 * 60_000;
 
-/** Who makes a team change: the principal the signed device acts as, the device (step-ups are issued to it), and the
- * step-up it presented (`x-gitspace-step-up`), if any. */
+/** Who makes a team change: the principal the signed device acts as, the device (step-ups are issued to it), the
+ * step-up it presented (`x-gitspace-step-up`), and any passkey confirmation (`confirmedWith`, `via`, `viaDevice`)
+ * already verified by `handleAccountCloudRpc` or `/confirm/<id>`. */
 export interface TeamActor {
   principalId: string;
   deviceId: string;
   stepUp: string | null;
+  confirmedWith?: string | null;
+  via?: string | null;
+  viaDevice?: string | null;
 }
 
 /** A `credential.revoked` notice's detail: what was revoked. */
@@ -1635,12 +1639,15 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (bots?.status === 'error') return bots;
       let confirmedWith: string | null = null;
       if (accountChangeNeedsStepUp({ current, next })) {
-        const stepped = this.passkeys.consumeStepUp({
-          deviceId: actor.deviceId, proof: actor.stepUp,
-          action: next === 'removed' ? { purpose: 'team.person.remove', targets: [principalId] } : { purpose: 'team.account-role.set', targets: [principalId, next] },
-        });
-        if (stepped.status === 'error') return stepped;
-        confirmedWith = stepUpConfirmation(stepped.value);
+        if (actor.confirmedWith) confirmedWith = actor.confirmedWith;
+        else {
+          const stepped = this.passkeys.consumeStepUp({
+            deviceId: actor.deviceId, proof: actor.stepUp,
+            action: next === 'removed' ? { purpose: 'team.person.remove', targets: [principalId] } : { purpose: 'team.account-role.set', targets: [principalId, next] },
+          });
+          if (stepped.status === 'error') return stepped;
+          confirmedWith = stepUpConfirmation(stepped.value);
+        }
       }
       let revokedPasskeys = 0;
       if (next === 'removed') {
@@ -1651,7 +1658,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
       }
-      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith });
+      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
       if (reason && bots) blocked = this.lapseSponsor(principalId, reason, bots.value, actor.principalId);
       return { status: 'ok', value: { revokedPasskeys } };
     });
@@ -1899,22 +1906,25 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (refusal) return publicError('ACCOUNT_ROLE_FORBIDDEN', refusal);
       let confirmedWith: string | null = null;
       if (credentialRevokeNeedsStepUp(input.kind)) {
-        const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, proof: input.actor.stepUp, action: { purpose: 'team.credential.revoke', targets: [input.principalId, input.kind, input.id] } });
-        if (stepped.status === 'error') return stepped;
-        confirmedWith = stepUpConfirmation(stepped.value);
+        if (input.actor.confirmedWith) confirmedWith = input.actor.confirmedWith;
+        else {
+          const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, proof: input.actor.stepUp, action: { purpose: 'team.credential.revoke', targets: [input.principalId, input.kind, input.id] } });
+          if (stepped.status === 'error') return stepped;
+          confirmedWith = stepUpConfirmation(stepped.value);
+        }
       }
       const revokedAt = Date.now();
       if (input.kind === 'passkey') {
         const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id);
         if (label === null) return notFound;
-        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label, confirmedWith });
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
         return { status: 'ok', value: { revokedAt, deviceId: null } };
       }
       if (input.kind === 'device') {
         if (input.id === input.actor.deviceId) return publicError('CURRENT_DEVICE', 'This is the browser you’re using: sign out here instead');
         const record = this.deviceGrant(input.id);
         if (!record || !theirs(input.id) || sql.exec('SELECT 1 FROM mcp_connections WHERE device_id = ?', input.id).toArray().length) return notFound;
-        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: record.binding.label, confirmedWith });
+        this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label: record.binding.label, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
         return { status: 'ok', value: { revokedAt, deviceId: input.id } };
       }
       const row = sql.exec<{ label: string; device_id: string }>('SELECT label, device_id FROM mcp_connections WHERE id = ?', input.id).toArray()[0];
@@ -1947,10 +1957,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
    * person's connection store, is recorded after it. `reason`: a legacy API client revoked at the cutover's end. */
-  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string; confirmedWith: string | null; reason?: 'api-clients-ended' }): void {
+  recordCredentialRevocation(input: { principalId: string; kind: PersonCredentialKind; id: string; label: string; actor: string; confirmedWith: string | null; via?: string | null; viaDevice?: string | null; reason?: 'api-clients-ended' }): void {
     const at = Date.now();
     const detail = { kind: input.kind, id: input.id, label: input.label };
-    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail: input.reason ? { ...detail, reason: input.reason } : detail, confirmedWith: input.confirmedWith });
+    this.audit({ actor: input.actor, action: 'credential.revoke', subject: input.principalId, detail: input.reason ? { ...detail, reason: input.reason } : detail, confirmedWith: input.confirmedWith, via: input.via ?? null, viaDevice: input.viaDevice ?? null });
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'credential.revoked', ?, ?)", input.principalId, at, input.actor, JSON.stringify(detail));
     this.needsYouChanged();
   }
@@ -2203,17 +2213,18 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * person was removed, or whose invitations all lapsed, brings back that same principal; any other gets a new one.
    * The principal, the browser invitation carrying it and the team invitation are written in one transaction.
    */
-  createTeamInvite(input: { invite: SignedDeviceInvite; email: string; accountRole: AccountRole; projects: readonly InviteProject[]; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+  createTeamInvite(input: { invite: SignedDeviceInvite; inviteSignerDeviceId?: string; email: string; accountRole: AccountRole; projects: readonly InviteProject[]; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
     const now = Date.now();
     const email = input.email.trim().toLowerCase();
     const { inviteId } = input.invite.invite;
+    const signerDeviceId = input.inviteSignerDeviceId ?? input.actor.deviceId;
     const { sql } = this.ctx.storage;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
       const forbidden = whyAccount(this.activeRole(input.actor.principalId), input.accountRole === 'owner' ? 'account.owners' : 'account.team');
       if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
       const refusal = inviteEmailRefusal(email, this.allowedDomains().map((entry) => entry.domain));
       if (refusal) return publicError('INVITE_EMAIL_REFUSED', refusal);
-      const invalid = this.teamInviteLinkRefusal(input.invite, input.actor.deviceId, now);
+      const invalid = this.teamInviteLinkRefusal(input.invite, signerDeviceId, now);
       if (invalid) return invalid;
       // Expires lapsed links first, so a lapsed invitation holds no address.
       this.teamInviteRows(null);
@@ -2224,8 +2235,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       `, email).toArray();
       if (holders.some((row) => row.status === null || row.status === 'active')) return publicError('INVITE_EMAIL_TAKEN', `${email} is already on the team`);
       if (holders.some((row) => row.pending)) return publicError('INVITE_EMAIL_TAKEN', `${email} already has a pending invitation: resend it instead`);
-      const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [inviteId] }, proof: input.actor.stepUp });
-      if (stepped.status === 'error') return stepped;
+      let confirmedWith: string;
+      if (input.actor.confirmedWith) confirmedWith = input.actor.confirmedWith;
+      else {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [inviteId] }, proof: input.actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
       const returning = holders[0]?.principal_id;
       const principalId = returning ?? `p-${crypto.randomUUID()}`;
       if (returning) {
@@ -2236,10 +2252,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status, email) VALUES (?, 'person', NULL, ?, ?, 'invited', ?)", principalId, now, input.accountRole, email);
       }
       sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
-        inviteId, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
+        inviteId, signerDeviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, principalId);
       sql.exec('INSERT INTO team_invites(invite_id, email, account_role, projects_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         inviteId, email, input.accountRole, JSON.stringify(input.projects), input.actor.principalId, now);
-      this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) }, confirmedWith: stepUpConfirmation(stepped.value) });
+      this.audit({ actor: input.actor.principalId, action: 'invite.create', subject: principalId, detail: { inviteId, email, accountRole: input.accountRole, projects: input.projects.map((project) => `${project.projectId}:${project.roleId}`) }, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: null };
     });
     if (result.status === 'error') return result;
@@ -2249,24 +2265,30 @@ export class CredentialVaultDO extends BudgetedDurableObject {
 
   /** A new link for a pending or expired invitation, checked as `createTeamInvite` checks one: the old link is
    * cancelled, and the invitation moves to the new link's id, sent now by the actor. */
-  resendTeamInvite(input: { inviteId: string; invite: SignedDeviceInvite; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
+  resendTeamInvite(input: { inviteId: string; invite: SignedDeviceInvite; inviteSignerDeviceId?: string; actor: TeamActor }): CredentialVaultResult<TeamInvite> {
     const now = Date.now();
     const next = input.invite.invite.inviteId;
+    const signerDeviceId = input.inviteSignerDeviceId ?? input.actor.deviceId;
     const { sql } = this.ctx.storage;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<null> => {
       const row = this.openTeamInvite(input.inviteId, input.actor);
       if (row.status === 'error') return row;
       const refusal = inviteEmailRefusal(row.value.email, this.allowedDomains().map((entry) => entry.domain));
       if (refusal) return publicError('INVITE_EMAIL_REFUSED', refusal);
-      const invalid = this.teamInviteLinkRefusal(input.invite, input.actor.deviceId, now);
+      const invalid = this.teamInviteLinkRefusal(input.invite, signerDeviceId, now);
       if (invalid) return invalid;
-      const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [next] }, proof: input.actor.stepUp });
-      if (stepped.status === 'error') return stepped;
+      let confirmedWith: string;
+      if (input.actor.confirmedWith) confirmedWith = input.actor.confirmedWith;
+      else {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: input.actor.deviceId, action: { purpose: 'team.invite.create', targets: [next] }, proof: input.actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
       sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE invite_id = ? AND status = 'pending'", input.inviteId);
       sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
-        next, input.actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, row.value.principal_id);
+        next, signerDeviceId, credentialProtocolBase64.encode(deviceInvitePayload(input.invite.invite)), input.invite.invite.expiresAt, row.value.principal_id);
       sql.exec('UPDATE team_invites SET invite_id = ?, created_by = ?, created_at = ? WHERE invite_id = ?', next, input.actor.principalId, now, input.inviteId);
-      this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next }, confirmedWith: stepUpConfirmation(stepped.value) });
+      this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next }, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: null };
     });
     return result.status === 'error' ? result : this.teamInvite(next);
@@ -2513,7 +2535,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.confirmations.read(id, principalId, Date.now());
   }
 
-  confirmConfirmation(input: { id: string; deviceId: string; principalId: string; proof: string | null }) {
+  confirmConfirmation(input: { id: string; deviceId: string; principalId: string; proof: string | null; hasInvite?: boolean }) {
     return this.confirmations.confirm(input, Date.now());
   }
 
