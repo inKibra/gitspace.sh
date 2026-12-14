@@ -3463,13 +3463,13 @@ describe('team management', () => {
     /** The log's rows of `action` written after `from`. */
     const auditRows = async (from: string, action: string) => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 })).rows.filter((row) => row.action === action);
     /** An MCP client labelled Claude Code acting for `principalId`. */
-    async function clientOf(principalId: string) {
+    async function clientOf(principalId: string, accountRole: 'owner' | 'admin' | 'member' = 'member', extra: readonly DeviceCapability[] = []) {
       const key = crypto.getRandomValues(new Uint8Array(32));
-      const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope: { kind: 'user' }, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
+      const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope: { kind: 'user' }, capabilities: [...capabilities, ...extra], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
       const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Claude Code', boundAt: Date.now(), signingPrivateKey: key });
       const enrolled = await env.CREDENTIALS.getByName(env.ACCOUNT_ID).enrollDevice({ invite, binding });
       if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
-      await actAs(binding.deviceId, principalId, 'member');
+      if (accountRole !== 'owner') await actAs(binding.deviceId, principalId, accountRole);
       return rpcSigner(binding.deviceId, key);
     }
     /** `POST /api/confirm` signed by `from`'s browser, with a step-up when given. */
@@ -3534,6 +3534,71 @@ describe('team management', () => {
       expect(answered.parse(parse((await call(client, 'project.archive', archive)).text)).value).toMatchObject({ kind: 'project.archive' });
       expect(Refusal.parse(JSON.parse((await call(client, 'project.archive', archive)).text)).error.confirmation.id).not.toBe(id);
       expect(await auditRows(from, 'project.archive')).toHaveLength(1);
+    });
+
+    it('elicits passkey confirmation for MCP invites.create, invites.resend, and sensitive people.* mutations while letting non-step-up people.* changes run directly', async () => {
+      const owner = await account(capabilities, 'browser', { kind: 'user' }, true);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      const client = await clientOf(owner.userId, 'owner', ['account.admin']);
+      const member = await person('member', true);
+      const otherOwner = await person('admin', true);
+      await value(owner, 'people.setAccountRole', { principalId: otherOwner.principalId, accountRole: 'owner' }, await stepUp(owner, 'team.account-role.set', [otherOwner.principalId, 'owner']));
+      await value(owner, 'team.domains.add', { domain: 'studio.crumbco.example' });
+      const from = new Date().toISOString();
+
+      // 1. invites.create from an MCP client (no invite token): waits on confirmation, requires browser-signed invite on confirm, returns link on retry.
+      const createInput = { email: 'eliot@studio.crumbco.example', accountRole: 'member', projects: [{ projectId, roleId: 'engineer' }] };
+      const askedCreate = await call(client, 'invites.create', createInput);
+      expect(askedCreate.status).toBe(403);
+      const createId = Refusal.parse(JSON.parse(askedCreate.text)).error.confirmation.id;
+      expect(await confirmPage(owner, { op: 'confirm', id: createId }, await stepUp(owner, 'confirm.action', [createId]))).toMatchObject({ status: 400, json: { error: { code: 'INVITE_SIGNATURE_REQUIRED' } } });
+      const createToken = inviteLink(owner);
+      expect(await confirmPage(owner, { op: 'confirm', id: createId, invite: createToken }, await stepUp(owner, 'confirm.action', [createId]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      const created = SentSchema.parse(answered.parse(parse((await call(client, 'invites.create', createInput)).text)).value);
+      expect(created.invite).toMatchObject({ email: 'eliot@studio.crumbco.example', accountRole: 'member', status: 'pending' });
+      expect(created.link).toBe(`${new URL('/', env.ACCOUNT_URL).href}#join=${createToken}`);
+
+      // 2. invites.resend from an MCP client (no invite token): same confirmation + browser-signed token flow.
+      const resendInput = { inviteId: created.invite.inviteId };
+      const askedResend = await call(client, 'invites.resend', resendInput);
+      expect(askedResend.status).toBe(403);
+      const resendId = Refusal.parse(JSON.parse(askedResend.text)).error.confirmation.id;
+      const resendToken = inviteLink(owner);
+      expect(await confirmPage(owner, { op: 'confirm', id: resendId, invite: resendToken }, await stepUp(owner, 'confirm.action', [resendId]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      const resent = SentSchema.parse(answered.parse(parse((await call(client, 'invites.resend', resendInput)).text)).value);
+      expect(resent.link).toBe(`${new URL('/', env.ACCOUNT_URL).href}#join=${resendToken}`);
+      await joined(resent.link);
+
+      // 3. people.setAccountRole: promotion (member -> admin) elicits passkey; demotion (admin -> member) runs directly.
+      const promoteInput = { principalId: member.principalId, accountRole: 'admin' };
+      const askedPromote = await call(client, 'people.setAccountRole', promoteInput);
+      expect(askedPromote.status).toBe(403);
+      const promoteId = Refusal.parse(JSON.parse(askedPromote.text)).error.confirmation.id;
+      expect(await confirmPage(owner, { op: 'confirm', id: promoteId }, await stepUp(owner, 'confirm.action', [promoteId]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      expect(answered.parse(parse((await call(client, 'people.setAccountRole', promoteInput)).text)).value).toMatchObject({ principalId: member.principalId, accountRole: 'admin' });
+      expect(await value(client, 'people.setAccountRole', { principalId: member.principalId, accountRole: 'member' })).toMatchObject({ principalId: member.principalId, accountRole: 'member' });
+
+      // 4. people.revoke: revoking a device elicits passkey.
+      const revokeInput = { principalId: member.principalId, kind: 'device', id: member.deviceId };
+      const askedRevoke = await call(client, 'people.revoke', revokeInput);
+      expect(askedRevoke.status).toBe(403);
+      const revokeId = Refusal.parse(JSON.parse(askedRevoke.text)).error.confirmation.id;
+      expect(await confirmPage(owner, { op: 'confirm', id: revokeId }, await stepUp(owner, 'confirm.action', [revokeId]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      expect(answered.parse(parse((await call(client, 'people.revoke', revokeInput)).text)).value).toMatchObject({ kind: 'device', id: member.deviceId });
+
+      // 5. people.remove: removing a Member runs directly; removing an Owner elicits passkey.
+      expect(await value(client, 'people.remove', { principalId: member.principalId })).toMatchObject({ principalId: member.principalId });
+      const removeOwnerInput = { principalId: otherOwner.principalId };
+      const askedRemove = await call(client, 'people.remove', removeOwnerInput);
+      expect(askedRemove.status).toBe(403);
+      const removeId = Refusal.parse(JSON.parse(askedRemove.text)).error.confirmation.id;
+      expect(await confirmPage(owner, { op: 'confirm', id: removeId }, await stepUp(owner, 'confirm.action', [removeId]))).toMatchObject({ status: 200, json: { value: { state: 'done', outcome: null } } });
+      expect(answered.parse(parse((await call(client, 'people.remove', removeOwnerInput)).text)).value).toMatchObject({ principalId: otherOwner.principalId });
+
+      // Audit rows for MCP-confirmed changes record both confirmedWith and via = 'Claude Code'.
+      expect((await auditRows(from, 'invite.create')).map((row) => [row.via, row.confirmedWith])).toEqual([['Claude Code', 'root']]);
+      expect((await auditRows(from, 'invite.resend')).map((row) => [row.via, row.confirmedWith])).toEqual([['Claude Code', 'root']]);
+      expect((await auditRows(from, 'credential.revoke')).map((row) => [row.via, row.confirmedWith])).toEqual([['Claude Code', 'root']]);
     });
   });
 

@@ -34,14 +34,14 @@ function unwrap<T>(result: CredentialVaultResult<T>): T {
 }
 
 /** `actor`: the signed device, the principal it acts as and the step-up the request carried. `confirmation`: the step-up
- * `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call (`bots.create`), and the client it came through. */
-export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor & { accountRole: AccountRole }, confirmation: AuditConfirmation | null) {
+ * `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call, and the client it came through. `confirmingInvite`: the
+ * team invitation token signed by the confirming browser when confirming an MCP/API `invites.create` or `invites.resend`. */
+export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor & { accountRole: AccountRole }, confirmation: AuditConfirmation | null, confirmingInvite: { token: string; signerDeviceId: string } | null = null) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   const viewer: ProjectViewer = { principalId: actor.principalId, accountRole: actor.accountRole };
-  const vaultActor: TeamActor = { principalId: actor.principalId, deviceId: actor.deviceId, stepUp: actor.stepUp };
-
+  const vaultActor: TeamActor = { principalId: actor.principalId, deviceId: actor.deviceId, stepUp: actor.stepUp, confirmedWith: confirmation?.confirmedWith ?? null, via: confirmation?.via ?? null, viaDevice: confirmation?.viaDevice ?? null };
   /** A person or bot still on the account. */
   const principal = async (principalId: string): Promise<PersonView> => {
     const found = (await vault.teamPeople()).find((candidate) => candidate.principalId === principalId && candidate.status !== 'removed');
@@ -349,14 +349,21 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   const invite = server.implement(createTeamInviteContract).handler(async ({ input, errors }) => {
     try {
-      const signed = signedLink(input.invite);
+      const token = input.invite ?? confirmingInvite?.token;
+      if (!token) throw new Error('The invitation must be signed by a connected browser');
+      const signed = signedLink(token);
       await checkInviteProjects(input);
-      return ok(sent(unwrap(await vault.createTeamInvite({ invite: signed, email: input.email, accountRole: input.accountRole, projects: input.projects, actor: vaultActor })), input.invite));
+      const inviteSignerDeviceId = input.invite ? actor.deviceId : confirmingInvite?.signerDeviceId;
+      return ok(sent(unwrap(await vault.createTeamInvite({ invite: signed, inviteSignerDeviceId, email: input.email, accountRole: input.accountRole, projects: input.projects, actor: vaultActor })), token));
     } catch (error) { return err(errors.OperationFailed({ operation: 'invite person', message: message(error) })); }
   });
   const resend = server.implement(resendTeamInviteContract).handler(async ({ input, errors }) => {
-    try { return ok(sent(unwrap(await vault.resendTeamInvite({ inviteId: input.inviteId, invite: signedLink(input.invite), actor: vaultActor })), input.invite)); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'resend invitation', message: message(error) })); }
+    try {
+      const token = input.invite ?? confirmingInvite?.token;
+      if (!token) throw new Error('The invitation must be signed by a connected browser');
+      const inviteSignerDeviceId = input.invite ? actor.deviceId : confirmingInvite?.signerDeviceId;
+      return ok(sent(unwrap(await vault.resendTeamInvite({ inviteId: input.inviteId, invite: signedLink(token), inviteSignerDeviceId, actor: vaultActor })), token));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'resend invitation', message: message(error) })); }
   });
   const revokeInvite = server.implement(revokeTeamInviteContract).handler(async ({ input, errors }) => {
     try { return ok(unwrap(await vault.revokeTeamInvite({ inviteId: input.inviteId, actor: vaultActor }))); }

@@ -261,14 +261,24 @@ describe('procedure policy', () => {
       ['machine.profiles.machineDecision', { machineId: 'ada-mac', profileId: 'web', hash: 'sha256:cd', decision: 'approved' }, { purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', 'sha256:cd'] }, null, 'Approve machine profile web on machine ada-mac'],
       // A sponsor's approval of one use names the request.
       ['bots.secretRequests.decide', { requestId: 'r-1', decision: 'approved' }, { purpose: 'secret.sponsor.approve', targets: ['r-1'] }, null, 'Approve one use of a bot’s secret (request r-1)'],
+      // Team role changes, Owner removals, device/passkey revocations, and team invitations.
+      ['people.setAccountRole', { principalId: 'p-1', accountRole: 'admin' }, { purpose: 'team.account-role.set', targets: ['p-1', 'admin'] }, null, 'Change p-1’s account role to admin'],
+      ['people.remove', { principalId: 'p-1' }, { purpose: 'team.person.remove', targets: ['p-1'] }, null, 'Remove p-1 from the account'],
+      ['people.revoke', { principalId: 'p-1', kind: 'device', id: 'd-1' }, { purpose: 'team.credential.revoke', targets: ['p-1', 'device', 'd-1'] }, null, 'Revoke device d-1 for p-1'],
+      ['people.revoke', { principalId: 'p-1', kind: 'passkey', id: 'pk-1' }, { purpose: 'team.credential.revoke', targets: ['p-1', 'passkey', 'pk-1'] }, null, 'Revoke passkey pk-1 for p-1'],
+      ['invites.create', { email: 'eliot@example.com', accountRole: 'member', projects: [] }, { purpose: 'team.invite.create', targets: [] }, null, 'Invite eliot@example.com as member'],
+      ['invites.resend', { inviteId: 'inv-1' }, { purpose: 'team.invite.create', targets: [] }, null, 'Resend invitation inv-1'],
     ];
     for (const [path, input, action, projectId, change] of cases) {
       const stepUp = procedureStepUp(path, input);
       expect([stepUp?.action, stepUp?.projectId, stepUp?.change('Crumb')]).toEqual([action, projectId, change]);
     }
     expect(Object.keys(PROCEDURE_STEP_UP).sort()).toEqual([
-      'bots.create', 'bots.secretRequests.decide', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
+      'bots.create', 'bots.secretRequests.decide', 'invites.create', 'invites.resend', 'machine.profiles.approve', 'machine.profiles.approveForTeam', 'machine.profiles.machineDecision', 'machine.profiles.save', 'people.remove', 'people.revoke', 'people.setAccountRole', 'project.archive', 'project.delete', 'project.resetBase', 'project.setBaseBranch', 'scripts.approve', 'scripts.revoke', 'secrets.asks.rule.set', 'secrets.rule.set',
     ]);
+    // Revoking an MCP client or plugin sign-in takes no passkey.
+    expect(procedureStepUp('people.revoke', { principalId: 'p-1', kind: 'mcp-client', id: 'm-1' })).toBeNull();
+    expect(procedureStepUp('people.revoke', { principalId: 'p-1', kind: 'plugin', id: 'pl-1' })).toBeNull();
     expect(procedureStepUp('scripts.decline', { scriptId: 's-1', n: 1, scope: 'team', reason: 'no' })).toBeNull();
     expect(procedureStepUp('machine.profiles.decline', { proposalId: 'p-1', reason: 'no' })).toBeNull();
     // A project-scope approval naming no project takes no passkey: its handler refuses it, naming the project.

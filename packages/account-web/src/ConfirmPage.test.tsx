@@ -150,3 +150,15 @@ it('shows an MCP client’s script approval with the version’s whole card, rea
   await press('Confirm with passkey');
   expect(requests.at(-1)).toEqual({ op: 'confirm', id });
 });
+
+it('signs a team invitation token with the confirming browser when confirming invites.create or invites.resend', async () => {
+  view = { ...view, procedure: 'invites.create', change: 'Invite eliot@studio.crumbco.example as member',
+    input: JSON.stringify({ email: 'eliot@studio.crumbco.example', accountRole: 'member', projects: [] }) };
+  const signed: string[] = [];
+  await act(async () => root.render(<ConfirmPage id={id} signInvite={async () => { signed.push('called'); return 'signed-invite-token-123'; }} />));
+  await settle();
+  await press('Confirm with passkey');
+  expect(signed).toEqual(['called']);
+  expect(requests.at(-1)).toEqual({ op: 'confirm', id, invite: 'signed-invite-token-123' });
+  expect(proofs.at(-1)).toBe('confirm.action:passkey');
+});

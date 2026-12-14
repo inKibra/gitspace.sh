@@ -145,11 +145,18 @@ export class ConfirmationVault {
    * Takes confirmation `id` to run once: its person, on browser `deviceId`, spends a `confirm.action` step-up naming it
    * while it is open and unexpired. It is then `running` until `settle`; a second confirm is refused.
    */
-  confirm(input: { id: string; deviceId: string; principalId: string; proof: string | null }, now: number): CredentialVaultResult<ConfirmedCall> {
+  confirm(input: { id: string; deviceId: string; principalId: string; proof: string | null; hasInvite?: boolean }, now: number): CredentialVaultResult<ConfirmedCall> {
     const row = this.row(input.id);
     if (!row || row.principal_id !== input.principalId) return NOT_FOUND;
     const view = this.view(row, now);
     if (view.state !== 'open') return refuse('CONFIRMATION_NOT_OPEN', view.state === 'expired' ? 'This confirmation expired; ask again from the client' : view.state === 'cancelled' ? 'This confirmation was cancelled' : 'This confirmation was already confirmed');
+    if ((row.procedure === 'invites.create' || row.procedure === 'invites.resend') && !input.hasInvite) {
+      let storedInvite: unknown = null;
+      try { storedInvite = (JSON.parse(row.input_json) as { invite?: unknown }).invite ?? null; } catch { storedInvite = null; }
+      if (typeof storedInvite !== 'string' || !storedInvite) {
+        return refuse('INVITE_SIGNATURE_REQUIRED', 'Reload this page and confirm from a connected browser so it can sign the invitation link');
+      }
+    }
     const stepped = this.host.consumeStepUp({ deviceId: input.deviceId, action: { purpose: 'confirm.action', targets: [row.id] }, proof: input.proof });
     if (stepped.status === 'error') return stepped;
     const confirmedWith = stepUpConfirmation(stepped.value);

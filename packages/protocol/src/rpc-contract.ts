@@ -2757,17 +2757,19 @@ export const listTeamInvitesContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** `invite`: the browser invitation the caller's browser signed (`encodeDeviceInviteToken`), a delegating, account-wide
- * browser invite living at most `TEAM_INVITE_TTL_MS`. Takes a `team.invite.create` step-up naming its invite id. */
+ * browser invite living at most `TEAM_INVITE_TTL_MS`. Takes a `team.invite.create` step-up naming its invite id.
+ * Non-browser callers omit `invite`; the confirming browser signs it when the person confirms `/confirm/<id>`. */
 export const createTeamInviteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ email: wire.string, accountRole: AccountRoleCodec, projects: wire.array(InviteProjectCodec), invite: wire.string }))
+  .input(wire.object({ email: wire.string, accountRole: AccountRoleCodec, projects: wire.array(InviteProjectCodec), invite: wire.optional(wire.string) }))
   .output(SentTeamInviteCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** A new link for a pending or expired invitation, signed as for `create`; the old link stops working. */
+/** A new link for a pending or expired invitation, signed as for `create`; the old link stops working.
+ * Non-browser callers omit `invite`; the confirming browser signs it during passkey confirmation. */
 export const resendTeamInviteContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ inviteId: wire.string, invite: wire.string }))
+  .input(wire.object({ inviteId: wire.string, invite: wire.optional(wire.string) }))
   .output(SentTeamInviteCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
