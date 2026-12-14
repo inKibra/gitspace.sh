@@ -32,7 +32,7 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Plus, RefreshCcw01, Rocket02, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
@@ -216,6 +216,8 @@ export interface AppSidebarProps {
   /** Automation runs that failed today across every project; the Automations item shows it. */
   failedAutomationRuns?: number;
   onNewProject?(): void;
+  /** Opens the global Cmd+K search & ask GitSpace palette. */
+  onOpenCommandK?(): void;
   /** Opens Settings on `page` (Profile when absent), e.g. `source` from the pill. */
   onOpenSettings?(page?: SettingsPageId): void;
   /** Null or absent when this install has no deployment status (not a GitSpace tenant). */
@@ -801,7 +803,7 @@ export function AppSidebar(props: AppSidebarProps) {
   return <StackToasts><SidebarBody {...props} /></StackToasts>;
 }
 
-function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
+function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
   const [filter, setFilter] = useState<SidebarFilter>('all');
@@ -1060,6 +1062,12 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                 </button>
               </Tooltip>;
             })}
+            {onOpenCommandK ? <Tooltip content="Search or ask GitSpace (⌘K)" side="bottom">
+              <button type="button" aria-label="Search or ask GitSpace" onClick={onOpenCommandK}
+                className="relative flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-hover hover:text-foreground">
+                <SearchMd size={16} strokeWidth={1.5} />
+              </button>
+            </Tooltip> : null}
           </nav>
           <AnimatePresence initial={false}>
             {mode && source ? <PickerBar mode={mode} source={source} items={modeItems} restack={modeProject ? restackItems(modeProject) : []} hover={pickHover} onCancel={leave} onDone={done}

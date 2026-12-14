@@ -1911,7 +1911,7 @@ export const AssistantAnswerCodec = wire.object({
  * thread; each person's threads are their own. Its tools only read: a change comes back as a suggestion. */
 export const assistantAskContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ question: wire.string, thread: wire.optional(wire.nullable(wire.string)) }))
+  .input(wire.object({ question: wire.string, thread: wire.optional(wire.nullable(wire.string)), projectId: wire.optional(wire.nullable(wire.string)) }))
   .output(AssistantAnswerCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();

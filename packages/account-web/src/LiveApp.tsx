@@ -39,6 +39,7 @@ import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
+import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
 import type { StackRestack } from '@gitspace/protocol-workspace';
@@ -487,6 +488,17 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const machines = useAccountMachines();
   const machineValues = useRetainedQueryValue(machines, 'account-machines');
   const [runtimeSidebar, setRuntimeSidebar] = useState<AppSidebarProps | null>(null);
+  const [commandKOpen, setCommandKOpen] = useState(false);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandKOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [sidebarActionError, setSidebarActionError] = useState<string | null>(null);
   const [releasePendingSpaceId, setReleasePendingSpaceId] = useState<string | null>(null);
   const [newWorkspaceRequest, setNewWorkspaceRequest] = useState<CreateWorkspaceLaunch | null>(null);
@@ -576,7 +588,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
-      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
+      <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
         releasePendingSpaceId={releasePendingSpaceId}
         onReleaseMachines={async (spaceId) => {
           if (releasePendingSpaceId) return;
@@ -616,6 +628,17 @@ function AccountFrame({ children }: { children: ReactNode }) {
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
     </SidebarProvider>}
+    <CommandKModal
+      open={commandKOpen}
+      onClose={() => setCommandKOpen(false)}
+      projects={sidebarProjects}
+      currentProjectId={projectId}
+      currentWorkspaceId={workspaceId}
+      onSelectProject={(id) => selectInspection(id, null)}
+      onSelectWorkspace={(targetProjectId, targetWorkspaceId) => selectInspection(targetProjectId, targetWorkspaceId)}
+      onNavigateView={navigate}
+      onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
+    />
   </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider>;
 }
 
