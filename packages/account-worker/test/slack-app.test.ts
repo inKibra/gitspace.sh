@@ -135,7 +135,7 @@ describe('the team Slack app (K0)', () => {
     }).parse(JSON.parse(link.searchParams.get('manifest_json') ?? ''));
     expect(manifest.oauth_config.redirect_urls).toEqual([CALLBACK]);
     expect(manifest.oauth_config.scopes.bot).toEqual(GRANTED);
-    expect(manifest.settings.event_subscriptions).toEqual({ request_url: `${env.ACCOUNT_URL}/slack/events`, bot_events: ['app_mention', 'message.im', 'message.mpim'] });
+    expect(manifest.settings.event_subscriptions).toEqual({ request_url: `${env.ACCOUNT_URL}/slack/events`, bot_events: ['app_mention', 'message.im', 'message.mpim', 'message.channels', 'message.groups'] });
     expect(manifest.features.bot_user.display_name).toBe('GitSpace');
     expect(manifest.features.app_home).toMatchObject({ messages_tab_enabled: true, home_tab_enabled: false });
     // The manifest to paste into an existing app is the same one.
@@ -496,7 +496,7 @@ describe('@GitSpace answers (K2)', () => {
       migrateSlackTables(state.storage.sql);
       migrateSlackTables(state.storage.sql);
       const tables = state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'slack_%' ORDER BY name").toArray().map((row) => row.name);
-      expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_seen', 'slack_states', 'slack_users']);
+      expect(tables).toEqual(['slack_action_confirmations', 'slack_app', 'slack_channels', 'slack_link_offers', 'slack_links', 'slack_pulse_queue', 'slack_pulse_state', 'slack_seen', 'slack_states', 'slack_thread_notices', 'slack_thread_subscriptions', 'slack_users']);
       expect(state.storage.sql.exec('SELECT client_id, team_id, scopes_json, bot_user_id, assistant_view FROM slack_app').toArray()).toEqual([{ client_id: 'client', team_id: 'T0CRUMB', scopes_json: null, bot_user_id: null, assistant_view: 0 }]);
     });
   });

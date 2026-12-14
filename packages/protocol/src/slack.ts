@@ -7,15 +7,19 @@
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 
-/** What a channel can receive: a workspace moving phase, a pull request merging in a project's repository, and an
- * automation run failing. */
-export const SLACK_POST_KINDS = ['phase', 'merged', 'failed', 'updates'] as const;
+/** What a channel can receive or opt into: workspace phase moves, merged pull requests, failed automation runs,
+ * explicit workspace updates, Slack ↔ Project Chatter ingestion, and ghost-backed threaded updates (pulse). */
+export const SLACK_POST_KINDS = ['phase', 'merged', 'failed', 'updates', 'chatter', 'pulse'] as const;
 export const SlackPostKindSchema = z.enum(SLACK_POST_KINDS);
 export type SlackPostKind = z.infer<typeof SlackPostKindSchema>;
 export const SLACK_POST_LABEL: Readonly<Record<SlackPostKind, string>> = {
-  phase: 'Phase moves', merged: 'Merged pull requests', failed: 'Failed automation runs', updates: 'Workspace updates',
+  phase: 'Phase moves',
+  merged: 'Merged pull requests',
+  failed: 'Failed automation runs',
+  updates: 'Workspace updates',
+  chatter: 'Slack → Project Chatter',
+  pulse: 'Ghost thread updates',
 };
-
 /** A Slack channel name as Slack allows it: lowercase letters, digits, hyphens and underscores, at most 80; a leading
  * `#` is dropped. */
 export const SlackChannelNameSchema = z.string().trim().transform((value) => value.replace(/^#/u, ''))
@@ -51,6 +55,8 @@ export type SlackChannelView = z.infer<typeof SlackChannelViewSchema>;
 export const SLACK_ASSISTANT_SCOPES = ['channels:history', 'groups:history', 'im:history', 'mpim:history', 'mpim:read'] as const;
 /** The events the assistant needs beyond `app_mention`: a direct message to the bot and a group DM message. */
 export const SLACK_ASSISTANT_EVENTS = ['message.im', 'message.mpim'] as const;
+/** Channel message events used for opt-in Slack → Project Chatter and ghost-backed thread updates (`chatter`/`pulse`). */
+export const SLACK_CHANNEL_EVENTS = ['message.channels', 'message.groups'] as const;
 /** What Slack's Agents & AI Apps surface adds, only while an Admin turns it on (`assistantView`): the scope that sets an
  * assistant thread's suggested prompts, status and title, and the events of a person opening an assistant thread and
  * changing the channel it is about. */

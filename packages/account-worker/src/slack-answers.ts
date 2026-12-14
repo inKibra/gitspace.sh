@@ -14,7 +14,7 @@
 import { ASSISTANT_STARTER_PROMPTS } from '@gitspace/protocol/assistant-skills';
 import { SLACK_LINK_TTL_MS } from '@gitspace/protocol/slack';
 import { accountObject } from './account-objects.js';
-import { askAssistant, type AssistantReply } from './assistant.js';
+import { askAssistant, extractPrNumbers, type AssistantReply } from './assistant.js';
 import { assistantThread, type AssistantSlackView, type AssistantThreadKey } from './assistant-thread.js';
 import { acrossRelease } from './release-worker.js';
 import { slackAnswerBlocks } from './slack-actions.js';
@@ -111,7 +111,17 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
       text = reply.privateText ? `${reply.privateText}\n\n${cleaned}`.trim() : cleaned;
     } else {
       const split = splitPrivateReply(reply.text);
-      privateText = [reply.privateText ?? null, split.privateText].filter((part): part is string => part !== null && part !== '').join('\n\n') || null;
+      const parts: string[] = [];
+      if (reply.privateText) parts.push(reply.privateText);
+      if (split.privateText) parts.push(split.privateText);
+      // Email-matched users can read but need an explicit Slack link to click "Do it": send a one-line private tip first.
+      if (asker.by === 'email' && reply.suggestions.length > 0) {
+        const linkUrl = await vault.slackLinkOfferUrl(message.teamId, user).catch(() => null);
+        if (linkUrl) {
+          parts.push(`Tip: <${escaped(linkUrl)}|link your Slack account once> so you can click “Do it” directly (linked teammates in this thread can already click it).`);
+        }
+      }
+      privateText = parts.join('\n\n') || null;
       text = split.publicText;
     }
     if (install.ready) {
@@ -119,6 +129,15 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
         teamId: message.teamId, channelId: message.channel, threadTs, principalId: asker.viewer.principalId, slackUserId: user,
         text, answerId: reply.answerId, suggestions: reply.suggestions, share: false,
       });
+    }
+    // Layer A: subscribe this channel thread to any workspace / PR discussed so milestones follow up here automatically.
+    if (!direct) {
+      const prNumbers = extractPrNumbers(`${message.text}\n${conversation === null ? '' : conversation.messages.map((m) => m.text).join('\n')}`);
+      const subjectProjectId = reply.subject?.kind === 'project' ? reply.subject.id : channelProjects.length === 1 ? channelProjects[0] ?? null : null;
+      const workspaceIds = reply.subject?.kind === 'workspace' ? [reply.subject.id] : [];
+      if (subjectProjectId && (workspaceIds.length > 0 || prNumbers.length > 0)) {
+        await vault.slackSubscribeThread({ channelId: message.channel, threadTs, projectId: subjectProjectId, workspaceIds, prNumbers }).catch(() => undefined);
+      }
     }
   } else if (direct) {
     text = unknownAsker(env, asker.email, asker.linkUrl);

@@ -22,7 +22,7 @@ import { queueAutoBaseUpdate, queueBaseRewriteCheck } from './cloud-workspace-li
 import { CLOUD_READ_REMOTE } from './origin-access.js';
 import { projectBranches } from './project-remote.js';
 import { acrossRelease } from './release-worker.js';
-import { slackPostBestEffort } from './slack-app.js';
+import { slackNotifyThreadMilestoneBestEffort, slackPostBestEffort } from './slack-app.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 const STATE_TTL_MS = 15 * 60_000;
@@ -1139,7 +1139,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
       : (await this.repositoryProjects()).filter((project) => project.repository === repository);
     const merged = normalized.subjects[0];
     if (normalized.event === 'pull_request' && normalized.action === 'closed' && normalized.merged === true && merged?.kind === 'pullRequest' && merged.number !== null) {
-      for (const project of projects) this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'merged', projectId: project.id, repository: normalized.repository, number: merged.number }));
+      for (const project of projects) {
+        this.ctx.waitUntil(slackPostBestEffort(this.env, { kind: 'merged', projectId: project.id, repository: normalized.repository, number: merged.number }));
+        this.ctx.waitUntil(slackNotifyThreadMilestoneBestEffort(this.env, { kind: 'merged', projectId: project.id, repository: normalized.repository, number: merged.number }));
+      }
     }
     const bot = app ? `@${app.slug}` : null;
     const results = await Promise.allSettled(projects.map((project) =>

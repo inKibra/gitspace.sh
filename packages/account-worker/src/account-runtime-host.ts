@@ -23,6 +23,7 @@ import type { WorkspaceStatusSend } from './project-authority.js';
 import { createAccountGitLfsStore } from './git-lfs-store.js';
 import { importedProjectRepository, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { readSourceCheckpoint, readWorkspaceMetadata, readWorkspaceReport, storeWorkspaceReport, storeWorkspaceStatus } from './workspace-metadata.js';
+import { slackNotifyThreadMilestoneBestEffort } from './slack-app.js';
 import { projectWatchHooks, reconcileProjectWatch } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, automationTurnHooks, reconcileAutomationTurns } from './automation-turns.js';
 import { assistantTurnChanged } from './assistant-thread.js';
@@ -186,6 +187,16 @@ export async function createAccountWorkspaceRuntime(
   const status = createLatestSender<WorkspaceStatusSend>(payload => {
     const sent = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).setWorkspaceStatus(payload);
     waitUntil('workspace status', sent.catch(() => {}));
+    const blocking = payload.waiting?.items.find((item) => item.kind === 'ask' || item.kind === 'plan');
+    if (blocking) {
+      waitUntil('slack question milestone', (async () => {
+        const ws = await accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`).getWorkspace(identity.workspaceId).catch(() => null);
+        await slackNotifyThreadMilestoneBestEffort(env, {
+          kind: 'question', projectId: identity.projectId, workspaceId: identity.workspaceId,
+          workspaceName: ws?.name ?? identity.workspaceId, itemId: blocking.key, question: blocking.title,
+        });
+      })().catch(() => {}));
+    }
     return sent;
   }, error => console.error('Workspace status was not sent', { workspaceId: identity.workspaceId, error }),
   undefined,

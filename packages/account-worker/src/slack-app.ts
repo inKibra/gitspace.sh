@@ -15,9 +15,9 @@ import { z } from 'zod';
 import { PHASE_LABEL, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
-  SLACK_ASSISTANT_EVENTS, SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_LINK_PARAM, SLACK_LINK_TTL_MS, SLACK_POST_KINDS,
+  SLACK_ASSISTANT_EVENTS, SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_CHANNEL_EVENTS, SLACK_LINK_PARAM, SLACK_LINK_TTL_MS, SLACK_POST_KINDS,
   SlackAssistantModelSetSchema, SlackAssistantViewSetSchema, SlackChannelSetSchema, SlackCredentialsSchema, SlackPostKindSchema,
-  type SlackChannelView, type SlackLinkOffer, type SlackLinks, type SlackState,
+  type SlackChannelView, type SlackLinkOffer, type SlackLinks, type SlackPostKind, type SlackState,
 } from '@gitspace/protocol/slack';
 import type { AuditChange } from '@gitspace/protocol/audit';
 import { accountAccessResponse, activeAccount } from './account-access.js';
@@ -42,10 +42,9 @@ const ACTION_VALUE_CHARACTERS = 2_000;
 const botScopes = (assistantView: boolean): string[] => [
   'chat:write', 'reactions:write', 'channels:read', 'groups:read', 'app_mentions:read', 'users:read', 'users:read.email', ...SLACK_ASSISTANT_SCOPES, ...assistantView ? SLACK_ASSISTANT_VIEW_SCOPES : [],
 ];
-/** The events Slack sends `/slack/events`: mentions, direct messages to the bot and group DM messages, and, with the
- * Agents & AI Apps surface on, an assistant thread opening and changing the channel it is about. */
-const botEvents = (assistantView: boolean): string[] => ['app_mention', ...SLACK_ASSISTANT_EVENTS, ...assistantView ? SLACK_ASSISTANT_VIEW_EVENTS : []];
-/** What Slack shows about GitSpace in its Agents & AI Apps surface. */
+/** The events Slack sends `/slack/events`: mentions, direct messages, group DMs, channel messages for opt-in
+ * Chatter/Pulse channels, and, with Agents & AI Apps on, assistant thread events. */
+const botEvents = (assistantView: boolean): string[] => ['app_mention', ...SLACK_ASSISTANT_EVENTS, ...SLACK_CHANNEL_EVENTS, ...assistantView ? SLACK_ASSISTANT_VIEW_EVENTS : []];
 const ASSISTANT_DESCRIPTION = 'Answers with what you can see in GitSpace and suggests changes that only run when you confirm them.';
 /** How long a delivery's event id and message are remembered, so a retry or the same message's second event is not
  * answered again. Slack retries within minutes. */
@@ -97,8 +96,26 @@ export const SLACK_TABLES = `
   -- message's second event (a group DM message that mentions the bot also arrives as app_mention) are answered once.
   -- Kept SEEN_TTL_MS.
   CREATE TABLE IF NOT EXISTS slack_seen (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  -- Layer A: Slack threads subscribed to workspaces or PRs discussed/created in them, for milestone follow-ups.
+  CREATE TABLE IF NOT EXISTS slack_thread_subscriptions (
+    channel_id TEXT NOT NULL, thread_ts TEXT NOT NULL, project_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL DEFAULT '', pr_number INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, thread_ts, project_id, workspace_id, pr_number)
+  );
+  CREATE TABLE IF NOT EXISTS slack_thread_notices (dedup_key TEXT PRIMARY KEY, at INTEGER NOT NULL);
+  -- Layer B/C: per-thread settle queue for opted-in channel chatter/pulse evaluation (never stores message text).
+  CREATE TABLE IF NOT EXISTS slack_pulse_queue (
+    channel_id TEXT NOT NULL, thread_ts TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+    settle_at INTEGER NOT NULL, last_msg_ts TEXT NOT NULL,
+    PRIMARY KEY (channel_id, thread_ts)
+  );
+  CREATE TABLE IF NOT EXISTS slack_pulse_state (
+    channel_id TEXT NOT NULL, thread_ts TEXT NOT NULL, last_checked_ts TEXT, last_posted_at INTEGER NOT NULL DEFAULT 0,
+    last_posted_hash TEXT,
+    PRIMARY KEY (channel_id, thread_ts)
+  );
 `;
-
 /** Creates the Slack tables, and adds the columns an older vault's slack_app lacks: `scopes_json`, the scopes the
  * install granted (null until read), `bot_user_id`, the bot's own Slack user, and `assistant_view`, whether an Admin
  * turned on Slack's Agents & AI Apps surface (off until they do). */
@@ -176,6 +193,23 @@ export type SlackPost =
   | { kind: 'phase'; projectId: string; workspace: string; workspaceId?: string; to: WorkspacePhase }
   | { kind: 'merged'; projectId: string; repository: string; number: number }
   | { kind: 'failed'; projectId: string; automation: string };
+/** Layer A: a discrete milestone posted back to any Slack thread subscribed to the workspace or PR. */
+export type SlackThreadMilestone =
+  | { kind: 'change-guide'; projectId: string; workspaceId: string; workspaceName: string; revision: number; title: string }
+  | { kind: 'phase'; projectId: string; workspaceId: string; workspaceName: string; to: WorkspacePhase }
+  | { kind: 'merged'; projectId: string; repository: string; number: number }
+  | { kind: 'question'; projectId: string; workspaceId: string; workspaceName: string; itemId: string; question: string };
+export interface DueSlackPulseThread {
+  channelId: string;
+  threadTs: string;
+  lastMsgTs: string;
+  projectIds: string[];
+  kinds: SlackPostKind[];
+  channelName: string;
+  lastCheckedTs: string | null;
+  lastPostedAt: number;
+  lastPostedHash: string | null;
+}
 export interface SlackUpdateChannel { channelId: string; name: string; description: string }
 export interface SlackUpdatePostResult {
   status: 'posted' | 'none' | 'ambiguous' | 'not_allowed' | 'rate_limited';
@@ -257,9 +291,14 @@ export function missingSlackScopes(scopes: readonly string[], assistantView: boo
 }
 
 /** The conversation a message was sent in, as read for its answer and never stored: the channel's name (null for a
- * direct message or when Slack did not say), its messages oldest first (who wrote each, and the text cut at
- * CONTEXT_MESSAGE_CHARACTERS), and Slack's error code when they could not be read. */
-export interface SlackConversation { channelName: string | null; thread: boolean; messages: Array<{ author: string; text: string }>; problem: string | null }
+ * direct message or when Slack did not say), its messages oldest first (who wrote each, optional Slack user id and ts,
+ * and the text cut at CONTEXT_MESSAGE_CHARACTERS), and Slack's error code when they could not be read. */
+export interface SlackConversation {
+  channelName: string | null;
+  thread: boolean;
+  messages: Array<{ author: string; text: string; userId?: string | null; ts?: string }>;
+  problem: string | null;
+}
 /** What the event intake needs of the install: its team, the bot's own Slack user, whether it holds every assistant
  * scope (`ready`), and whether an Admin turned on the Agents & AI Apps surface and the install holds its scope
  * (`assistantView`). */
@@ -390,7 +429,7 @@ export class SlackApp {
    * latest messages before `ts`, without `ts` itself, and the channel's name (none for a direct message). Authors are
    * named from the Slack users GitSpace already read, else by their Slack id. Best effort: Slack's refusal is returned
    * as `problem`. Nothing read is stored. */
-  async conversation(input: { channel: string; threadTs: string | null; ts: string }): Promise<SlackConversation> {
+  async conversation(input: { channel: string; threadTs: string | null; ts: string; includeCurrent?: boolean }): Promise<SlackConversation> {
     const token = await this.botToken();
     const thread = input.threadTs !== null;
     if (token === null) return { channelName: null, thread, messages: [], problem: 'not_installed' };
@@ -401,17 +440,22 @@ export class SlackApp {
     let listed: z.infer<typeof MessagesSchema>['messages'];
     try {
       listed = input.threadTs === null
-        ? (await slackCall('conversations.history', bearer, { channel: input.channel, latest: input.ts, inclusive: 'false', limit: String(CONTEXT_RECENT_MESSAGES) }, MessagesSchema)).messages.toReversed()
+        ? (await slackCall('conversations.history', bearer, { channel: input.channel, latest: input.ts, inclusive: input.includeCurrent ? 'true' : 'false', limit: String(CONTEXT_RECENT_MESSAGES) }, MessagesSchema)).messages.toReversed()
         : (await slackCall('conversations.replies', bearer, { channel: input.channel, ts: input.threadTs, limit: String(CONTEXT_THREAD_MESSAGES) }, MessagesSchema)).messages;
     } catch (error) {
       return { channelName, thread, messages: [], problem: error instanceof SlackApiError ? error.code : 'unreachable' };
     }
     const botUserId = this.row()?.bot_user_id ?? null;
     const names = new Map(this.vault.sql.exec<{ slack_user_id: string; name: string }>('SELECT slack_user_id, name FROM slack_users').toArray().map((user) => [user.slack_user_id, user.name]));
-    const messages = listed.filter((message) => message.ts !== input.ts && (message.text ?? '') !== '').slice(0, CONTEXT_THREAD_MESSAGES).map((message) => ({
-      author: message.user !== undefined && message.user === botUserId ? 'GitSpace' : message.user !== undefined ? names.get(message.user) ?? message.user : 'a bot',
-      text: (message.text ?? '').slice(0, CONTEXT_MESSAGE_CHARACTERS),
-    }));
+    const messages = listed
+      .filter((message) => (input.includeCurrent === true || message.ts !== input.ts) && (message.text ?? '') !== '')
+      .slice(0, CONTEXT_THREAD_MESSAGES)
+      .map((message) => ({
+        author: message.user !== undefined && message.user === botUserId ? 'GitSpace' : message.user !== undefined ? names.get(message.user) ?? message.user : 'a bot',
+        text: (message.text ?? '').slice(0, CONTEXT_MESSAGE_CHARACTERS),
+        userId: message.user !== undefined && message.user !== botUserId ? message.user : null,
+        ts: message.ts,
+      }));
     return { channelName, thread, messages, problem: null };
   }
 
@@ -870,7 +914,163 @@ export class SlackApp {
     else await slackCall('chat.postMessage', `Bearer ${token}`, where, AnswerSchema);
   }
 
-  /** The HMAC key Do it buttons are signed with; minted and sealed with the other secrets on first use. */
+  /** Layer A: subscribes `(channelId, threadTs)` to milestone updates for workspaces and/or PRs in `projectId` (72h TTL). */
+  subscribeThread(input: { channelId: string; threadTs: string; projectId: string; workspaceIds?: readonly string[]; prNumbers?: readonly number[] }): void {
+    if (input.channelId.startsWith('D')) return;
+    const now = Date.now();
+    const expiresAt = now + 72 * 60 * 60_000;
+    this.vault.sql.exec('DELETE FROM slack_thread_subscriptions WHERE expires_at <= ?', now);
+    for (const workspaceId of new Set(input.workspaceIds ?? [])) {
+      if (!workspaceId) continue;
+      this.vault.sql.exec(
+        'INSERT INTO slack_thread_subscriptions(channel_id, thread_ts, project_id, workspace_id, pr_number, created_at, expires_at) VALUES (?, ?, ?, ?, 0, ?, ?) ON CONFLICT(channel_id, thread_ts, project_id, workspace_id, pr_number) DO UPDATE SET expires_at = excluded.expires_at',
+        input.channelId, input.threadTs, input.projectId, workspaceId, now, expiresAt,
+      );
+    }
+    for (const prNumber of new Set(input.prNumbers ?? [])) {
+      if (!Number.isSafeInteger(prNumber) || prNumber <= 0) continue;
+      this.vault.sql.exec(
+        'INSERT INTO slack_thread_subscriptions(channel_id, thread_ts, project_id, workspace_id, pr_number, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts, project_id, workspace_id, pr_number) DO UPDATE SET expires_at = excluded.expires_at',
+        input.channelId, input.threadTs, input.projectId, '', prNumber, now, expiresAt,
+      );
+    }
+  }
+
+  /** Layer A: posts one deduped milestone follow-up into every active Slack thread subscribed to the workspace or PR. */
+  async notifyThreadMilestone(milestone: SlackThreadMilestone): Promise<number> {
+    const now = Date.now();
+    this.vault.sql.exec('DELETE FROM slack_thread_subscriptions WHERE expires_at <= ?', now);
+    this.vault.sql.exec('DELETE FROM slack_thread_notices WHERE at <= ?', now - 7 * 24 * 60 * 60_000);
+    const subs = milestone.kind === 'merged'
+      ? this.vault.sql.exec<{ channel_id: string; thread_ts: string }>('SELECT DISTINCT channel_id, thread_ts FROM slack_thread_subscriptions WHERE project_id = ? AND pr_number = ?', milestone.projectId, milestone.number).toArray()
+      : this.vault.sql.exec<{ channel_id: string; thread_ts: string }>('SELECT DISTINCT channel_id, thread_ts FROM slack_thread_subscriptions WHERE project_id = ? AND workspace_id = ?', milestone.projectId, milestone.workspaceId).toArray();
+    if (subs.length === 0) return 0;
+    const token = await this.botToken();
+    if (token === null) return 0;
+    const wsLink = (projectId: string, workspaceId: string, name: string) => {
+      const url = new URL('/', this.vault.env.ACCOUNT_URL);
+      url.searchParams.set('project', projectId);
+      url.searchParams.set('workspace', workspaceId);
+      return `<${escaped(url.href)}|${escaped(name)}>`;
+    };
+    let text: string;
+    let baseKey: string;
+    switch (milestone.kind) {
+      case 'change-guide':
+        baseKey = `guide:${milestone.workspaceId}:${milestone.revision}`;
+        text = `Change Guide is ready for ${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)}: *${escaped(milestone.title)}*`;
+        break;
+      case 'phase':
+        baseKey = `phase:${milestone.workspaceId}:${milestone.to}`;
+        text = `${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)} moved into *${PHASE_LABEL[milestone.to]}*.`;
+        break;
+      case 'merged':
+        baseKey = `merged:${milestone.projectId}:${milestone.number}`;
+        text = `<https://github.com/${milestone.repository}/pull/${milestone.number}|${escaped(milestone.repository)}#${milestone.number}> merged.`;
+        break;
+      case 'question':
+        baseKey = `question:${milestone.workspaceId}:${milestone.itemId}`;
+        text = `${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)} has a question for you: “${escaped(milestone.question.slice(0, 300))}”`;
+        break;
+    }
+    let posted = 0;
+    for (const sub of subs) {
+      const dedupKey = `${sub.channel_id}:${sub.thread_ts}:${baseKey}`;
+      if (this.vault.sql.exec('SELECT 1 FROM slack_thread_notices WHERE dedup_key = ?', dedupKey).toArray().length > 0) continue;
+      this.vault.sql.exec('INSERT OR REPLACE INTO slack_thread_notices(dedup_key, at) VALUES (?, ?)', dedupKey, now);
+      try {
+        await slackCall('chat.postMessage', `Bearer ${token}`, { channel: sub.channel_id, thread_ts: sub.thread_ts, text, unfurl_links: 'false' }, AnswerSchema);
+        posted++;
+      } catch (error) {
+        console.error(JSON.stringify({ event: 'slack_thread_milestone_failed', channel: sub.channel_id, kind: milestone.kind, message: error instanceof Error ? error.message : String(error) }));
+      }
+    }
+    return posted;
+  }
+
+  /** Layer B/C: queues channel/thread activity for opted-in `chatter`/`pulse` channels with a 90s settle window (5m max). */
+  queueChannelActivity(input: { teamId: string; channel: string; threadTs: string; ts: string; user: string; settleMs?: number; maxWaitMs?: number }): { queued: boolean; settleAt: number | null } {
+    const row = this.row();
+    if (!row?.team_id || row.team_id !== input.teamId || input.user === row.bot_user_id) return { queued: false, settleAt: null };
+    const ch = this.channels().find((candidate) => candidate.channelId === input.channel);
+    if (!ch || ch.projectIds.length === 0 || (!ch.kinds.includes('chatter') && !ch.kinds.includes('pulse'))) {
+      return { queued: false, settleAt: null };
+    }
+    const now = Date.now();
+    const settleMs = input.settleMs ?? 90_000;
+    const maxWaitMs = input.maxWaitMs ?? 5 * 60_000;
+    const existing = this.vault.sql.exec<{ first_at: number }>('SELECT first_at FROM slack_pulse_queue WHERE channel_id = ? AND thread_ts = ?', input.channel, input.threadTs).toArray()[0];
+    const firstAt = existing?.first_at ?? now;
+    const settleAt = Math.min(now + settleMs, firstAt + maxWaitMs);
+    this.vault.sql.exec(
+      'INSERT INTO slack_pulse_queue(channel_id, thread_ts, first_at, last_at, settle_at, last_msg_ts) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET last_at = excluded.last_at, settle_at = excluded.settle_at, last_msg_ts = excluded.last_msg_ts',
+      input.channel, input.threadTs, firstAt, now, settleAt, input.ts,
+    );
+    return { queued: true, settleAt };
+  }
+
+  /** Earliest pending settle alarm across queued Slack channel threads, or null when idle. */
+  nextPulseAlarm(): number | null {
+    const row = this.vault.sql.exec<{ next: number | null }>('SELECT MIN(settle_at) AS next FROM slack_pulse_queue').toArray()[0];
+    return row?.next ?? null;
+  }
+
+  /** Claims and returns every settled Slack thread ready for Chatter/Pulse evaluation at `now`. */
+  duePulseThreads(now: number): DueSlackPulseThread[] {
+    const rows = this.vault.sql.exec<{ channel_id: string; thread_ts: string; last_msg_ts: string }>(
+      'DELETE FROM slack_pulse_queue WHERE settle_at <= ? RETURNING channel_id, thread_ts, last_msg_ts', now,
+    ).toArray();
+    if (rows.length === 0) return [];
+    const byChannel = new Map(this.channels().map((ch) => [ch.channelId, ch]));
+    const out: DueSlackPulseThread[] = [];
+    for (const item of rows) {
+      const ch = byChannel.get(item.channel_id);
+      if (!ch || ch.projectIds.length === 0 || (!ch.kinds.includes('chatter') && !ch.kinds.includes('pulse'))) continue;
+      const state = this.vault.sql.exec<{ last_checked_ts: string | null; last_posted_at: number; last_posted_hash: string | null }>(
+        'SELECT last_checked_ts, last_posted_at, last_posted_hash FROM slack_pulse_state WHERE channel_id = ? AND thread_ts = ?', item.channel_id, item.thread_ts,
+      ).toArray()[0];
+      out.push({
+        channelId: item.channel_id,
+        threadTs: item.thread_ts,
+        lastMsgTs: item.last_msg_ts,
+        projectIds: ch.projectIds,
+        kinds: ch.kinds,
+        channelName: ch.name,
+        lastCheckedTs: state?.last_checked_ts ?? null,
+        lastPostedAt: state?.last_posted_at ?? 0,
+        lastPostedHash: state?.last_posted_hash ?? null,
+      });
+    }
+    return out;
+  }
+
+  /** Records that `(channelId, threadTs)` was evaluated through `checkedTs` (and optionally posted `postedHash`). */
+  recordPulseOutcome(input: { channelId: string; threadTs: string; checkedTs: string; postedHash?: string | null; now?: number }): void {
+    const now = input.now ?? Date.now();
+    if (input.postedHash) {
+      this.vault.sql.exec(
+        'INSERT INTO slack_pulse_state(channel_id, thread_ts, last_checked_ts, last_posted_at, last_posted_hash) VALUES (?, ?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET last_checked_ts = excluded.last_checked_ts, last_posted_at = excluded.last_posted_at, last_posted_hash = excluded.last_posted_hash',
+        input.channelId, input.threadTs, input.checkedTs, now, input.postedHash,
+      );
+    } else {
+      this.vault.sql.exec(
+        'INSERT INTO slack_pulse_state(channel_id, thread_ts, last_checked_ts, last_posted_at, last_posted_hash) VALUES (?, ?, ?, 0, NULL) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET last_checked_ts = excluded.last_checked_ts',
+        input.channelId, input.threadTs, input.checkedTs,
+      );
+    }
+  }
+
+  /** Returns the linked active GitSpace person (with display name) for `slackUserId` in `teamId`, else null. */
+  linkedUserInfo(teamId: string, slackUserId: string): { principalId: string; accountRole: 'owner' | 'admin' | 'member'; displayName: string } | null {
+    const viewer = this.linkedPerson(teamId, slackUserId);
+    if (viewer === null) return null;
+    return { ...viewer, displayName: this.vault.personName(viewer.principalId) };
+  }
+
+  /** Installed Slack workspace team id, or null when not installed. */
+  teamId(): string | null {
+    return this.row()?.team_id ?? null;
+  }
   private async actionKey(row: AppRow): Promise<CryptoKey> {
     const secrets = await this.secrets(row);
     let actionKey = secrets.actionKey;
@@ -904,6 +1104,12 @@ export async function slackPostBestEffort(env: Env, post: SlackPost): Promise<vo
   });
 }
 
+/** Layer A: posts a milestone follow-up into any subscribed Slack threads; failures are logged and never block callers. */
+export async function slackNotifyThreadMilestoneBestEffort(env: Env, milestone: SlackThreadMilestone): Promise<void> {
+  await acrossRelease(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).slackNotifyThreadMilestone(milestone)).catch((error: unknown) => {
+    console.error(JSON.stringify({ event: 'slack_thread_milestone_failed', kind: milestone.kind, projectId: milestone.projectId, message: error instanceof Error ? error.message : String(error) }));
+  });
+}
 /** What Slack sends `/slack/events`: its one-time check of the request URL, or an event of a workspace the app is in. */
 const DeliverySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('url_verification'), challenge: z.string().max(512) }),
@@ -917,7 +1123,7 @@ const MessageEventSchema = z.discriminatedUnion('type', [
     thread_ts: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
   }),
   z.object({
-    type: z.literal('message'), channel_type: z.enum(['im', 'mpim']), user: z.string().optional(), channel: z.string().min(1), text: z.string().optional(),
+    type: z.literal('message'), channel_type: z.enum(['im', 'mpim', 'channel', 'group']), user: z.string().optional(), channel: z.string().min(1), text: z.string().optional(),
     ts: z.string().min(1), thread_ts: z.string().optional(), bot_id: z.string().optional(), subtype: z.string().optional(),
   }),
 ]);
@@ -945,19 +1151,36 @@ async function slackEvents(request: Request, env: Env): Promise<Response> {
   const delivery = DeliverySchema.safeParse(JSON.parse(new TextDecoder().decode(body)));
   if (!delivery.success) return new Response(null, { status: 200, headers });
   if (delivery.data.type === 'url_verification') return Response.json({ challenge: delivery.data.challenge }, { headers });
-  const event = MessageEventSchema.safeParse(delivery.data.event);
+  const callback = delivery.data;
+  const event = MessageEventSchema.safeParse(callback.event);
   if (event.success) {
     const { channel, ts } = event.data;
-    const message: SlackMessage = {
-      eventId: delivery.data.event_id, teamId: delivery.data.team_id, kind: event.data.type === 'app_mention' ? 'mention' : event.data.channel_type,
-      user: event.data.user ?? null, channel, text: event.data.text ?? '', ts, threadTs: event.data.thread_ts ?? null,
-      botId: event.data.bot_id ?? null, subtype: event.data.subtype ?? null,
-    };
-    waitUntil(answerSlackMessage(env, message).catch((error: unknown) => {
-      console.error(JSON.stringify({ event: 'slack_answer_failed', channel, message: error instanceof Error ? error.message : String(error) }));
-    }));
+    if (event.data.type === 'message' && (event.data.channel_type === 'channel' || event.data.channel_type === 'group')) {
+      const { user, bot_id: botId, subtype, text = '', thread_ts: threadTs } = event.data;
+      if (user && !botId && !subtype && text.trim() !== '') {
+        waitUntil((async () => {
+          const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+          const install = await vault.slackInstall(callback.team_id);
+          // Direct @GitSpace mentions are already handled by `app_mention`; skip double-queuing them here.
+          if (!install || user === install.botUserId || (install.botUserId && text.includes(`<@${install.botUserId}>`))) return;
+          await vault.slackQueueChannelActivity({ teamId: callback.team_id, channel, threadTs: threadTs ?? ts, ts, user });
+        })().catch((error: unknown) => {
+          console.error(JSON.stringify({ event: 'slack_channel_activity_failed', channel, message: error instanceof Error ? error.message : String(error) }));
+        }));
+      }
+    } else {
+      const kind: SlackMessage['kind'] = event.data.type === 'app_mention' ? 'mention' : event.data.channel_type === 'im' ? 'im' : 'mpim';
+      const message: SlackMessage = {
+        eventId: callback.event_id, teamId: callback.team_id, kind,
+        user: event.data.user ?? null, channel, text: event.data.text ?? '', ts, threadTs: event.data.thread_ts ?? null,
+        botId: event.data.bot_id ?? null, subtype: event.data.subtype ?? null,
+      };
+      waitUntil(answerSlackMessage(env, message).catch((error: unknown) => {
+        console.error(JSON.stringify({ event: 'slack_answer_failed', channel, message: error instanceof Error ? error.message : String(error) }));
+      }));
+    }
   }
-  const thread = AssistantThreadEventSchema.safeParse(delivery.data.event);
+  const thread = AssistantThreadEventSchema.safeParse(callback.event);
   if (thread.success) {
     const opened = thread.data.assistant_thread;
     const event: SlackAssistantThreadEvent = {
