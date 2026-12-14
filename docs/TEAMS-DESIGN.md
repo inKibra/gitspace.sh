@@ -156,8 +156,8 @@ Two flows replace it:
    - the team's name and hostname;
    - the GitHub App, installed on the team's repositories: GitHub access goes through it (section 11);
    - **how the team pays for AI:** GitSpace credits, a team API key, or each person's own accounts. The choice sets
-     the Default profile's team accounts and `providers.personal`. A subscription is offered only as a person's own
-     here, since every turn in the team would use it; Settings › Team › Inference still allows one, with that warning.
+     the Default profile's team accounts and `providers.personal`. A subscription may be the team's, pooled for every
+     turn in the team, or a person's own; connecting one for the team shows that warning.
      Choosing each person's own warns that automations need a team account (section 2, the AI page);
    - a machine: a cloud machine, or **Add a computer**;
    - invites (optional).

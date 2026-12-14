@@ -489,13 +489,14 @@ describe('Cloud inference credential authority', () => {
     expect(await vault.principalNotices(env.ACCOUNT_ID)).toEqual([]);
   });
 
-  it('refuses a new subscription for a profile once two people are active, and lets a solo account and a person\'s own sign in', async () => {
+  it('signs a subscription in to a team profile whoever is on the team, and to a person\'s own', async () => {
     const vault = env.CREDENTIALS.getByName(await seedVault([]));
     await expect(vault.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
     await runInDurableObject(vault, (_instance, state) => {
       state.storage.sql.exec("INSERT INTO principals(principal_id, kind, display_name, created_at, account_role, status) VALUES ('p-maya', 'person', 'Maya', 1, 'member', 'active')");
     });
-    await runInDurableObject(vault, instance => expect(instance.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).rejects.toThrow('A subscription is personal once two or more people are active: connect it under Settings › Inference, Yours.'));
+    // A team may pool subscriptions: a second active person changes nothing.
+    await expect(vault.cloudLoginStart({ profileId: 'default', providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
     await expect(vault.cloudLoginStart({ profileId: personalCredentialsId('p-maya'), providerId: 'anthropic' })).resolves.toMatchObject({ flowId: expect.any(String) });
     // API keys stay the team's to add.
     await vault.cloudSetApiKey({ profileId: 'default', providerId: 'openai', key: 'team-key' });

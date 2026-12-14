@@ -426,6 +426,8 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
     : null;
   const signIn = (providerId: string): void => void run(`login:${providerId}`, () => onSignIn(providerId));
   return <section className="flex flex-col gap-8" aria-label="Model providers">
+    {/* Above the lists, so a refused action shows where it was asked, not below every provider. */}
+    {actionError ? <p role="alert" className="text-caption text-destructive">{actionError}</p> : null}
     {gitspace && credits ? <GitSpaceCreditsCard provider={gitspace} credits={credits} now={now} /> : null}
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
@@ -493,7 +495,6 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
           </CardGroup>
         </div>
       : null}
-    {actionError ? <p role="alert" className="text-caption text-destructive">{actionError}</p> : null}
     <p className="text-caption text-muted-foreground">{copy.note}</p>
     <ApiKeyDialog provider={apiKeyFor} vault={copy.vault} onOpenChange={(open) => { if (!open) setApiKeyFor(null); }} onSubmit={onSetApiKey} />
     <Dialog open={login.flow !== null} onOpenChange={(open) => { if (!open) void login.cancel(); }}>
