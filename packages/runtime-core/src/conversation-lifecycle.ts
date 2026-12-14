@@ -10,6 +10,7 @@ import { formatConversationEvents } from '@gitspace/blocks';
 import { noteTakeoverEvent } from './takeover.js';
 import { answerQuestion, closeConversationQuestions, questionRefusal, settleQuestion, type QuestionClosure } from './questions.js';
 import { continueMcpCall, type McpCallTask } from './mcp-elicitation.js';
+import { DurableJobsDoc } from './jobs.js';
 
 /** `browser-taken` and `browser-handback`: you took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2).
  * `capture-replay`: you asked from your Chrome's saved-capture card for a capture's steps to be replayed (§11).
@@ -75,9 +76,10 @@ export type ConversationLifecycle = {
    *  object hands over from its own request, so the turn starts in a request of this object's own (an alarm), not
    *  one level deeper than the caller's. */
   enqueue(event: ConversationEvent): Promise<void>;
-  /** The conversation's next event, its timeout, or its stop; `untilMessage` also ends it, as `message`, once a message
+  /** The conversation's next event, its timeout, its stop, or `idle` (when `returnWhenIdle` is set and no jobs,
+   * process watches, or child subagents remain active); `untilMessage` also ends it, as `message`, once a message
    * waits in the conversation's inbox (a person's, the project agent's, an automation's). */
-  wait(conversationId: string, options: { timeoutMs: number; untilMessage?: boolean; signal?: AbortSignal }): Promise<ConversationEvent | { kind: 'timeout' | 'stopped' | 'message' }>;
+  wait(conversationId: string, options: { timeoutMs: number; untilMessage?: boolean; returnWhenIdle?: boolean; signal?: AbortSignal }): Promise<ConversationEvent | { kind: 'timeout' | 'stopped' | 'message' | 'idle' }>;
   stop(conversationId: string): Promise<void>;
   resume(conversationId: string): Promise<void>;
   recover(): Promise<void>;
@@ -338,7 +340,7 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
     async enqueue(event) {
       await serialized(() => record(event));
     },
-    async wait(id, { timeoutMs, untilMessage, signal }) {
+    async wait(id, { timeoutMs, untilMessage, returnWhenIdle, signal }) {
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > WAIT_MAX_MS) throw new Error(`Wait timeout must be between 1 and ${WAIT_MAX_MS} milliseconds`);
       signal?.throwIfAborted();
       const conversation = await resolve(id);
@@ -346,31 +348,79 @@ export function createConversationLifecycle(options: ConversationLifecycleOption
       const watch = await harness.watchDoc(ConversationLifecycleDoc, conversation.id, context);
       if (!watch) throw new Error('Conversation lifecycle missing');
       const inbox = untilMessage ? await harness.watchDoc(InboxDoc, conversation.id, context) : undefined;
-      const result = Promise.withResolvers<ConversationEvent | { kind: 'timeout' | 'stopped' | 'message' }>();
+      const jobsWatch = returnWhenIdle ? await harness.watchDoc(DurableJobsDoc, conversation.id, context) : undefined;
+      const result = Promise.withResolvers<ConversationEvent | { kind: 'timeout' | 'stopped' | 'message' | 'idle' }>();
+      let settled = false;
+      const resolveOnce = (value: ConversationEvent | { kind: 'timeout' | 'stopped' | 'message' | 'idle' }) => {
+        if (settled) return;
+        settled = true;
+        result.resolve(value);
+      };
+      const rejectOnce = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        result.reject(error);
+      };
+      const hasActiveWork = async (): Promise<boolean> => {
+        const jobs = (await harness.snapshot(DurableJobsDoc, conversation.id, context))?.records ?? {};
+        if (Object.values(jobs).some(record => !record.delivered && record.observation.status !== 'terminal' && record.observation.status !== 'not-started')) return true;
+        const selfId = String(conversation.id);
+        const children = new Set((await conversations()).filter(record => record.parent?.conversationId === conversation.id).map(record => String(record.id)));
+        const queued = (await harness.snapshot(SubagentRunQueueDoc, context))?.queue ?? [];
+        if (queued.some(item => children.has(item.conversationId))) return true;
+        const { tasks } = await harness.inspect(context);
+        return tasks.some(({ record, state }) => {
+          if (state.kind !== 'running' && state.kind !== 'waiting') return false;
+          const owner = String(record.conversationId);
+          if (children.has(owner)) return true;
+          return owner === selfId && record.background === true;
+        });
+      };
+      // Quint-verified lost-wakeup fix: if a watch callback fires while check() is mid-commit,
+      // set `dirty = true` so the loop re-checks immediately instead of dropping the notification.
       let checking = false;
+      let dirty = false;
       const check = async () => {
-        if (checking) return;
+        if (settled) return;
+        if (checking) { dirty = true; return; }
         checking = true;
         try {
-          const next = await conversation.commit(async tx => {
-            const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
-            if (state.stopped) return { kind: 'stopped' as const };
-            const pending = state.events.find(item => !isHandled(item));
-            handleEvents(state, new Set(pending ? [pending.event.requestId] : []));
-            return pending ? ConversationEventSchema.parse(pending.event) : null;
-          }, context);
-          if (next) result.resolve(next);
-        } catch (error) { result.reject(error); } finally { checking = false; }
+          do {
+            dirty = false;
+            const next = await conversation.commit(async tx => {
+              const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+              if (state.stopped) return { kind: 'stopped' as const };
+              const pending = state.events.find(item => !isHandled(item));
+              handleEvents(state, new Set(pending ? [pending.event.requestId] : []));
+              return pending ? ConversationEventSchema.parse(pending.event) : null;
+            }, context);
+            if (next) { resolveOnce(next); return; }
+            if (inbox?.value?.items.some(item => item.mode !== 'write')) { resolveOnce({ kind: 'message' }); return; }
+            if (returnWhenIdle && !(await hasActiveWork()) && !dirty) {
+              // Re-check lifecycle doc once after confirming idle so a concurrent delivery wins over `idle`.
+              const finalEvent = await conversation.commit(async tx => {
+                const state = await tx.doc(ConversationLifecycleDoc, conversation.id);
+                if (state.stopped) return { kind: 'stopped' as const };
+                const pending = state.events.find(item => !isHandled(item));
+                handleEvents(state, new Set(pending ? [pending.event.requestId] : []));
+                return pending ? ConversationEventSchema.parse(pending.event) : null;
+              }, context);
+              resolveOnce(finalEvent ?? { kind: 'idle' });
+              return;
+            }
+          } while (dirty && !settled);
+        } catch (error) { rejectOnce(error); } finally { checking = false; }
       };
-      const timer = setTimeout(() => result.resolve({ kind: 'timeout' }), timeoutMs);
-      const abort = () => result.reject(signal?.reason);
+      const timer = setTimeout(() => resolveOnce({ kind: 'timeout' }), timeoutMs);
+      const abort = () => rejectOnce(signal?.reason);
       signal?.addEventListener('abort', abort, { once: true });
       watch.start(check);
-      void watch.closed.then(end => { if (end.kind !== 'stopped') result.reject(new Error(`Conversation wait ended: ${end.kind}`)); });
-      const message = (value: NonNullable<typeof inbox>['value']) => { if (value?.items.some(item => item.mode !== 'write')) result.resolve({ kind: 'message' }); };
+      void watch.closed.then(end => { if (end.kind !== 'stopped') rejectOnce(new Error(`Conversation wait ended: ${end.kind}`)); });
+      jobsWatch?.start(check);
+      const message = (value: NonNullable<typeof inbox>['value']) => { if (value?.items.some(item => item.mode !== 'write')) resolveOnce({ kind: 'message' }); };
       if (inbox) { message(inbox.value); inbox.start(async call => { if (call.kind === 'value') message(call.value); }); }
       try { signal?.throwIfAborted(); await check(); return await result.promise; }
-      finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); await watch.stop(); await inbox?.stop(); }
+      finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); await watch.stop(); await jobsWatch?.stop(); await inbox?.stop(); }
     },
     async stop(id) {
       const settled = Promise.withResolvers<void>();
