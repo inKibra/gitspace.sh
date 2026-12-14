@@ -2802,7 +2802,7 @@ describe('team management', () => {
     expect(await call(member, 'team.domains.add', { domain: 'other.example' })).toMatchObject({ status: 403, text: expect.stringContaining('Your team role (Member) can\'t manage the team') });
     expect(await value(member, 'team.domains.list')).toMatchObject([{ domain: 'studio.crumbco.example' }]);
     expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example', revokedInvites: 0 });
-    expect((await call(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is not an allowed domain');
+    expect((await call(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).text).toContain('@studio.crumbco.example is not on the allowed list');
     expect(await audit()).toEqual([['domain.add', admin.principalId, null], ['domain.remove', env.ACCOUNT_ID, null]]);
   });
 
@@ -2980,7 +2980,7 @@ describe('team management', () => {
     expect(await value(owner, 'team.domains.remove', { domain: 'studio.crumbco.example' })).toEqual({ domain: 'studio.crumbco.example', revokedInvites: 1 });
     expect(z.array(InviteSchema).parse(await value(owner, 'invites.list')).map((entry) => [entry.email, entry.status])).toEqual([['lin@labs.crumbco.example', 'pending'], ['ada@studio.crumbco.example', 'revoked']]);
     expect((await join(ada.link)).text).toContain('DEVICE_INVITE_CANCELLED');
-    expect((await call(owner, 'team.domains.remove', { domain: 'labs.crumbco.example' })).text).toContain('@labs.crumbco.example is the last allowed domain and 1 invitation is pending: revoke it first');
+    expect((await call(owner, 'team.domains.remove', { domain: 'labs.crumbco.example' })).text).toContain('@labs.crumbco.example is the last allowed entry and 1 invitation is pending: revoke it first');
     await value(owner, 'invites.revoke', { inviteId: lin.invite.inviteId });
     expect(await value(owner, 'team.domains.remove', { domain: 'labs.crumbco.example' })).toEqual({ domain: 'labs.crumbco.example', revokedInvites: 0 });
     expect(await audit()).toEqual([
