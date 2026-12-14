@@ -10,7 +10,7 @@ import { MachineSettings } from './SettingsPage.js';
 
 const noop = async () => {};
 function render(overrides: Partial<ComponentProps<typeof MachineSettings>> = {}) {
-  return act(() => root.render(<MachineSettings machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
+  return act(() => root.render(<MachineSettings whose="team" machines={[]} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop} onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop} machineViewer={overrides.machineViewer ?? null} machinePeople={[]} onSetMachineOwner={noop} deployment={null} {...overrides} />));
 }
 
 let container: HTMLDivElement;
@@ -148,26 +148,30 @@ it('shows team image verification progress and failure beside the pin action', a
 const physical = (id: string, label: string, owner?: string) => ({ id, label, state: 'online' as const, kind: 'physical' as const, provider: 'physical' as const, notes: '', desiredState: 'online' as const, lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
 const buttons = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent);
 
-it('shows a Member their own machines to manage under Yours and the team\'s under Team, read-only, with no Give', async () => {
-  await render({ machineViewer: { principalId: 'p-ada', accountRole: 'member' }, machines: [physical('m-team', 'Build box'), physical('m-ada', 'Ada laptop', 'p-ada'), physical('m-eli', 'Eli laptop', 'p-eli')] });
-  expect(container.textContent).toContain('Ada laptop');
-  expect(container.textContent).not.toContain('Build box');
-  expect(buttons()).toEqual(expect.arrayContaining(['Notes', 'Remove']));
-  expect(buttons()).not.toContain('Give to …');
-  const teamTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('Team'));
-  await act(() => teamTab?.click());
-  expect(container.textContent).toContain('Build box');
-  expect(container.textContent).not.toContain('Eli laptop');
-  expect(buttons()).not.toContain('Notes');
-  expect(buttons()).not.toContain('Create cloud machine');
-  // The team's image default reads as text: only Owners and Admins choose it.
-  expect(buttons()).not.toContain('Choose team image');
+it('lists only the viewer’s own machines on You › Machines, for a Member with no Give and no team controls', async () => {
+  const machines = [physical('m-team', 'Build box'), physical('m-ada', 'Ada laptop', 'p-ada'), physical('m-eli', 'Eli laptop', 'p-eli')];
+  for (const accountRole of ['member', 'owner'] as const) {
+    await render({ whose: 'yours', machineViewer: { principalId: 'p-ada', accountRole }, machines });
+    expect(container.textContent, accountRole).toContain('Ada laptop');
+    expect(container.textContent, accountRole).not.toContain('Build box');
+    expect(container.textContent, accountRole).not.toContain('Eli laptop');
+    expect(container.querySelector('[data-machines-everyone]'), accountRole).toBeNull();
+    expect(buttons(), accountRole).toEqual(expect.arrayContaining(['Notes', 'Remove']));
+    expect(buttons(), accountRole).not.toContain('Create cloud machine');
+    expect(buttons(), accountRole).not.toContain('Choose team image');
+  }
+  await render({ whose: 'yours', machineViewer: { principalId: 'p-ada', accountRole: 'member' }, machines });
   expect(buttons()).not.toContain('Give to …');
 });
 
-it('lets an Admin give a team machine to a person, and lists people\'s own machines under Team with whose they are', async () => {
-  await render({ machineViewer: { principalId: 'p-admin', accountRole: 'admin' }, machinePeople: [{ principalId: 'p-eli', name: 'Eli' }], machines: [physical('m-team', 'Build box'), physical('m-eli', 'Eli laptop', 'p-eli')] });
-  expect(container.textContent).toContain('Eli’s');
+it('lists an Owner’s Team › Machines as the team’s, with everyone else’s own under Everyone by name, and gives either', async () => {
+  await render({ machineViewer: { principalId: 'p-owner', accountRole: 'owner' }, machinePeople: [{ principalId: 'p-eli', name: 'Eli' }], machines: [physical('m-team', 'Build box'), physical('m-eli', 'Eli laptop', 'p-eli'), physical('m-owner', 'Owner laptop', 'p-owner')] });
+  const everyone = container.querySelector('[data-machines-everyone]');
+  expect(everyone?.textContent).toContain('Eli laptop');
+  expect(everyone?.textContent).toContain('Eli’s');
+  expect(everyone?.textContent).not.toContain('Build box');
+  expect(container.textContent).toContain('Build box');
+  expect(container.textContent).not.toContain('Owner laptop');
   expect(buttons().filter((label) => label === 'Give to …')).toHaveLength(2);
   await button('Give to …');
   expect(container.textContent).toContain('Give Build box to …');

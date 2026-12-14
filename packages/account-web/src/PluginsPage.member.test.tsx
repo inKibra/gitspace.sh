@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
   if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
-  window.history.replaceState(null, '', '/settings?page=plugins&whose=team');
+  window.history.replaceState(null, '', '/settings?project=crumb&page=plugins');
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 async function render(teamRefusal: string | null) {
-  await act(() => root.render(<Toasts><PluginsPage kicker="Team · Crumb & Co" projects={[]} connections={[teamPlugin]} grants={[]} machines={[]}
+  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb · Project settings" scope="team" projects={[]} connections={[teamPlugin]} grants={[]} machines={[]}
     composioCatalog={{ configured: true, toolkits: [] }} onAuthorizeComposio={async () => ''} onReconnectComposio={async () => ''} onSignIn={async () => null}
     onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop} teamRefusal={teamRefusal}
     onDiscover={async () => []} onRevokeGrant={noop} viewerId="p-maya" onTest={async () => []}

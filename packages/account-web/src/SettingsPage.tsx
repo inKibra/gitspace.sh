@@ -64,7 +64,7 @@ import { desiredLabel, installManaged, machineReleaseText, machineRollup, RELEAS
 import { AddMachinePanel } from './AddMachinePanel.js';
 import { navigateProductUrl, newBotUrl } from './routes.js';
 import { useAccountHandle, useViewer } from './SynchronizationProvider.js';
-import { ScopeBadge, ScopeTabs, useSettingsScope } from './settings/scope.js';
+import { ScopeBadge } from './settings/scope.js';
 import { Act } from './settings/team-kit.js';
 import { ConnectBrowserDialog, type BrowserConnectionActions } from './ConnectBrowserDialog.js';
 import { SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
@@ -121,9 +121,9 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onRemoveMachine: (machineId: string) => Promise<void>;
   /** Who looks at Machines; null while loading, which reads as an Owner's. */
   machineViewer: { principalId: string; accountRole: AccountRole } | null;
-  /** The machine profiles waiting for the viewer's decision on their machines, rendered inside LiveApp's sync
-   * provider; absent outside it. */
-  machineProfileDecisions?: ReactNode;
+  /** The machine profile decisions on the viewer's own machines (`yours`) or on the team's and everyone's (`team`),
+   * rendered inside LiveApp's sync provider; absent outside it. */
+  machineProfileDecisions?(whose: 'team' | 'yours'): ReactNode;
   /** The active people and bots a machine can be given to. */
   machinePeople: readonly { principalId: string; name: string }[];
   /** Gives a machine to a person or bot, or to the team (null). */
@@ -197,25 +197,31 @@ function subtleTabs(items: readonly string[], value: string, onChange: (value: s
 function replace<T extends keyof UserSettings>(settings: UserSettings, key: T, value: UserSettings[T]): UserSettings { return { ...settings, [key]: value }; }
 function icon(Icon: typeof Check, size = 16): ReactNode { return <Icon width={size} height={size} strokeWidth={1.5} />; }
 
-/** The viewer's own profile. The handle is the account's: its Owner (the principal `accountId`, or anyone on a worker
- * that names no principals) reserves it here; anyone else sees it read only. */
+/** The viewer's own profile: their name and appearance. */
 export function ProfileSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
-  const viewer = useViewer();
-  const accountHandle = useAccountHandle();
-  const owner = viewer === null || viewer.principalId === viewer.owner.principalId;
   const update = (field: keyof UserSettings['profile'], value: string | null) => onChange(replace(settings, 'profile', { ...settings.profile, [field]: value }));
   return <Group title="Identity"><SettingRows>
     <SettingRow title="Display name" description="Shown on your machines and shared work."><TextField label="Display name" value={settings.profile.displayName} placeholder="Your name" onChange={(value) => update('displayName', value)} /></SettingRow>
+    <SettingRow title="Appearance" description="Light, dark, or follow the system. Applies on every machine.">{subtleTabs(['system', 'light', 'dark'], settings.defaults.appearance, (value) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance: value as UserSettings['defaults']['appearance'] })), 'appearance')}</SettingRow>
+    <SettingRow title="Team storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
+  </SettingRows></Group>;
+}
+
+/** The team's GitSpace handle. Its Owner (the principal `accountId`, or anyone on a worker that names no principals)
+ * reserves it; anyone else sees it read only. */
+export function TeamHandleSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
+  const viewer = useViewer();
+  const accountHandle = useAccountHandle();
+  const owner = viewer === null || viewer.principalId === viewer.owner.principalId;
+  return <Group title="GitSpace handle"><SettingRows>
     {owner ? <SettingRow title="GitSpace handle" description={settings.profile.handle ? 'The team’s permanent GitSpace namespace.' : `Globally reserves the team’s permanent ${installDomains().account} namespace.`}>
-      <TextField label="GitSpace handle" value={settings.profile.handle ?? ''} placeholder="handle" disabled={settings.profile.handle !== null} onChange={(value) => update('handle', value.toLowerCase().replace(/[^a-z0-9-]/g, '') || null)} />
+      <TextField label="GitSpace handle" value={settings.profile.handle ?? ''} placeholder="handle" disabled={settings.profile.handle !== null} onChange={(value) => onChange(replace(settings, 'profile', { ...settings.profile, handle: value.toLowerCase().replace(/[^a-z0-9-]/g, '') || null }))} />
       <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
     </SettingRow>
       : <SettingRow title="Team handle" description="The team’s, set by its Owner.">
         <TextField label="Team handle" value={accountHandle ?? ''} placeholder="Not reserved" disabled onChange={() => undefined} />
         <span className="text-caption text-muted-foreground">.{installDomains().account}</span>
       </SettingRow>}
-    <SettingRow title="Appearance" description="Light, dark, or follow the system. Applies on every machine.">{subtleTabs(['system', 'light', 'dark'], settings.defaults.appearance, (value) => onChange(replace(settings, 'defaults', { ...settings.defaults, appearance: value as UserSettings['defaults']['appearance'] })), 'appearance')}</SettingRow>
-    <SettingRow title="Team storage" description="Settings are canonical in GitSpace Cloud."><Badge color="green"><span className="tabular-nums">Revision {settings.revision}</span></Badge></SettingRow>
   </SettingRows></Group>;
 }
 
@@ -1015,16 +1021,18 @@ function CloudImagePicker({ value, onChange }: { value: CloudImageSelection; onC
   </div>;
 }
 
-export function MachineSettings({ machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'>) {
+/** Settings › Machines: the team's (`team`), with every person's own under Everyone for Owners and Admins, or the
+ * viewer's own (`yours`). */
+export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachineAgentAttach, onCreateSandbox, onControlMachine, onDestroyMachine, onRemoveMachine, cloudImages, cloudImageDefault, cloudImageError, onChangeCloudImage, onRecoverCloudImage, onSetCloudImageDefault, machineViewer, machinePeople, onSetMachineOwner, machineProfileDecisions, deployment }: Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'cloudImageError' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner' | 'machineProfileDecisions' | 'deployment'> & { whose: 'team' | 'yours' }) {
   const shape = useShape();
   const [setup, setSetup] = useState(false);
   const [sandboxSetup, setSandboxSetup] = useState(false);
   // Owners and Admins manage team machines and give machines (`account.resources`); anyone manages their own.
   const manager = machineViewer === null || whyAccount(machineViewer.accountRole, 'account.resources') === null;
   const yours = (machine: SettingsMachineView) => machine.owner !== undefined && machine.owner === machineViewer?.principalId;
-  const { scope, choose: setScope } = useSettingsScope(manager);
-  // Team: the team's machines and, for Owners and Admins, everyone else's own. Yours: the viewer's own.
-  const listed = machines.filter((machine) => scope === 'Yours' ? yours(machine) : machine.owner === undefined || (manager && !yours(machine)));
+  // Team: the team's machines, and under Everyone (Owners and Admins) everyone else's own. Yours: the viewer's own.
+  const listed = machines.filter((machine) => whose === 'yours' ? yours(machine) : machine.owner === undefined);
+  const everyone = whose === 'team' && manager ? machines.filter((machine) => machine.owner !== undefined && !yours(machine)) : [];
   const [giving, setGiving] = useState<string | null>(null);
   const [recipient, setRecipient] = useState('team');
   const givingMachine = machines.find((machine) => machine.id === giving) ?? null;
@@ -1061,20 +1069,7 @@ export function MachineSettings({ machines, onUpdateMachine, onSetMachineAgentAt
   };
   const imagePanelError = imageTarget && actionError?.key === 'image' ? actionError.message : null;
   const sectionError = imagePanelError ? cloudImageError : actionError?.message ?? cloudImageError;
-  return <>
-    {sectionError ? <p role="alert" className="text-caption text-destructive">{sectionError}</p> : null}
-    <Group title="Cloud image default">
-      <p className="text-caption text-muted-foreground">New cloud machines use this team-owned, pinned image. Changing this default never replaces an existing machine or silently follows a platform update.</p>
-      <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Loading the team’s pinned image…'}</p>
-      {manager ? <Button variant="secondary" disabled={pending.has('image')} onClick={() => { setImageTarget('default'); setSelection({ kind: 'platform-default' }); }}>Choose team image</Button> : null}
-    </Group>
-    <Group title="Machines">
-      <p className="text-caption text-muted-foreground">Cloud machines are temporary. Stop saves supported workspace state before discarding the machine disk. Start runs a fresh machine environment and restores saved workspaces, not installed packages or machine-local configuration.</p>
-      <p className="text-caption text-muted-foreground">GitSpace does not save ignored files or other files outside its workspace checkpoints, including files in the machine&apos;s home directory. After an unexpected interruption, the last completed checkpoint is the recovery limit; uncheckpointed work may be lost. Bake persistent tools into your selected image.</p>
-      <p className="text-caption text-muted-foreground">A team machine joins any workspace and uses the team SSH key; Owners and Admins manage it. A machine of yours joins only workspaces you hold and uses your own SSH key; you manage it, and Owners and Admins can give it to someone else or to the team.</p>
-      <ScopeTabs scope={scope} onChoose={setScope} idPrefix="machine-scope" />
-      <TabsSubtlePanel index={scope === 'Yours' ? 1 : 0} selectedIndex={scope === 'Yours' ? 1 : 0} idPrefix="machine-scope" className="flex flex-col gap-3">
-      {listed.length ? <SettingRows>{listed.map((machine) => {
+  const card = (machine: SettingsMachineView) => {
         const manages = manager || yours(machine);
         const image = cloudImages.find((item) => item.machineId === machine.id);
         const active = cloudImageOperationActive(image);
@@ -1120,10 +1115,29 @@ export function MachineSettings({ machines, onUpdateMachine, onSetMachineAgentAt
             }}>Remove</Button> : null}
           </CardFooter>
         </Card>;
-      })}</SettingRows> : scope === 'Yours'
-        ? <EmptyState icon={icon(Server01, 20)} title="No machines of yours" description="Add a computer and choose Mine, or ask an Owner or Admin to give you one." />
-        : <EmptyState icon={icon(Server01, 20)} title="No team machines" description={manager ? 'Create a cloud machine or connect a computer for the team. You can also finish setup and add capacity later.' : 'Owners and Admins add team machines.'} />}
-      </TabsSubtlePanel>
+  };
+  const empty = whose === 'yours'
+    ? <EmptyState icon={icon(Server01, 20)} title="No machines of yours" description="Add a computer and choose Mine, or ask an Owner or Admin to give you one." />
+    : <EmptyState icon={icon(Server01, 20)} title="No team machines" description="Create a cloud machine or connect a computer for the team. You can also finish setup and add capacity later." />;
+  return <>
+    {sectionError ? <p role="alert" className="text-caption text-destructive">{sectionError}</p> : null}
+    {whose === 'team' ? <Group title="Cloud image default">
+      <p className="text-caption text-muted-foreground">New cloud machines use this team-owned, pinned image. Changing this default never replaces an existing machine or silently follows a platform update.</p>
+      <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Loading the team’s pinned image…'}</p>
+      {manager ? <Button variant="secondary" disabled={pending.has('image')} onClick={() => { setImageTarget('default'); setSelection({ kind: 'platform-default' }); }}>Choose team image</Button> : null}
+    </Group> : null}
+    <Group title="Machines">
+      <p className="text-caption text-muted-foreground">Cloud machines are temporary. Stop saves supported workspace state before discarding the machine disk. Start runs a fresh machine environment and restores saved workspaces, not installed packages or machine-local configuration.</p>
+      <p className="text-caption text-muted-foreground">GitSpace does not save ignored files or other files outside its workspace checkpoints, including files in the machine&apos;s home directory. After an unexpected interruption, the last completed checkpoint is the recovery limit; uncheckpointed work may be lost. Bake persistent tools into your selected image.</p>
+      <p className="text-caption text-muted-foreground">{whose === 'yours'
+        ? 'A machine of yours joins only workspaces you hold and uses your own SSH key; you manage it, and Owners and Admins can give it to someone else or to the team.'
+        : 'A team machine joins any workspace and uses the team SSH key; Owners and Admins manage it.'}</p>
+      {listed.length ? <SettingRows>{listed.map(card)}</SettingRows> : empty}
+      {everyone.length ? <section aria-label="Everyone" data-machines-everyone className="flex flex-col gap-3 pt-3">
+        <h3 className="text-body font-semibold text-foreground">Everyone</h3>
+        <p className="text-caption text-muted-foreground">Each person’s and bot’s own machines. Owners and Admins can give one to someone else or to the team.</p>
+        <SettingRows>{everyone.map(card)}</SettingRows>
+      </section> : null}
       {editingMachine ? <Panel title={`Machine notes · ${editingMachine.label}`} description="Shared purpose, tools, constraints, and credential boundaries." footer={<><Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button><Button variant="primary" onClick={() => settle(onUpdateMachine(editingMachine.id, notes).then(() => setEditing(null)))}>Save notes</Button></>}>
         <textarea aria-label="Machine notes" rows={4} value={notes} className={`${shape.input} w-full border border-border bg-surface-2 p-2 text-body text-foreground`} onChange={(event) => setNotes(event.currentTarget.value)} />
       </Panel> : null}
@@ -1178,21 +1192,24 @@ export function MachineSettings({ machines, onUpdateMachine, onSetMachineAgentAt
         <p className="text-caption text-destructive">Leave this off to preserve candidate work. If the failed image cannot run its checkpoint control interface, explicit discard is the last-resort recovery path: stop the candidate, fence stale writers, and restore only its last completed workspace checkpoints. Uncheckpointed edits, ignored files, installed tools, and other machine-local changes cannot be recovered.</p>
       </div> : null}
     </Panel> : null}
-    {setup ? <AddMachinePanel machines={machines} teamAllowed={manager} onClose={() => setSetup(false)} />
+    {setup ? <AddMachinePanel machines={machines} teamAllowed={manager} startMine={whose === 'yours'} onClose={() => setSetup(false)} />
       : sandboxSetup ? <Panel title="Create temporary cloud machine" description="Create a Cloudflare container using a pinned image. Runtime data not captured by workspace checkpoints is temporary. Cloudflare usage charges may apply." footer={<><Button variant="secondary" disabled={pending.has('create')} onClick={() => setSandboxSetup(false)}>Cancel</Button><Button variant="primary" loading={pending.has('create')} disabled={pending.has('create') || (!useAccountImage && !cloudImageSelectionSchema.safeParse(selection).success)} onClick={() => void run('create', async () => { await onCreateSandbox(useAccountImage ? undefined : selection); setSandboxSetup(false); })}>Create cloud machine</Button></>}>
         <Switch label="Use the team’s pinned image" checked={useAccountImage} disabled={pending.has('create')} onToggle={() => setUseAccountImage((value) => !value)} />
         {useAccountImage ? <p className="break-all font-mono text-caption">{cloudImageDefault?.image ?? 'Resolving the team’s image…'}</p> : <CloudImagePicker value={selection} onChange={setSelection} />}
       </Panel>
-      : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
-    {machineProfileDecisions ?? null}
+      : <div className="flex flex-wrap items-center gap-2"><Button variant="primary" onClick={() => setSetup(true)}>{icon(Terminal)}Add a computer</Button>{manager && whose === 'team' ? <Button variant="secondary" onClick={() => { setSandboxSetup(true); setUseAccountImage(true); setSelection({ kind: 'platform-default' }); }}>{icon(Server01)}Create cloud machine</Button> : null}</div>}
+    {machineProfileDecisions?.(whose) ?? null}
   </>;
 }
-/** The account's hostname, from its Owner's handle. */
-export function HostnameSettings() {
+/** Team › Domains: the team's GitSpace handle (`TeamHandleSettings`) and the hostname it reserves. */
+export function DomainsSettings({ settings, onChange }: Pick<SettingsPageProps, 'settings' | 'onChange'>) {
   const handle = useAccountHandle();
-  return <Group title="Team hostname">{handle
-    ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your team</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
-    : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`The team’s Owner chooses a handle in Profile to reserve its ${installDomains().account} namespace.`} />}</Group>;
+  return <>
+    <TeamHandleSettings settings={settings} onChange={onChange} />
+    <Group title="Team hostname">{handle
+      ? <SettingRows><Card size="compact"><CardMedia icon={ICONS.globe} /><CardHeader><CardTitle>{handle}.{installDomains().account}</CardTitle><CardDescription>Reserved by your team</CardDescription></CardHeader><CardFooter><Badge color="green">Reserved</Badge></CardFooter></Card></SettingRows>
+      : <EmptyState icon={icon(Globe02, 20)} title="No hostname reserved" description={`The team’s Owner reserves its ${installDomains().account} namespace with a GitSpace handle above.`} />}</Group>
+  </>;
 }
 
 /** `sha ?? 'stable'` plus the running generation, as one running-row badge. */
@@ -1721,8 +1738,11 @@ export function DefaultsSettings({ settings, machines, onChange }: Pick<Settings
   const update = (value: Partial<UserSettings['defaults']>) => onChange(replace(settings, 'defaults', { ...settings.defaults, ...value }));
   return <>
     <Group title="Placement"><SettingRows><SettingRow title="Default machine" description="New spaces open here when available."><Select value={settings.defaults.machineId ?? ''} onValueChange={(value) => update({ machineId: value || null })}><SelectTrigger aria-label="Default machine" />{selectOptions([{ value: '', label: 'Automatic' }, ...machines.map((machine) => ({ value: machine.id, label: machine.label }))])}</Select></SettingRow></SettingRows></Group>
-    <Group title="Setup"><SettingRows><SettingRow title="Run setup again" description="Walk through profile, machine, inference, voice, runtime, Git, and defaults from the start."><Button variant="secondary" size="compact" asChild><a href="/settings?mode=onboarding" onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); const url = new URL(window.location.href); url.searchParams.set('mode', 'onboarding'); navigateProductUrl(url); }}>Open setup</a></Button></SettingRow></SettingRows></Group>
   </>;
+}
+/** Reruns first-run setup, which edits the team's Default inference profile, machines and runtime: Team › Runtime. */
+export function RunSetupAgain() {
+  return <Group title="Setup"><SettingRows><SettingRow title="Run setup again" description="Walk through profile, machine, inference, voice, runtime, Git, and defaults from the start."><Button variant="secondary" size="compact" asChild><a href="/settings?mode=onboarding" onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); const url = new URL(window.location.href); url.searchParams.set('mode', 'onboarding'); navigateProductUrl(url); }}>Open setup</a></Button></SettingRow></SettingRows></Group>;
 }
 
 const onboardingInfo: Record<OnboardingSection, { kicker: string; title: string; description: string }> = {
@@ -1747,9 +1767,9 @@ function OnboardingContent({ section, ...props }: { section: OnboardingSection }
   if (section === 'runtime-providers') return <>{props.inferenceSetup}</>;
   if (section === 'voice') return <VoiceSetup />;
   if (section === 'git') return <GitSettings {...props} />;
-  if (section === 'machines') return <MachineSettings {...props} />;
+  if (section === 'machines') return <MachineSettings {...props} whose="team" />;
   if (section === 'defaults') return <DefaultsSettings {...props} />;
-  return <ProfileSettings {...props} />;
+  return <><ProfileSettings {...props} /><TeamHandleSettings {...props} /></>;
 }
 /** First-run setup: profile, machine, inference, voice, runtime, Git and defaults, one step at a time. */
 export function OnboardingPage(props: SettingsPageProps) {

@@ -68,8 +68,8 @@ async function type(label: string, value: string) {
   });
 }
 const alert = () => document.body.querySelector('[data-flow-error]')?.textContent ?? null;
-async function render(refusal: string | null = null) {
-  await act(() => root.render(<SlackAppSettings refusal={refusal} projects={projects} />));
+async function render() {
+  await act(() => root.render(<SlackAppSettings projects={projects} />));
   await settle();
 }
 
@@ -95,16 +95,16 @@ it('sets up the app: opens Slack with the manifest, saves the pasted credentials
   expect(rpc.assign).toHaveBeenCalledWith('https://slack.com/oauth/v2/authorize?state=s1');
 });
 
-it('shows Done when Slack’s callback returns installed, and a Member sees the app read only', async () => {
+it('shows Done when Slack’s callback returns installed', async () => {
   window.history.replaceState(null, '', '/settings?page=plugins&slack=installed');
   rpc.get.mockResolvedValue(ok(installed));
-  await render('Your account role (Member) can\'t manage team plugins and skills');
+  await render();
   expect(document.body.querySelector('[data-flow-success]')?.textContent).toContain('GitSpace is in Crumb & Co');
   expect(window.location.search).toBe('?page=plugins');
   await click(button('Done'));
   expect(document.body.textContent).toContain('Installed in Crumb & Co by Maya Chen');
-  expect(button('Disconnect')?.closest('[data-refused]')).not.toBeNull();
-  expect(button('Add channel')?.closest('[data-refused]')).not.toBeNull();
+  expect(button('Disconnect')).not.toBeNull();
+  expect(button('Add channel')).not.toBeNull();
 });
 
 it('adds a channel for the projects and posts picked, showing Slack’s refusal', async () => {
@@ -144,20 +144,15 @@ it('shows an install from an older manifest what it lacks, copies the new manife
   expect(rpc.assign).toHaveBeenCalledWith('https://slack.com/oauth/v2/authorize?state=s2');
 });
 
-it('shows no update to an install with every scope, and a Member cannot reinstall', async () => {
+it('shows no update to an install with every scope', async () => {
   rpc.get.mockResolvedValue(ok(installed));
   await render();
   expect(document.body.querySelector('[data-slack-update]')).toBeNull();
   expect(document.body.textContent).toContain('Installed in Crumb & Co by Maya Chen');
   expect(document.body.textContent).toContain('answers mentions and direct messages');
-  await act(() => root.unmount());
-  root = createRoot(container);
-  rpc.get.mockResolvedValue(ok(outdated));
-  await render('Your account role (Member) can\'t manage team plugins and skills');
-  expect(button('Reinstall')?.closest('[data-refused]')).not.toBeNull();
 });
 
-it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope needs; a Member cannot', async () => {
+it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope needs', async () => {
   rpc.get.mockResolvedValue(ok(installed));
   const on: SlackState = { ...installed, app: { ...installed.app!, assistantView: true, installation: { ...installed.app!.installation!, update: {
     scopes: ['assistant:write'], events: ['assistant_thread_started', 'assistant_thread_context_changed'],
@@ -179,11 +174,4 @@ it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope
   expect(scopes).toContain('only when someone mentions @GitSpace or messages it');
   expect(scopes).toContain('does not subscribe to message.channels');
   expect(scopes).toContain('GitSpace stores no Slack message text');
-
-  await act(() => root.unmount());
-  root = createRoot(container);
-  rpc.setAssistantView.mockReset();
-  await render('Your account role (Member) can\'t manage team plugins and skills');
-  expect(toggle()).toBeNull();
-  expect(rpc.setAssistantView).not.toHaveBeenCalled();
 });

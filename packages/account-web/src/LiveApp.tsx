@@ -3,7 +3,8 @@ import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from 
 import { BrowsersSettings, useBrowserPlugins, type BrowserPluginsState } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
 import { DEFAULT_INFERENCE_PROFILE_ID, inferenceSettingMetadata } from '@gitspace/protocol/inference';
-import type { ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
+import type { McpConnectionScope, ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
+import type { SkillListScope } from '@gitspace/protocol/skills-contract';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
@@ -20,9 +21,8 @@ import { applyAppearance } from './appearance.js';
 import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
 import { ComposioSettings, OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
-import { OwnInference, SettingsPage } from './settings/pages.js';
-import { MySecretsSettings } from './settings/my-secrets.js';
-import { useTeamTitle } from './settings/scope.js';
+import { SettingsPage } from './settings/pages.js';
+import { useTeamTitle, useYouTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
@@ -51,7 +51,7 @@ import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.
 import { SkillsPage } from './SkillsPage.js';
 import { PluginsPage } from './PluginsPage.js';
 import { SlackAppSettings } from './settings/slack.js';
-import { whyAccount } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, whyAccount } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
@@ -1147,7 +1147,7 @@ function GitSpaceProduct() {
     {...profileModels} modelsLoading={modelsQuery.state === 'pending'}
     providers={providersSection} onboarding={onboarding}
     initialTab={onboarding || location.searchParams.get('tab') === 'providers' ? 'Providers' : undefined}
-    settings={onboarding ? undefined : { kicker: teamTitle, own: <OwnInference />, teamRefusal: machineViewer === null ? null : whyAccount(machineViewer.accountRole, 'account.inference') }}
+    settings={onboarding ? undefined : { kicker: teamTitle }}
   />;
   // Account/machine metadata refreshes are not navigation away from an open workspace. A workspace link opens the
   // workspace without waiting for settings; settings that arrive saying setup is unfinished still show setup.
@@ -1202,7 +1202,7 @@ function GitSpaceProduct() {
     onDestroyMachine: destroyCloudMachine,
     onRemoveMachine: removeMachine,
     machineViewer,
-    machineProfileDecisions: <MachineProfileDecisions />,
+    machineProfileDecisions: (whose) => <MachineProfileDecisions whose={whose} />,
     machinePeople,
     onSetMachineOwner: setMachineOwner,
     deployment: settingsDeploymentValue ?? null,
@@ -1239,11 +1239,14 @@ function GitSpaceProduct() {
   };
   if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
   const surfaces = {
+    'my-plugins': <AccountConfiguration view="plugins" whose="yours" />,
+    'my-browsers': <AccountConfiguration view="browsers" whose="yours" />,
+    'my-skills': <AccountConfiguration view="skills" whose="yours" />,
     inference: inferencePage(),
-    plugins: <AccountConfiguration view="plugins" providers={<ComposioSettings {...props} />} />,
-    browsers: <AccountConfiguration view="browsers" />,
-    skills: <AccountConfiguration view="skills" />,
-    secrets: <AccountConfiguration view="secrets" />,
+    plugins: <AccountConfiguration view="plugins" whose="team" providers={<ComposioSettings {...props} />} />,
+    browsers: <AccountConfiguration view="browsers" whose="team" />,
+    skills: <AccountConfiguration view="skills" whose="team" />,
+    secrets: <AccountConfiguration view="secrets" whose="team" />,
   };
   return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
 }
@@ -1586,6 +1589,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
     secrets: <ProjectSecretsPage {...accountSecretsApi} kicker={`${name} · Project settings`} access={secretAccess} projects={scoped} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
       access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
+      proposesLibrary={viewer !== null && whyAccount(viewer.accountRole, 'account.resources') !== null && viewerRole?.id === DEFAULT_PROJECT_ROLES.lead.id}
       scripts={<ProjectScriptsSection projectId={projectId} projectName={name} />}
       setup={outside ? <p className="text-caption text-muted-foreground">Join {name} to see its Workspace setup.</p>
         : <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
@@ -1599,54 +1603,54 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 
-/** Plugins, Browsers, Skills or Secrets in Settings, under the team's name; `providers` is Plugins' provider setup. */
-function AccountConfiguration({ view, providers }: { view: ConfigurationView; providers?: ReactNode }) {
+/** Plugins, Browsers, Skills or Secrets in Settings: the viewer's own (`yours`, under You) or the team's (`team`, under
+ * Team); `providers` is Team › Plugins' provider setup. */
+function AccountConfiguration({ view, whose, providers }: { view: ConfigurationView; whose: 'team' | 'yours'; providers?: ReactNode }) {
   const projects = useAccountProjects();
   const read = useRetainedRead(projects, 'projects');
   const values = read.value ?? [];
   const readError = read.error ? rpcErrorMessage(read.error, 'project.list') : null;
   const secretAccess = useSecretRuleAccess();
-  const kicker = useTeamTitle();
+  const teamTitle = useTeamTitle();
+  const youTitle = useYouTitle();
+  const kicker = whose === 'yours' ? youTitle : teamTitle;
   useToasts([
     read.initialLoading ? { key: 'configuration-projects-loading', tone: 'info', persistent: true, message: 'Loading projects for assignments…' } : null,
     readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,
   ]);
   return <>
-    {view === 'skills' ? <AccountSkills projects={values} kicker={kicker} />
-      : view === 'plugins' ? <AccountPlugins projects={values} providers={providers} kicker={kicker} />
-      : view === 'browsers' ? <SettingsBrowsers projects={values} kicker={kicker} />
-        : <ProjectSecretsPage {...accountSecretsApi} kicker={kicker} own={<MySecretsSettings projects={values} />} access={secretAccess} projects={values} />}
+    {view === 'skills' ? <AccountSkills projects={values} kicker={kicker} whose={whose === 'yours' ? 'personal' : 'team'} />
+      : view === 'plugins' ? <AccountPlugins projects={values} providers={providers} kicker={kicker} scope={whose === 'yours' ? 'personal' : 'team'} />
+      : view === 'browsers' ? <SettingsBrowsers projects={values} kicker={kicker} whose={whose} />
+        : <ProjectSecretsPage {...accountSecretsApi} kicker={kicker} access={secretAccess} projects={values} />}
   </>;
 }
 
-/** Settings › Browsers: every Chrome the viewer sees, with each project's approvals of it. */
-function SettingsBrowsers({ projects, kicker }: { projects: readonly ConfigurationProject[]; kicker: string }) {
+/** Settings › Browsers: the Chromes of `whose` the viewer sees, with each project's approvals of them. */
+function SettingsBrowsers({ projects, kicker, whose }: { projects: readonly ConfigurationProject[]; kicker: string; whose: 'team' | 'yours' }) {
   const browsers = useBrowserPlugins(projects);
-  return <BrowsersSettings kicker={kicker} projects={projects} browsers={browsers} />;
+  return <BrowsersSettings whose={whose} kicker={kicker} projects={projects} browsers={browsers} />;
 }
 
-/** A project's Plugins, with its Browsers tab: the Chromes the viewer sees and that project's approvals of them. */
+/** A project's Plugins: the team's plugins it turns on, with its Browsers tab: the Chromes the viewer sees and that
+ * project's approvals of them. */
 function ProjectPlugins({ projects, kicker }: { projects: readonly ConfigurationProject[]; kicker: string }) {
   const browsers = useBrowserPlugins(projects);
-  return <AccountPlugins projects={projects} providers={null} kicker={kicker} browsers={browsers} />;
+  return <AccountPlugins projects={projects} providers={null} kicker={kicker} scope="team" browsers={browsers} />;
 }
 
-function AccountSkills({ projects, kicker }: { projects: readonly ConfigurationProject[]; kicker: string }) {
-  const team = useResultQuery(rpcClient.skills.list, { scope: 'team' });
-  const personal = useResultQuery(rpcClient.skills.list, { scope: 'personal' });
-  const viewer = useViewer();
-  const teamRead = useRetainedRead(team, 'team-skills');
-  const personalRead = useRetainedRead(personal, 'personal-skills');
-  const skills = useMemo(() => ({ team: teamRead.value ?? [], personal: personalRead.value ?? [] }), [teamRead.value, personalRead.value]);
-  const failed = teamRead.error ?? personalRead.error;
-  const refreshing = teamRead.initialLoading || teamRead.refreshing || personalRead.initialLoading || personalRead.refreshing;
-  return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void Promise.all([team.refetch(), personal.refetch()])} disabled={refreshing}>Refresh skills</Button></div><SkillsPage
-    kicker={kicker} projects={projects} skills={skills} teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
-    loading={teamRead.initialLoading || personalRead.initialLoading} error={failed ? rpcErrorMessage(failed, 'skills.list') : null}
+function AccountSkills({ projects, kicker, whose }: { projects: readonly ConfigurationProject[]; kicker: string; whose: SkillListScope }) {
+  const list = useResultQuery(rpcClient.skills.list, { scope: whose });
+  const listRead = useRetainedRead(list, `${whose}-skills`);
+  const skills = useMemo(() => listRead.value ?? [], [listRead.value]);
+  const refreshing = listRead.initialLoading || listRead.refreshing;
+  return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void list.refetch()} disabled={refreshing}>Refresh skills</Button></div><SkillsPage
+    kicker={kicker} whose={whose} projects={projects} skills={skills}
+    loading={listRead.initialLoading} error={listRead.error ? rpcErrorMessage(listRead.error, 'skills.list') : null}
     update={(scope, skill, changes) => configurationResult(rpcClient.skills.update({ scope, update: { id: skill.id, expectedRevision: skill.revision, ...changes } }))} /></>;
 }
 
-function AccountPlugins({ projects, providers, kicker, browsers }: { projects: readonly ConfigurationProject[]; providers: ReactNode; kicker: string; browsers?: BrowserPluginsState }) {
+function AccountPlugins({ projects, providers, kicker, scope, browsers }: { projects: readonly ConfigurationProject[]; providers: ReactNode; kicker: string; scope: McpConnectionScope; browsers?: BrowserPluginsState }) {
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const catalog = useResultQuery(rpcClient.mcp.composio.catalog, {});
   const machines = useAccountMachines();
@@ -1676,8 +1680,9 @@ function AccountPlugins({ projects, providers, kicker, browsers }: { projects: r
   };
   const errors = [connections.state === 'failure' ? rpcErrorMessage(connections.error, 'mcp.connections.list') : null, catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : null, grantError, machines.state === 'failure' ? `Machine directory: ${rpcErrorMessage(machines.error, 'machine.list')}` : null].filter(Boolean).join(' · ');
   return <PluginsPage
-    providers={<>{providers}<SlackAppSettings refusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')} projects={projects} /></>}
+    providers={scope === 'team' && providers !== null ? <>{providers}<SlackAppSettings projects={projects} /></> : null}
     kicker={kicker}
+    scope={scope}
     projects={projects}
     browsers={browsers}
     connections={connectionRead.value ?? []}
@@ -1763,7 +1768,7 @@ function AccountMachines() {
   });
   return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
-    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl('machines'))} decisions={<MachineProfileDecisions />} />;
+    onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl(staff ? 'machines' : 'my-machines'))} decisions={<MachineProfileDecisions whose="all" />} />;
 }
 
 /** The Browsers page: the relay's paired Chromes and open cloud browsers, read on open and again every
@@ -1776,7 +1781,7 @@ function AccountBrowsers() {
   };
   useEffect(read, []);
   useVisibleInterval(read, BROWSER_REFRESH_MS);
-  return <BrowsersPage status={status} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(browserPluginsUrl())} />;
+  return <BrowsersPage status={status} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(status?.teamManager ? settingsUrl('browsers') : browserPluginsUrl())} />;
 }
 
 /** A person's page as read: their record and projects, what they've connected, and (on the viewer's own page) notices. */

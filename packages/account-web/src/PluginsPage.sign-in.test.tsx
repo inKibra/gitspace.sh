@@ -52,9 +52,9 @@ async function type(label: string, value: string) {
 }
 
 type Create = (scope: McpConnectionScope, connection: McpConnectionDraftInput, clientSecret: string | undefined) => Promise<void>;
-/** Opens Add custom plugin under `owner` (Team | Yours) with a Streamable HTTP server filled in. */
-async function openAddDialog(onCreate: Create, owner: 'Team' | 'Yours' = 'Team') {
-  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co"
+/** Opens Add custom plugin on the page of `scope` (Team › Plugins or You › Plugins) with a Streamable HTTP server filled in. */
+async function openAddDialog(onCreate: Create, scope: McpConnectionScope = 'team') {
+  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co" scope={scope}
     projects={[]} connections={[]} teamRefusal={null} grants={[]} machines={[]} browsers={browsers}
     composioCatalog={{ configured: true, toolkits: [] }}
     onAuthorizeComposio={async () => 'https://connect.composio.test'} onReconnectComposio={async () => 'https://connect.composio.test'}
@@ -63,7 +63,6 @@ async function openAddDialog(onCreate: Create, owner: 'Team' | 'Yours' = 'Team')
     viewerId="principal-a" onTest={async () => []}
   /></Toasts>));
   await act(async () => {});
-  await click([...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.startsWith(owner)));
   await click(button('Custom plugins') ?? [...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('Custom')));
   await click(button('Add custom plugin'));
   await type('Connection ID', 'riverbend');
@@ -104,16 +103,16 @@ it('creates a plugin that signs in with the client metadata document, or registe
   expect(onCreate.mock.calls[1]?.[1].transport).toEqual({ type: 'http', url: 'https://mcp.riverbend.test/mcp', headers: [] });
 });
 
-it('adds a plugin under Yours as the viewer’s own, and under Team as the team’s', async () => {
+it('adds a plugin on You › Plugins as the viewer’s own, and on Team › Plugins as the team’s', async () => {
   const onCreate = vi.fn<Create>(async () => undefined);
-  await openAddDialog(onCreate, 'Yours');
+  await openAddDialog(onCreate, 'personal');
   expect(document.body.textContent).toContain('Connect your own plugin');
   await click(button('Connect custom plugin'));
   expect(onCreate.mock.calls.map(([scope, connection]) => [scope, connection.id])).toEqual([['personal', 'riverbend']]);
 
   await act(() => root.unmount());
   root = createRoot(container);
-  await openAddDialog(onCreate, 'Team');
+  await openAddDialog(onCreate, 'team');
   expect(document.body.textContent).toContain('Connect team plugin');
   await click(button('Connect custom plugin'));
   expect(onCreate.mock.calls.map(([scope]) => scope)).toEqual(['personal', 'team']);
@@ -123,7 +122,7 @@ type SetGrant = (projectId: string, connectionId: string, projectSpaceEnabled: b
 /** The team's Ledger server pinned to ledger-cloud-2 (`state`), opened in Manage plugin, with its project-space switch for Riverbend turned on. */
 async function turnOnLedger(state: string, onSetGrant: SetGrant) {
   const now = new Date();
-  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co"
+  await act(() => root.render(<Toasts><PluginsPage kicker="Crumb & Co" scope="team"
     projects={[{ id: 'riverbend', name: 'Riverbend' }]} teamRefusal={null} grants={[]} browsers={browsers} composioCatalog={{ configured: false, toolkits: [] }}
     onSignIn={async () => null} onAuthorizeComposio={async () => ''} onReconnectComposio={async () => ''} onRefreshComposio={noop} onLoadComposioTools={async () => []} onUpdateComposioTools={noop} onDisconnectComposio={noop}
     connections={[{

@@ -47,8 +47,8 @@ function callbackOutcome(): { installed: boolean; error: string | null } | null 
   return { installed: outcome === 'installed', error: outcome === 'error' ? message ?? 'Slack did not finish the install.' : null };
 }
 
-/** The team's Slack app and its channels. `refusal` says why the viewer may not change them, or null. */
-export function SlackAppSettings({ refusal, projects }: { refusal: string | null; projects: readonly SlackProject[] }) {
+/** Team › Plugins: the team's Slack app and its channels, for Owners and Admins. */
+export function SlackAppSettings({ projects }: { projects: readonly SlackProject[] }) {
   const [state, setState] = useState<SlackState | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [returned] = useState(callbackOutcome);
@@ -100,13 +100,13 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     : installation ? `Installed in ${installation.teamName} by ${installation.installedBy} · ${new Date(installation.installedAt).toLocaleDateString()}${update ? '' : ' · answers mentions and direct messages'}`
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
-  return <Section title="Slack app" scope="Team" readOnly={refusal}
+  return <Section title="Slack app" scope="Team"
     description="One Slack bot for the team. It posts phase moves, merged pull requests and failed automation runs to the channels it is added to, in sentences GitSpace writes; it never posts what an agent wrote. Mentioned in a channel or group DM, it answers the person alone; sent a direct message, it answers there. It answers with what that person can see in GitSpace and changes nothing itself: a change it suggests is made only when that person confirms it.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
       <Row index={0} title={<span className="flex flex-wrap items-center gap-2">GitSpace for Slack<Pill tone={installation ? 'blue' : 'gray'}>{installation ? 'Installed' : state?.app ? 'Not installed' : 'Not set up'}</Pill></span>} description={status}>
-        {refusal ? null : installation
+        {installation
           ? <Button variant="secondary" size="compact" onClick={() => setDisconnecting(true)}>Disconnect</Button>
           : <Button variant="primary" size="compact" disabled={state === null} onClick={() => setSetup('open')}>{state?.app ? 'Install' : 'Set up'}</Button>}
       </Row>
@@ -118,7 +118,7 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
             ? updatesView ? 'On in the manifest. It starts once the app is updated below; until then direct messages are answered as before.'
               : 'People can open GitSpace in Slack’s assistant panel. A new thread offers three starter questions; opened beside a channel that posts one project, it is about that project. It shows “is thinking…” while GitSpace answers, and takes the name of what it is about as its title.'
             : 'Off. Turning it on adds Slack’s assistant panel to the manifest, so the app needs an update and a reinstall; until then, and while it is off, direct messages to @GitSpace are answered as normal messages.'}>
-          {refusal ? null : <Switch label="Agents & AI Apps" checked={assistantView} onToggle={toggleView} />}
+          <Switch label="Agents & AI Apps" checked={assistantView} onToggle={toggleView} />
         </Row>
       </Rows>
       {viewProblem ? <FlowError>{viewProblem}</FlowError> : null}
@@ -132,7 +132,6 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           <select
             aria-label="Assistant model"
             className="h-8 max-w-64 rounded-md border border-border bg-background px-2 text-caption text-foreground"
-            disabled={refusal !== null}
             value={assistantModel}
             onChange={(event) => pickModel(event.target.value)}>
             <option value="">Auto (team default)</option>
@@ -149,10 +148,8 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
           description={updatesAssistant
             ? `This install lacks ${update.scopes.join(', ')}. Until it is updated, @GitSpace answers mentions only, in fixed sentences, without reading Slack messages, and does not answer direct messages.`
             : `This install lacks ${update.scopes.join(', ')}. Until it is updated, Slack’s Agents & AI Apps surface stays off; mentions and direct messages are answered as now.`}>
-          {refusal ? null : <>
-            <Button variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Button>
-            <Button variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Button>
-          </>}
+          <Button variant="secondary" size="compact" onClick={() => void navigator.clipboard.writeText(state.manifest).then(() => setCopied(true))}>{copied ? 'Copied' : 'Copy manifest'}</Button>
+          <Button variant="primary" size="compact" loading={reinstall.busy} disabled={reinstall.busy} onClick={reinstall.confirm}>Reinstall</Button>
         </Row>
       </Rows>
       <Facts title="What the new manifest changes" items={[
@@ -182,19 +179,17 @@ export function SlackAppSettings({ refusal, projects }: { refusal: string | null
     {installation ? <>
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
         <Note>Channels receive the kinds of posts picked for their projects. Run <code>/invite @GitSpace</code> in a channel before adding it.</Note>
-        {refusal ? null : <Button variant="secondary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAdding('new')}>Add channel</Button>}
+        <Button variant="secondary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAdding('new')}>Add channel</Button>
       </div>
       <Rows label="Slack channels">{state?.channels.length ? state.channels.map((channel, index) => <Row key={channel.channelId} index={index}
         title={<span data-slack-channel={channel.name}>#{channel.name}</span>}
         description={`${channel.description ? `${channel.description} · ` : ''}${channel.projectIds.map(projectName).join(', ')} · added by ${channel.addedBy}`}
         extra={<span className="mt-1 flex flex-wrap gap-1">{channel.kinds.map((kind) => <Pill key={kind}>{SLACK_POST_LABEL[kind]}</Pill>)}</span>}>
-        {refusal ? null : <>
-          <Button variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Button>
-          <Button variant="ghost" size="compact" onClick={() => void rpcClient.slack.channels.remove({ channelId: channel.channelId }).then((result) => {
-            if (result.status === 'error') setProblem(refusalOf(result.error, 'Remove the channel'));
-            else setState(result.value);
-          })}>Remove</Button>
-        </>}
+        <Button variant="ghost" size="compact" onClick={() => setAdding(channel)}>Edit</Button>
+        <Button variant="ghost" size="compact" onClick={() => void rpcClient.slack.channels.remove({ channelId: channel.channelId }).then((result) => {
+          if (result.status === 'error') setProblem(refusalOf(result.error, 'Remove the channel'));
+          else setState(result.value);
+        })}>Remove</Button>
       </Row>) : <Row title="No channels yet" description="Add a channel to start posting to it." />}</Rows>
     </> : null}
     {setup && state ? <SlackSetupFlow state={state} done={setup === 'done'} onChanged={setState} onClose={() => setSetup(null)} /> : null}

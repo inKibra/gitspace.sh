@@ -46,12 +46,11 @@ export function PeopleAndRolesPage({ devices, projects, onRevokeDevice }: Pick<S
   return <PeopleAndRoles viewerId={viewer.principalId} role={viewer.accountRole} projects={projects} view={devices?.find((device) => device.current)} devices={devices} onRevokeDevice={onRevokeDevice} />;
 }
 
-/** `invites`: null for a viewer who can't manage the team, who doesn't read them. */
-interface TeamState { people: readonly PersonView[]; domains: readonly AllowedDomain[]; roles: readonly ProjectRoleView[]; invites: readonly TeamInvite[] | null }
+interface TeamState { people: readonly PersonView[]; domains: readonly AllowedDomain[]; roles: readonly ProjectRoleView[]; invites: readonly TeamInvite[] }
 
-/** The page for the viewer `viewerId`, whose account role is `role`; `projects`, the projects they see, and `view`, this
- * browser's device, which signs a resent invitation's link. `devices` is what `devices.list` gave the viewer: everyone's
- * for an Owner or Admin, shown on People with whose each one is; a Member's own, not shown here. */
+/** The page for the viewer `viewerId` (an Owner or Admin), whose account role is `role`; `projects`, the projects they
+ * see, and `view`, this browser's device, which signs a resent invitation's link. `devices` is what `devices.list` gave
+ * the viewer: everyone's, shown on People with whose each one is. */
 export function PeopleAndRoles({ viewerId, role, projects, view, devices, onRevokeDevice }: {
   viewerId: string; role: AccountRole; projects: readonly InviteProject[]; view: DeviceView | undefined;
   devices: readonly DeviceView[] | null; onRevokeDevice(deviceId: string): Promise<void>;
@@ -62,14 +61,13 @@ export function PeopleAndRoles({ viewerId, role, projects, view, devices, onRevo
   const [round, setRound] = useState(0);
   useEffect(() => {
     let current = true;
-    const invites = whyAccount(role, 'account.team') === null ? rpcClient.invites.list({}) : Promise.resolve(null);
-    void Promise.all([rpcClient.people.list({}), rpcClient.team.domains.list({}), rpcClient.projectRoles.list({}), invites]).then(([people, domains, roles, sent]) => {
+    void Promise.all([rpcClient.people.list({}), rpcClient.team.domains.list({}), rpcClient.projectRoles.list({}), rpcClient.invites.list({})]).then(([people, domains, roles, sent]) => {
       if (!current) return;
       if (people.status === 'error') setError(refusalOf(people.error, 'Read people'));
       else if (domains.status === 'error') setError(refusalOf(domains.error, 'Read allowed domains'));
       else if (roles.status === 'error') setError(refusalOf(roles.error, 'Read project roles'));
-      else if (sent?.status === 'error') setError(refusalOf(sent.error, 'Read invitations'));
-      else { setError(null); setState({ people: people.value.filter((person) => person.status !== 'removed'), domains: domains.value, roles: roles.value, invites: sent ? sent.value : null }); }
+      else if (sent.status === 'error') setError(refusalOf(sent.error, 'Read invitations'));
+      else { setError(null); setState({ people: people.value.filter((person) => person.status !== 'removed'), domains: domains.value, roles: roles.value, invites: sent.value }); }
     });
     return () => { current = false; };
   }, [round, role]);
@@ -79,7 +77,7 @@ export function PeopleAndRoles({ viewerId, role, projects, view, devices, onRevo
     return () => window.removeEventListener(INVITES_CHANGED_EVENT, reload);
   }, []);
   const persons = state?.people.filter((person) => person.kind === 'person') ?? [];
-  const count: Partial<Record<Tab, number>> = { people: state ? persons.length : undefined, invites: state?.invites?.filter((invite) => invite.status === 'pending' || invite.status === 'expired').length };
+  const count: Partial<Record<Tab, number>> = { people: state ? persons.length : undefined, invites: state?.invites.filter((invite) => invite.status === 'pending' || invite.status === 'expired').length };
   return <>
     <TabsSubtle selectedIndex={TABS.indexOf(tab)} idPrefix="team-tab" onSelect={(next) => setTab(TABS[next] ?? 'people')}>
       {TABS.map((entry, position) => <TabsSubtleItem key={entry} index={position} label={count[entry] === undefined ? TAB_LABEL[entry] : `${TAB_LABEL[entry]} · ${count[entry]}`} />)}
@@ -88,10 +86,10 @@ export function PeopleAndRoles({ viewerId, role, projects, view, devices, onRevo
       {tab === 'people' ? <div className="flex flex-col gap-8">
         <PeopleTab people={persons} everyone={state.people} viewerId={viewerId} role={role} onChanged={reload} />
         <BotsSection people={state.people} viewerId={viewerId} role={role} projects={projects} onChanged={reload} />
-        {whyAccount(role, 'account.team') === null ? <SignedInBrowsers devices={devices} people={state.people} viewerId={viewerId} role={role} onRevokeDevice={onRevokeDevice} /> : null}
+        <SignedInBrowsers devices={devices} people={state.people} viewerId={viewerId} role={role} onRevokeDevice={onRevokeDevice} />
       </div> : null}
       {tab === 'invites' ? <InvitesTab domains={state.domains} invites={state.invites} roles={state.roles} projects={projects} view={view} role={role} onChanged={reload} /> : null}
-      {tab === 'roles' ? <RolesTab people={persons} roles={state.roles} role={role} onChanged={reload} /> : null}
+      {tab === 'roles' ? <RolesTab people={persons} roles={state.roles} onChanged={reload} /> : null}
     </>}
   </>;
 }
@@ -106,29 +104,25 @@ function Initials({ name }: { name: string }) {
 function PeopleTab({ people, everyone, viewerId, role, onChanged }: { people: readonly PersonView[]; everyone: readonly PersonView[]; viewerId: string; role: AccountRole; onChanged(): void }) {
   const [changing, setChanging] = useState<{ person: PersonView; to: AccountRole } | null>(null);
   const [removing, setRemoving] = useState<PersonView | null>(null);
-  const manage = whyAccount(role, 'account.team');
   const activeOwners = people.filter((person) => person.status === 'active' && person.accountRole === 'owner').length;
-  return <Section title="People" scope="Team" readOnly={manage ? `${manage}: only Owners and Admins change team roles and remove people` : null}
+  return <Section title="People" scope="Team"
     description="Everyone with a login to this team. The team role decides team pages; the project role decides what they may do in each project.">
     <Rows label="People">{people.map((person, index) => {
       const name = personName(person);
       const current = person.accountRole;
-      const demotion = current === 'owner' ? whyChangeAccountRole({ actor: role, current, next: 'admin' }) ?? lastOwnerRefusal({ activeOwners, current, next: 'admin' }) : null;
-      const selectReason = manage ?? demotion;
+      const selectReason = current === 'owner' ? whyChangeAccountRole({ actor: role, current, next: 'admin' }) ?? lastOwnerRefusal({ activeOwners, current, next: 'admin' }) : null;
       // Only an Owner removes an Owner, so the last Owner is the viewer, whom the viewer can't remove.
-      const removeReason = manage ?? whyChangeAccountRole({ actor: role, current, next: 'removed' }) ?? (person.principalId === viewerId ? 'You can’t remove yourself' : null);
+      const removeReason = whyChangeAccountRole({ actor: role, current, next: 'removed' }) ?? (person.principalId === viewerId ? 'You can’t remove yourself' : null);
       const passkeys = `${person.passkeys} ${person.passkeys === 1 ? 'passkey' : 'passkeys'}`;
       const used = person.lastPasskeyUse ? `last used ${formatRelativeTime(new Date(person.lastPasskeyUse))}` : 'never used';
       return <Row key={person.principalId} index={index}
         title={<span data-person-row={person.principalId} className="flex flex-wrap items-center gap-2"><Initials name={name} />{name}{person.principalId === viewerId ? <Pill tone="blue">You</Pill> : null}<Pill>{accountRoleName(current)}</Pill>{person.status === 'invited' ? <Pill tone="amber">Invited</Pill> : null}</span>}
         description={`${person.email ?? 'No email'} · ${passkeys} · ${used}`}>
-        {manage ? null : <>
-          <Select value={current} disabled={selectReason !== null} onValueChange={(value) => { if (isAccountRole(value) && value !== current) setChanging({ person, to: value }); }}>
-            <Tooltip content={selectReason ?? 'Team role'}><span data-refused={selectReason ?? undefined}><SelectTrigger aria-label={`Team role for ${name}`} /></span></Tooltip>
-            <SelectContent>{ACCOUNT_ROLES.map((entry, position) => <SelectItem key={entry} value={entry} index={position} disabled={whyChangeAccountRole({ actor: role, current, next: entry }) !== null}>{accountRoleName(entry)}</SelectItem>)}</SelectContent>
-          </Select>
-          <Act reason={removeReason} variant="tertiary" size="icon-compact" aria-label={`Remove ${name}`} onClick={() => setRemoving(person)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Act>
-        </>}
+        <Select value={current} disabled={selectReason !== null} onValueChange={(value) => { if (isAccountRole(value) && value !== current) setChanging({ person, to: value }); }}>
+          <Tooltip content={selectReason ?? 'Team role'}><span data-refused={selectReason ?? undefined}><SelectTrigger aria-label={`Team role for ${name}`} /></span></Tooltip>
+          <SelectContent>{ACCOUNT_ROLES.map((entry, position) => <SelectItem key={entry} value={entry} index={position} disabled={whyChangeAccountRole({ actor: role, current, next: entry }) !== null}>{accountRoleName(entry)}</SelectItem>)}</SelectContent>
+        </Select>
+        <Act reason={removeReason} variant="tertiary" size="icon-compact" aria-label={`Remove ${name}`} onClick={() => setRemoving(person)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Act>
       </Row>;
     })}</Rows>
     {changing ? <RoleChangeDialog person={changing.person} to={changing.to} people={everyone} viewerId={viewerId} onClose={() => setChanging(null)} onChanged={onChanged} /> : null}
@@ -177,28 +171,27 @@ function SignedInBrowsers({ devices, people, viewerId, role, onRevokeDevice }: {
 // ── Invites ──
 
 function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }: {
-  domains: readonly AllowedDomain[]; invites: readonly TeamInvite[] | null; roles: readonly ProjectRoleView[]; projects: readonly InviteProject[]; view: DeviceView | undefined; role: AccountRole; onChanged(): void;
+  domains: readonly AllowedDomain[]; invites: readonly TeamInvite[]; roles: readonly ProjectRoleView[]; projects: readonly InviteProject[]; view: DeviceView | undefined; role: AccountRole; onChanged(): void;
 }) {
   const [allowing, setAllowing] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [acting, setActing] = useState<{ invite: TeamInvite; action: 'resend' | 'revoke' } | null>(null);
-  const manage = whyAccount(role, 'account.team');
-  const open = (invites ?? []).filter((invite) => invite.status === 'pending' || invite.status === 'expired');
+  const open = invites.filter((invite) => invite.status === 'pending' || invite.status === 'expired');
   return <>
-    <Section title="Allowed email domains and addresses" scope="Team" readOnly={manage ? `${manage}: Owners and Admins change the list` : null}
+    <Section title="Allowed email domains and addresses" scope="Team"
       description="Invites go only to addresses at these domains. Everyone signs in with their own passkeys. Owners and Admins change the list.">
       <Rows label="Allowed email domains">
         <Row title="Domains" description={domains.length
           ? <span className="flex flex-wrap items-center gap-1.5 pt-1">{domains.map(({ domain }) => <span key={domain} data-domain={domain} className="inline-flex h-6 items-center gap-1 rounded-full bg-surface-2 pl-2.5 pr-1 font-mono text-[12px] text-foreground shadow-[inset_0_0_0_1px_var(--border)]">{allowedEntryLabel(domain)}
-            {manage ? null : <Tooltip content={`Stop allowing ${allowedEntryLabel(domain)}`}><button type="button" aria-label={`Remove ${domain}`} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover"
-              onClick={() => setRemoving(domain)}><XClose width={12} height={12} /></button></Tooltip>}
+            <Tooltip content={`Stop allowing ${allowedEntryLabel(domain)}`}><button type="button" aria-label={`Remove ${domain}`} className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-hover"
+              onClick={() => setRemoving(domain)}><XClose width={12} height={12} /></button></Tooltip>
           </span>)}</span>
           : 'No domain is allowed yet, so no one can be invited. An Owner or Admin adds one here.'}>
-          {manage ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain or address</Button>}
+          <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setAllowing(true)}>Add domain or address</Button>
         </Row>
       </Rows>
     </Section>
-    <Section title="Pending invites" scope="Team" readOnly={manage ? `${manage}: Owners and Admins see and send invitations` : null}
+    <Section title="Pending invites" scope="Team"
       description="An invite names the team role and a project role in each project. Its link works once, for 7 days; accepting creates a new user with their own passkey. Resend makes a new link and stops the old one.">
       <Rows label="Pending invites">{open.length ? open.map((invite, index) => {
         // An Owner invitation, its resend and its revocation need an Owner.
@@ -208,13 +201,11 @@ function InvitesTab({ domains, invites, roles, projects, view, role, onChanged }
         return <Row key={invite.inviteId} index={index}
           title={<span data-invite-row={invite.inviteId} className="flex flex-wrap items-center gap-2">{invite.email}<Pill>{accountRoleName(invite.accountRole)}</Pill>{invite.status === 'expired' ? <Pill tone="amber">Expired</Pill> : <Pill tone="blue">Pending</Pill>}</span>}
           description={`${invite.accountRole === 'owner' ? 'Lead in every project' : places.join(' · ') || 'No projects'} · ${expires}`}>
-          {manage ? null : <>
-            <Act reason={reason} variant="secondary" size="compact" leadingIcon={glyph(RefreshCw01)} onClick={() => setActing({ invite, action: 'resend' })}>Resend</Act>
-            <Act reason={reason} variant="tertiary" size="compact" onClick={() => setActing({ invite, action: 'revoke' })}>Revoke</Act>
-          </>}
+          <Act reason={reason} variant="secondary" size="compact" leadingIcon={glyph(RefreshCw01)} onClick={() => setActing({ invite, action: 'resend' })}>Resend</Act>
+          <Act reason={reason} variant="tertiary" size="compact" onClick={() => setActing({ invite, action: 'revoke' })}>Revoke</Act>
         </Row>;
       }) : <Row title={<span className="inline-flex items-center gap-2"><Mail01 width={16} height={16} strokeWidth={1.5} />No pending invites</span>}
-        description={manage ? 'Owners and Admins see the invitations here.' : 'Invite people from the button at the top of this page.'} />}</Rows>
+        description="Invite people from the button at the top of this page." />}</Rows>
     </Section>
     {acting ? <InviteActionDialog invite={acting.invite} action={acting.action} view={view} onClose={() => setActing(null)} onChanged={onChanged} /> : null}
     {allowing ? <AllowDomainDialog domains={domains} onClose={() => setAllowing(false)} onChanged={onChanged} /> : null}
@@ -237,11 +228,10 @@ function MatrixFrame({ label, head, children }: { label: string; head: ReactNode
 }
 const HEAD = 'px-3 py-2 text-left text-caption font-medium text-muted-foreground';
 
-function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonView[]; roles: readonly ProjectRoleView[]; role: AccountRole; onChanged(): void }) {
+function RolesTab({ people, roles, onChanged }: { people: readonly PersonView[]; roles: readonly ProjectRoleView[]; onChanged(): void }) {
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<ProjectRoleView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const edit = whyAccount(role, 'account.roles');
   const toggle = async (target: ProjectRoleView, action: string) => {
     setError(null);
     const allowed = target.allowed.includes(action) ? target.allowed.filter((entry) => entry !== action) : [...target.allowed, action];
@@ -267,9 +257,9 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
         </tr>)}
       </MatrixFrame>
     </Section>
-    <Section title="Project roles" scope="Team" readOnly={edit}
+    <Section title="Project roles" scope="Team"
       description="Given per project membership; they decide everything inside the project. Lead is fixed with every permission, including Manage members, so a project’s Leads run its membership. The rest are yours to edit, and changes apply at once to everyone holding the role in any project."
-      actions={edit ? null : <Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>New role</Button>}>
+      actions={<Button variant="secondary" leadingIcon={glyph(Plus)} onClick={() => setCreating(true)}>New role</Button>}>
       {error ? <FlowError>{error}</FlowError> : null}
       <MatrixFrame label="Project roles" head={<>
         <th className={HEAD}>Project permission</th>
@@ -277,7 +267,7 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
           <span className="text-body font-semibold text-foreground">{entry.name}</span>
           {entry.fixed ? <Badge size="compact" color="gray">Fixed · all</Badge> : entry.custom ? <Badge size="compact" color="violet">Custom</Badge> : <Badge size="compact" color="blue">Default</Badge>}
           <span className="text-caption tabular-nums text-muted-foreground">{entry.holders} {entry.holders === 1 ? 'member' : 'members'}</span>
-          {entry.custom && edit === null ? <Button variant="ghost" size="compact" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}>Delete</Button> : null}
+          {entry.custom ? <Button variant="ghost" size="compact" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}>Delete</Button> : null}
         </span></Tooltip></th>)}
       </>}>
         {PROJECT_PERMISSIONS.flatMap((group) => [
@@ -285,8 +275,8 @@ function RolesTab({ people, roles, role, onChanged }: { people: readonly PersonV
           ...group.rows.map((row) => <tr key={row.action} data-permission={row.action} className="border-t border-border/60"><td className="px-3 py-1.5 text-body text-foreground">{row.label}</td>
             {roles.map((entry) => {
               const on = entry.allowed.includes(row.action);
-              const reason = entry.fixed ? 'Lead is fixed: it has every permission' : edit;
-              return <td key={entry.roleId} className="px-2 py-1.5 text-center">{reason === null ? <Tooltip content={`${on ? 'Remove from' : 'Allow for'} ${entry.name}`}>
+              // Lead is fixed: it has every permission.
+              return <td key={entry.roleId} className="px-2 py-1.5 text-center">{!entry.fixed ? <Tooltip content={`${on ? 'Remove from' : 'Allow for'} ${entry.name}`}>
                 <button type="button" aria-pressed={on} aria-label={`${entry.name}: ${row.label}`}
                   className={`inline-flex size-7 items-center justify-center rounded-md hover:bg-hover ${on ? 'bg-active text-foreground' : ''}`}
                   onClick={() => void toggle(entry, row.action)}><Mark on={on} /></button></Tooltip>

@@ -1,15 +1,14 @@
 import type { AccountSecretMetadata, ConfigurationValuesView, ListedAccountSecret, ListedProjectSecret, SecretRuleView } from '@gitspace/protocol/rpc-contract';
-import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TabsSubtlePanel } from '@gitspace/ui';
+import { Badge, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
 import type { SecretNames, SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp, whyAccount, type AccountRole } from '@gitspace/protocol/teams';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { invalidatesRead } from './useRetainedRead.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useToasts } from './toasts.js';
 import { EditRuleDialog, ForbidShellDialog, RuleSummary, type SecretRuleChange } from './settings/secret-rules.js';
 import { SecretAsksSection, type SecretAsksApi } from './settings/secret-asks.js';
-import { ScopeTabs, useSettingsScope } from './settings/scope.js';
 
 type WriteTarget = { scope: 'global' } | { scope: 'project'; projectId: string };
 type EntryDraft = { kind: 'secret' | 'value'; target: WriteTarget; name: string; value: string; replacing: boolean };
@@ -17,8 +16,6 @@ type RuleDialog = { kind: 'edit' | 'forbid'; target: SecretRuleTarget; view: Sec
 export interface ProjectSecretsProps {
   /** The header's kicker: the group whose page this is (the team's name in Settings, the project's in its settings). */
   kicker: string;
-  /** Settings › Secrets & values' Yours side: the viewer's own values (My secrets). Absent, the page has no Team | Yours. */
-  own?: ReactNode;
   projects: readonly { id: string; name: string }[];
   /** Who is looking: their account role, and whether their project role edits secret rules in a project. */
   access: { accountRole: AccountRole; editsRulesIn(projectId: string): boolean };
@@ -41,8 +38,6 @@ export interface ProjectSecretsProps {
 }
 
 export function ProjectSecretsPage(props: ProjectSecretsProps) {
-  // Team | Yours, as on Machines: those who manage the team's secrets open on Team, everyone else on their own values.
-  const { scope, choose } = useSettingsScope(whyAccount(props.access.accountRole, 'account.credentials') === null);
   const [projectId, setProjectId] = useState('');
   const [accountSecrets, setAccountSecrets] = useState<readonly ListedAccountSecret[]>([]);
   const [projectSecrets, setProjectSecrets] = useState<readonly ListedProjectSecret[]>([]);
@@ -176,18 +171,9 @@ export function ProjectSecretsPage(props: ProjectSecretsProps) {
           <SecretAsksSection projectId={projectId} projectName={project.name} edits={props.access.editsRulesIn(projectId)} api={props.asks} roles={roles} names={names} canForbid={canForbid} /></> : <p className="text-body text-muted-foreground">Choose an explicit project to read or write its overrides. Team secrets and values work without a project.</p>}
       </section>
     </div>;
-  const index = scope === 'Yours' ? 1 : 0;
   return <PageCanvas>
-    <PageHeader kicker={props.kicker} title="Secrets & values" description="Store credentials once, grant access explicitly, and keep non-sensitive values visible. No running workspace is required." actions={props.own === undefined || scope === 'Team' ? <Button variant="ghost" disabled={saving || loading} onClick={() => { setError(null); void refresh(); }}>Refresh configuration</Button> : undefined} />
-    {props.own === undefined ? team : <>
-      <div className="flex flex-col gap-2 pb-6">
-        <ScopeTabs scope={scope} onChoose={choose} idPrefix="secrets-scope" />
-        <p data-secrets-owner={scope} className="text-body text-muted-foreground">{scope === 'Yours'
-          ? 'Your own values for what your projects ask each holder for. Only you see and set them; GitSpace uses one only in workspaces you hold, for your own runs.'
-          : 'The team’s secrets and values, and each project’s overrides.'}</p>
-      </div>
-      <TabsSubtlePanel index={index} selectedIndex={index} idPrefix="secrets-scope" className="flex flex-col gap-8">{scope === 'Yours' ? props.own : team}</TabsSubtlePanel>
-    </>}
+    <PageHeader kicker={props.kicker} title="Secrets & values" description="The team’s secrets and values, and each project’s overrides: store credentials once, grant access explicitly, and keep non-sensitive values visible. No running workspace is required." actions={<Button variant="ghost" disabled={saving || loading} onClick={() => { setError(null); void refresh(); }}>Refresh configuration</Button>} />
+    {team}
     <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) setDraft(null); }}>{draft ? <DialogContent size="sm"><DialogHeader><DialogTitle>{draft.replacing ? 'Replace' : 'Add'} {draft.kind}</DialogTitle><DialogDescription>Write target: {targetLabel(draft.target)}. {draft.kind === 'secret' ? 'The credential cannot be viewed after saving.' : 'This value is visible. Use a secret for credentials.'}</DialogDescription></DialogHeader>
       <form id="configuration-entry" className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}><InputGroup><InputField index={0} label="Name" disabled={draft.replacing || saving} value={draft.name} onChange={(name) => setDraft({ ...draft, name })} required autoFocus /><InputField index={1} label={draft.kind === 'secret' ? 'Secret value' : 'Value'} type={draft.kind === 'secret' ? 'password' : 'text'} autoComplete={draft.kind === 'secret' ? 'new-password' : 'off'} value={draft.value} onChange={(value) => setDraft({ ...draft, value })} disabled={saving} /></InputGroup>{error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}</form>
       <DialogFooter><Button variant="secondary" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button><Button variant="primary" type="submit" form="configuration-entry" loading={saving} disabled={saving || !draft.name.trim() || (draft.kind === 'secret' && !draft.value)}>Save to {targetLabel(draft.target)}</Button></DialogFooter></DialogContent> : null}</Dialog>

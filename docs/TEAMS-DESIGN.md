@@ -48,56 +48,56 @@ Settings and Project settings; their live state moved to the dashboards and Need
 
 ### Settings
 
-- **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
-  Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
-- **The personal section**, titled "User · You (<name>)" (e.g. "User · You (Brad)"): Profile, Git identity (author, the SSH key your own machines use, your
-  GitHub), Defaults, Agent preferences, Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy
-  API clients of yours: only your own, whatever your role), MCP clients, Slack (your Slack links). For a bot, see
-  section 10.
-- **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"): People & roles (with Bots, and for Owners and
-  Admins everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential` allows), Inference,
-  Plugins, Browsers (paired Chromes, which agents use, and the cloud browser), Skills, Secrets & values, Approved
-  scripts, Machines, Machine profiles, GitHub (the App and the team machines' SSH key, whose public key Owners and
-  Admins see), Domains, Source, Runtime, Audit log. GitHub, Domains, Source, Runtime and Audit log are Owners' and
-  Admins' only: a Member's nav lacks them, and a direct link shows "Owners and Admins manage this", not the controls.
-- **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
-  names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
-- **A Member sees the team pages they use read-only.** Controls their role can't use are not rendered (Add, Create,
-  Remove, Replace, Install, Give to…, Save, team toggles); a state a toggle would show reads as text. What they can do
-  stays: their own side of every Team | Yours page and the approvals they may make. The server's refusals stay as they
-  are. An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the role refusal.
-- **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
-  GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
-  every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents
-  drive (section 7, Browsers).
-- **One page per resource, with Team | Yours**, as Settings › Machines has it. A resource that can be the team's or a
-  person's (Inference, Plugins, Browsers, Skills, Secrets & values, Approved scripts, Machines) has one page in the team
-  section with a **Team | Yours** toggle: it opens on Team for Owners and Admins and on Yours for everyone else, and
-  `?whose=team|yours` names a side. Team lists the team's, and for Owners and Admins other people's own where the page
-  shows them; Yours lists the viewer's own. A list that holds more than one owner badges each row Team, Yours or
-  "<Name>'s". The old My inference, My secrets and My approved scripts addresses open their resource's page on Yours.
-- **Someone else's pages** are reached from **People › person**: read-only, with **Revoke** (section 5).
-- **Every Settings action is a real dialog or wizard**, built from account-web's Dialog components with a step
-  indicator. The mock's `flows/` folder is the reference for each one.
-
-### Who sees what, where (proposed 2026-12-12; not built)
-
-Replaces the **Team | Yours** bullet and the **Member sees the team pages they use read-only** bullet above once
-built (#268). The heading a page sits under says whose it is.
+The heading a page sits under says whose it is: nothing personal is under Team, nothing the team owns is under You.
 
 | Where | A Member | An Owner or Admin |
 |---|---|---|
 | Settings › **User · You** | Their own setup | Their own setup |
-| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, and on each page with personal counterparts an **Everyone** section: each person's, by name, states only, never a secret value or key |
-| Top-level pages (Board, Projects, People, Services, Machines, Browsers, Sessions, AI) | Their own and the team's | The team's and everyone's |
+| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, and an **Everyone** section on the pages where other people's own items belong |
+| Top-level pages (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage) | Their own and the team's | The team's and everyone's |
 
-- **User · You** gains the personal half of every Team | Yours page: Plugins, Skills, Secrets & values, Approved
-  scripts (yours), Browsers (your Chromes), Machines (yours). Inference leaves Settings for the AI page.
-- **Team** keeps People & roles, Inference (profiles, team accounts, which kinds of a person's own accounts each
-  profile lets pay), Plugins, Skills, Secrets & values, Approved scripts, Browsers, Machines, Machine profiles, GitHub,
-  Domains, Source, Runtime, Audit log. The Team | Yours toggle and the read-only Member renderings go.
+- **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
+  Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
+- **The personal section**, titled "User · You (<name>)" (e.g. "User · You (Brad)"): Profile (your name and
+  appearance), Git identity (author, the SSH key your own machines use, your GitHub), Defaults (your default machine),
+  Agent preferences, Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome offers
+  Mine first), Skills, Secrets & values, Approved scripts, Machines (your own, and your decisions on machine profiles
+  for them), Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy API clients of yours),
+  MCP clients, Slack (your Slack links). Each lists only the viewer's own. For a bot, see section 10.
+- **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"), for Owners and Admins only: People &
+  roles (with Bots, and everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential`
+  allows), Inference (profiles and team accounts), Plugins (with the Composio setup and the Slack app), Browsers (team
+  Chromes and the cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the
+  App and the team machines' SSH key), Domains (with the team's GitSpace handle), Source, Runtime (with Run setup
+  again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages shows "Owners and
+  Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the
+  role refusal.
+- **Everyone**, on Team › Machines, Browsers and Approved scripts: other people's own machines, Chromes and personal
+  scripts, each named, with the controls an Owner or Admin has on them (Give to, Forget). Team › Inference, Plugins and
+  Skills list no one's own items.
+- **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
+  names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
+- **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
+  GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
+  every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents
+  drive (section 7, Browsers).
+- **Old addresses.** `?whose=yours` opens the page's You page and `?whose=team` its Team page; the top-level Machines
+  and Browsers pages' Configure opens the Team page for Owners and Admins and the You page for anyone else.
+- **A project Lead who is a Member** proposes machine profiles from Project settings › Environment › Machine profiles,
+  where they choose the project's profiles.
+- **Someone else's pages** are reached from **People › person**: read-only, with **Revoke** (section 5).
+- **Every Settings action is a real dialog or wizard**, built from account-web's Dialog components with a step
+  indicator. The mock's `flows/` folder is the reference for each one.
+
+### Still proposed (2026-12-12; not built)
+
 - **Each thing is edited in one place.** A personal plugin is edited under You › Plugins; the AI page shows it
   read-only with a link there.
+- **A Chrome's default is a person's or the team's.** A person chooses their default Chrome under You › Browsers, one
+  of their own; a project's default is a team Chrome, chosen by its Leads, Owners and Admins. A call that names no
+  Chrome uses the default of the person whose turn it is, then the project's team default, then the only approved
+  Chrome available. Today one `defaultPairingId` per project can name a person's Chrome, which no one else's turn can
+  use.
 - **The AI page** replaces Usage in the sidebar:
   - **Your accounts:** connect, remove, usage per account, and the profiles that let each kind pay (today's My
     inference). An account a profile doesn't let pay says so and names who can change it.
@@ -141,7 +141,7 @@ roles. **Owners count as Admins in every rule** in this doc.
 |---|---|
 | **Owner** | Everything, including billing, integrations, and making, changing or removing Owners. The last Owner can't be demoted or removed. Owners are implicitly **Lead in every project**. |
 | **Admin** | People, invites, allowed domains, bots (and sponsoring them), project roles, inference profiles, team secrets, team machines, browsers and machine profiles, the audit log. Admins **edit roles**. Admins are not implicit members of projects: they **Join project** explicitly, which shows in the member list and the audit log. |
-| **Member** | Account pages read-only, and their own personal section. |
+| **Member** | Their own personal section, and the top-level pages with their own and the team's. No team settings pages (section 2). |
 
 ### Onboarding (proposed 2026-12-12; not built)
 

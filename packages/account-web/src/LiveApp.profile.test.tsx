@@ -102,15 +102,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it('shows a Member their own profile, empty until they name themself, with the account handle read only, and saves only theirs', async () => {
+it('shows a Member their own profile, empty until they name themself, with no team handle, and saves only theirs', async () => {
   await openProfile('p-mina', 'member', settingsOf(3, { displayName: '', handle: null }));
   expect(field('Display name')?.value).toBe('');
   // The Owner's name titles the team's group (the account's display name), never the Member's own profile.
   expect(container.querySelector('main')?.textContent).not.toContain('RC Tester');
+  // The team's handle is under Team › Domains.
   expect(field('GitSpace handle')).toBeNull();
-  const handle = field('Team handle');
-  expect([handle?.value, handle?.disabled]).toEqual(['rc-test', true]);
-  expect(container.textContent).toContain('The team’s, set by its Owner.');
+  expect(field('Team handle')).toBeNull();
 
   await type('Display name', 'Mina Park');
   await save();
@@ -120,13 +119,18 @@ it('shows a Member their own profile, empty until they name themself, with the a
   expect(field('Display name')?.value).toBe('Mina Park');
 });
 
-it('shows the Owner their profile and the account handle as theirs, and saves it as before', async () => {
+it('shows the Owner their profile with no handle, the team’s handle under Team › Domains, and saves the profile as before', async () => {
   await openProfile('p-owner', 'owner', settingsOf(7, ownerProfile));
   expect(field('Display name')?.value).toBe('RC Tester');
-  expect(field('Account handle')).toBeNull();
+  expect(field('GitSpace handle')).toBeNull();
+  expect(field('Team handle')).toBeNull();
+  await act(async () => { container.querySelector<HTMLElement>('[data-settings-nav="domains"]')?.click(); });
+  await vi.waitFor(() => expect(field('GitSpace handle')).not.toBeNull(), { timeout: 20_000 });
   const handle = field('GitSpace handle');
   expect([handle?.value, handle?.disabled]).toEqual(['rc-test', true]);
   expect(container.textContent).toContain('The team’s permanent GitSpace namespace.');
+  await act(async () => { container.querySelector<HTMLElement>('[data-settings-nav="profile"]')?.click(); });
+  await vi.waitFor(() => expect(field('Display name')).not.toBeNull(), { timeout: 20_000 });
 
   await type('Display name', 'RC Tester Two');
   await save();

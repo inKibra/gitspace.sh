@@ -1,15 +1,17 @@
 // Project settings › Environment › Machine profiles: the library profiles the current revision names, with each
 // machine's readiness for its current version and whether that version is approved there (for team machines, by the
 // machine's owner, or declined there, and by whom and why), its open proposals and latest decision, and the picker
-// that saves (or, for a member without Project settings, proposes) a revision naming other profiles. Run setup and Run
-// checks run the profile's setup or checks in the project's base space on that machine, through today's lifecycle
-// runs; a machine claims them only for a version approved there, so they are offered only there.
+// that saves (or, for a member without Project settings, proposes) a revision naming other profiles. A Lead who can't
+// save the team's library (not an Owner or Admin) proposes a profile, or a version of a listed one, to it here. Run
+// setup and Run checks run the profile's setup or checks in the project's base space on that machine, through today's
+// lifecycle runs; a machine claims them only for a version approved there, so they are offered only there.
 import { Button } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
 import type { MachineProfile, MachineProfileReadiness, MachineProfilesView, ProfileProposalView } from '@gitspace/protocol-environment';
 import type { EnvironmentRevision, EnvironmentRevisionsView } from '@gitspace/protocol/environment-revisions';
 import { rpcClient } from '../rpc-client.js';
 import { profileOnMachine, profileStateText, type DecisionMachine } from '../settings/machine-profile-decisions.js';
+import { ProfileEditor } from '../settings/machine-profiles.js';
 import { ChipPicker, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from '../settings/team-kit.js';
 import type { EnvironmentAccess } from './ProjectEnvironment.js';
 
@@ -33,14 +35,18 @@ function proposalLine(proposals: readonly ProfileProposalView[]): string | null 
   return parts.length ? parts.join(' · ') : null;
 }
 
-export function ProjectProfiles({ projectId, projectName, current, access, onSaved }: {
-  projectId: string; projectName: string; current: EnvironmentRevision; access: EnvironmentAccess; onSaved(view: EnvironmentRevisionsView): void;
+/** `proposesLibrary`: the viewer leads this project but can't save the team's library, so they propose profiles and
+ * versions to it. */
+export function ProjectProfiles({ projectId, projectName, current, access, proposesLibrary, onSaved }: {
+  projectId: string; projectName: string; current: EnvironmentRevision; access: EnvironmentAccess; proposesLibrary: boolean; onSaved(view: EnvironmentRevisionsView): void;
 }) {
   const [library, setLibrary] = useState<MachineProfilesView | null>(null);
   const [machines, setMachines] = useState<ReadonlyArray<DecisionMachine & { state: string }>>([]);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  // The library profile a proposal is for: a new one (null), or a new version of a listed one.
+  const [proposing, setProposing] = useState<{ profile: MachineProfile | null } | null>(null);
   const [ran, setRan] = useState<string | null>(null);
   const load = async (): Promise<void> => {
     const [profiles, fleet, people] = await Promise.all([rpcClient.machine.profiles.list({}), rpcClient.machines({}), rpcClient.people.list({})]);
@@ -63,8 +69,11 @@ export function ProjectProfiles({ projectId, projectName, current, access, onSav
   };
   const named = current.snapshot.profiles;
   return <Section title="Machine profiles" readOnly={access === 'read' ? `Only members of ${projectName} propose changes; its Leads and the team’s Owners and Admins save them.` : null}
-    description="What a machine needs for this project's work, from the team's library. Their checks and setup scripts replace the repository's: a workspace runs each profile's checks when a machine attaches, and placement prefers machines whose checks of the current version passed where it is approved. A team machine runs a profile's checks and setup only for the version approved for team machines in Settings › Machine profiles; a personal machine only for the version its owner approved in Settings › Machines; no machine runs a profile declined there."
-    actions={access === 'read' ? undefined : <Button variant="secondary" size="compact" disabled={library === null} onClick={() => setPicking(true)}>{access === 'save' ? 'Edit profiles' : 'Propose profiles'}</Button>}>
+    description="What a machine needs for this project's work, from the team's library. Their checks and setup scripts replace the repository's: a workspace runs each profile's checks when a machine attaches, and placement prefers machines whose checks of the current version passed where it is approved. A team machine runs a profile's checks and setup only for the version approved for team machines in Team › Machine profiles; a personal machine only for the version its owner approved in You › Machines; no machine runs a profile declined there."
+    actions={access === 'read' && !proposesLibrary ? undefined : <>
+      {proposesLibrary ? <Button variant="secondary" size="compact" disabled={library === null} onClick={() => setProposing({ profile: null })}>Propose a profile</Button> : null}
+      {access === 'read' ? null : <Button variant="secondary" size="compact" disabled={library === null} onClick={() => setPicking(true)}>{access === 'save' ? 'Edit profiles' : 'Propose profiles'}</Button>}
+    </>}>
     {error ? <FlowError>{error}</FlowError> : null}
     {ran ? <Hint>{ran}</Hint> : null}
     {library === null ? error ? null : <Hint>Loading machine profiles…</Hint>
@@ -97,10 +106,13 @@ export function ProjectProfiles({ projectId, projectName, current, access, onSav
                   <Button variant="ghost" size="compact" onClick={() => void run(machine.id, machine.label, 'checks')}>Run checks</Button>
                 </> : null}
               </li>;
-            })}</ul> : undefined} />;
+            })}</ul> : undefined}>
+            {profile && proposesLibrary ? <Button variant="ghost" size="compact" onClick={() => setProposing({ profile })}>Propose a version</Button> : null}
+          </Row>;
         })}</Rows>}
     {picking && library ? <PickProfilesDialog projectId={projectId} projectName={projectName} current={current} library={library.profiles} propose={access === 'propose'}
       onSaved={onSaved} onClose={() => setPicking(false)} /> : null}
+    {proposing ? <ProfileEditor profile={proposing.profile} propose onSaved={setLibrary} onClose={() => { setProposing(null); void load(); }} /> : null}
   </Section>;
 }
 

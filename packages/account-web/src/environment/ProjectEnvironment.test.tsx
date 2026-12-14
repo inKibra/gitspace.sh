@@ -9,12 +9,12 @@ import type { ProjectMembersApi } from '../settings/members.js';
 import { ProjectSettingsPage } from '../settings/project.js';
 import { environmentAccess, ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
-const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), machines: vi.fn(), people: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
+const rpc = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), rollBack: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), import: vi.fn(), reimport: vi.fn(), members: vi.fn(), profiles: vi.fn(), proposeProfile: vi.fn(), machines: vi.fn(), people: vi.fn(), runPhase: vi.fn(), runChecks: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
   rpcClient: {
     environment: { revisions: { list: rpc.list, save: rpc.save, rollBack: rpc.rollBack, propose: rpc.propose, approve: rpc.approve, decline: rpc.decline, import: rpc.import, reimport: rpc.reimport }, runPhase: rpc.runPhase, runChecks: rpc.runChecks },
     projects: { members: { list: rpc.members } },
-    machine: { profiles: { list: rpc.profiles } },
+    machine: { profiles: { list: rpc.profiles, propose: rpc.proposeProfile } },
     machines: rpc.machines,
     people: { list: rpc.people },
   },
@@ -75,9 +75,9 @@ async function type(label: string, value: string) {
 }
 const alert = () => document.body.querySelector('[data-flow-error]')?.textContent ?? null;
 const diffLines = (kind: 'added' | 'removed') => [...document.body.querySelectorAll(`[data-diff] [data-line="${kind}"]`)].map((line) => line.textContent);
-async function render(access: EnvironmentAccess, view: EnvironmentRevisionsView = history) {
+async function render(access: EnvironmentAccess, view: EnvironmentRevisionsView = history, proposesLibrary = false) {
   rpc.list.mockResolvedValue(ok(view));
-  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access={access} scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
+  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access={access} proposesLibrary={proposesLibrary} scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
   await settle();
 }
 
@@ -285,7 +285,7 @@ it('needs a reason to decline a proposal', async () => {
 
 it('keeps Workspace setup when the revisions can’t be read', async () => {
   rpc.list.mockResolvedValue({ status: 'error', error: rpcErrors.operationFailed({ operation: 'list environment revisions', message: 'Unknown procedure' }) });
-  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access="save" scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
+  await act(async () => root.render(<ProjectEnvironment projectId="crumb" projectName="Crumb" access="save" proposesLibrary={false} scripts={<p data-scripts="">Approved scripts</p>} setup={<p data-setup="">Base space setup</p>} />));
   await settle();
   expect(alert()).toBeTruthy();
   expect(document.querySelector('[data-setup]')).not.toBeNull();
@@ -424,11 +424,31 @@ it('has a member propose profiles instead of saving them', async () => {
   expect(rpc.save).not.toHaveBeenCalled();
 });
 
+it('lets a Lead who is a Member propose a machine profile and a version of a listed one to the team’s library', async () => {
+  rpc.profiles.mockResolvedValue(ok(LIBRARY));
+  rpc.proposeProfile.mockResolvedValue(ok(LIBRARY));
+  await render('save', withWeb, true);
+  expect(buttons('Propose a profile')).toHaveLength(1);
+  await click('Propose a version');
+  await type('Setup script', 'mise use -g python@3.12');
+  await type('What changed', 'Python too');
+  await click('Propose');
+  expect(rpc.proposeProfile).toHaveBeenLastCalledWith(expect.objectContaining({ profileId: 'web', base: 2, name: 'Web', note: 'Python too', setup: 'mise use -g python@3.12' }));
+  expect(document.body.textContent).toContain('It’s listed under Proposals until an Owner or Admin approves or declines it.');
+});
+
+it('offers a member who doesn’t lead the project no profile proposal to the library', async () => {
+  rpc.profiles.mockResolvedValue(ok(LIBRARY));
+  await render('propose', withWeb);
+  expect(buttons('Propose a profile')).toHaveLength(0);
+  expect(buttons('Propose a version')).toHaveLength(0);
+});
+
 it('opens Environment with Edit for an Admin who isn’t a member of the project, and saves as them', async () => {
   rpc.list.mockResolvedValue(ok(history));
   rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', snapshot('# Crumb, by an Admin')), ...history.revisions])));
   const api: ProjectMembersApi = { members: vi.fn(), people: vi.fn(), roles: vi.fn(), add: vi.fn(), setRole: vi.fn(), remove: vi.fn(), join: vi.fn() };
-  const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} scripts={<p data-scripts="">Approved scripts</p>} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
+  const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} proposesLibrary={false} scripts={<p data-scripts="">Approved scripts</p>} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
   await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" operations={[]} machines={[]}
     surfaces={{ plugins: null, secrets: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
     joinable={[{ projectId: 'crumb', name: 'Crumb', memberCount: 3 }]} onOpen={vi.fn()} onBack={vi.fn()} />));

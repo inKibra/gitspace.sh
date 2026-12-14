@@ -61,7 +61,7 @@ it('with no Chrome paired, says how to pair one and still counts the cloud brows
   const onConfigure = vi.fn<BrowsersPageProps['onConfigure']>();
   await act(() => root.render(<BrowsersPage status={{ pairings: [], cloudWorkspaces: 1, teamManager: false }} error={null} now={NOW} onConfigure={onConfigure} />));
   expect(container.textContent).toContain('0 of 0 Chromes connected · 0 agents using them · 1 workspace has the cloud browser open');
-  expect(container.textContent).toContain('No Chrome of yours');
+  expect(container.textContent).toContain('No Chrome paired');
   expect(container.querySelector('[data-browser]')).toBeNull();
 });
 
@@ -77,42 +77,18 @@ const anas: Pairing = { ...studio, pairingId: '55555555-5555-4555-8555-555555555
 function cards(): Record<string, string> {
   return Object.fromEntries([...container.querySelectorAll<HTMLElement>('[data-browser]')].map(card => [card.dataset.browser ?? '', card.textContent ?? '']));
 }
-async function chooseScope(label: 'Team' | 'Yours') {
-  const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(candidate => candidate.textContent?.includes(label));
-  if (!tab) throw new Error(`Missing tab ${label}`);
-  await act(async () => tab.click());
-}
 
-it('starts a Member on their own Chromes, badged Yours, and lists the team’s under Team', async () => {
-  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, office], cloudWorkspaces: 0, teamManager: false }} error={null} now={NOW} onConfigure={() => undefined} />));
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Yours');
-  expect(Object.keys(cards())).toEqual([studio.pairingId]);
-  expect(cards()[studio.pairingId]).toContain('Yours');
-  await chooseScope('Team');
-  expect(Object.keys(cards())).toEqual([office.pairingId]);
-  expect(cards()[office.pairingId]).toContain('Team');
-});
-
-it('starts an Owner on the team’s Chromes and other people’s, badged by whose they are, and lists their own under Yours', async () => {
+it('lists an Owner’s or Admin’s Chromes, the team’s and other people’s too, each badged by whose it is', async () => {
+  // An Owner or Admin manages the team's browsers (`teamManager`).
   await act(() => root.render(<BrowsersPage status={{ pairings: [studio, office, anas], cloudWorkspaces: 0, teamManager: true }} error={null} now={NOW} onConfigure={() => undefined} />));
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Team');
-  expect(Object.keys(cards())).toEqual([office.pairingId, anas.pairingId]);
+  expect(container.querySelector('[role="tab"]')).toBeNull();
+  expect(Object.keys(cards())).toEqual([studio.pairingId, office.pairingId, anas.pairingId]);
+  expect(cards()[studio.pairingId]).toContain('Yours');
   expect(cards()[office.pairingId]).toContain('Team');
   expect(cards()[anas.pairingId]).toContain('Ana’s');
-  await chooseScope('Yours');
-  expect(Object.keys(cards())).toEqual([studio.pairingId]);
-  expect(cards()[studio.pairingId]).toContain('Yours');
 });
 
-it('lists another person’s Chrome with their name under an Admin’s Team tab, and never under a Member’s', async () => {
-  // An Admin manages the team's browsers (`teamManager`); a Member doesn't.
-  await act(() => root.render(<BrowsersPage status={{ pairings: [office, anas], cloudWorkspaces: 0, teamManager: true }} error={null} now={NOW} onConfigure={() => undefined} />));
-  await chooseScope('Team');
-  expect(Object.keys(cards())).toEqual([office.pairingId, anas.pairingId]);
-  expect(cards()[anas.pairingId]).toContain('Ana’s');
-  await act(() => root.render(<BrowsersPage status={{ pairings: [office, anas], cloudWorkspaces: 0, teamManager: false }} error={null} now={NOW} onConfigure={() => undefined} />));
-  await chooseScope('Team');
-  expect(Object.keys(cards())).toEqual([office.pairingId]);
-  await chooseScope('Yours');
-  expect(Object.keys(cards())).toEqual([]);
+it('lists a Member’s own Chromes and the team’s, never another person’s', async () => {
+  await act(() => root.render(<BrowsersPage status={{ pairings: [studio, office, anas], cloudWorkspaces: 0, teamManager: false }} error={null} now={NOW} onConfigure={() => undefined} />));
+  expect(Object.keys(cards())).toEqual([studio.pairingId, office.pairingId]);
 });

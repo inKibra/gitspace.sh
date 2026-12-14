@@ -24,9 +24,10 @@ async function requestPairing<T>(action: string, payload: object, signal?: Abort
   return result.value;
 }
 
-/** `teamAllowed`: the viewer may pair a team machine (Owners and Admins); everyone may pair their own. */
-export function AddMachinePanel({ machines, teamAllowed, onClose }: { machines: readonly SettingsMachineView[]; teamAllowed: boolean; onClose: () => void }) {
-  const [whose, setWhose] = useState<'team' | 'mine'>(teamAllowed ? 'team' : 'mine');
+/** `teamAllowed`: the viewer may pair a team machine (Owners and Admins); everyone may pair their own. `startMine`: it
+ * opens on Mine (You › Machines), else on the team's where allowed. */
+export function AddMachinePanel({ machines, teamAllowed, startMine = false, onClose }: { machines: readonly SettingsMachineView[]; teamAllowed: boolean; startMine?: boolean; onClose: () => void }) {
+  const [whose, setWhose] = useState<'team' | 'mine'>(teamAllowed && !startMine ? 'team' : 'mine');
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [status, setStatus] = useState<PairingStatus | null>(null);
   const [busy, setBusy] = useState(false);

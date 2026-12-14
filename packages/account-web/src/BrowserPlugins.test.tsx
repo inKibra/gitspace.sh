@@ -27,12 +27,12 @@ let root: Root;
 let container: HTMLDivElement;
 let animationDescriptor: PropertyDescriptor | undefined;
 
-function Page({ initial = null, manage = null }: { initial?: PairChromeRequest | null; manage?: string | null }) {
+function Page({ initial = null, manage = null, whose }: { initial?: PairChromeRequest | null; manage?: string | null; whose: 'team' | 'yours' | 'all' }) {
   const browsers = useBrowserPlugins(projects);
   const [pairing, setPairing] = useState<PairChromeRequest | null>(initial);
-  return <><BrowserPlugins projects={projects} browsers={browsers} query="" onPair={setPairing} manage={manage} />{pairing ? <PairChromeDialog request={pairing} projects={projects} browsers={browsers} onClose={() => setPairing(null)} /> : null}</>;
+  return <><BrowserPlugins whose={whose} projects={projects} browsers={browsers} query="" onPair={setPairing} manage={manage} />{pairing ? <PairChromeDialog request={pairing} projects={projects} browsers={browsers} onClose={() => setPairing(null)} /> : null}</>;
 }
-async function render(initial: PairChromeRequest | null = null, manage: string | null = null) { await act(async () => root.render(<Page initial={initial} manage={manage} />)); }
+async function render(initial: PairChromeRequest | null = null, manage: string | null = null, whose: 'team' | 'yours' | 'all' = 'yours') { await act(async () => root.render(<Page initial={initial} manage={manage} whose={whose} />)); }
 function byLabel(label: string): HTMLElement {
   const element = document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
   if (!element) throw new Error(`Missing ${label}`);
@@ -146,7 +146,7 @@ it('makes a Chrome approved in a project without a default that project’s defa
 it('turns one power on for a Chrome in one project, keeping its other powers and the other approvals, and keeps powers when it becomes the default', async () => {
   const other = '00000000-0000-4000-8000-000000000003';
   settings.alpha = { ...settings.alpha!, defaultPairingId: other, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true, powers: ['record'] }, projectBrowser(other, 'Home Chrome', { connected: false, approved: true, powers: ['storage'], powersSupported: false })] };
-  await render();
+  await render(null, null, 'all');
   await act(() => button('Manage Chrome').click());
   expect(document.body.querySelector('[aria-label="Powers in Beta"]')).toBeNull();
   expect(byLabel('Record video in Alpha').querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
@@ -269,44 +269,38 @@ function chromeCards(): Record<string, string> {
   // A card title renders its text twice (one copy reserves the bold width).
   return Object.fromEntries([...section.querySelectorAll('[data-slot="card"]')].map(card => [card.querySelector('[data-slot="card-title"]')?.lastElementChild?.textContent ?? '', card.textContent ?? '']));
 }
-async function chooseScope(label: 'Team' | 'Yours') {
-  const tab = [...document.body.querySelectorAll<HTMLElement>('[role="tab"]')].find(candidate => candidate.textContent?.includes(label));
-  if (!tab) throw new Error(`Missing tab ${label}`);
-  await act(async () => tab.click());
-}
 
-it('starts a Member on Yours with their own Chrome, and lists the team’s Chrome under Team', async () => {
-  relay = status([confirmed(work, 'Work Chrome'), teamChrome(false)]);
+it('lists only the viewer’s own Chromes on You › Browsers, and offers no Make default there', async () => {
+  relay = status([confirmed(work, 'Work Chrome'), teamChrome(true), anaChrome], 0, true);
+  settings.alpha = { ...settings.alpha!, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true }] };
   await render();
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Yours');
   expect(Object.keys(chromeCards())).toEqual(['Work Chrome']);
-  expect(chromeCards()['Work Chrome']).toContain('Yours');
-  await chooseScope('Team');
-  expect(Object.keys(chromeCards())).toEqual(['Office Chrome']);
-  expect(chromeCards()['Office Chrome']).toContain('Team');
-  expect(chromeCards()['Office Chrome']).not.toContain('Yours');
+  expect(container.querySelector('[data-chromes-everyone]')).toBeNull();
+  await act(() => button('Manage Chrome').click());
+  expect(byLabel('Approved in Alpha').querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
+  expect([...document.body.querySelectorAll('button')].some(candidate => candidate.textContent === 'Make default')).toBe(false);
 });
 
-it('starts an Owner on Team with the team’s Chrome and another person’s, and lists their own under Yours', async () => {
+it('lists an Owner’s Team › Browsers as the team’s Chromes, with another person’s under Everyone by name', async () => {
   relay = status([confirmed(work, 'Work Chrome'), teamChrome(true), anaChrome], 0, true);
-  await render();
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Team');
-  expect(Object.keys(chromeCards())).toEqual(['Office Chrome', 'Ana Chrome']);
+  await render(null, null, 'team');
+  expect(Object.keys(chromeCards())).toEqual(['Office Chrome']);
   expect(chromeCards()['Office Chrome']).toContain('Team');
-  expect(chromeCards()['Ana Chrome']).toContain('Ana’s');
-  await chooseScope('Yours');
-  expect(Object.keys(chromeCards())).toEqual(['Work Chrome']);
-  expect(chromeCards()['Work Chrome']).toContain('Yours');
+  const everyone = container.querySelector('[data-chromes-everyone]');
+  expect(everyone?.textContent).toContain('Ana Chrome');
+  expect(everyone?.textContent).toContain('Ana’s');
+  expect(everyone?.textContent).not.toContain('Work Chrome');
 });
 
 it('offers no Forget for a Chrome the viewer cannot unpair, shows its name and note as text, and its approval as text in a project where they cannot approve it', async () => {
   relay = status([confirmed(work, 'Work Chrome'), { ...teamChrome(false), note: 'Signed in to the shared admin account' }]);
   settings.alpha = { ...settings.alpha!, browsers: [...settings.alpha!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: false })] };
   settings.beta = { ...settings.beta!, browsers: [...settings.beta!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, canApprove: true })] };
-  await render();
-  await chooseScope('Team');
+  // A project's Plugins lists every Chrome the viewer sees.
+  await render(null, null, 'all');
   expect(document.body.querySelector('[aria-label="Forget Office Chrome"]')).toBeNull();
-  await act(() => button('Manage Chrome').click());
+  const office = [...document.body.querySelectorAll('[data-slot="card"]')].find(card => card.textContent?.includes('Office Chrome'));
+  await act(() => [...(office?.querySelectorAll('button') ?? [])].find(candidate => candidate.textContent === 'Manage Chrome')?.click());
   expect(document.body.textContent).toContain('The team’s · Paired Oct 23');
   expect(document.body.querySelector('[role="dialog"] input[type="text"]')).toBeNull();
   expect(document.body.querySelector('[data-chrome-details]')?.textContent).toBe('NameOffice ChromeNote for agentsSigned in to the shared admin account');

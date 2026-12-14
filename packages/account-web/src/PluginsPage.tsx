@@ -49,14 +49,16 @@ import { EmptyState, PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { ProjectAssignmentMatrix } from './ProjectAssignmentMatrix.js';
 import { BrowserPlugins, PairChromeDialog, useLinkedPairing, type BrowserPluginsState } from './BrowserPlugins.js';
 import { useToasts } from './toasts.js';
-import { ScopeTabs, useSettingsScope } from './settings/scope.js';
 import { AddMachineServer, type ServerMachine, type TestedTool } from './plugins/AddMachineServer.js';
 
 /** Every change names the `scope` of the connection it acts on: the team's or the viewer's own. */
 export interface PluginsPageProps {
   /** The header's kicker: the group whose page this is (the team's name in Settings, the project's in its settings). */
   kicker: string;
-  /** The plugin providers' account setup (Composio's API key), shown under the header. */
+  /** Whose plugins the page lists and adds: the team's (Team › Plugins, a project's Plugins) or the viewer's own (You ›
+   * Plugins). */
+  scope: McpConnectionScope;
+  /** The plugin providers' account setup (Composio's API key) and the Slack app, shown under the header. */
   providers?: ReactNode;
   /** The viewer's own connections and the team's. */
   connections: readonly McpConnectionRpcView[];
@@ -165,9 +167,7 @@ export function PluginsPage(props: PluginsPageProps) {
   const linked = useLinkedPairing();
   const browsers = props.browsers;
   const [tab, setTab] = useState(() => browsers && linked.tab === 'browsers' ? 2 : props.connections.some((connection) => connection.transport.type !== 'composio') ? 1 : 0);
-  // Team | Yours, as on Machines: those who manage the team's plugins open on Team, everyone else on Yours.
-  const { scope: side, choose } = useSettingsScope(props.teamRefusal === null);
-  const scope: McpConnectionScope = side === 'Yours' ? 'personal' : 'team';
+  const scope = props.scope;
   const { pairing, setPairing } = linked;
   const [machineId, setMachineId] = useState('');
   const [transport, setTransport] = useState<Transport>('http');
@@ -305,18 +305,11 @@ export function PluginsPage(props: PluginsPageProps) {
   // The open dialog shows the same error inline.
   useToasts([error && expandedConnection === null && connectedToolkit === null && !creatingCustom ? { key: `plugins:${error}`, tone: 'error', message: error, onDismiss: () => setActionError(null) } : null]);
   return <PageCanvas>
-    <PageHeader kicker={props.kicker} title="Plugins" description="The team’s plugins and your own. A plugin reaches agents only in the projects that turn it on. Runtime diagnostics are separate and never required for management." />
+    <PageHeader kicker={props.kicker} title="Plugins" description={scope === 'personal'
+      ? 'Your own plugins: used in turns you start and in workspaces you hold, where a project turns them on. Where a team plugin reaches the same service, yours is used. Runtime diagnostics are separate and never required for management.'
+      : 'The team’s plugins: used where a project turns them on, unless the turn’s starter or a holder has their own for the same service turned on there. Runtime diagnostics are separate and never required for management.'} />
     {props.providers ? <div className="flex flex-col gap-3 pb-6">{props.providers}</div> : null}
-
-    {tab !== 2 ? <div className="flex flex-col gap-2 pb-4">
-      <ScopeTabs scope={side} idPrefix="plugins-owner" onChoose={(next) => { choose(next); setExpanded(null); }}
-        labels={{ Team: `Team · ${props.connections.filter((connection) => connection.scope === 'team').length}`, Yours: `Yours · ${props.connections.filter((connection) => connection.scope === 'personal').length}` }} />
-      <p data-plugins-owner={scope} className="text-body text-muted-foreground">{scope === 'personal'
-        ? 'Your own plugins: used in turns you start and in workspaces you hold, where a project turns them on. Where a team plugin reaches the same service, yours is used.'
-        : props.teamRefusal === null
-          ? 'The team’s plugins: used where a project turns them on, unless the turn’s starter or a holder has their own for the same service turned on there.'
-          : `${props.teamRefusal}: Owners and Admins add and change the team’s plugins. Where you edit a project’s connections, turn one on under Manage plugin.`}</p>
-    </div> : null}
+    {scope === 'team' && props.teamRefusal !== null && tab !== 2 ? <p className="pb-4 text-body text-muted-foreground">{`${props.teamRefusal}: Owners and Admins add and change the team’s plugins. Where you edit a project’s connections, turn one on under Manage plugin.`}</p> : null}
 
     <div className="flex flex-wrap items-center gap-3 pb-4">
       <TabsSubtle selectedIndex={tab} onSelect={setTab} idPrefix="plugins-source" aria-label="Plugin source">
@@ -371,7 +364,7 @@ export function PluginsPage(props: PluginsPageProps) {
       })}</CardGroup> : <EmptyState icon={<PuzzlePiece01 width={22} height={22} strokeWidth={1.5} />} title={customConnections.length ? 'No matching custom plugins' : 'No custom plugins connected'} description={customConnections.length ? 'Change the filter to see these custom plugins.' : 'Connect a local stdio, Streamable HTTP, or SSE MCP server.'} action={customConnections.length || !editable ? undefined : <Button variant="primary" leadingIcon={PlusGlyph} onClick={() => setCreatingCustom(true)}>Add custom plugin</Button>} />}
     </TabsSubtlePanel>
     {browsers ? <TabsSubtlePanel index={2} selectedIndex={tab} idPrefix="plugins-source">
-      <BrowserPlugins projects={props.projects} browsers={browsers} query={query} onPair={setPairing} manage={linked.manage} />
+      <BrowserPlugins whose="all" projects={props.projects} browsers={browsers} query={query} onPair={setPairing} manage={linked.manage} />
     </TabsSubtlePanel> : null}
     {pairing && browsers ? <PairChromeDialog request={pairing} projects={props.projects} browsers={browsers} onClose={() => setPairing(null)} /> : null}
     {addingServer ? <AddMachineServer teamRefusal={props.teamRefusal} viewerId={props.viewerId} machines={props.machines} projects={props.projects} onTest={props.onTest} onCreate={props.onCreate} onSetGrant={props.onSetGrant} onClose={() => setAddingServer(false)} /> : null}

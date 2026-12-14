@@ -35,7 +35,7 @@ const props: SettingsPageProps = {
   projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onBackToDefault: noop, onCheckCanonical: noop,
   github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
 };
-const surfaces: SettingsFrameProps['surfaces'] = { inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
+const surfaces: SettingsFrameProps['surfaces'] = { 'my-plugins': <p>My plugins surface</p>, 'my-browsers': <p>My browsers surface</p>, 'my-skills': <p>My skills surface</p>, inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
 const person = (principalId: string, displayName: string, accountRole: AccountRole): PersonView => ({
   principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null,
 });
@@ -102,8 +102,8 @@ it('shows a Member their own Agent preferences under You, with no Settings for',
   await render('agent', null);
   expect(document.body.querySelector('[data-settings-for]')).toBeNull();
   expect(labels('you')).toContain('Agent preferences');
-  expect(labels('you')).not.toContain('My approved scripts');
-  expect(labels('team')).toContain('Approved scripts');
+  expect(labels('you')).toContain('Approved scripts');
+  expect(labels('team')).toEqual([]);
   expect(document.body.querySelector('[data-settings-page="agent"] h1')?.textContent).toBe('Agent preferences');
   expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Agent preferences"]')?.value).toBe('Answer tersely.');
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
@@ -137,7 +137,9 @@ it('lists a bot’s approved scripts on its Approved scripts page, through the v
     requestedScope: 'personal', submittedBy: 'b-release', submittedVia: 'agent in release', projectId: 'crumb', workspaceId: 'release', conversationId: null, submittedAt: stamp, forwardedTo: [], decidedBy: 'theo', decidedAt: stamp, note: null };
   const script = (id: string, name: string, scopeId: string) => ({ id, name, description: name, scope: 'personal', scopeId, createdBy: scopeId, createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions: [version] });
   rpc.scriptsList.mockResolvedValue(ok([script('s-bot', 'cut-release', 'b-release'), script('s-robin', 'tail-logs', 'robin')]));
+  // An address from before the You pages names the team page; the bot's own page opens.
   await render('approved-scripts', 'b-release');
+  expect(document.body.querySelector('[data-settings-for-bot="b-release"]')?.getAttribute('data-settings-page')).toBe('my-scripts');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Approved scripts');
   expect([...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))]).toEqual(['s-bot']);
   expect(document.body.textContent).toContain('Release bot’s approved scripts');
@@ -151,34 +153,25 @@ it('tells someone who manages no bot why its pages don’t open', async () => {
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
 });
 
-it('opens Approved scripts on Team for Owners and Admins and on Yours for a Member, or on the side the address names', async () => {
+it('lists only the viewer’s own approved scripts (and those they may run) on You › Approved scripts, and the team’s with everyone else’s on Team', async () => {
   const version = { n: 1, state: 'approved', contentHash: `sha256:${'2'.repeat(64)}`, versionHash: 'sha256:v1', body: 'echo hi', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null },
     requestedScope: 'team', submittedBy: 'robin', submittedVia: 'agent in crumb', projectId: 'crumb', workspaceId: 'crumb', conversationId: null, submittedAt: stamp, forwardedTo: [], decidedBy: 'theo', decidedAt: stamp, note: null };
   const script = (id: string, name: string, scope: 'team' | 'personal', scopeId: string) => ({ id, name, description: name, scope, scopeId, createdBy: 'robin', createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions: [version] });
-  rpc.scriptsList.mockResolvedValue(ok([script('s-team', 'deploy', 'team', 'team'), script('s-robin', 'tail-logs', 'personal', 'robin')]));
-  const side = () => document.body.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.includes('Yours') ? 'Yours' : 'Team';
+  rpc.scriptsList.mockResolvedValue(ok([script('s-team', 'deploy', 'team', 'team'), script('s-robin', 'tail-logs', 'personal', 'robin'), script('s-bot', 'cut-release', 'personal', 'b-release')]));
   const rows = () => [...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))];
-  for (const role of ['owner', 'admin', 'member'] as const) {
+  for (const role of ['owner', 'member'] as const) {
     session.role = role;
-    window.history.replaceState(null, '', '/settings?page=approved-scripts');
     await act(() => root.unmount());
     root = createRoot(container);
-    await render('approved-scripts', null);
-    expect(side()).toBe(role === 'member' ? 'Yours' : 'Team');
-    // Team lists the team's scripts, badged Team; Yours the viewer's own first, then the team's they may run, each badged.
-    expect(rows()).toEqual(role === 'member' ? ['s-robin', 's-team'] : ['s-team']);
-    expect(document.body.querySelector('[data-script-row="s-team"]')?.textContent).toContain('Team');
-    if (role === 'member') expect(document.body.querySelector('[data-script-row="s-robin"]')?.textContent).toContain('For robin');
+    await render('my-scripts', null);
+    // The viewer's own first, then the team's they may run; never another person's.
+    expect(rows(), role).toEqual(['s-robin', 's-team']);
+    expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('User · You (Robin Meadowlark)');
   }
-  // The old My approved scripts address becomes this page on Yours, for an Admin too.
-  session.role = 'admin';
-  window.history.replaceState(null, '', '/settings?page=approved-scripts&whose=yours');
+  session.role = 'owner';
   await act(() => root.unmount());
   root = createRoot(container);
   await render('approved-scripts', null);
-  expect(side()).toBe('Yours');
-  // Choosing a side writes it to the address.
-  await click([...document.body.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent?.includes('Team')));
-  expect(new URL(window.location.href).searchParams.get('whose')).toBe('team');
-  expect(rows()).toEqual(['s-team']);
+  expect(rows()).toEqual(['s-team', 's-bot']);
+  expect(document.body.querySelector('[aria-label="Everyone"] [data-script-row="s-bot"]')).not.toBeNull();
 });

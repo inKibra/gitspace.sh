@@ -107,10 +107,10 @@ it('shows a Member only their own personal scripts as theirs, and a bot’s page
   expect(document.body.textContent).toContain('Release bot’s approved scripts');
 });
 
-it('shows a Member a team script with no Edit or Revoke, and an Admin both', async () => {
+it('shows a Member a team script they may run with no Edit or Revoke, and an Admin both', async () => {
   library = [script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'echo seed')])];
   const labels = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim());
-  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+  await act(async () => root.render(<PrincipalScriptsPage principalId={null} projects={PROJECTS} actions={actions} />));
   await settle();
   await click(button('Open'));
   expect(labels()).not.toContain('Edit');
@@ -135,13 +135,13 @@ it('shows a Member Promote only on a personal script whose project they may appr
     script: mine, n: 1, viewer: 'sam', projectName: 'Crumb', workspaceName: 'seed-db', submittedBy: 'sam', personalFor: null, secrets: [], previous: null, canForward: false,
     scopes: [{ scope: 'personal', refusal: null, secretBlock: false }, { scope: 'project', refusal: projectRefusal, secretBlock: false }, { scope: 'team', refusal: `${scriptId} needs an Owner or Admin`, secretBlock: false }],
   });
+  // On You › Approved scripts: the viewer's own, then those they may also run.
   const open = async (opened: ApprovedScriptView) => {
     await act(async () => root.unmount());
     root = createRoot(container);
     library = [opened];
-    await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+    await act(async () => root.render(<PrincipalScriptsPage principalId={null} projects={PROJECTS} actions={actions} />));
     await settle();
-    await click(button(opened.scope === 'project' ? 'Crumb' : 'Personal'));
     await click(button('Open'));
   };
   await open(crumb);

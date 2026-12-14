@@ -1,10 +1,10 @@
-// The approved-script libraries (TEAMS-DESIGN §14, approvals map §4a, §4g): Settings › Approved scripts, by Team | Yours
-// (Team: the team's, with the project and personal ones the viewer can see behind a filter; Yours: the viewer's own),
+// The approved-script libraries (TEAMS-DESIGN §14, approvals map §4a, §4g): Team › Approved scripts (the team's, the
+// project ones the viewer can see behind a filter, and everyone else's personal ones), You › Approved scripts (the viewer's own),
 // a bot's approved scripts under "Settings for", and a project's list in its Environment. `scripts.list` answers only
 // what the viewer may see; each page picks its part. Each row opens the script: its versions with who approved each and
 // for which scope, its usage, Edit (a new pending version, or the pending one replaced), Revoke (typed name and
 // passkey), Promote (the approved version for a wider scope) and the approval page of a pending version.
-import { Button, TabsSubtlePanel } from '@gitspace/ui';
+import { Button } from '@gitspace/ui';
 import { Building07, Code02, Fingerprint01, FolderClosed } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import { SCRIPT_USAGE_MAX, undeclaredVariables, widerScope, type ApprovedScriptView, type ScriptReview, type ScriptScopeKind, type ScriptUsage, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
@@ -17,7 +17,6 @@ import { liveScriptActions, type ScriptCardActions } from '../scripts/ScriptAppr
 import { useViewer } from '../SynchronizationProvider.js';
 import { personName, useConfirmedChange } from './team-flows.js';
 import { Act, ChipPicker, ChoiceCards, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf, type Choice } from './team-kit.js';
-import { ScopeTabs, useSettingsScope } from './scope.js';
 
 /** Revoke version `n`, or the whole script; `projectId` for a project script. */
 interface RevokeInput { scriptId: string; scope: ScriptScopeKind; projectId?: string; n?: number }
@@ -381,7 +380,8 @@ function useLibraryContext(actions: ScriptLibraryActions, projects: ReadonlyArra
   return { context, library, placeholder };
 }
 
-/** Settings › Approved scripts: the team's, and behind a filter the project and personal ones the viewer can see. */
+/** Team › Approved scripts: the team's, behind a filter the projects' ones the viewer can see, and under Everyone
+ * the personal ones of others the viewer sees (the bots they sponsor; every bot's for Owners and Admins). */
 export function TeamScriptsPage({ projects, actions = liveLibraryActions }: { projects: ReadonlyArray<{ id: string; name: string }>; actions?: ScriptLibraryActions }) {
   const { context, library, placeholder } = useLibraryContext(actions, projects);
   const [also, setAlso] = useState<ReadonlySet<string>>(new Set());
@@ -389,22 +389,26 @@ export function TeamScriptsPage({ projects, actions = liveLibraryActions }: { pr
   const scripts = library.scripts;
   const team = scripts.filter((script) => script.scope === 'team');
   const projectIds = [...new Set(scripts.filter((script) => script.scope === 'project').map((script) => script.scopeId))];
-  const filters = [...projectIds.map((id) => ({ id, label: context.names.project(id) })), ...(scripts.some((script) => script.scope === 'personal') ? [{ id: 'personal', label: 'Personal' }] : [])];
-  const more = scripts.filter((script) => (script.scope === 'project' && also.has(script.scopeId)) || (script.scope === 'personal' && also.has('personal')));
+  const filters = projectIds.map((id) => ({ id, label: context.names.project(id) }));
+  const more = scripts.filter((script) => script.scope === 'project' && also.has(script.scopeId));
+  const everyone = scripts.filter((script) => script.scope === 'personal' && script.scopeId !== context.viewer.principalId);
   return <>
-    <Section title="Team scripts" scope="Team" readOnly={whyAccount(context.viewer.accountRole, 'account.credentials')} description={`Approved for every project by an Owner or Admin. ${HOW}`}>
+    <Section title="Team scripts" scope="Team" description={`Approved for every project by an Owner or Admin. ${HOW}`}>
       {team.length ? <ScriptRows scripts={team} label="Team scripts" context={context} onChanged={library.replace} /> : <Note>No team scripts yet.</Note>}
     </Section>
-    <Section title="Also show" description="Project scripts you can see, and personal ones: your own, and those of the bots you sponsor (every bot’s for Owners and Admins). Each project’s list is also in its Environment settings.">
+    <Section title="Also show" description="Project scripts you can see. Each project’s list is also in its Environment settings.">
       {filters.length ? <ChipPicker label="Also show" options={filters} picked={also} onChange={setAlso} /> : null}
-      {more.length ? <ScriptRows scripts={more} label="Project and personal scripts" context={context} onChanged={library.replace} />
-        : <Note>{filters.length ? 'Pick a project or Personal to list its scripts here.' : 'No project or personal scripts you can see.'}</Note>}
+      {more.length ? <ScriptRows scripts={more} label="Project scripts" context={context} onChanged={library.replace} />
+        : <Note>{filters.length ? 'Pick a project to list its scripts here.' : 'No project scripts you can see.'}</Note>}
     </Section>
+    {everyone.length ? <Section title="Everyone" description="Scripts approved For a person or bot: only their agents run them, while they hold the workspace.">
+      <ScriptRows scripts={everyone} label="Everyone’s scripts" context={context} onChanged={library.replace} />
+    </Section> : null}
   </>;
 }
 
-/** A principal's approved scripts: the viewer's own (`principalId` null, the Yours side of Approved scripts), or a
- * bot's under "Settings for". */
+/** A principal's approved scripts: the viewer's own (`principalId` null, You › Approved scripts), or a bot's under
+ * "Settings for". */
 export function PrincipalScriptsPage({ principalId, botName = null, projects, actions = liveLibraryActions }: { principalId: string | null; botName?: string | null; projects: ReadonlyArray<{ id: string; name: string }>; actions?: ScriptLibraryActions }) {
   const { context, library, placeholder } = useLibraryContext(actions, projects);
   if (placeholder !== null || context === null || library.scripts === null) return placeholder;
@@ -420,20 +424,6 @@ export function PrincipalScriptsPage({ principalId, botName = null, projects, ac
     {botName ? null : <Section title="Your agents may also run" description="Team scripts, and the scripts of the projects you can see; a project’s scripts run only in that project.">
       {usable.length ? <ScriptRows scripts={usable} label="Team and project scripts" context={context} onChanged={library.replace} /> : <Note>None.</Note>}
     </Section>}
-  </>;
-}
-
-/** Settings › Approved scripts: Team, the team's library (Owners and Admins decide it, `account.credentials`, and open
- * on it); Yours, the viewer's own (everyone else opens on it). */
-export function ApprovedScriptsSettings({ projects, actions = liveLibraryActions }: { projects: ReadonlyArray<{ id: string; name: string }>; actions?: ScriptLibraryActions }) {
-  const viewer = useViewer();
-  const { scope, choose } = useSettingsScope(viewer === null || whyAccount(viewer.accountRole, 'account.credentials') === null);
-  const index = scope === 'Yours' ? 1 : 0;
-  return <>
-    <ScopeTabs scope={scope} onChoose={choose} idPrefix="scripts-scope" />
-    <TabsSubtlePanel index={index} selectedIndex={index} idPrefix="scripts-scope" className="flex flex-col gap-8">
-      {scope === 'Yours' ? <PrincipalScriptsPage principalId={null} projects={projects} actions={actions} /> : <TeamScriptsPage projects={projects} actions={actions} />}
-    </TabsSubtlePanel>
   </>;
 }
 

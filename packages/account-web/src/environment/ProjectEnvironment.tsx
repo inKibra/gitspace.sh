@@ -149,8 +149,9 @@ function snapshotOf(form: { instructions: string; variants: Readonly<Record<Vari
   return { error: `${field}: ${issue?.message ?? 'not valid'}` };
 }
 
-/** Project settings › Environment. `scripts` is the project's Approved scripts section; `setup` its Workspace setup view. */
-export function ProjectEnvironment({ projectId, projectName, access, scripts, setup }: { projectId: string; projectName: string; access: EnvironmentAccess; scripts: ReactNode; setup: ReactNode }) {
+/** Project settings › Environment. `scripts` is the project's Approved scripts section; `setup` its Workspace setup view.
+ * `proposesLibrary`: the viewer leads the project but can't save the team's machine profile library (`ProjectProfiles`). */
+export function ProjectEnvironment({ projectId, projectName, access, proposesLibrary, scripts, setup }: { projectId: string; projectName: string; access: EnvironmentAccess; proposesLibrary: boolean; scripts: ReactNode; setup: ReactNode }) {
   const [view, setView] = useState<EnvironmentRevisionsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
@@ -222,7 +223,7 @@ export function ProjectEnvironment({ projectId, projectName, access, scripts, se
           <Section title="Signed callers" description="The routes of each service’s workspace URL that a caller with a registered credential (or, where a route says tokens, a GitSpace-signed service token) may reach. Approved like a script in Workspace setup; a machine/prepare, provision or materialize run registers them.">
             {signedCallerLines(current.snapshot).length ? <ul aria-label="Signed callers" className="flex flex-col gap-1 font-mono text-caption">{signedCallerLines(current.snapshot).map((line) => <li key={line}>{line}</li>)}</ul> : <Hint>None declared.</Hint>}
           </Section>
-          <ProjectProfiles projectId={projectId} projectName={projectName} current={current} access={access} onSaved={setView} />
+          <ProjectProfiles projectId={projectId} projectName={projectName} current={current} access={access} proposesLibrary={proposesLibrary} onSaved={setView} />
         </> : null}
         {history.length ? <Section title="History" description="Every saved revision, newest first, with declined proposals. Nothing is deleted.">
           <Rows label="Revisions">{history.map((revision, index) => <Row key={revision.n} index={index}

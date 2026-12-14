@@ -1,36 +1,34 @@
-// Settings › Machine profiles: the team's library of what a machine needs for a kind of work. Each profile is a
-// numbered series of versions of checks (a command that exits 0, and how to install what it looks for), a setup
-// script and a teardown script. Everyone reads the library, each machine's readiness and the proposals. Owners and
-// Admins create profiles, save new versions (which approves them for team machines, with a passkey), remove them and
-// decide proposals; a project's Lead proposes profiles and versions. A team machine runs a profile's checks and setup
-// only for the version approved for team machines, a personal machine only for the version its owner approved there,
-// and no machine a profile declined there; each profile shows each machine's state. A project's Environment revision
-// names the profiles its work needs.
+// Team › Machine profiles: the team's library of what a machine needs for a kind of work, for Owners and Admins. Each
+// profile is a numbered series of versions of checks (a command that exits 0, and how to install what it looks for), a
+// setup script and a teardown script. Owners and Admins create profiles, save new versions (which approves them for team
+// machines, with a passkey), remove them and decide proposals; a project's Lead proposes profiles and versions from the
+// project's Environment (`ProjectProfiles`). A team machine runs a profile's checks and setup only for the version
+// approved for team machines, a personal machine only for the version its owner approved there, and no machine a profile
+// declined there; each profile shows each machine's state. A project's Environment revision names the profiles its work
+// needs.
 import { Button } from '@gitspace/ui';
 import { Fingerprint01, Plus, Trash01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import { machineProfileHash, profileProposalStale, type MachineProfile, type MachineProfilesView, type MachineProfileVersion, type ProfileCheck, type ProfileDecider, type ProfileProposalView } from '@gitspace/protocol-environment';
-import { DEFAULT_PROJECT_ROLES, procedureStepUp, whyAccount } from '@gitspace/protocol/teams';
+import { procedureStepUp } from '@gitspace/protocol/teams';
 import { readinessText } from '../environment/ProjectProfiles.js';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import { useAccountDirectorySnapshot, useViewer } from '../SynchronizationProvider.js';
+import { useViewer } from '../SynchronizationProvider.js';
 import { useConfirmedChange } from './team-flows.js';
 import { ProfileOnMachine, profileOnMachine, type DecisionMachine } from './machine-profile-decisions.js';
 import { Act, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, Pill, Row, Rows, Section, Summary, refusalOf } from './team-kit.js';
 
 type Dialog =
-  | { kind: 'edit'; profile: MachineProfile | null; propose: boolean }
+  | { kind: 'edit'; profile: MachineProfile | null }
   | { kind: 'remove'; profile: MachineProfile }
   | { kind: 'team'; profile: MachineProfile }
   | { kind: 'proposal'; proposal: ProfileProposalView; current: MachineProfile | null };
 
 export function MachineProfilesPage() {
   const viewer = useViewer();
-  const leads = useAccountDirectorySnapshot().value?.projects.some((project) => project.viewerRole?.id === DEFAULT_PROJECT_ROLES.lead.id) ?? false;
   if (!viewer) return <Note>Loading who you are…</Note>;
-  const refusal = whyAccount(viewer.accountRole, 'account.resources');
-  return <MachineProfiles refusal={refusal} proposes={refusal !== null && leads} viewer={viewer} />;
+  return <MachineProfiles viewer={viewer} />;
 }
 
 /** Whether `profile`'s current version is the one approved for team machines. */
@@ -38,9 +36,8 @@ export function teamApproved(view: MachineProfilesView, profile: MachineProfile)
   return view.teamApprovals.some((approval) => approval.profileId === profile.id && approval.hash === profile.versions[0]?.hash);
 }
 
-/** `refusal`: why the viewer can't change the library or decide proposals (null: they can). `proposes`: the viewer
- * leads a project, so they propose profiles and versions instead. `viewer`: who decides on machines (null: no one). */
-export function MachineProfiles({ refusal, proposes = false, viewer = null }: { refusal: string | null; proposes?: boolean; viewer?: ProfileDecider | null }) {
+/** `viewer`: who decides on machines (null: no one). */
+export function MachineProfiles({ viewer = null }: { viewer?: ProfileDecider | null }) {
   const [view, setView] = useState<MachineProfilesView | null>(null);
   const [machines, setMachines] = useState<readonly DecisionMachine[]>([]);
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
@@ -62,10 +59,7 @@ export function MachineProfiles({ refusal, proposes = false, viewer = null }: { 
   return <div className="flex flex-col gap-8">
     <Section title="Library" scope="Team"
       description="A project's Environment names the profiles its work needs. Their checks run when a machine attaches to one of its workspaces, and placement prefers machines whose checks of the current version passed and where it is approved. A team machine runs a profile's checks and setup only for the version approved for team machines: an Owner's or Admin's save approves it, with their passkey, and so does approving a Lead's proposal. A personal machine runs them only for the version its owner approved there, and no machine runs a profile declined there. Nothing runs teardown yet. A new version clears every machine's readiness for the profile until its checks run again."
-      readOnly={proposes ? null : refusal}
-      actions={proposes
-        ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null, propose: true })}>Propose a profile</Button>
-        : refusal ? null : <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null, propose: false })}>New profile</Button>}>
+      actions={<Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setDialog({ kind: 'edit', profile: null })}>New profile</Button>}>
       {error ? <FlowError>{error}</FlowError> : null}
       {view === null ? error ? null : <Hint>Loading machine profiles…</Hint>
         : view.profiles.length === 0 ? <Hint>No machine profile yet.</Hint>
@@ -82,16 +76,14 @@ export function MachineProfiles({ refusal, proposes = false, viewer = null }: { 
               description={`${profile.summary ? `${profile.summary} · ` : ''}${ready === 1 ? 'Ready on 1 machine' : `Ready on ${ready} machines`}`}
               extra={open === profile.id ? <ProfileDetail profile={profile} view={view} machines={machines} viewer={viewer} nameOf={nameOf} onSaved={setView} /> : undefined}>
               <Button variant="ghost" size="compact" onClick={() => setOpen(open === profile.id ? null : profile.id)}>{open === profile.id ? 'Hide' : 'Show'}</Button>
-              {approved || refusal !== null ? null : <Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'team', profile })}>Approve for team machines</Button>}
-              {proposes
-                ? <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile, propose: true })}>Propose a version</Button>
-                : refusal ? null : <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile, propose: false })}>New version</Button>}
-              {proposes || refusal ? null : <Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} aria-label={`Remove ${profile.name}`} onClick={() => setDialog({ kind: 'remove', profile })} />}
+              {approved ? null : <Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'team', profile })}>Approve for team machines</Button>}
+              <Button variant="ghost" size="compact" onClick={() => setDialog({ kind: 'edit', profile })}>New version</Button>
+              <Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} aria-label={`Remove ${profile.name}`} onClick={() => setDialog({ kind: 'remove', profile })} />
             </Row>;
           })}</Rows>}
     </Section>
     <Section title="Proposals" scope="Team"
-      description="Profiles and versions a project's Lead proposed. An Owner or Admin approves one with their passkey, which saves it as the next version, by its proposer, and approves it for team machines; or declines it with a reason the proposer is told.">
+      description="Profiles and versions a project's Lead proposed from its Environment. An Owner or Admin approves one with their passkey, which saves it as the next version, by its proposer, and approves it for team machines; or declines it with a reason the proposer is told.">
       {view === null ? null : proposals.length === 0 ? <Hint>No proposal yet.</Hint>
         : <Rows label="Proposals">{[...waiting, ...proposals.filter((proposal) => proposal.status !== 'open')].map((proposal, index) => {
           const current = proposal.input.profileId === null ? undefined : view.profiles.find((profile) => profile.id === proposal.input.profileId);
@@ -106,11 +98,11 @@ export function MachineProfiles({ refusal, proposes = false, viewer = null }: { 
               proposal.status === 'approved' ? `Approved by ${nameOf(proposal.decidedBy)}` : null,
               proposal.status === 'declined' ? `Declined by ${nameOf(proposal.decidedBy)}: ${proposal.reason}` : null,
             ].filter(Boolean).join(' · ')}>
-            {proposal.status === 'open' && refusal === null ? <Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'proposal', proposal, current: current ?? null })}>Review</Button> : null}
+            {proposal.status === 'open' ? <Button variant="secondary" size="compact" onClick={() => setDialog({ kind: 'proposal', proposal, current: current ?? null })}>Review</Button> : null}
           </Row>;
         })}</Rows>}
     </Section>
-    {dialog?.kind === 'edit' ? <ProfileEditor profile={dialog.profile} propose={dialog.propose} onSaved={setView} onClose={() => { setDialog(null); void load(); }} /> : null}
+    {dialog?.kind === 'edit' ? <ProfileEditor profile={dialog.profile} propose={false} onSaved={setView} onClose={() => { setDialog(null); void load(); }} /> : null}
     {dialog?.kind === 'remove' ? <RemoveProfileDialog profile={dialog.profile} onSaved={setView} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'team' ? <TeamApproveFlow profile={dialog.profile} onSaved={setView} onClose={() => setDialog(null)} /> : null}
     {dialog?.kind === 'proposal' ? <ProposalFlow proposal={dialog.proposal} current={dialog.current} proposer={nameOf(dialog.proposal.by)} onSaved={setView} onClose={() => setDialog(null)} /> : null}
@@ -167,9 +159,10 @@ function TextBlock({ label, value, onChange, placeholder }: { label: string; val
   </label>;
 }
 
-/** A new profile (`profile` null) or a new version of one. An Owner's or Admin's save goes on to a passkey step, which
- * approves the version for team machines; a Lead's (`propose`) is sent as a proposal. */
-function ProfileEditor({ profile, propose, onSaved, onClose }: { profile: MachineProfile | null; propose: boolean; onSaved(view: MachineProfilesView): void; onClose(): void }) {
+/** A new profile (`profile` null) or a new version of one. An Owner's or Admin's save (Team › Machine profiles) goes on
+ * to a passkey step, which approves the version for team machines; a Lead's (`propose`, a project's Environment) is sent
+ * as a proposal. */
+export function ProfileEditor({ profile, propose, onSaved, onClose }: { profile: MachineProfile | null; propose: boolean; onSaved(view: MachineProfilesView): void; onClose(): void }) {
   const version = profile?.versions[0];
   const [name, setName] = useState(profile?.name ?? '');
   const [summary, setSummary] = useState(profile?.summary ?? '');

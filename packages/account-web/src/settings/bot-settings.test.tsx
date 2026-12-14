@@ -7,7 +7,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
-import { BotSettingsPage } from './bot-settings.js';
+import { BotSettingsPage, botPageOf } from './bot-settings.js';
 
 const rpc = vi.hoisted(() => ({
   botRpcClient: vi.fn(), getPerson: vi.fn(), updateBot: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn(), mcpAccess: vi.fn(),
@@ -78,10 +78,20 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'inference' | 'passkeys', onChanged = () => {}) {
+async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
   await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
   await settle();
 }
+
+it('opens a bot’s own page for an address from before the You pages, which named the team page', () => {
+  expect(botPageOf('inference')).toBe('my-inference');
+  expect(botPageOf('secrets')).toBe('my-secrets');
+  expect(botPageOf('approved-scripts')).toBe('my-scripts');
+  expect(botPageOf('my-secrets')).toBe('my-secrets');
+  // A page a bot lacks opens its Profile; MCP clients are part of its Sign-ins.
+  expect(botPageOf('machines')).toBe('profile');
+  expect(botPageOf('mcp')).toBe('passkeys');
+});
 
 it('shows and saves the bot’s own agent preferences, as the bot', async () => {
   rpc.agentGet.mockResolvedValue(ok({ text: 'Write release notes in the past tense.', revision: 2, updatedAt: stamp, updatedBy: 'theo' }));
@@ -120,7 +130,7 @@ it('shows the bot’s profile under its own header, and renames it as the viewer
 it('offers the bot API keys only, saved through its own client', async () => {
   rpc.providersList.mockResolvedValue(ok({ providers: [provider({ id: 'openai', name: 'OpenAI', supportsOAuth: false, loginable: false, supportsApiKey: true }), provider({ id: 'anthropic', name: 'Anthropic', supportsApiKey: true }), provider({ id: 'openai-codex', name: 'OpenAI Codex' })] }));
   rpc.providersUsage.mockResolvedValue(ok({ reports: [], errors: [] }));
-  await open('inference');
+  await open('my-inference');
   expect(document.body.querySelector('h1')?.textContent).toBe('Inference');
   expect(document.body.textContent).toContain('A bot can’t use a subscription: give it its own API key.');
   // Anthropic takes a key, so it is listed with no sign-in; Codex is a subscription only, so it is not.

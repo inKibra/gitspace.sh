@@ -37,14 +37,22 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   settings: '/settings',
 };
 
-/** Settings' pages, in the order its nav lists them. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'agent', 'passkeys', 'mcp', 'slack', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
+/** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
+ * also has), then the team's. `/settings?page=<id>` opens one. */
+export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'slack', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
   git: 'Git identity',
   defaults: 'Defaults',
   agent: 'Agent preferences',
+  'my-inference': 'Inference',
+  'my-plugins': 'Plugins',
+  'my-browsers': 'Browsers',
+  'my-skills': 'Skills',
+  'my-secrets': 'Secrets & values',
+  'my-scripts': 'Approved scripts',
+  'my-machines': 'Machines',
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
   slack: 'Slack',
@@ -69,20 +77,19 @@ export const SETTINGS_PAGE_PARAM = 'page';
 export const SETTINGS_BOT_PARAM = 'bot';
 /** People & roles opens Create bot with this name (`newBotUrl`). */
 export const NEW_BOT_PARAM = 'new-bot';
-/** Which side of its Team | Yours toggle a page whose resource is the team's or a person's opens on: `team` or `yours`
- * (`settings/scope.tsx`). */
-export const SETTINGS_SCOPE_PARAM = 'whose';
+/** `?whose=yours` named the Yours side of a team page's old Team | Yours toggle; it opens that page's You page, and
+ * `?whose=team` the team page. */
+const LEGACY_SCOPE_PARAM = 'whose';
+const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
 /** What a Settings page reads from its own URL; each leaves with its page. Inference: `profile` and `tab`. People & roles:
  * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. GitHub:
  * `github` and `message`, its callbacks' outcome. Git identity: `github-sign-in`, a GitHub sign-in to finish, and
- * `github` and `message`. Project Environment: `revision`, whose diff it opens with. A page with Team | Yours: `whose`. */
-const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', SETTINGS_SCOPE_PARAM] as const;
+ * `github` and `message`. Project Environment: `revision`, whose diff it opens with. An old `whose`. */
+const SETTINGS_PAGE_STATE = ['profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** `?section=` named Settings' tabs before its pages, and GitHub's callbacks still name one. Tabs whose page has another id. */
 const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
-/** The viewer's own pages before each became the Yours side of its resource's page (a bot's, with `bot`, its page). */
-const LEGACY_OWN_PAGES: Readonly<Record<string, SettingsPageId>> = { 'my-inference': 'inference', 'my-secrets': 'secrets', 'my-scripts': 'approved-scripts' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
 export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'environment', 'automations'] as const;
@@ -126,13 +133,16 @@ export function productRouteFromLocation(location: Pick<Location, 'pathname' | '
   return PRODUCT_ROUTES.find((route) => PATH_BY_ROUTE[route] === pathname) ?? 'agent';
 }
 
-/** The Settings page a Settings address opens: Slack for a Slack link, `?page=` (a viewer's own page from before Team |
- * Yours opens its resource's page, and Plugins on its Browsers tab opens Browsers), an old `?section=` tab, or an old
- * path; Profile otherwise. */
+/** The Settings page a Settings address opens: Slack for a Slack link, `?page=`, an old `?section=` tab, or an old path;
+ * Profile otherwise. An old `?whose=yours` opens the page's You page. Plugins on its old Browsers tab (the extension's
+ * links) opens You › Browsers, or Team › Browsers with `?whose=team`. */
 export function settingsPageFromLocation(location: Pick<Location, 'pathname' | 'search'>): SettingsPageId {
   const params = new URLSearchParams(location.search);
-  const page = namedSettingsPage(trimmedPath(location.pathname), params);
-  return page === 'plugins' && params.get('tab') === 'browsers' ? 'browsers' : page;
+  const named = namedSettingsPage(trimmedPath(location.pathname), params);
+  const browsersTab = named === 'plugins' && params.get('tab') === 'browsers';
+  const page = browsersTab ? 'browsers' : named;
+  const whose = params.get(LEGACY_SCOPE_PARAM);
+  return whose === 'yours' || (browsersTab && whose !== 'team') ? YOUR_PAGES[page] ?? page : page;
 }
 function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsPageId {
   const legacyPath = LEGACY_PAGE_PATHS[pathname];
@@ -141,7 +151,6 @@ function namedSettingsPage(pathname: string, params: URLSearchParams): SettingsP
   if (params.has(SLACK_LINK_PARAM)) return 'slack';
   const page = params.get(SETTINGS_PAGE_PARAM);
   if (isSettingsPageId(page)) return page;
-  if (page !== null && Object.hasOwn(LEGACY_OWN_PAGES, page)) return LEGACY_OWN_PAGES[page]!;
   const section = params.get('section');
   if (section !== null && Object.hasOwn(LEGACY_SECTION_PAGES, section)) return LEGACY_SECTION_PAGES[section]!;
   return isSettingsPageId(section) ? section : 'profile';
@@ -193,34 +202,17 @@ export function newBotUrl(name: string, url: URL = new URL(window.location.href)
 }
 
 /** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`,
- * `?page=my-inference`, Plugins on its Browsers tab, a Slack link on Profile); null when `url` is not Settings or
- * already has that form. A viewer's own old page opens its resource's page on Yours. */
+ * `?whose=`, Plugins on its Browsers tab, a Slack link on Profile); null when `url` is not Settings or already has that
+ * form. */
 export function canonicalSettingsUrl(url: URL): URL | null {
   if (productRouteFromLocation(url) !== 'settings' || projectSettingsFromLocation(url)) return null;
   const page = url.searchParams.get(SETTINGS_PAGE_PARAM);
   const opens = settingsPageFromLocation(url);
-  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && !url.searchParams.has('section')) return null;
+  if (url.pathname === PATH_BY_ROUTE.settings && page === opens && !url.searchParams.has('section') && !url.searchParams.has(LEGACY_SCOPE_PARAM)) return null;
   const next = settingsUrl(opens, new URL(url));
-  if (opens === 'browsers') next.searchParams.delete('tab');
-  if (page !== null && Object.hasOwn(LEGACY_OWN_PAGES, page) && !url.searchParams.has(SETTINGS_BOT_PARAM)) next.searchParams.set(SETTINGS_SCOPE_PARAM, 'yours');
+  next.searchParams.delete(LEGACY_SCOPE_PARAM);
+  if (opens === 'browsers' || opens === 'my-browsers') next.searchParams.delete('tab');
   return next;
-}
-
-/** `page` in Settings on the Yours side of its Team | Yours toggle: the viewer's own. */
-export function yoursSettingsUrl(page: SettingsPageId, url: URL = new URL(window.location.href)): URL {
-  const next = settingsUrl(page, url);
-  next.searchParams.set(SETTINGS_SCOPE_PARAM, 'yours');
-  return next;
-}
-
-/** The side of its Team | Yours toggle a Settings address opens a page on: `whose`, or Yours for a viewer's own page
- * from before the toggle (`?page=my-inference`), which the address becomes; null when it names none. */
-export function settingsScopeFromLocation(location: Pick<Location, 'search'>): 'team' | 'yours' | null {
-  const params = new URLSearchParams(location.search);
-  const whose = params.get(SETTINGS_SCOPE_PARAM);
-  if (whose === 'team' || whose === 'yours') return whose;
-  const page = params.get(SETTINGS_PAGE_PARAM);
-  return page !== null && Object.hasOwn(LEGACY_OWN_PAGES, page) && !params.has(SETTINGS_BOT_PARAM) ? 'yours' : null;
 }
 
 /** The project and page a project settings address (`/settings?project=<id>&page=<id>`) opens, Repositories for an
@@ -270,10 +262,10 @@ export function scriptApprovalFromPath(pathname: string): { scriptId: string; n:
   return match?.[1] === undefined || match[2] === undefined ? null : { scriptId: match[1], n: Number(match[2]) };
 }
 
-/** Settings › Browsers, where Chromes are paired and approved per project; `pairFor` opens the pairing dialog with
- * that project chosen. */
+/** You › Browsers, where the viewer pairs Chromes and approves them per project; `pairFor` opens the pairing dialog
+ * with that project chosen. */
 export function browserPluginsUrl(pairFor?: string): URL {
-  const url = settingsUrl('browsers');
+  const url = settingsUrl('my-browsers');
   if (pairFor) url.searchParams.set('pair', pairFor);
   return url;
 }

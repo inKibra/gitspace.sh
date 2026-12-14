@@ -1,11 +1,11 @@
 import type { RuntimeAccountBrowserRelayStatus } from '@gitspace/protocol-runtime';
-import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, TabsSubtlePanel } from '@gitspace/ui';
+import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Globe02, Settings01 } from '@untitledui/icons';
 import type { ReactElement } from 'react';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { formatRelativeTime } from './relative-time.js';
-import { ChromeOwnerBadge, useChromeScope } from './BrowserPlugins.js';
+import { ChromeOwnerBadge } from './BrowserPlugins.js';
 
 type Pairing = RuntimeAccountBrowserRelayStatus['pairings'][number];
 
@@ -24,12 +24,12 @@ function pairingState(pairing: Pairing): { label: string; color: 'green' | 'blue
 }
 
 /** The account's browsers as a live page: the paired Chromes the viewer sees (theirs and the team's; every one for
- * Owners and Admins), by Team | Yours, whether each is connected and how many agents use it now, and how many
- * workspaces have their cloud browser open. Pairing and approving Chromes happen in Settings → Plugins → Browsers. */
+ * Owners and Admins), each badged with whose it is, whether each is connected and how many agents use it now, and how
+ * many workspaces have their cloud browser open. Pairing and approving Chromes happen in Settings › Browsers. */
 export function BrowsersPage({ status, error, now, onConfigure }: BrowsersPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Browsers settings</Button>;
-  const chromeScope = useChromeScope(status, 'browsers-page-scope');
-  const listed = status?.pairings.filter(chromeScope.listed) ?? [];
+  // Other people's own Chromes are listed to those who manage the team's (Owners and Admins) only.
+  const listed = status?.pairings.filter((pairing) => status.teamManager || pairing.owner === null || pairing.yours) ?? [];
   const paired = listed.filter((pairing) => pairing.state === 'confirmed');
   const connected = paired.filter((pairing) => pairing.connected);
   const agents = paired.reduce((sum, pairing) => sum + pairing.agentsUsing, 0);
@@ -37,12 +37,10 @@ export function BrowsersPage({ status, error, now, onConfigure }: BrowsersPagePr
     <PageHeader kicker="Team" title="Browsers" description="The paired Chromes and cloud browsers agents use now: each paired Chrome, whether it is connected and how many agents use it, and the cloud browsers open. Browsers you signed in to GitSpace are under Settings › You › Passkeys and devices." actions={configure} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     {status === undefined ? error ? null : <p className="text-body text-muted-foreground">Loading paired Chromes…</p> : <>
-      <div className="pb-4">{chromeScope.tabs}</div>
-      <TabsSubtlePanel index={chromeScope.index} selectedIndex={chromeScope.index} idPrefix="browsers-page-scope">
       <p className="pb-4 text-caption text-muted-foreground">
         {connected.length} of {paired.length} {paired.length === 1 ? 'Chrome' : 'Chromes'} connected · {agents} {agents === 1 ? 'agent' : 'agents'} using them · {status.cloudWorkspaces} {status.cloudWorkspaces === 1 ? 'workspace has' : 'workspaces have'} the cloud browser open
       </p>
-      {listed.length === 0 ? <EmptyState icon={<Globe02 width={24} height={24} strokeWidth={1.5} />} title={chromeScope.scope === 'Team' ? 'No team Chrome' : 'No Chrome of yours'} description="Pair a Chrome in Settings → Plugins → Browsers so agents can use the sites you are signed in to." action={configure} />
+      {listed.length === 0 ? <EmptyState icon={<Globe02 width={24} height={24} strokeWidth={1.5} />} title="No Chrome paired" description="Pair a Chrome in Settings › Browsers so agents can use the sites you are signed in to." action={configure} />
         : <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
           {listed.map((pairing) => {
             const state = pairingState(pairing);
@@ -73,7 +71,6 @@ export function BrowsersPage({ status, error, now, onConfigure }: BrowsersPagePr
             </Card>;
           })}
         </div>}
-      </TabsSubtlePanel>
     </>}
   </PageCanvas>;
 }

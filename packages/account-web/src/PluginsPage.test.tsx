@@ -11,6 +11,7 @@ const browsers: BrowserPluginsState = {
   pair: async () => { throw new Error('Not paired in this test'); }, confirm: noop, updateChrome: noop, forget: noop, updateProject: noop,
 };
 const composioProps = {
+  scope: 'team',
   composioCatalog: { configured: true, toolkits: [] },
   onAuthorizeComposio: async () => 'https://connect.composio.dev/test',
   onReconnectComposio: async () => 'https://connect.composio.dev/reconnect',
@@ -104,26 +105,24 @@ describe('PluginsPage', () => {
     expect(html).toContain('>Reconnect<');
   });
 
-  it('opens a Member on their own plugins, with the team’s counted under Team', () => {
+  it('lists only the viewer’s own plugins on You › Plugins', () => {
     const now = new Date();
     const plugin = (scope: McpConnectionScope, id: string, label: string): McpConnectionRpcView => ({
       principalId: scope === 'team' ? 'account-a' : 'p-maya', scope, id, label, enabled: true,
       target: { kind: 'cloud' }, transport: { type: 'composio', toolkit: 'linear', connectedAccountId: `ca_${id}`, toolPolicy: { groups: { readOnly: true, write: true, destructive: true }, allow: [], deny: [] } }, timeoutMs: 30_000,
       status: 'expired', statusMessage: null, statusCheckedAt: now, serverFingerprint: null, serverVersion: null, revision: 1, createdAt: now, updatedAt: now,
     });
-    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="Crumb & Co"
+    const html = renderToStaticMarkup(<Toasts><PluginsPage kicker="User · You (Maya)"
       {...composioProps}
-      teamRefusal="Your account role (Member) can't manage team plugins and skills"
+      scope="personal"
       composioCatalog={{ configured: true, toolkits: [{ slug: 'linear', name: 'Linear', description: null, logoUrl: null, toolsCount: 12 }] }}
       projects={[{ id: 'crumb', name: 'Crumb' }]}
       connections={[plugin('team', 'ledger-linear', 'Ledger Linear'), plugin('personal', 'maya-linear', 'Maya’s Linear')]}
       grants={[]} machines={[]} onCreate={noop} onUpdate={noop} onDelete={noop} onSetGrant={noop} onRefresh={noop}
     /></Toasts>);
-    expect(html).toContain('Team · 1');
-    expect(html).toContain('Yours · 1');
+    expect(html).toContain('Your own plugins');
     expect(html).toContain('Maya’s Linear');
     expect(html).not.toContain('Ledger Linear');
-    expect(html).toContain('data-plugins-owner="personal"');
   });
 
   it('reads a server pinned to an offline machine as unavailable, with the reason', () => {

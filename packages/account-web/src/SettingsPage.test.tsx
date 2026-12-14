@@ -8,6 +8,7 @@ import type { AccountRole } from '@gitspace/protocol/teams';
 import { deploymentStatusFixture, failedUpdateFixture } from './App.js';
 import { parseRoleModel, RuntimeSettingsEditor, SourceSettings, type RuntimeSettingView, type SettingsMachineView, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage, type SettingsFrameProps } from './settings/pages.js';
+import { SETTINGS_PAGE_LABELS } from './routes.js';
 import { HandleContext, type HandleApi } from './handle.js';
 
 vi.mock('./rpc-client.js', () => ({ rpcClient: { people: { list: async () => ({ status: 'ok', value: [] }) } } }));
@@ -34,7 +35,8 @@ describe('Settings as a full page', () => {
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onBackToDefault: noop, onCheckCanonical: noop,
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
-  const surfaces: SettingsFrameProps['surfaces'] = { inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
+  const surfaces: SettingsFrameProps['surfaces'] = { 'my-plugins': <p>My plugins surface</p>, 'my-browsers': <p>My browsers surface</p>, 'my-skills': <p>My skills surface</p>, inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
+  const yourPages = ['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients', 'Slack'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
   const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
@@ -43,7 +45,7 @@ describe('Settings as a full page', () => {
     const root = document.createElement('div');
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('User · You (Robin Meadowlark)');
-    expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
+    expect(labels(root, 'you')).toEqual(yourPages);
     // The team's group is titled "Team · " and the team's name (its display name), never "Account".
     expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
     expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
@@ -56,28 +58,27 @@ describe('Settings as a full page', () => {
     expect(root.querySelector('main')?.textContent).toContain('meadowlark.');
   });
 
-  it('titles the groups “User · You (<name>)” and “Team · <team name>” for an Owner and a Member, and kicks each page with its group', () => {
+  it('titles the groups “User · You (<name>)” and “Team · <team name>”, and kicks each page with its group', () => {
     const root = document.createElement('div');
-    for (const role of ['owner', 'member'] as const) {
-      session.role = role;
-      root.innerHTML = renderToStaticMarkup(frame('profile'));
-      expect(root.querySelector('[data-settings-group="you"] > span')?.textContent, role).toBe('User · You (Robin Meadowlark)');
-      expect(root.querySelector('[data-settings-group="team"] > span')?.textContent, role).toBe('Team · Robin');
-      expect(root.querySelector('main')?.textContent, role).toContain('User · You (Robin Meadowlark)');
-      root.innerHTML = renderToStaticMarkup(frame('domains'));
-      expect(root.querySelector('main')?.textContent, role).toContain('Team · Robin');
-    }
-    session.role = 'owner';
+    root.innerHTML = renderToStaticMarkup(frame('profile'));
+    expect(root.querySelector('[data-settings-group="you"] > span')?.textContent).toBe('User · You (Robin Meadowlark)');
+    expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
+    expect(root.querySelector('main')?.textContent).toContain('User · You (Robin Meadowlark)');
+    root.innerHTML = renderToStaticMarkup(frame('my-secrets'));
+    expect(root.querySelector('main')?.textContent).toContain('User · You (Robin Meadowlark)');
+    expect(root.querySelector('main')?.textContent).toContain('Your own values');
+    root.innerHTML = renderToStaticMarkup(frame('domains'));
+    expect(root.querySelector('main')?.textContent).toContain('Team · Robin');
   });
 
-  it('lists the same groups for every role, and the Owners’ and Admins’ pages only to them, with no “My …” pages', () => {
+  it('lists your own pages for every role, and the team’s only to Owners and Admins: a Member’s nav has no Team group', () => {
     const root = document.createElement('div');
     for (const role of ['owner', 'admin', 'member'] as const) {
       session.role = role;
       root.innerHTML = renderToStaticMarkup(frame('profile'));
-      expect(labels(root, 'you')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Passkeys and devices', 'MCP clients', 'Slack']);
-      expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', ...(role === 'member' ? [] : ['GitHub', 'Domains', 'Source', 'Runtime', 'Audit log'])]);
-      expect(root.textContent).not.toMatch(/My (inference|secrets|approved scripts)/u);
+      expect(labels(root, 'you'), role).toEqual(yourPages);
+      expect(root.querySelector('[data-settings-group="team"]'), role).toEqual(role === 'member' ? null : expect.anything());
+      expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
     }
     session.role = 'owner';
   });
@@ -92,15 +93,20 @@ describe('Settings as a full page', () => {
     session.role = 'owner';
   });
 
-  it('opens a Member’s direct link to an Owners’ and Admins’ page on who manages it, never its controls', () => {
+  it('opens a Member’s direct link to any Team page on who manages it, never its controls', () => {
     const root = document.createElement('div');
     session.role = 'member';
-    for (const page of ['github', 'domains', 'source', 'runtime', 'audit'] as const) {
+    for (const page of ['people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'github', 'domains', 'source', 'runtime', 'audit'] as const) {
       root.innerHTML = renderToStaticMarkup(frame(page));
       expect(root.querySelector('main')?.textContent, page).toContain('Owners and Admins manage this');
-      expect(root.querySelector('main h1')?.textContent, page).toBe({ github: 'GitHub', domains: 'Domains', source: 'Source', runtime: 'Runtime', audit: 'Audit log' }[page]);
+      expect(root.querySelector('main')?.textContent, page).toContain('Team · Robin');
+      expect(root.querySelector('main h1')?.textContent, page).toBe(SETTINGS_PAGE_LABELS[page]);
       expect(root.querySelector('main button'), page).toBeNull();
+      expect(root.querySelector('main')?.textContent, page).not.toContain('surface');
     }
+    // Their own half of a team page opens.
+    root.innerHTML = renderToStaticMarkup(frame('my-browsers'));
+    expect(root.querySelector('main')?.textContent).toContain('My browsers surface');
     session.role = 'admin';
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('main')?.textContent).not.toContain('Owners and Admins manage this');
@@ -113,6 +119,14 @@ describe('Settings as a full page', () => {
     expect(plugins).not.toContain('Save changes');
     expect(renderToStaticMarkup(frame('profile'))).toContain('Save changes');
     expect(renderToStaticMarkup(frame('source'))).not.toContain('Save changes');
+  });
+
+  it('offers Run setup again on Team › Runtime, not on You › Defaults', () => {
+    expect(renderToStaticMarkup(frame('defaults'))).not.toContain('Run setup again');
+    expect(renderToStaticMarkup(frame('runtime'))).toContain('Run setup again');
+    session.role = 'member';
+    expect(renderToStaticMarkup(frame('runtime'))).not.toContain('Run setup again');
+    session.role = 'owner';
   });
 
   it('opens a page from its nav entry and leaves through Back to work', async () => {
