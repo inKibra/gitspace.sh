@@ -34,7 +34,7 @@ export function assistantCloudProcedures(env: Env, deviceId: string, viewer: Pro
     if (thread === '' || thread.length > THREAD_CHARACTERS) return refuse(`A thread is 1 to ${THREAD_CHARACTERS} characters`);
     try {
       const key: AssistantThreadKey = { surface: 'mcp', principalId: viewer.principalId, client: thread };
-      const reply = await askAssistant(env, { actor: { surface: 'mcp', deviceId }, viewer, key, question, channelProject: null, context: null, agent: true });
+      const reply = await askAssistant(env, { actor: { surface: 'mcp', deviceId }, viewer, key, question, channelProject: input.projectId ?? null, context: null, agent: true });
       const threadId = await assistantThreadId(key);
       const suggestions = reply.suggestions.map((suggestion) => {
         const args = ArgumentsSchema.parse(JSON.parse(suggestion.argumentsJson));
