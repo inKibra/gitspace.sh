@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { holdPhase } from './task-hold.test-support.js';
 import { createModels, createAssistantMessageEventStream, type Models, type Model, type Api, type AssistantMessage } from '@earendil-works/pi-ai';
 import { createConversationLifecycle, ConversationLifecycleDoc, type ConversationEvent } from './conversation-lifecycle.js';
+import { DurableJobsDoc } from './jobs.js';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
 import { SessionControlsDoc } from './session-controls.js';
 import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node';
@@ -367,5 +368,101 @@ test('Stop force-aborts unfinished foreground tasks when stopGraceMs is exceeded
     await lifecycle.stop(String(f.root.id));
     expect(abortTask).toHaveBeenCalledWith(fakeFgId, context);
     expect(reported.map(String).join('\n')).toContain('Stop grace period (25 ms) exceeded');
+  } finally { await f.harness.close(context); }
+}, 5000);
+
+test('wait does not drop an event whose watch notification arrives while check() is mid-commit (Quint BuggyWait race)', async () => {
+  const f = await fixture();
+  try {
+    // Hold the initial check()'s commit open while a watch callback fires concurrently, reproducing the
+    // 4-step BuggyWait counterexample where `if (checking) return;` silently lost the wakeup until timeoutMs.
+    const origWatchDoc = f.harness.watchDoc.bind(f.harness);
+    let notifyWatch: (() => void) | undefined;
+    vi.spyOn(f.harness, 'watchDoc').mockImplementation(async (doc, ...rest) => {
+      const w = await (origWatchDoc as (...args: unknown[]) => Promise<unknown>)(doc, ...rest) as { start(cb: () => unknown): void };
+      if ((doc as unknown) === ConversationLifecycleDoc && w) {
+        const origStart = w.start.bind(w);
+        w.start = cb => { notifyWatch = () => { void cb(); }; origStart(cb); };
+      }
+      return w as never;
+    });
+    const origCommit = f.root.commit.bind(f.root);
+    const enteredCheck = Promise.withResolvers<void>();
+    const releaseCheck = Promise.withResolvers<void>();
+    let commitCount = 0;
+    vi.spyOn(f.root, 'commit').mockImplementation(async (fn, ctx) => {
+      commitCount++;
+      // Commit #1 is wait()'s initial handleEvents cleanup; commit #2 is the first check() read.
+      if (commitCount === 2) {
+        const res = await origCommit(fn, ctx);
+        enteredCheck.resolve();
+        await releaseCheck.promise;
+        return res;
+      }
+      return origCommit(fn, ctx);
+    });
+    const origConv = f.harness.conversation.bind(f.harness);
+    vi.spyOn(f.harness, 'conversation').mockImplementation(async (id, ctx) => String(id) === String(f.root.id) ? f.root : origConv(id, ctx));
+
+    const event: ConversationEvent = { conversationId: String(f.root.id), requestId: 'race-evt', kind: 'command-completed', text: 'Job done' };
+    const waiting = f.lifecycle.wait(String(f.root.id), { timeoutMs: 30_000 });
+    await enteredCheck.promise;
+    // Write event directly while check() is still inside checking=true and fire watch callback mid-commit.
+    await origCommit(async tx => { (await tx.doc(ConversationLifecycleDoc, f.root.id)).events.push({ event }); }, context);
+    notifyWatch?.();
+    releaseCheck.resolve();
+    expect(await waiting).toEqual(event);
+  } finally { await f.harness.close(context); }
+}, 5000);
+
+test('wait with returnWhenIdle returns idle immediately when no background jobs or subagents are active', async () => {
+  const f = await fixture();
+  try {
+    const started = Date.now();
+    expect(await f.lifecycle.wait(String(f.root.id), { timeoutMs: 300_000, untilMessage: true, returnWhenIdle: true })).toEqual({ kind: 'idle' });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  } finally { await f.harness.close(context); }
+}, 5000);
+
+test('wait with returnWhenIdle wakes as idle when the last DurableJobsDoc job ends without a lifecycle event', async () => {
+  const f = await fixture();
+  try {
+    const job = {
+      jobId: 'job-1' as never,
+      requestId: 'req-1' as never,
+      taskId: '99' as never,
+      conversationId: String(f.root.id) as never,
+      projectId: 'proj' as never,
+      workspaceId: 'ws' as never,
+      machineId: 'm1' as never,
+      attachmentId: 'a1' as never,
+      generation: 1,
+    };
+    const nowIso = new Date().toISOString();
+    await f.root.commit(async tx => {
+      const doc = await tx.doc(DurableJobsDoc, f.root.id);
+      doc.records['job-1'] = {
+        acceptance: { status: 'accepted', job, acceptedAt: nowIso },
+        observation: { status: 'accepted', job, acceptedAt: nowIso },
+        args: { command: 'echo hi' },
+        fingerprint: 'fp',
+        spawningTask: 1 as never,
+        deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+        attemptId: 'att-1',
+        cancelRequested: false,
+        delivered: false,
+      };
+    }, context);
+
+    const waiting = f.lifecycle.wait(String(f.root.id), { timeoutMs: 300_000, untilMessage: true, returnWhenIdle: true });
+    // Give initial check() time to observe the active job and remain waiting.
+    await new Promise(resolve => setTimeout(resolve, 40));
+    // Mark the job terminal/delivered without delivering a lifecycle event (Quint jobEndsWithoutEvent).
+    await f.root.commit(async tx => {
+      const doc = await tx.doc(DurableJobsDoc, f.root.id);
+      doc.records['job-1'].delivered = true;
+      doc.records['job-1'].observation = { status: 'not-started', job, reason: 'cancelled', completedAt: new Date().toISOString() };
+    }, context);
+    expect(await waiting).toEqual({ kind: 'idle' });
   } finally { await f.harness.close(context); }
 }, 5000);

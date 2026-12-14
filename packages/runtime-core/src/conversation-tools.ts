@@ -244,7 +244,12 @@ export function createConversationTools(options: ConversationToolOptions) {
       output = 'Context rewound; immutable history retained.';
     } else if (input.tool === 'wait') {
       const args = RuntimeWaitArgumentsSchema.parse(input.args);
-      output = JSON.stringify(await options.lifecycle.wait(input.conversationId, { timeoutMs: args.timeoutMs ?? WAIT_MAX_MS, untilMessage: true, ...(input.signal ? { signal: input.signal } : {}) }));
+      output = JSON.stringify(await options.lifecycle.wait(input.conversationId, {
+        timeoutMs: args.timeoutMs ?? WAIT_MAX_MS,
+        untilMessage: true,
+        ...(args.timeoutMs === undefined ? { returnWhenIdle: true } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      }));
     } else throw new Error('Not a conversation tool');
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: output }] };
   };
