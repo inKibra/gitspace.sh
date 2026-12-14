@@ -2275,7 +2275,7 @@ describe('the account policy by account role', () => {
     expect((await skillIn(admin, 'personal', 'space-chain')).revision).toBe(1);
   });
 
-  it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and a team subscription is refused once two people are active', async () => {
+  it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and the team still signs in subscriptions', async () => {
     const owner = await account();
     const member = await person('member');
     const admin = await person('admin');
@@ -2291,7 +2291,7 @@ describe('the account policy by account role', () => {
     expect(parse((await call(admin, 'providers.list', { profileId: personalCredentialsId(member.principalId) })).text)).toMatchObject({ status: 'error' });
     expect(openai((await call(owner, 'providers.list', { profileId: 'default' })).text)).toEqual({ id: 'openai', hasAuth: false, accounts: [] });
 
-    expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic' })).text)).toMatchObject({ status: 'error', error: { data: { message: 'A subscription is personal once two or more people are active: connect it under Settings › Inference, Yours.' } } });
+    expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
     expect(parse((await call(member, 'personal.providers.login.start', { providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
   });
 
