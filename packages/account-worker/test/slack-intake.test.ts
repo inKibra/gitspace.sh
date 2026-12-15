@@ -10,7 +10,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { credentialProtocolBase64 } from '@gitspace/protocol';
-import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES } from '@gitspace/protocol/slack';
+import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_EVENTS, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_CHANNEL_EVENTS } from '@gitspace/protocol/slack';
 import { needsYouFor } from '../src/account-needs-you-rpc.js';
 import { assistantThread, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { project, teamModel, threadObject } from './assistant-fixtures.js';
@@ -365,14 +365,14 @@ describe('Slack’s Agents & AI Apps surface (A8)', () => {
     const offManifest = ManifestSchema.parse(JSON.parse(off.manifest));
     expect(offManifest.features.assistant_view).toBeUndefined();
     expect(offManifest.oauth_config.scopes.bot).toEqual(ALL_SCOPES);
-    expect(offManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim']);
+    expect(offManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim', ...SLACK_CHANNEL_EVENTS]);
     expect(off.app).toMatchObject({ assistantView: false, installation: { update: null } });
 
     const on = await vault().setSlackAssistantView(theo, { enabled: true });
     const onManifest = ManifestSchema.parse(JSON.parse(on.manifest));
     expect(onManifest.features.assistant_view?.assistant_description).toContain('what you can see in GitSpace');
     expect(onManifest.oauth_config.scopes.bot).toEqual(VIEW_SCOPES);
-    expect(onManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim', ...SLACK_ASSISTANT_VIEW_EVENTS]);
+    expect(onManifest.settings.event_subscriptions.bot_events).toEqual(['app_mention', 'message.im', 'message.mpim', ...SLACK_CHANNEL_EVENTS, ...SLACK_ASSISTANT_VIEW_EVENTS]);
     expect(JSON.parse(new URL(on.manifestUrl).searchParams.get('manifest_json') ?? '')).toEqual(JSON.parse(on.manifest));
     expect(on.app).toMatchObject({ assistantView: true, installation: { update: { scopes: ['assistant:write'], events: [...SLACK_ASSISTANT_VIEW_EVENTS] } } });
     expect((await vault().openAttention()).filter((row) => row.kind === 'slack-update').map((row) => row.kind === 'slack-update' ? row.slackUpdate : null)).toEqual([{ scopes: ['assistant:write'] }]);
