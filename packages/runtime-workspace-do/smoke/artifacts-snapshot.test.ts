@@ -6,7 +6,7 @@ import git from 'isomorphic-git';
 import fs from 'node:fs';
 import { copyNegotiation, NEGOTIATION_WINDOW, readAdvertisedRefs, SnapshotObjects, transferCommit, writeArtifactsSnapshot, type ArtifactsFetch, type GitHttpAuth, type RuntimeGitCheckpoint } from '../src/artifacts-snapshot.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, projectCode } from '../src/artifacts.js';
-import { planSnapshotMerge } from '../src/artifacts-merge.js';
+import { MARKER_SCAN_PATHS, planSnapshotMerge } from '../src/artifacts-merge.js';
 import { artifactsPushRefusal, artifactsPushSize, GitLfsSnapshotSchema, streamBytes } from '@gitspace/protocol-workspace';
 
 const text = new TextEncoder();
@@ -947,6 +947,36 @@ test('a merge where the cloud and the machine took the same commit reads none of
     expect(plan.mutations?.map(mutation => mutation.path)).toEqual(['machine-notes']);
   } finally { await f.close(); }
 });
+
+for (const scan of ['every uncommitted file', 'only recorded conflicts'] as const) test(`a machine with ${scan === 'every uncommitted file' ? 'as many uncommitted files as the marker scan takes' : 'one uncommitted file more than the marker scan takes'} has ${scan} read for markers`, async () => {
+  const f = await fixture();
+  try {
+    const blob = (value: string) => git.writeBlob({ fs, dir: f.dir, blob: text.encode(value) });
+    const marker = '<<<<<<< cloud\nours\n=======\ntheirs\n>>>>>>> machine\n';
+    // Three of the machine's uncommitted files matter: a recorded conflict still marked, one resolved, and a new marked file.
+    const bulk = MARKER_SCAN_PATHS - (scan === 'every uncommitted file' ? 3 : 2);
+    const files = (value: string) => Promise.all(Array.from({ length: bulk }, async (_, index) => ({ path: `file-${index}`, mode: '100644', type: 'blob' as const, oid: await blob(`${value} ${index}\n`) })));
+    const [marked, edited, resolved, fresh] = await Promise.all([blob(marker), blob(`${marker}edited\n`), blob('resolved\n'), blob(`${marker}new\n`)]);
+    const named = (still: string, was: string, more: string[]) => [{ path: 'still', oid: still }, { path: 'was', oid: was }, ...more.map(oid => ({ path: 'fresh', oid }))].map(entry => ({ ...entry, mode: '100644', type: 'blob' as const }));
+    const baseTree = await git.writeTree({ fs, dir: f.dir, tree: [...await files('before'), ...named(marked, marked, [])] });
+    const machineTree = await git.writeTree({ fs, dir: f.dir, tree: [...await files('after'), ...named(edited, resolved, [fresh])] });
+    const commit = (tree: string, parent: string) => git.writeCommit({ fs, dir: f.dir, commit: { tree, parent: [parent], author, committer: author, message: 'snapshot\n' } });
+    const baseCommit = await commit(baseTree, f.previous.worktreeCommit);
+    // HEAD is the base: everything the machine changed is uncommitted there.
+    const base: RuntimeGitCheckpoint = { ...f.previous, worktreeCommit: baseCommit, trackedWorktreeCommit: baseCommit, indexCommit: baseCommit, worktreeTree: baseTree, indexTree: baseTree, headCommit: baseCommit, conflicts: ['still', 'was'] };
+    const machineCommit = await commit(machineTree, baseCommit);
+    const machine: RuntimeGitCheckpoint = { ...base, checkpointRef: 'refs/gitspace/machines/cache/snapshot', worktreeCommit: machineCommit, trackedWorktreeCommit: machineCommit, indexCommit: machineCommit, worktreeTree: machineTree, indexTree: machineTree };
+    const reads: string[] = [];
+    const plan = await planSnapshotMerge({ ...f.repo, readBlob: async (oid: string) => { reads.push(oid); return f.repo.readBlob(oid); } }, base, base, machine);
+    if (scan === 'every uncommitted file') {
+      expect(reads).toHaveLength(MARKER_SCAN_PATHS);
+      expect(plan.conflicts).toEqual(['fresh', 'still']);
+    } else {
+      expect(reads.sort()).toEqual([edited, resolved].sort());
+      expect(plan.conflicts).toEqual(['still']);
+    }
+  } finally { await f.close(); }
+}, 20000);
 
 for (const publication of ['cloud', 'cache', 'initial', 'recovery'] as const) test(`${publication} marker scanning ignores non-text marker-like objects`, async () => {
   const f = await fixture();

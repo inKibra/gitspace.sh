@@ -148,6 +148,12 @@ export function resolveSnapshotConflictText(text: string, keep: 'cloud' | 'machi
   return resolved;
 }
 
+/** A publication reads for conflict markers the files its machine changed since its base and has not committed, while
+ * there are at most this many. Each read is a call to the repository, and a publication fails when one of them does.
+ * Past it (a merge of the base branch left unfinished in a working copy is thousands of files) only the paths already
+ * recorded as conflicted are read, so they still resolve; markers in any other of those files are not recorded as
+ * conflicts. */
+export const MARKER_SCAN_PATHS = 256;
 const snapshotTextLimit = 8 * 1024 * 1024;
 export function isSnapshotTextEntry(entry: Pick<Entry, 'type' | 'mode'>): boolean {
   return entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755');
@@ -192,9 +198,21 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
     if (!head) throw new Error('Missing machine HEAD commit');
     return new Set((await changedSnapshotEntries(repo, head.treeHash, machine.worktreeTree)).map(change => change.path));
   })();
+  /** Whether the machine's changes that would be read for markers are more than a publication reads. */
+  let scanTooLarge: Promise<boolean> | undefined;
+  const tooManyToScan = () => scanTooLarge ??= (async () => {
+    const local = await uncommitted();
+    let files = 0;
+    for (const change of await changedSnapshotEntries(repo, base.worktreeTree, machine.worktreeTree)) {
+      if ((!local || local.has(change.path)) && ++files > MARKER_SCAN_PATHS) return true;
+    }
+    return false;
+  })();
   const machineHasMarkers = async (path: string, entry: Entry | undefined) => {
     const local = await uncommitted();
-    return (!local || local.has(path)) && entryHasMarkers(entry);
+    if (local && !local.has(path)) return false;
+    if (!conflicts.has(path) && await tooManyToScan()) return false;
+    return entryHasMarkers(entry);
   };
   /** A worktree path's markers after this publication: added when present, a recorded conflict resolved when gone. */
   const updateMarkers = (path: string, marked: boolean) => {
