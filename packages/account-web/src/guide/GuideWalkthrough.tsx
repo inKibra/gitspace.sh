@@ -54,7 +54,7 @@ function Overview({ guide, lines }: { guide: WalkthroughGuide; lines: ReadonlyMa
   const kinds = [...new Set(guide.sections.map((section) => section.kind))];
   return <section data-walkthrough-overview="" className="mx-auto flex w-full max-w-5xl flex-col gap-5">
     <header className="flex flex-col gap-1">
-      <span className="text-caption text-muted-foreground">Change Guide · {plural(guide.sections.length, 'section')} · {plural(files, 'file')}</span>
+      <span className="text-caption text-muted-foreground">Review Guide · {plural(guide.sections.length, 'section')} · {plural(files, 'file')}</span>
       <h2 className="text-[28px] font-semibold leading-tight text-foreground">{guide.title}</h2>
     </header>
     <div className="flex flex-col gap-3">

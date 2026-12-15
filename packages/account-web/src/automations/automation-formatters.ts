@@ -9,7 +9,7 @@ export const NO_GITHUB: AutomationGitHub = { repository: null, bot: null };
 
 type BadgeColor = 'blue' | 'amber' | 'green' | 'gray' | 'red';
 export const RUN_STATE_COLOR: Record<AutomationRunState, BadgeColor> = { running: 'blue', queued: 'amber', finished: 'green', skipped: 'gray', failed: 'red' };
-export const MODE_LABEL: Record<AutomationMode, string> = { plan: 'Plan', code: 'Code', review: 'Review', ship: 'Ship' };
+export const MODE_LABEL: Record<AutomationMode, string> = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
 export const MODE_COLOR: Record<AutomationMode, 'indigo' | 'emerald' | 'violet' | 'amber'> = { plan: 'indigo', code: 'emerald', review: 'violet', ship: 'amber' };
 /** The actions a workspace's phase limits: the others start a workspace or message the project agent. */
 export const PHASE_ACTIONS: readonly AutomationAction['kind'][] = ['sendToLinked', 'messageWorkspace'];

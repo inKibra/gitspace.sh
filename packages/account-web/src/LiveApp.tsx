@@ -673,7 +673,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
 export function RuntimeInspector({ context }: { context: RuntimeInspectorContext }) {
   const viewer = useViewer();
   if (!viewer) return <EmptyState title="Loading Inspector…" description="Reading account settings." />;
-  return <LiveInspector projectId={context.snapshot.projectId} spaceId={context.snapshot.workspaceId} generation={context.scope.generation} reviewerId={viewer.principalId} sessionId={context.sessionId} scope={context.scope} workspaces={context.workspaces} onSelectWorkspace={(id) => selectInspection(context.snapshot.projectId, id)} onSetRelations={context.onSetRelations} refreshToken={context.snapshot.cursor} resourceRequest={context.resourceRequest} initialView={context.initialView} runtimeAvailable onAskAgent={context.onAskAgent} onGenerateChangeGuide={() => context.onAskAgent('Use the review-guide-narrator skill to generate or refresh the Change Guide.')} onClose={context.onClose} runtimeContext={context} />;
+  return <LiveInspector projectId={context.snapshot.projectId} spaceId={context.snapshot.workspaceId} generation={context.scope.generation} reviewerId={viewer.principalId} sessionId={context.sessionId} scope={context.scope} workspaces={context.workspaces} onSelectWorkspace={(id) => selectInspection(context.snapshot.projectId, id)} onSetRelations={context.onSetRelations} refreshToken={context.snapshot.cursor} resourceRequest={context.resourceRequest} initialView={context.initialView} runtimeAvailable onAskAgent={context.onAskAgent} onGenerateChangeGuide={() => context.onAskAgent('Use the review-guide-narrator skill to generate or refresh the Review Guide.')} onClose={context.onClose} runtimeContext={context} />;
 }
 
 

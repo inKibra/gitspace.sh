@@ -121,7 +121,7 @@ export function ChangeGuideSurface({ guide, reviewerId, review, goal, onSetAccep
     message: `Viewing r${shown.revision} of ${latest} · read-only: reading, accepting requirements and follow-ups happen on the latest revision.`,
     action: { label: 'Back to latest', onClick: () => setViewing(null) },
   } : null]);
-  if (!guide?.sections.length) return <Padded><EmptyState icon={ic(File02, 22)} title="No Change Guide" description="Ask the canonical agent to delegate a narrator grounded in the Journal and current diff." action={onGenerate ? <Button variant="secondary" size="compact" type="button" onClick={() => settle(onGenerate())}>Generate Change Guide</Button> : undefined} /></Padded>;
+  if (!guide?.sections.length) return <Padded><EmptyState icon={ic(File02, 22)} title="No Review Guide" description="Ask the canonical agent to delegate a narrator grounded in the Journal, artifacts, and current changes." action={onGenerate ? <Button variant="secondary" size="compact" type="button" onClick={() => settle(onGenerate())}>Generate Review Guide</Button> : undefined} /></Padded>;
   if (!shown) return <Padded>{revisionError ? <p role="alert" className="text-caption text-destructive">{revisionError}</p> : <p className="text-caption text-muted-foreground">Loading revision {shownRevision}…</p>}</Padded>;
   const readOnly = shown.revision !== latest;
   const reviewer = shown.reviewerStates.find((state) => state.reviewerId === reviewerId) ?? null;
@@ -145,7 +145,7 @@ export function ChangeGuideSurface({ guide, reviewerId, review, goal, onSetAccep
   return <ScrollArea ref={(element) => { scrollRef.current = element?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null; }} className="min-h-0 flex-1" viewportClassName="h-full">
     <GuideScrollRoot.Provider value={scrollRef}>
       <BlockActionsProvider actions={blockActions}><DocumentComments.Provider value={documentComments}><CommentMarginLayout columnMax={1120} notes={notes}>
-        <GuideDocument key={viewKey} guide={shown} kicker={`Change Guide · revision ${shown.revision}`} workspace={workspace} captures={captures} comparison={comparison} focusSection={focus}
+        <GuideDocument key={viewKey} guide={shown} kicker={`Review Guide · revision ${shown.revision}`} workspace={workspace} captures={captures} comparison={comparison} focusSection={focus}
           onLoadDiff={(path) => onLoadDiff(path, { revision: shown.revision })}
           actions={<>
             {list.length > 1 ? <GuideRevisionControls revisions={list} shown={shown.revision} since={since} reviewerId={reviewerId} onShow={(revision) => setViewing(revision === latest ? null : revision)} onSince={setChosenSince} /> : null}

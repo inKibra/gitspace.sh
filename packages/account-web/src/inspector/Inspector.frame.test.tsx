@@ -195,7 +195,7 @@ describe('Inspector journal', () => {
     expect(older.textContent).toContain('Replaced by Retry once');
 
     await click('§ Retry policy');
-    expect(container.querySelector('[aria-label="Inspector views"] [role="tab"][aria-selected="true"]')?.textContent).toMatch(/^Change Guide/u);
+    expect(container.querySelector('[aria-label="Inspector views"] [role="tab"][aria-selected="true"]')?.textContent).toMatch(/^Review Guide/u);
   });
 });
 

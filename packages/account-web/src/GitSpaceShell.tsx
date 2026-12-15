@@ -263,7 +263,7 @@ export interface GitSpaceShellProps {
 }
 
 export const STATUS_COLOR: Record<WorkspaceStatusColor, string> = { dim: 'var(--muted-foreground)', green: '#22c55e', blue: '#3b82f6', orange: '#f97316', red: '#ef4444' };
-export const PHASE_LABEL: Record<WorkspaceView['phase'], string> = { plan: 'Plan', code: 'Code', review: 'Review', ship: 'Ship' };
+export const PHASE_LABEL: Record<WorkspaceView['phase'], string> = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
 export const PHASES: readonly WorkspaceView['phase'][] = ['plan', 'code', 'review', 'ship'];
 export function workspacePhaseLabel(phase: WorkspaceView['phase'] | null | undefined): string {
   return phase === null ? 'Unassigned' : phase === undefined ? 'Phase unknown' : PHASE_LABEL[phase];

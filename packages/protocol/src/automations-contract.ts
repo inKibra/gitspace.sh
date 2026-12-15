@@ -270,7 +270,7 @@ export const AUTOMATION_EVENT_ACTIONS: Record<AutomationGitHubEvent, readonly st
 export const AUTOMATION_MODES = ['plan', 'code', 'review', 'ship'] as const;
 export type AutomationMode = (typeof AUTOMATION_MODES)[number];
 /** A label trigger starts on these labels, each naming the mode a started workspace begins in. */
-export const AUTOMATION_START_LABELS: Readonly<Record<string, AutomationMode>> = { 'gitspace:plan': 'plan', 'gitspace:code': 'code', 'gitspace:review': 'review', 'gitspace:ship': 'ship' };
+export const AUTOMATION_START_LABELS: Readonly<Record<string, AutomationMode>> = { 'gitspace:plan': 'plan', 'gitspace:work': 'code', 'gitspace:code': 'code', 'gitspace:review': 'review', 'gitspace:ship': 'ship' };
 
 /** What a watch trigger starts on (docs/AUTOMATIONS-DESIGN.md §4a): a published GitHub Release, a new tag, or a
  * deployment's status. Each arrives as an event: `release`, `tag` (or a tag `push` by webhook), `deployment_status`. */
@@ -421,7 +421,7 @@ export const AutomationActionSchema = z.discriminatedUnion('kind', [
     code: z.string().min(1).max(CODEMODE_CODE_MAX_BYTES).describe('JavaScript module exporting onEvent(event, state, ctx) (or default function).'),
     allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'read', workspaces: 'wake' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
     maxModelCalls: z.number().int().min(0).max(16).default(4).describe('Maximum model/search/image calls allowed in one invocation.'),
-    timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000).describe('Wall-clock execution limit for one isolate step in milliseconds.'),
+    timeoutMs: z.number().int().min(1_000).max(120_000).default(15_000).describe('Wall-clock execution limit for one isolate step in milliseconds (up to 120000ms).'),
     explanation: CodemodeExplanationSchema.optional().describe('Human-friendly summary, numbered pseudocode, and branching graph shown during approval and live runs.'),
   }).strict(),
 ]).describe('What the automation does.');

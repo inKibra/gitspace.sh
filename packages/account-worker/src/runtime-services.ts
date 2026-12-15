@@ -1442,7 +1442,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         }
       }
       if (input.tool === 'space_phase') {
-        const { phase } = RuntimeSpacePhaseArgumentsSchema.parse(input.args);
+        const parsedPhase = RuntimeSpacePhaseArgumentsSchema.parse(input.args).phase;
+        const phase = parsedPhase === 'work' ? 'code' : parsedPhase;
         // The agent moves as the person who started its turn, with their project role; a turn no person started is the
         // system's, which may move it. The workspace object enforces the phase rule against its stack; the runtime's
         // workspace document drives this agent.

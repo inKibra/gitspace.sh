@@ -41,7 +41,7 @@ export function GuideShareButton({ revision, shares }: { revision: number; share
   const create = () => run(async () => {
     const created = await shares.create(expiry === 'never' ? null : new Date(Date.now() + Number(expiry)).toISOString());
     setLinks((current) => [...current ?? [], created]);
-  }, 'Share Change Guide');
+  }, 'Share Review Guide');
   const revoke = (id: string) => run(async () => {
     await shares.revoke(id);
     setLinks((current) => current?.filter((link) => link.id !== id) ?? []);
@@ -51,7 +51,7 @@ export function GuideShareButton({ revision, shares }: { revision: number; share
     <Dialog open={open} onOpenChange={(next) => { if (!next && !pending) setOpen(false); }}>
       <DialogContent size="lg">
         <DialogHeader>
-          <DialogTitle>Share Change Guide</DialogTitle>
+          <DialogTitle>Share Review Guide</DialogTitle>
           <DialogDescription>The link shows this revision of the guide and its diffs, read-only. When every repository the guide covers is public, anyone with the link can read it; otherwise readers sign in with GitHub and must be able to read every one of them. Later revisions do not change the link.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">

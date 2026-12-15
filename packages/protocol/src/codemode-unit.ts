@@ -29,6 +29,7 @@ export const CODEMODE_MIN_TIMER_MS = 1_000;
 export const CODEMODE_MAX_TIMER_MS = 7 * 24 * 60 * 60_000;
 export const CODEMODE_MAX_TIMERS_PER_STEP = 4;
 export const CODEMODE_MAX_SUMMARY_CHARS = 400;
+export const CODEMODE_MAX_TIMEOUT_MS = 120_000;
 
 export const CODEMODE_MODES = ['plan', 'code', 'review', 'ship'] as const;
 
@@ -83,8 +84,8 @@ export const CodemodeManifestSchema = z.object({
   allow: CodemodeAllowSchema.default({ models: 'judge', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'none' }).describe('Explicit capability grants reviewed at approval time and enforced statically and at runtime.'),
   maxModelCalls: z.number().int().min(0).max(16).default(4)
     .describe('Maximum judge/completion/webSearch/generateImage calls allowed in a single invocation.'),
-  timeoutMs: z.number().int().min(1_000).max(30_000).default(15_000)
-    .describe('Wall-clock limit for one isolate invocation in milliseconds.'),
+  timeoutMs: z.number().int().min(1_000).max(CODEMODE_MAX_TIMEOUT_MS).default(15_000)
+    .describe('Wall-clock limit for one isolate invocation in milliseconds (up to 120000ms).'),
   explanation: CodemodeExplanationSchema.optional()
     .describe('Human-friendly summary, numbered pseudocode, and branching graph shown during approval and live inspection.'),
 }).strict();
@@ -227,6 +228,8 @@ export const SpaceApiDraftSchema = CodemodeManifestSchema.extend({
   visibility: SpaceApiVisibilitySchema.default('workspace')
     .describe('Who may call this API with a valid GitSpace session or service token: workspace (default) or project.'),
   enabled: z.boolean().default(true).describe('Whether the Space API should serve traffic immediately upon approval.'),
+  timeoutMs: z.number().int().min(1_000).max(CODEMODE_MAX_TIMEOUT_MS).default(60_000)
+    .describe('Wall-clock limit for one Space API HTTP request in milliseconds (default 60000ms, up to 120000ms).'),
 }).strict();
 export type SpaceApiDraft = z.infer<typeof SpaceApiDraftSchema>;
 export type SpaceApiDraftInput = z.input<typeof SpaceApiDraftSchema>;

@@ -130,7 +130,7 @@ const runtimeViews: Partial<Record<InspectorPermanentView, true>> = { overview: 
 
 const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }> = [
   { id: 'goal', label: 'Goal' },
-  { id: 'guide', label: 'Change Guide' },
+  { id: 'guide', label: 'Review Guide' },
   { id: 'overview', label: 'Relations' },
   { id: 'files', label: 'Files' },
   { id: 'artifacts', label: 'Drive' },

@@ -219,7 +219,7 @@ const ACTION_LABELS: Record<BlockActionName, string> = {
   stage: 'Adding to your message',
   record_decision: 'Recording a decision',
   send_to_agent: 'Sending to the agent',
-  open_guide_section: 'Opening the Change Guide',
+  open_guide_section: 'Opening the Review Guide',
   accept_requirement: 'Accepting a requirement',
   answer_question: 'Answering',
   open_url: 'Opening links',

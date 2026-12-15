@@ -270,7 +270,7 @@ it('starts a workspace in the chosen mode and model role, offering the roles of 
   await act(() => button('New automation').click());
   await type(field('input[aria-label="Name"]'), 'Review pull requests');
   await type(field<HTMLTextAreaElement>('textarea[aria-label="Instruction"]'), 'Review {{pull_request.html_url}}.');
-  await choose('Mode', 'Code');
+  await choose('Mode', 'Work');
   await act(() => field('[aria-label="Model role"]').click());
   const listboxes = [...document.body.querySelectorAll('[role="listbox"]')];
   expect([...listboxes.at(-1)?.querySelectorAll('[role="option"]') ?? []].map(option => option.textContent)).toEqual(['Default', 'Deep', 'Fast', 'Taste', 'reviewer']);
@@ -366,21 +366,21 @@ it('shows the phases of each automation that reaches a workspace, and saves the 
   const checks: AutomationView = { ...linked, id: 'checks', name: 'Failed checks', phases: ['review'] };
   await renderProject([linked, checks, { ...linked, id: 'mentions', name: 'Mentions', phases: ['code', 'review'] }, review]);
   const chips = [...document.body.querySelectorAll('button[aria-label^="Phases:"]')].map(chip => chip.textContent);
-  expect(chips).toEqual(['Every phase', 'Review only', 'Code · Review']);
+  expect(chips).toEqual(['Every phase', 'Review only', 'Work · Review']);
 
   await act(() => field('[aria-label="Phases: Review only. Edit"]').click());
-  expect(phases()).toEqual([['Plan', 'false', false], ['Code', 'false', false], ['Review', 'true', true], ['Ship', 'false', false], ['Every phase', 'false', false]]);
-  await act(() => button('Code').click());
-  expect(field('[aria-label="Phases readback"]').textContent).toContain('Code · Review.');
+  expect(phases()).toEqual([['Plan', 'false', false], ['Work', 'false', false], ['Review', 'true', true], ['Ship', 'false', false], ['Every phase', 'false', false]]);
+  await act(() => button('Work').click());
+  expect(field('[aria-label="Phases readback"]').textContent).toContain('Work · Review.');
   await act(async () => button('Save changes').click());
   expect(rpc.update).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'checks', draft: {
     name: 'Failed checks', trigger: checks.trigger, conditions: [], action: checks.action, enabled: true, phases: ['code', 'review'],
   } });
 
-  await act(() => field('[aria-label="Phases: Code · Review. Edit"]').click());
+  await act(() => field('[aria-label="Phases: Work · Review. Edit"]').click());
   await act(() => button('Plan').click());
   await act(() => button('Ship').click());
-  expect(phases().map(([label, pressed]) => [label, pressed])).toEqual([['Plan', 'true'], ['Code', 'true'], ['Review', 'true'], ['Ship', 'true'], ['Every phase', 'true']]);
+  expect(phases().map(([label, pressed]) => [label, pressed])).toEqual([['Plan', 'true'], ['Work', 'true'], ['Review', 'true'], ['Ship', 'true'], ['Every phase', 'true']]);
   await act(async () => button('Save changes').click());
   expect(rpc.update).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'mentions', draft: {
     name: 'Mentions', trigger: linked.trigger, conditions: [], action: linked.action, enabled: true,
@@ -395,7 +395,7 @@ it('records a workspace\'s exception when a cell leaves the automation\'s phases
   });
   await renderProject([{ ...linked, phases: ['review'] }]);
   const cell = (phase: string) => field(`[role="switch"][aria-label^="Review feedback in ${phase}"]`);
-  expect(['Plan', 'Code', 'Review', 'Ship'].map(phase => cell(phase).getAttribute('aria-checked'))).toEqual(['false', 'false', 'true', 'false']);
+  expect(['Plan', 'Work', 'Review', 'Ship'].map(phase => cell(phase).getAttribute('aria-checked'))).toEqual(['false', 'false', 'true', 'false']);
 
   await act(async () => cell('Review').click());
   expect(rpc.setException).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'feedback', workspaceId: 'ws-recovery', phase: 'review', enabled: false });
@@ -408,13 +408,13 @@ it('records a workspace\'s exception when a cell leaves the automation\'s phases
   expect(cell('Review').getAttribute('aria-label')).toBe('Review feedback in Review');
   expect(cell('Review').getAttribute('aria-checked')).toBe('true');
 
-  await act(async () => cell('Code').click());
+  await act(async () => cell('Work').click());
   expect(rpc.setException).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'feedback', workspaceId: 'ws-recovery', phase: 'code', enabled: true });
-  expect(cell('Code').getAttribute('aria-checked')).toBe('true');
+  expect(cell('Work').getAttribute('aria-checked')).toBe('true');
   await act(() => button('1 workspace exception').click());
-  await act(async () => field('[aria-label="Remove the exception for session-recovery in Code"]').click());
+  await act(async () => field('[aria-label="Remove the exception for session-recovery in Work"]').click());
   expect(rpc.setException).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'feedback', workspaceId: 'ws-recovery', phase: 'code', enabled: null });
-  expect(cell('Code').getAttribute('aria-checked')).toBe('false');
+  expect(cell('Work').getAttribute('aria-checked')).toBe('false');
   expect(container.textContent).toContain('No workspace exceptions');
 });
 
@@ -422,18 +422,18 @@ it('shows the workspace\'s phase a run reached, and a skip its phase decided apa
   const run = { projectId: 'project', automationId: 'feedback', automationName: 'Review feedback', trigger: 'github', event: 'pull_request_review_comment.created', subject: null, timeline: [], scheduledFor: at, startedAt: null, finishedAt: at, events: [] } satisfies Partial<AutomationRunView>;
   const trust = { label: '@bradleat has write access', passed: true };
   queries.set('runs', [
-    { ...run, id: 'by-phase', state: 'skipped', workspaceId: 'ws-recovery', phase: 'code', skipReason: 'phase', outcome: 'Skipped: session-recovery is in Code; it runs in Review', checks: [trust, { label: 'session-recovery is in Code; it runs in Review', passed: false }] },
+    { ...run, id: 'by-phase', state: 'skipped', workspaceId: 'ws-recovery', phase: 'code', skipReason: 'phase', outcome: 'Skipped: session-recovery is in Work; it runs in Review', checks: [trust, { label: 'session-recovery is in Work; it runs in Review', passed: false }] },
     { ...run, id: 'unlinked', state: 'skipped', workspaceId: null, phase: null, skipReason: null, outcome: 'Skipped: no linked workspace', checks: [trust] },
     { ...run, id: 'sent', state: 'finished', workspaceId: 'ws-recovery', phase: 'review', skipReason: null, outcome: 'Sent to session-recovery as a notice', checks: [trust] },
   ] satisfies AutomationRunView[]);
   await renderProject([linked]);
   const cells = (id: string) => [...field(`tr[data-run="${id}"]`).querySelectorAll('td')].map(cell => cell.textContent);
-  expect(cells('by-phase')).toEqual(['skipped · phase', 'Review feedbackSkipped: session-recovery is in Code; it runs in Review', 'Review feedbackpull_request_review_comment.created', 'session-recoveryin Code', '3h ago']);
+  expect(cells('by-phase')).toEqual(['skipped · phase', 'Review feedbackSkipped: session-recovery is in Work; it runs in Review', 'Review feedbackpull_request_review_comment.created', 'session-recoveryin Work', '3h ago']);
   expect(cells('unlinked')).toEqual(['skipped', 'Review feedbackSkipped: no linked workspace', 'Review feedbackpull_request_review_comment.created', '—', '3h ago']);
   expect(cells('sent')[3]).toBe('session-recoveryin Review');
 
   await act(() => field('tr[data-run="by-phase"]').click());
-  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('session-recovery was in Code');
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('session-recovery was in Work');
 });
 
 it('opens the run a link names with its batch of events, and runs an ended batch again as one new run', async () => {

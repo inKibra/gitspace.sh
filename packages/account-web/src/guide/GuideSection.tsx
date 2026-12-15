@@ -110,7 +110,7 @@ function FollowUp({ text, section, number, workspace }: { text: string; section:
   const stage = (action: 'issue' | 'message'): void => staging?.stage({
     key: key(action), kind: 'message',
     label: action === 'issue' ? `File an issue: ${text}` : `Follow up: ${text}`,
-    detail: `Change Guide §${number} ${section.title}`,
+    detail: `Review Guide §${number} ${section.title}`,
     payload: { followUp: text, sectionId: section.id, action: action === 'issue' ? 'file-issue' : 'message' },
   });
   const choice = relate?.workspaces.find((candidate) => candidate.id === target) ?? relate?.workspaces[0] ?? null;
