@@ -290,7 +290,8 @@ export function missingSlackScopes(scopes: readonly string[], assistantView: boo
   return [...SLACK_ASSISTANT_SCOPES, ...assistantView ? SLACK_ASSISTANT_VIEW_SCOPES : []].filter((scope) => !scopes.includes(scope));
 }
 
-/** The conversation a message was sent in, as read for its answer and never stored: the channel's name (null for a
+/** The conversation a message was sent in, as read for its answer or for a channel's `chatter`/`pulse` evaluation; the
+ * read itself is never stored (`slack-pulse.ts` says what `chatter` copies from it): the channel's name (null for a
  * direct message or when Slack did not say), its messages oldest first (who wrote each, optional Slack user id and ts,
  * and the text cut at CONTEXT_MESSAGE_CHARACTERS), and Slack's error code when they could not be read. */
 export interface SlackConversation {

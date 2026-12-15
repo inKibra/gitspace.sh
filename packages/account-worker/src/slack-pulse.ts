@@ -1,6 +1,9 @@
 // Layer B (Slack → Project Chatter) + Layer C (Ghost-backed threaded Slack updates) on settled channel activity.
 // Triggered by AccountCredentialsDO's settle alarm (~90s quiet, 5m max) ONLY for channels explicitly opted into
-// `chatter` or `pulse`. Never stores raw Slack transcripts.
+// `chatter` or `pulse`. What it stores of Slack: with `chatter`, linked teammates' new messages, word for word and up
+// to 800 characters, as a Project Chatter post (kept `CHATTER_RETENTION_MS` after its topic's last post). Nothing else:
+// the messages sent to the Decisions service and to a ghost (in memory only, `ghost.ts`) are not kept, and the
+// `slack_pulse_*` tables hold ids, times and a hash of the last post.
 import { z } from 'zod';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import { accountObject } from './account-objects.js';

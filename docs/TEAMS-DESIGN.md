@@ -349,9 +349,9 @@ resources a turn uses.
 - **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
   manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
   added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:
-  - **Where it answers.** A mention in a channel or group DM is answered to the asker alone, in the thread, with
-    **Share to channel** (which posts that answer for everyone, once, after a confirm). A direct message is answered
-    with a normal message. A group DM message is answered only when it mentions the bot.
+  - **Where it answers.** A mention in a channel or group DM is answered in the thread, for everyone there, after
+    anything private is sent to the asker alone. A direct message is answered with a normal message. A group DM
+    message is answered only when it mentions the bot.
   - **Who asks.** The asker is the person who linked that Slack user from a one-time link a reply sent them, else the
     person whose email equals the email Slack confirmed; anyone else is sent that link or told to use GitSpace. It
     answers with what that person can see in GitSpace.
@@ -359,14 +359,28 @@ resources a turn uses.
     asker, one workspace, one project or an overview is answered in sentences GitSpace writes from its records;
     anything else goes to the assistant's agent on the team's Default profile, with read-only tools only. A question
     that names nothing is about the thread's subject, else the one project the channel posts.
-  - **Slack context.** Only when someone mentions or messages the bot, it reads that thread, or the latest messages
-    before the question, for that answer. The agent is told it is untrusted text. No Slack message text is stored: a
+  - **Slack context.** When someone mentions or messages the bot, it reads that thread, or the latest messages
+    before the question, for that answer. The agent is told it is untrusted text. None of that text is stored: a
     thread keeps its subject, the agent's tool calls (never their results), the answers GitSpace wrote and suggestions,
-    for 14 days after its last activity. It does not subscribe to `message.channels` or `message.groups`.
-  - **Writes.** The bot changes nothing itself. A change the agent suggests is a **Do it** button only the asker can
-    press, from a Slack account they linked themselves, within 15 minutes; it runs as them, under their permissions,
-    with a passkey confirmation in GitSpace for a change that needs one. A prompt it sends to a workspace reports its
-    start and its end back to the thread.
+    for 14 days after its last activity.
+  - **Channel reading.** The manifest subscribes to `message.channels` and `message.groups`, so Slack sends every
+    message of every channel the bot is in; a channel's are discarded unless an Owner or Admin picked **Slack →
+    Project Chatter** or **Ghost thread updates** for it. With either picked, once a thread (or the channel outside
+    threads) is quiet for 90 seconds, 5 minutes at most, the bot reads the thread (up to 30 messages) or the channel's
+    latest 15 and sends the last 15, from anyone, to the Default profile's Decisions service; nothing sent is kept.
+    **Slack → Project Chatter:** when that service judges a linked teammate stated a decision, priority, constraint or
+    blocker, the new messages of linked teammates are copied word for word, up to 800 characters in all, into the
+    Chatter of the channel's first project, and kept until 90 days after their topic's last post; nobody else's are
+    copied. **Ghost thread updates:** when it judges a workspace's or the project's agent knows something the thread
+    needs, the last 12 messages (up to 4,000 characters) are put to a ghost of it, which lives in memory only and
+    fades 10 minutes after its last answer (no storage, no log); an answer a second model check finds worth posting
+    is posted in the thread as the agent's words, at most once every 30 minutes a thread. Clearing the kind on the
+    channel, or removing the channel, stops it; the Slack tables hold only channel and thread ids, times and a hash
+    of the last post.
+  - **Writes.** The bot changes nothing itself. A change the agent suggests is a **Do it** button: in a direct message
+    only the asker can press it, in a channel or group DM any teammate, from a Slack account they linked themselves,
+    within 15 minutes; it runs as whoever pressed it, under their permissions, with a passkey confirmation in GitSpace
+    for a change that needs one. A prompt it sends to a workspace reports its start and its end back to the thread.
   - **Older installs.** An app made from the manifest before the assistant lacks the history scopes: it answers
     mentions only, in fixed sentences, and the Owners and Admins get a Needs-you row to update the app and reinstall.
   - **Slack's Agents & AI Apps.** An Owner or Admin may turn it on in Settings (off by default). The manifest then adds

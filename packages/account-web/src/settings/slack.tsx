@@ -26,9 +26,18 @@ const SCOPE_REASONS: ReadonlyArray<readonly [string, string]> = [
   ['channels:read, groups:read', 'Find a channel you add by its name, and check that GitSpace is in it.'],
   ['app_mentions:read', 'Hear when someone mentions @GitSpace.'],
   ['users:read, users:read.email', 'Know who is asking: their Slack name, and the email Slack confirmed for them, matched to a person of the team.'],
-  ['channels:history, groups:history, im:history, mpim:history', 'Read threads and recent messages when @GitSpace is mentioned, and in channels you explicitly opt into Slack → Project Chatter or Ghost thread updates (message.channels / message.groups). Raw Slack messages are never stored.'],
+  ['channels:history, groups:history, im:history, mpim:history', 'Read the thread, or the latest messages before the question, when someone mentions @GitSpace or messages it, for that answer. In a channel added below with Slack → Project Chatter or Ghost thread updates picked, also read its threads and latest messages as people write. With message.channels and message.groups in the manifest, Slack sends GitSpace every message of every channel the app is in; GitSpace discards those of a channel with neither kind picked.'],
   ['mpim:read', 'See the group DMs @GitSpace is in; a group DM message is answered only when it mentions @GitSpace.'],
   ['assistant:write', 'Only with Agents & AI Apps on: set an assistant thread’s starter questions, its “is thinking…” status and its title.'],
+];
+
+/** What the two kinds that read a channel (`chatter`, `pulse`: `slack-pulse.ts` in the account worker) send and keep,
+ * for the Admin who picks them. */
+const CHANNEL_READING: readonly string[] = [
+  'Slack → Project Chatter and Ghost thread updates make GitSpace read this channel without being mentioned. Once a thread, or the channel outside threads, has been quiet for 90 seconds (5 minutes at most), GitSpace reads the thread (up to 30 messages) or the channel’s latest 15 messages, and sends the last 15 to the Decisions service of the team’s Default inference profile: everyone’s messages, people not linked to GitSpace included. GitSpace keeps none of what it sent.',
+  'Slack → Project Chatter: when that service judges that a teammate linked to GitSpace stated a decision, priority, constraint or blocker, GitSpace copies the new messages of linked teammates, word for word and up to 800 characters in all, into the Chatter of the first project picked above, where that project’s agents read them. They are kept until 90 days after their topic’s last post. Nobody else’s messages are copied.',
+  'Ghost thread updates: when that service judges that a workspace’s or the project’s agent knows something the thread needs, GitSpace puts the last 12 messages (up to 4,000 characters) to a ghost of it: a reader of that agent’s session that asks the Default profile’s model, lives in memory only and is gone 10 minutes after its last answer. GitSpace writes that question to no storage and no log. An answer a second model check finds worth posting is posted in the thread, as the agent’s words, at most once every 30 minutes a thread.',
+  'To stop either, clear it here and save, or remove the channel; GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.',
 ];
 
 export interface SlackProject { id: string; name: string }
@@ -101,7 +110,7 @@ export function SlackAppSettings({ projects }: { projects: readonly SlackProject
       : state.app ? `Credentials saved by ${state.app.credentialsBy}; not installed yet`
         : 'Not set up. An Owner or Admin creates the app in Slack from GitSpace’s manifest, then installs it.';
   return <Section title="Slack app" scope="Team"
-    description="One Slack bot for the team. It posts project updates to added channels, answers @GitSpace mentions publicly in the thread (with optional private details sent ephemerally first; DM @GitSpace for private convos), and can optionally ingest linked-user decisions into Project Chatter or post ghost-backed updates on settled threads. Changes suggested via Do it buttons run only when a linked teammate clicks them.">
+    description="One Slack bot for the team. It posts the kinds of updates picked for each channel it is added to. Mentioned in a channel or group DM, it answers in the thread for everyone there, after sending the asker alone anything private; sent a direct message, it answers there. It answers with what the asker can see in GitSpace. A change it suggests is made only when a teammate who linked their Slack account presses Do it, as that teammate and with their permissions. It reads what people write in a channel, without being mentioned, only with Slack → Project Chatter or Ghost thread updates picked for that channel.">
     {returned?.error ? <FlowError>{returned.error}</FlowError> : null}
     {problem ? <FlowError>{problem}</FlowError> : null}
     <Rows label="Slack app">
@@ -174,7 +183,7 @@ export function SlackAppSettings({ projects }: { projects: readonly SlackProject
       <dl className="mt-1 flex flex-col gap-1 text-caption">
         {SCOPE_REASONS.map(([scopes, reason]) => <div key={scopes}><dt className="font-medium text-foreground"><code>{scopes}</code></dt><dd className="text-muted-foreground">{reason}</dd></div>)}
       </dl>
-      <Hint>GitSpace stores no Slack message text: the messages it reads are given to that one answer. It keeps the answers it wrote, each asker’s Slack name and confirmed email, and what each thread is about.</Hint>
+      <Hint>What GitSpace keeps from Slack: the answers it wrote, each asker’s Slack name and confirmed email, what each thread is about, and, for a channel with Slack → Project Chatter picked, the messages of linked teammates it copied into the project’s Chatter. A message read for an answer is given to that one answer and not kept. Add or Edit a channel to see what the two reading kinds send and keep.</Hint>
     </details> : null}
     {installation ? <>
       <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
@@ -280,6 +289,7 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
       {projects.length ? <ChipPicker label="Projects" options={projects.map((project) => ({ id: project.id, label: project.name }))} picked={picked} onChange={setPicked} /> : <Hint>No projects yet.</Hint>}
       <span className="text-body font-medium text-foreground">Posts</span>
       <ChipPicker label="Posts" options={SLACK_POST_KINDS.map((kind) => ({ id: kind, label: SLACK_POST_LABEL[kind] }))} picked={kinds} onChange={setKinds} />
+      <div className="flex flex-col gap-1" data-slack-reading="">{CHANNEL_READING.map((sentence) => <Hint key={sentence}>{sentence}</Hint>)}</div>
       {change.error ? <FlowError>{change.error}</FlowError> : null}
     </>}
   </FlowDialog>;

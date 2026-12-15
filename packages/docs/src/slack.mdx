@@ -21,7 +21,7 @@ Owners and Admins set up the app under **Settings › Plugins › Slack app**. M
 
 The row then reads **Installed**, with who installed it and when. **What each Slack scope is for** lists every permission the manifest asks for and why.
 
-GitSpace stores no Slack message text. It reads messages only to answer someone who mentioned or messaged it, and keeps the answers it wrote, each asker's Slack name and confirmed email, and what each thread is about.
+GitSpace reads messages to answer someone who mentioned or messaged it, and keeps none of them: it keeps the answers it wrote, each asker's Slack name and confirmed email, and what each thread is about. It reads a channel without being mentioned only when an Owner or Admin picked **Slack → Project Chatter** or **Ghost thread updates** for that channel; see [Let GitSpace read a channel](#let-gitspace-read-a-channel) for what that sends and keeps.
 
 **Disconnect** revokes the bot's token in Slack and forgets the app's credentials and every channel. Setting it up again starts from pasting the credentials. People's Slack links stay in their own settings.
 
@@ -37,9 +37,22 @@ Invite the app to a channel first with `/invite @GitSpace`; GitSpace refuses a c
 
 - the **Channel**;
 - the **Projects** it posts about;
-- the **Posts** it receives: **Phase moves**, **Merged pull requests** and **Failed automation runs**.
+- the **Posts** it receives: **Phase moves**, **Merged pull requests** and **Failed automation runs**. **Slack → Project Chatter** and **Ghost thread updates** are different: they make GitSpace read the channel, as described below.
 
-Posts are fixed sentences GitSpace writes, such as "*Crumb* · checkout-flow moved into Review". No agent-written text is posted to a channel. A Slack failure never fails the action it reports.
+Phase moves, merged pull requests and failed automation runs are fixed sentences GitSpace writes, such as "*Crumb* · checkout-flow moved into Review". A Slack failure never fails the action it reports.
+
+## Let GitSpace read a channel
+
+Two kinds of **Posts** make GitSpace read what people write in a channel without being mentioned. Both are off unless an Owner or Admin picks them for that channel.
+
+Slack sends GitSpace every message of every channel the app is in. GitSpace discards the messages of a channel with neither kind picked.
+
+With either kind picked, once a thread (or the channel outside threads) has been quiet for 90 seconds, 5 minutes at most, GitSpace reads the thread (up to 30 messages) or the channel's latest 15 messages. It sends the last 15 to the **Decisions** service of the team's **Default** inference profile. That includes messages from people who are not linked to GitSpace. GitSpace keeps none of what it sent.
+
+- **Slack → Project Chatter.** When that service judges that a teammate linked to GitSpace stated a decision, priority, constraint or blocker, GitSpace copies the new messages of linked teammates into the Chatter of the first project picked for the channel. The copy is word for word, up to 800 characters in all, and that project's agents read it. It is kept until 90 days after its topic's last post. Messages from people not linked to GitSpace are never copied.
+- **Ghost thread updates.** When that service judges that a workspace's or the project's agent knows something the thread needs, GitSpace puts the last 12 messages (up to 4,000 characters) to a [ghost](/agent-workflow#chatter-and-ghosts) of it, which asks the Default profile's model. The ghost lives in memory only and is gone 10 minutes after its last answer; GitSpace writes its question to no storage and no log. If a second model check finds the answer worth posting, GitSpace posts it in the thread as the agent's words, at most once every 30 minutes a thread.
+
+To stop either, choose **Edit** on the channel, clear it and save, or choose **Remove**. GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.
 
 ## Link your Slack account
 
@@ -56,7 +69,7 @@ Your links are listed under **Slack links** on **Settings › Profile**. **Unlin
 
 ## Ask @GitSpace
 
-- **In a channel or group DM,** mention @GitSpace. The answer is visible only to you, in the thread. **Share to channel** posts it for everyone in the conversation, once.
+- **In a channel or group DM,** mention @GitSpace. It answers in the thread, where everyone in the conversation can see it. Anything private is sent to you alone first.
 - **In a direct message,** write to the app; no mention is needed.
 - **In Slack's assistant panel,** if an Owner or Admin turned on **Agents & AI Apps** under **Settings › Plugins › Slack app** and reinstalled the app, open GitSpace from the panel. A new thread offers starter questions such as "What is waiting on me?". Opened beside a channel that posts about one project, the thread starts with that project as its subject.
 
@@ -68,9 +81,9 @@ Questions about what is waiting on you, how a workspace or project is going, or 
 
 When the assistant finds a change that answers your question, such as sending a prompt to a workspace, the answer shows it with a one-sentence reason and a **Do it** button.
 
-- Only you can press it, from a Slack account you linked yourself. Anyone else is told the change was suggested for you.
-- It runs as you, with your role. The audit log records it as made through GitSpace in Slack.
-- A suggestion lasts 15 minutes and works once.
+- In a direct message only you can press it. In a channel or group DM any teammate can, from a Slack account they linked themselves.
+- It runs as the person who pressed it, with their role. The audit log records it as made through GitSpace in Slack.
+- A suggestion lasts 15 minutes and works once. A press GitSpace refuses, because that teammate isn't allowed to make the change, leaves it open for someone who is.
 - A change that needs your passkey (archiving, deleting, changing a base branch) asks you to confirm it in GitSpace by a time it names. The thread then says how it went.
 
 On success the message reads **Done:** and the change. A refusal or failure says why.

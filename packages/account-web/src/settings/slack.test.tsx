@@ -169,10 +169,10 @@ it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope
   expect(update).toContain('This install lacks assistant:write. Until it is updated, Slack’s Agents & AI Apps surface stays off');
   expect(update).toContain('Subscribes to assistant_thread_started, assistant_thread_context_changed');
   expect(update).not.toContain('message.im');
-  // What each scope is for, as the Admin allows it: history is read when someone asks or in channels opted into
-  // Slack → Project Chatter or Ghost thread updates, and no message text is stored.
+  // What each scope is for, as the Admin allows it: history is read when someone asks, and in channels with a
+  // reading kind picked; what GitSpace keeps is said, the Chatter copies included.
   const scopes = document.body.querySelector('[data-slack-scopes]')?.textContent ?? '';
-  expect(scopes).toContain('when @GitSpace is mentioned, and in channels you explicitly opt into');
-  expect(scopes).toContain('Raw Slack messages are never stored');
-  expect(scopes).toContain('GitSpace stores no Slack message text');
+  expect(scopes).toContain('when someone mentions @GitSpace or messages it, for that answer');
+  expect(scopes).toContain('GitSpace discards those of a channel with neither kind picked');
+  expect(scopes).toContain('the messages of linked teammates it copied into the project’s Chatter');
 });
