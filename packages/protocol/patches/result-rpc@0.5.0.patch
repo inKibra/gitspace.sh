@@ -1,7 +1,8 @@
 diff --git a/dist/client/client.js b/dist/client/client.js
+index 8e5b9ae29883760341e55dd1bf5ec9f8a8580281..1ae211df190a0a3b394ba8a38c9b1195f60fff6d 100644
 --- a/dist/client/client.js
 +++ b/dist/client/client.js
-@@ -60,6 +60,8 @@
+@@ -60,6 +60,8 @@ const createSkewMonitor = (contract, onEvent) => {
  	};
  	return {
  		reconcile: (result, serverContract) => {
@@ -10,7 +11,7 @@ diff --git a/dist/client/client.js b/dist/client/client.js
  			if (typeof serverContract !== "string" || serverContract.trim().length === 0) return err(ClientProtocolViolation({ reason: "version" }));
  			if (!mismatch(serverContract)) return result;
  			if (!result.isOk() && STALE_RECLASSIFIABLE_TAGS.has(result.error._tag)) return err(ClientStale({ reclassifiedFrom: result.error._tag }));
-@@ -198,6 +200,12 @@
+@@ -198,6 +200,12 @@ const subscribeProcedure = (procedure, path, input, transport, onEvent, skew, op
  				await response.body.cancel();
  			} catch {}
  		};
@@ -23,7 +24,7 @@ diff --git a/dist/client/client.js b/dist/client/client.js
  		const handshake = skew.reconcileStream(response.contract);
  		if (!handshake.isOk()) {
  			await cancelBody();
-@@ -206,7 +214,7 @@
+@@ -206,7 +214,7 @@ const subscribeProcedure = (procedure, path, input, transport, onEvent, skew, op
  		}
  		if (response.status < 200 || response.status >= 300 || !isStreamContentType(response.contentType) || !response.body) {
  			await cancelBody();
@@ -32,7 +33,7 @@ diff --git a/dist/client/client.js b/dist/client/client.js
  			return;
  		}
  		const reader = response.body.getReader();
-@@ -228,10 +236,6 @@
+@@ -228,10 +236,6 @@ const subscribeProcedure = (procedure, path, input, transport, onEvent, skew, op
  				if (signal.aborted) throw cancelled;
  				if (chunk.done) sourceClosed = true;
  				buffer += decoder.decode(chunk.value, { stream: !chunk.done });
@@ -43,7 +44,7 @@ diff --git a/dist/client/client.js b/dist/client/client.js
  				const lines = buffer.split("\n");
  				buffer = lines.pop() ?? "";
  				for (const line of lines) {
-@@ -247,10 +251,17 @@
+@@ -247,10 +251,17 @@ const subscribeProcedure = (procedure, path, input, transport, onEvent, skew, op
  					yield result;
  					if (!result.isOk()) return;
  				}
@@ -62,3 +63,140 @@ diff --git a/dist/client/client.js b/dist/client/client.js
  			}
  		} catch (failure) {
  			if (isCancelled(failure)) throw failure;
+diff --git a/dist/wire.js b/dist/wire.js
+index 8655432f8a29a16e6e439c694c4c8b8db709990d..6732551d5464cd7e27e3f3eef31806182dd409da 100644
+--- a/dist/wire.js
++++ b/dist/wire.js
+@@ -50,6 +50,14 @@ const scalarSchema = (value) => {
+ 	}
+ 	return schemaOf(typeof value, value);
+ };
++/** Replaces a codec's `schema` getter with its value on the first read: a contract digest reads it, construction does not. */
++const ownSchema = (codec, schema) => {
++	Object.defineProperty(codec, "schema", {
++		value: schema,
++		enumerable: true
++	});
++	return schema;
++};
+ const atPath = (issue, segment) => ({
+ 	...issue,
+ 	path: [segment, ...issue.path]
+@@ -152,7 +160,9 @@ const standard = (schema, options) => {
+ 	};
+ 	return {
+ 		kind: `standard(${schema["~standard"].vendor})`,
+-		schema: schemaOf("standard", schema["~standard"].vendor, externalSchemaId("Standard Schema", options)),
++		get schema() {
++			return ownSchema(this, schemaOf("standard", schema["~standard"].vendor, externalSchemaId("Standard Schema", options)));
++		},
+ 		encode: (input) => validate(input),
+ 		decode: validate
+ 	};
+@@ -163,7 +173,9 @@ const standard = (schema, options) => {
+ */
+ const serializable = (guard, options) => ({
+ 	kind: "serializable",
+-	schema: schemaOf("serializable", externalSchemaId("Serializable", options)),
++	get schema() {
++		return ownSchema(this, schemaOf("serializable", externalSchemaId("Serializable", options)));
++	},
+ 	encode: (input) => guard(input) && isWireValue(input) ? success(input) : failure("Expected a validated value supported by the wire serializer"),
+ 	decode: (value) => guard(value) && isWireValue(value) ? success(value) : failure("Expected a validated value supported by the wire serializer")
+ });
+@@ -193,7 +205,9 @@ const serializable = (guard, options) => ({
+ */
+ const codec = (options) => ({
+ 	kind: `codec(${options.wire.kind})`,
+-	schema: schemaOf("codec", externalSchemaId("codec", options), options.wire.schema),
++	get schema() {
++		return ownSchema(this, schemaOf("codec", externalSchemaId("codec", options), options.wire.schema));
++	},
+ 	encode: (input) => {
+ 		const encoded = options.encode(input);
+ 		if (!encoded.ok) return encoded;
+@@ -236,7 +250,9 @@ const nullCodec = {
+ };
+ const integer = (options = {}) => ({
+ 	kind: "integer",
+-	schema: schemaOf("integer", options.min ?? null, options.max ?? null),
++	get schema() {
++		return ownSchema(this, schemaOf("integer", options.min ?? null, options.max ?? null));
++	},
+ 	encode: (input) => validateInteger(input, options),
+ 	decode: (value) => validateInteger(value, options)
+ });
+@@ -248,7 +264,9 @@ const validateInteger = (value, options) => {
+ };
+ const literal = (expected) => ({
+ 	kind: "literal",
+-	schema: schemaOf("literal", scalarSchema(expected)),
++	get schema() {
++		return ownSchema(this, schemaOf("literal", scalarSchema(expected)));
++	},
+ 	encode: (input) => Object.is(input, expected) ? success(input) : failure(`Expected ${String(expected)}`),
+ 	decode: (value) => Object.is(value, expected) ? success(expected) : failure(`Expected ${String(expected)}`)
+ });
+@@ -256,13 +274,17 @@ const isEnumValue = (values, value) => typeof value === "string" && values.some(
+ /** A string literal union with the same contract identity as its expanded form. */
+ const enumCodec = (values) => ({
+ 	kind: "union",
+-	schema: schemaOf("union", values.map((value) => literal(value).schema)),
++	get schema() {
++		return ownSchema(this, schemaOf("union", values.map((value) => literal(value).schema)));
++	},
+ 	encode: (input) => isEnumValue(values, input) ? success(input) : failure(`Expected one of: ${values.join(", ")}`),
+ 	decode: (value) => isEnumValue(values, value) ? success(value) : failure(`Expected one of: ${values.join(", ")}`)
+ });
+ const array = (item) => ({
+ 	kind: "array",
+-	schema: schemaOf("array", item.schema),
++	get schema() {
++		return ownSchema(this, schemaOf("array", item.schema));
++	},
+ 	encode: (input) => {
+ 		if (!Array.isArray(input)) return failure("Expected an array");
+ 		const output = [];
+@@ -294,7 +316,9 @@ const array = (item) => ({
+ });
+ const union = (codecs) => ({
+ 	kind: "union",
+-	schema: schemaOf("union", codecs.map((codec) => codec.schema)),
++	get schema() {
++		return ownSchema(this, schemaOf("union", codecs.map((codec) => codec.schema)));
++	},
+ 	encode: (input) => {
+ 		for (const codec of codecs) {
+ 			const result = encodeUnknownWireValue(codec, input);
+@@ -312,14 +336,18 @@ const union = (codecs) => ({
+ });
+ const optional = (codec) => ({
+ 	kind: `optional(${codec.kind})`,
+-	schema: schemaOf("optional", codec.schema),
++	get schema() {
++		return ownSchema(this, schemaOf("optional", codec.schema));
++	},
+ 	optional: true,
+ 	encode: (input) => input === void 0 ? success(void 0) : codec.encode(input),
+ 	decode: (value) => value === void 0 ? success(void 0) : codec.decode(value)
+ });
+ const record = (codec) => ({
+ 	kind: `record(${codec.kind})`,
+-	schema: schemaOf("record", codec.schema),
++	get schema() {
++		return ownSchema(this, schemaOf("record", codec.schema));
++	},
+ 	encode: (input) => processRecord(input, codec, "encode"),
+ 	decode: (value) => processRecord(value, codec, "decode")
+ });
+@@ -349,7 +377,9 @@ const isPlainObject = (value) => {
+ };
+ const object = (shape) => ({
+ 	kind: "object",
+-	schema: schemaOf("object", Object.entries(shape).sort(([left], [right]) => left.localeCompare(right)).map(([key, codec]) => [key, codec.schema])),
++	get schema() {
++		return ownSchema(this, schemaOf("object", Object.entries(shape).sort(([left], [right]) => left.localeCompare(right)).map(([key, codec]) => [key, codec.schema])));
++	},
+ 	encode: (input) => {
+ 		return processObject(input, shape, "encode");
+ 	},
