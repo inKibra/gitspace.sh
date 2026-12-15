@@ -43,6 +43,10 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [watchRepository, setWatchRepository] = useState(watchSource?.repository ?? '');
   const [watchOn, setWatchOn] = useState<AutomationWatchOn>(watchSource?.on ?? 'release');
   const [watchEvery, setWatchEvery] = useState<AutomationWatchEvery>(watchSource?.every ?? 'daily');
+  const webhookSource = source?.trigger.kind === 'webhook' ? source.trigger : null;
+  const [webhookAuth, setWebhookAuth] = useState<'hmac-sha256' | 'oidc-or-hmac'>(webhookSource?.auth ?? 'hmac-sha256');
+  const [webhookSecretName, setWebhookSecretName] = useState(webhookSource?.secretName ?? '');
+  const [webhookSignatureHeader, setWebhookSignatureHeader] = useState(webhookSource?.signatureHeader ?? 'x-gitspace-signature-256');
   const [conditions, setConditions] = useState<readonly AutomationCondition[]>(source?.conditions ?? []);
   const [actionKind, setActionKind] = useState<ActionKind>(source?.action.kind ?? (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
   const [mode, setMode] = useState<AutomationMode | null>(source?.action.kind === 'startWorkspace' ? source.action.mode : initialTrigger === 'label' ? null : 'review');
@@ -98,6 +102,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const cronError = parsed && 'error' in parsed ? parsed.error : null;
   const trigger: AutomationTrigger = triggerKind === 'github' ? { kind: 'github', events: events.map(entry => ({ event: entry.event, actions: [...entry.actions] })) }
     : triggerKind === 'watch' ? { kind: 'watch', repository: watchRepository.trim() || null, on: watchOn, every: watchEvery }
+    : triggerKind === 'webhook' ? { kind: 'webhook', auth: webhookAuth, ...(webhookSecretName.trim() ? { secretName: webhookSecretName.trim() } : {}), signatureHeader: webhookSignatureHeader.trim() || 'x-gitspace-signature-256' }
     : triggerKind === 'label' ? { kind: 'label' } : triggerKind === 'schedule' ? { kind: 'schedule', cron } : { kind: 'manual' };
   const offered = automationConditionKinds(trigger);
   // Conditions the chosen events do not offer stay out of the draft.
@@ -122,7 +127,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const codemodeAnalysis = actionKind === 'codemode' ? analyzeCodemodeScript(codemodeCode, codemodeAllow) : null;
   const missingActions = triggerKind === 'github' ? events.filter(entry => AUTOMATION_EVENT_ACTIONS[entry.event].length > 0 && entry.actions.length === 0) : [];
   const emptyConditions = shownConditions.filter(missingValues);
-  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || (actionKind === 'messageWorkspace' && !workspaceId) || (actionKind === 'codemode' ? !codemodeCode.trim() || !(codemodeAnalysis?.ok ?? false) : !instruction.trim() || unknown.length > 0);
+  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || (triggerKind === 'webhook' && webhookAuth === 'hmac-sha256' && !webhookSecretName.trim()) || (actionKind === 'messageWorkspace' && !workspaceId) || (actionKind === 'codemode' ? !codemodeCode.trim() || !(codemodeAnalysis?.ok ?? false) : !instruction.trim() || unknown.length > 0);
   const errors: Partial<Record<EditorField, string>> = {};
   if (attempted && !draft.name) errors.name = 'Name the automation.';
   if (cronError) errors.cron = cronError;
@@ -307,6 +312,17 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
             Arrives at once when your GitHub App covers the repository and receives {watchOn === 'deployment' ? 'deployment statuses' : watchOn === 'tag' ? 'pushes' : 'releases'}; otherwise checked {AUTOMATION_WATCH_EVERY_LABEL[watchEvery].toLowerCase()}. Switching it on records what already exists, so it runs only on what comes after.
           </p>
         </> : null}
+        {triggerKind === 'webhook' ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field label="Edge auth"><Select value={webhookAuth} onValueChange={value => { if (value === 'hmac-sha256' || value === 'oidc-or-hmac') setWebhookAuth(value); }}>
+            <SelectTrigger aria-label="Edge auth" />{options([{ value: 'hmac-sha256', label: 'HMAC-SHA256 (project secret)' }, { value: 'oidc-or-hmac', label: 'HMAC-SHA256 or ES256 OIDC' }])}
+          </Select></Field>
+          <Field label="Signing secret name"><TextInput label="Signing secret name" value={webhookSecretName} onChange={setWebhookSecretName} mono placeholder="WEBHOOK_SECRET" /></Field>
+          <Field label="Signature header"><TextInput label="Signature header" value={webhookSignatureHeader} onChange={setWebhookSignatureHeader} mono placeholder="x-gitspace-signature-256" /></Field>
+          <p className="sm:col-span-3 text-caption text-muted-foreground">
+            Verified at the edge before entering the isolate (256 KiB cap, ±5 min replay window, 5 min delivery dedupe, hop-depth ≤ 1).
+            {source ? <> Endpoint: <span className="font-mono">POST /api/projects/{projectId}/webhooks/{source.id}</span></> : ' Save to get the webhook URL.'}
+          </p>
+        </div> : null}
         {triggerKind === 'manual' ? <p className="text-caption text-muted-foreground">It runs only when you choose Run now on its card.</p> : null}
         {triggerKind === 'schedule' ? errors.cron
           ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{errors.cron}</p>

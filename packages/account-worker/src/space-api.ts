@@ -17,6 +17,7 @@ import {
   SpaceApiDraftSchema,
   SpaceApiProposalSchema,
   analyzeCodemodeScript,
+  codemodeActionPermitted,
   codemodeVersionHash,
   type CodemodeChannelView,
   type CodemodeJson,
@@ -24,6 +25,7 @@ import {
   type SpaceApiDraft,
   type SpaceApiDraftInput,
   type SpaceApiProposal,
+  type SpaceApiSelfAction,
   type SpaceApiView,
 } from '@gitspace/protocol/codemode-unit';
 import { CodemodeStateStore, executeCodemodeUnit, type CodemodeHostServices } from './codemode-host.js';
@@ -86,8 +88,12 @@ export interface SpaceApiInvokeResult {
   readonly body: CodemodeJson;
   readonly summary: string;
   readonly receipt: CodemodeStepReceipt;
+  /** Populated only when the handler returned an allowed self-action that cleared the 4-layer host loop guard. */
+  readonly action?: SpaceApiSelfAction;
+  /** Populated when the handler requested a self-action that was blocked by capability grant or loop guard. */
+  readonly actionBlockedReason?: string;
+  readonly channel?: string;
 }
-
 export interface SpaceApiDryRunResult {
   readonly ok: boolean;
   readonly error?: string;
@@ -685,7 +691,7 @@ export class SpaceApiController {
 
     const targetChannel = (parsed.data.channel ?? channel).slice(0, CODEMODE_CHANNEL_MAX);
     const directives = [...(parsed.data.timer ? [parsed.data.timer] : []), ...(parsed.data.timers ?? [])];
-    const summary = parsed.data.summary ?? `HTTP ${parsed.data.status} ${input.request.route}`;
+    let summary = parsed.data.summary ?? `HTTP ${parsed.data.status} ${input.request.route}`;
 
     let stateChanged = false;
     let timerKey: string | null = null;
@@ -698,18 +704,46 @@ export class SpaceApiController {
       }
     });
 
+    // Evaluate optional opt-in self-wake action under capability grant + 4-layer deterministic host loop guard.
+    let permittedAction: SpaceApiSelfAction | undefined;
+    let actionBlockedReason: string | undefined;
+    if (parsed.data.action) {
+      const permError = codemodeActionPermitted(parsed.data.action, current.active.allow);
+      if (permError !== null) {
+        actionBlockedReason = permError;
+        summary = `${summary} · self-wake denied: ${permError}`.slice(0, 400);
+      } else {
+        const rawHop = input.request.headers?.['x-gitspace-hop-depth'] ?? input.request.headers?.['X-GitSpace-Hop-Depth'];
+        const hopDepth = rawHop !== undefined && Number.isFinite(Number(rawHop)) ? Math.max(0, Math.floor(Number(rawHop))) : 0;
+        const guard = this.store.checkAndRecordWake(SPACE_API_UNIT_ID, targetChannel, {
+          hopDepth,
+          now: finishedAt,
+          maxHopDepth: 1,
+          cooldownMs: 30_000,
+          maxPerHour: 10,
+          maxUnattendedStreak: 3,
+        });
+        if (!guard.allowed) {
+          actionBlockedReason = `${guard.code}: ${guard.message}`;
+          summary = `${summary} · loop guard: ${guard.message}`.slice(0, 400);
+        } else {
+          permittedAction = parsed.data.action;
+        }
+      }
+    }
+
     const receipt: CodemodeStepReceipt = {
       id: crypto.randomUUID(),
       unitId: SPACE_API_UNIT_ID,
       channel: targetChannel,
       trigger: `${input.request.method.toUpperCase()} ${input.request.route}`,
-      outcome: 'responded',
+      outcome: permittedAction ? 'acted' : actionBlockedReason ? 'skipped' : 'responded',
       summary,
       durationMs: run.durationMs,
       modelCalls: run.modelCalls,
       stateChanged,
       timerKey,
-      actionKind: null,
+      actionKind: permittedAction?.kind ?? null,
       branchNodeId: parsed.data.branchNodeId ?? null,
       calls: [...run.calls],
       at: finishedAt,
@@ -717,11 +751,22 @@ export class SpaceApiController {
     this.store.recordReceipt(receipt);
     return {
       status: parsed.data.status,
-      headers: parsed.data.headers ?? {},
+      headers: {
+        ...(parsed.data.headers ?? {}),
+        ...(actionBlockedReason ? { 'x-gitspace-loop-guard': actionBlockedReason.slice(0, 200) } : {}),
+      },
       body: (parsed.data.response ?? null) as CodemodeJson,
       summary,
       receipt,
+      ...(permittedAction ? { action: permittedAction } : {}),
+      ...(actionBlockedReason ? { actionBlockedReason } : {}),
+      channel: targetChannel,
     };
+  }
+
+  /** Resets the loop-guard unattended-wake streak & clears any breaker pause after a human interacts with this workspace. */
+  recordHumanInteraction(channel?: string): void {
+    this.store.recordHumanInteraction(SPACE_API_UNIT_ID, channel);
   }
 
   /** Fires any due timers armed by `onRequest` / `onTimer` on this workspace's Space API. */

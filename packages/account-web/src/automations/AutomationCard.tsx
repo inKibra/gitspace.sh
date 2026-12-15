@@ -20,6 +20,7 @@ function triggerReadback(automation: AutomationView, now: number): ReactNode {
     case 'label': return <>GitHub · label <CodeList values={Object.keys(AUTOMATION_START_LABELS)} last=" or " /> added to an issue or pull request</>;
     case 'github': return <>GitHub · {trigger.events.map((entry, index) => <span key={entry.event}>{index === 0 ? '' : ' · '}{AUTOMATION_EVENT_LABEL[entry.event].toLowerCase()}{entry.actions.length ? <> <CodeList values={entry.actions} last=", " /></> : null}</span>)}</>;
     case 'watch': return <>{AUTOMATION_WATCH_LABEL[trigger.on]} of <Code>{trigger.repository ?? 'this project\'s repository (its upstream for a fork)'}</Code> · checked {AUTOMATION_WATCH_EVERY_LABEL[trigger.every].toLowerCase()} unless the GitHub App delivers it</>;
+    case 'webhook': return <>Webhook · <Code>POST /api/projects/{automation.projectId}/webhooks/{automation.id}</Code> · {trigger.auth === 'oidc-or-hmac' ? 'HMAC-SHA256 or ES256 OIDC' : `HMAC-SHA256 (${trigger.secretName ?? 'unset'})`}</>;
     case 'schedule': {
       const next = automation.enabled && automation.proposal === null ? automation.nextRunAt : null;
       const described = describeAutomationSchedule(trigger.cron);

@@ -339,3 +339,117 @@ test('HTTP routes serve /.well-known/openid-configuration, per-space JWKS, and O
   expect(ok2.status).toBe(200);
   expect(await ok2.json()).toMatchObject({ pong: true, hits: 2, tenant: 'riverbend', msg: 'again' });
 });
+
+test('CodemodeStateStore 4-layer loop guard blocks hopDepth>1, cooldown, 3-wake breaker, and resets on human interaction', async () => {
+  const { CodemodeStateStore } = await import('../src/codemode-host.js');
+  const stub = env.PROJECT_AUTOMATIONS.get(env.PROJECT_AUTOMATIONS.idFromName(`loop-guard-test-${crypto.randomUUID()}`));
+  const results = await runInDurableObject(stub, async (_instance, state) => {
+    const store = new CodemodeStateStore(state.storage);
+    store.initTables();
+    const t0 = 1_700_000_000_000;
+    const rHop = store.checkAndRecordWake('u1', 'ch', { hopDepth: 2, now: t0 });
+    const r1 = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    const rCooldown = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0 + 5_000, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    const r2 = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0 + 35_000, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    const r3 = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0 + 70_000, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    const rBreaker = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0 + 105_000, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    store.recordHumanInteraction('u1', 'ch');
+    const rAfterHuman = store.checkAndRecordWake('u1', 'ch', { hopDepth: 0, now: t0 + 140_000, cooldownMs: 30_000, maxPerHour: 10, maxUnattendedStreak: 3 });
+    const d1 = store.checkAndRecordWebhookDedupe('u1', 'deliv-1', t0);
+    const d2 = store.checkAndRecordWebhookDedupe('u1', 'deliv-1', t0 + 10_000);
+    const d3 = store.checkAndRecordWebhookDedupe('u1', 'deliv-1', t0 + 6 * 60_000);
+    return { rHop, r1, rCooldown, r2, r3, rBreaker, rAfterHuman, d1, d2, d3 };
+  });
+  expect(results.rHop).toMatchObject({ allowed: false, code: 'LOOP_DEPTH_EXCEEDED' });
+  expect(results.r1).toMatchObject({ allowed: true, unattendedStreak: 1 });
+  expect(results.rCooldown).toMatchObject({ allowed: false, code: 'COOLDOWN_ACTIVE' });
+  expect(results.r2).toMatchObject({ allowed: true, unattendedStreak: 2 });
+  expect(results.r3).toMatchObject({ allowed: true, unattendedStreak: 3 });
+  expect(results.rBreaker).toMatchObject({ allowed: false, code: 'CIRCUIT_BREAKER_TRIPPED' });
+  expect(results.rAfterHuman).toMatchObject({ allowed: true, unattendedStreak: 1 });
+  expect(results.d1).toBe(false);
+  expect(results.d2).toBe(true);
+  expect(results.d3).toBe(false);
+});
+
+test('HTTP POST /api/projects/:projectId/webhooks/:automationId enforces HMAC-SHA256 edge auth, dedupe, and synchronous handshake response', async () => {
+  const projectId = `proj-wh-${crypto.randomUUID().slice(0, 8)}`;
+  const origin = 'https://studio.crumbco.example';
+  const secretName = 'RATE_WEBHOOK_SECRET';
+  const secretValue = 'super-secret-signing-key-2026';
+
+  // Seed project secret in ProjectSecretsDO
+  const secrets = env.PROJECT_SECRETS.get(env.PROJECT_SECRETS.idFromName(env.ACCOUNT_ID));
+  await secrets.bootstrap({ userId: env.ACCOUNT_ID, vaultKey: btoa(String.fromCharCode(...new Uint8Array(32).fill(9))) });
+  await secrets.put({ projectId, name: secretName, value: secretValue, updatedBy: 'u-admin' });
+
+  // Create enabled webhook codemode automation in ProjectAutomationsDO
+  const automations = env.PROJECT_AUTOMATIONS.get(env.PROJECT_AUTOMATIONS.idFromName(`${env.ACCOUNT_ID}:${projectId}`));
+  const created = await automations.create({
+    projectId,
+    draft: {
+      name: 'Rate sheet webhook',
+      trigger: { kind: 'webhook', auth: 'hmac-sha256', secretName, signatureHeader: 'x-gitspace-signature-256' },
+      conditions: [],
+      action: {
+        kind: 'codemode',
+        code: `export async function onEvent(evt, state = { count: 0 }) {
+          if (evt.body?.challenge) {
+            return { status: 200, response: { challenge: evt.body.challenge }, summary: 'Handshake challenge answered' };
+          }
+          return { state: { count: state.count + 1 }, response: { accepted: true, count: state.count + 1 }, summary: 'Recorded webhook #' + (state.count + 1) };
+        }`,
+        allow: CodemodeAllowSchema.parse({ models: 'none', workspaces: 'wake' }),
+        maxModelCalls: 0,
+        timeoutMs: 10_000,
+      },
+      enabled: true,
+    },
+    by: { principalId: 'u-admin', name: 'Maya' },
+  });
+  expect(created.status).toBe('ok');
+  if (created.status !== 'ok') return;
+  const webhookUrl = `${origin}/api/projects/${projectId}/webhooks/${created.value.id}`;
+
+  const sign = async (body: string) => {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secretValue), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)));
+    return 'sha256=' + [...mac].map(b => b.toString(16).padStart(2, '0')).join('');
+  };
+
+  // 1. Unsigned or bad signature rejected at edge with 401
+  const bad = await SELF.fetch(webhookUrl, { method: 'POST', body: JSON.stringify({ challenge: 'abc' }) });
+  expect(bad.status).toBe(401);
+
+  // 2. Valid HMAC handshake returns synchronous response
+  const challengeBody = JSON.stringify({ challenge: 'slack-verify-xyz' });
+  const hs = await SELF.fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-gitspace-signature-256': await sign(challengeBody), 'x-gitspace-delivery': 'd-hs-1' },
+    body: challengeBody,
+  });
+  expect(hs.status).toBe(200);
+  expect(await hs.json()).toEqual({ challenge: 'slack-verify-xyz' });
+
+  // 3. Replaying same deliveryId within 5 min returns deduplicated: true without incrementing state
+  const dup = await SELF.fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-gitspace-signature-256': await sign(challengeBody), 'x-gitspace-delivery': 'd-hs-1' },
+    body: challengeBody,
+  });
+  expect(dup.status).toBe(200);
+  expect(await dup.json()).toMatchObject({ ok: true, deduplicated: true });
+
+  // 4. Stale timestamp (>5 min) rejected with 401
+  const staleBody = JSON.stringify({ event: 'rates_updated' });
+  const stale = await SELF.fetch(webhookUrl, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-gitspace-signature-256': await sign(staleBody),
+      'x-gitspace-timestamp': String(Math.floor((Date.now() - 10 * 60_000) / 1000)),
+    },
+    body: staleBody,
+  });
+  expect(stale.status).toBe(401);
+});

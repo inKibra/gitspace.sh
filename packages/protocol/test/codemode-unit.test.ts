@@ -88,15 +88,16 @@ describe('codemode-unit static analyzer & contract', () => {
     expect(h1.startsWith('sha256:')).toBe(true);
   });
 
-  test('codemodeActionPermitted enforces allow.workspaces tiers', () => {
+  test('codemodeActionPermitted enforces allow.workspaces tiers and forbids automated setPhase to ship', () => {
     const none = CodemodeAllowSchema.parse({ workspaces: 'none' });
     const wake = CodemodeAllowSchema.parse({ workspaces: 'wake' });
     const manage = CodemodeAllowSchema.parse({ workspaces: 'manage-phase-and-wake' });
 
     expect(codemodeActionPermitted({ kind: 'sendToLinked', instruction: 'hi', wake: true, when: 'steer', orProjectAgent: false }, none)).not.toBeNull();
     expect(codemodeActionPermitted({ kind: 'sendToLinked', instruction: 'hi', wake: true, when: 'steer', orProjectAgent: false }, wake)).toBeNull();
-    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'ship' }, wake)).not.toBeNull();
-    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'ship' }, manage)).toBeNull();
+    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'review' }, wake)).not.toBeNull();
+    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'review' }, manage)).toBeNull();
+    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'ship' }, manage)).toContain('requires a person');
   });
 
   test('AutomationActionSchema parses kind: "codemode" with sensible defaults', () => {
