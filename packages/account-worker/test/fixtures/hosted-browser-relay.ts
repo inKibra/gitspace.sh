@@ -20,13 +20,14 @@ export async function answered<T>(answer: Promise<BrowserRelayAnswer<T>>): Promi
 type Driven = Pick<AccountBrowserRelay, 'fetch' | 'pair' | 'redeemPairingCode' | 'status' | 'confirm' | 'setChrome' | 'placement' | 'unpair' | 'execute' | 'secureFill' | 'scriptBegin' | 'projectSettings' | 'setProjectSettings' | 'retireWorkspace' | 'powers' | 'everything'>;
 
 /** A browser relay as tests drive it, every call as the Owner (`OWNER_VIEWER`, `OWNER_USE`; a project manager), a
- * refused answer throwing its message. `pair` starts a pairing for the Owner and redeems its short code, as GitSpace
- * and then the extension do, answering the pairing's details; `start` and `redeem` are those two steps apart. */
+ * refused answer throwing its message. `pair` starts a pairing for the Owner (with `owner` null, a team Chrome) and
+ * redeems its short code, as GitSpace and then the extension do, answering the pairing's details; `start` and `redeem`
+ * are those two steps apart. */
 export class HostedBrowserRelay {
   constructor(private readonly relay: Driven) {}
   fetch = (request: Request) => this.relay.fetch(request);
-  pair = async (trust: RuntimeBrowserTrust, endpoint: string) => {
-    const redeemed = await this.relay.redeemPairingCode((await this.relay.pair(trust, OWNER_VIEWER.principalId)).code, '198.51.100.1', endpoint);
+  pair = async (trust: RuntimeBrowserTrust, endpoint: string, owner: string | null = OWNER_VIEWER.principalId) => {
+    const redeemed = await this.relay.redeemPairingCode((await this.relay.pair(trust, owner)).code, '198.51.100.1', endpoint);
     if (!redeemed.ok) throw new Error(redeemed.message);
     return redeemed.value;
   };

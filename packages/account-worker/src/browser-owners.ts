@@ -3,7 +3,9 @@
 // Admins see every one. Its owner alone confirms, names and notes it, approves it for projects and gives it powers;
 // a team Chrome's Owners and Admins manage it, and a project's Leads, Owners and Admins approve it there. Its owner and
 // every Owner and Admin unpair it. A personal Chrome is used only in a turn of its owner or while they hold the
-// workspace; automations and bots' turns use team Chromes only.
+// workspace; automations and bots' turns use team Chromes only. A person makes one of their own Chromes their default;
+// a project's default is a team Chrome. A call naming no Chrome uses the person's, then the project's (`defaultChrome`).
+import type { RuntimeBrowserDefaultReason } from '@gitspace/protocol-runtime';
 import { PROCEDURE_POLICY, whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import { browserShareAccount } from './browser-share.js';
@@ -87,6 +89,29 @@ export function browserUnpairRefusal(chrome: OwnedChrome, viewer: BrowserViewer)
 export function browserApproveRefusal(chrome: OwnedChrome, viewer: BrowserViewer, projectManager: boolean): string | null {
   if (chrome.owner === null) return projectManager ? null : `Approving the team’s Chrome "${chrome.name}" in a project takes one of its Leads, an Owner or an Admin`;
   return chrome.owner === viewer.principalId ? null : `Only ${chrome.ownerName} approves "${chrome.name}" for projects: it is their Chrome`;
+}
+
+/** Why `chrome` may not be a project's default; null when it may: a team Chrome only, since a person's Chrome is used
+ * only in their own turns and the workspaces they hold. */
+export function browserProjectDefaultRefusal(chrome: OwnedChrome): string | null {
+  return chrome.owner === null ? null : `"${chrome.name}" is ${chrome.ownerName}’s Chrome, and a project’s default is a team Chrome: other people’s turns could not use it. ${chrome.ownerName} makes it their own default in Settings → You → Browsers`;
+}
+
+/** Why `viewer` may not make `chrome` their default Chrome; null when they may: it is their own. */
+export function browserPersonDefaultRefusal(chrome: OwnedChrome, viewer: BrowserViewer): string | null {
+  if (chrome.owner === viewer.principalId) return null;
+  return chrome.owner === null ? `"${chrome.name}" is the team’s Chrome, and your default is one of your own Chromes. A project’s Leads, Owners and Admins make a team Chrome the project’s default`
+    : `"${chrome.name}" is ${chrome.ownerName}’s Chrome, and your default is one of your own Chromes`;
+}
+
+/** The Chrome a call that names none uses, and why: among `usable` (the pairings approved for the project and available
+ * to the turn), the default of the person the turn acts for (`personDefault`), else the project's (`projectDefault`),
+ * else the only one; null when none of these picks one. */
+export function defaultChrome(usable: readonly string[], personDefault: string | null, projectDefault: string | null): { pairingId: string; why: RuntimeBrowserDefaultReason } | null {
+  if (personDefault !== null && usable.includes(personDefault)) return { pairingId: personDefault, why: 'person' };
+  if (projectDefault !== null && usable.includes(projectDefault)) return { pairingId: projectDefault, why: 'project' };
+  const [only, ...others] = usable;
+  return only !== undefined && others.length === 0 ? { pairingId: only, why: 'only' } : null;
 }
 
 /** Why a workspace's agents may not use `chrome` for `use` now, null when they may: a team Chrome always; a personal one

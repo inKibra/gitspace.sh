@@ -3,11 +3,11 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeAccountBrowserRelayStatus, RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
-import { accountBrowserStatus, confirmAccountBrowser, pairAccountBrowser, projectBrowserSettings, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
+import { accountBrowserStatus, confirmAccountBrowser, pairAccountBrowser, projectBrowserSettings, setDefaultAccountBrowser, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
 import { BrowserPlugins, PairChromeDialog, useBrowserPlugins, type PairChromeRequest } from './BrowserPlugins.js';
 
 vi.mock('./browser-relay-client.js', () => ({
-  accountBrowserStatus: vi.fn(), pairAccountBrowser: vi.fn(), confirmAccountBrowser: vi.fn(), updateAccountBrowser: vi.fn(), unpairAccountBrowser: vi.fn(),
+  accountBrowserStatus: vi.fn(), pairAccountBrowser: vi.fn(), confirmAccountBrowser: vi.fn(), updateAccountBrowser: vi.fn(), setDefaultAccountBrowser: vi.fn(), unpairAccountBrowser: vi.fn(),
   projectBrowserSettings: vi.fn(), updateProjectBrowserSettings: vi.fn(), downloadAccountBrowserExtension: vi.fn(),
 }));
 
@@ -131,30 +131,44 @@ it('forgets a Chrome from its card only after you confirm', async () => {
   expect(container.textContent).toContain('No Chrome of yours paired yet');
 });
 
-it('makes a Chrome approved in a project without a default that project’s default, and keeps an existing default and the other approvals’ powers', async () => {
+it('makes the first team Chrome approved in a project without a default that project’s default, and keeps an existing default and the other approvals’ powers', async () => {
   const other = '00000000-0000-4000-8000-000000000003';
-  settings.beta = { ...settings.beta!, defaultPairingId: other, browsers: [...settings.beta!.browsers, projectBrowser(other, 'Home Chrome', { note: 'personal', connected: false, approved: true, powers: ['debug'], powersSupported: false })] };
+  relay = status([confirmed(work, 'Work Chrome'), teamChrome(true)], 0, true);
+  const office = projectBrowser(team, 'Office Chrome', { owner: null, yours: false });
+  settings.alpha = { ...settings.alpha!, browsers: [...settings.alpha!.browsers, office] };
+  settings.beta = { ...settings.beta!, defaultPairingId: other, browsers: [...settings.beta!.browsers, office, projectBrowser(other, 'Hall Chrome', { owner: null, yours: false, note: 'shared', connected: false, approved: true, powers: ['debug'], powersSupported: false })] };
+  await render(null, null, 'team');
+  await act(() => button('Approve for projects').click());
+  await act(async () => byLabel('Approved in Alpha').click());
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: team, approvals: [{ pairingId: team, powers: [] }] });
+  expect(document.body.textContent).toContain('Project default');
+  await act(async () => byLabel('Approved in Beta').click());
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('beta', 5, { defaultPairingId: other, approvals: [{ pairingId: other, powers: ['debug'] }, { pairingId: team, powers: [] }] });
+});
+
+it('approves a Chrome of yours in a project without a default and leaves the project with none, offering no project Make default for it', async () => {
   await render();
   await act(() => button('Approve for projects').click());
   await act(async () => byLabel('Approved in Alpha').click());
-  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: work, approvals: [{ pairingId: work, powers: [] }] });
-  expect(document.body.textContent).toContain('Project default');
-  await act(async () => byLabel('Approved in Beta').click());
-  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('beta', 5, { defaultPairingId: other, approvals: [{ pairingId: other, powers: ['debug'] }, { pairingId: work, powers: [] }] });
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: null, approvals: [{ pairingId: work, powers: [] }] });
+  const dialog = document.body.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).not.toContain('Project default');
+  expect([...dialog?.querySelectorAll('button') ?? []].some(candidate => candidate.textContent === 'Make default')).toBe(false);
 });
 
-it('turns one power on for a Chrome in one project, keeping its other powers and the other approvals, and keeps powers when it becomes the default', async () => {
+it('turns one power on for a team Chrome in one project, keeping its other powers and the other approvals, and keeps powers when it becomes the default', async () => {
   const other = '00000000-0000-4000-8000-000000000003';
-  settings.alpha = { ...settings.alpha!, defaultPairingId: other, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true, powers: ['record'] }, projectBrowser(other, 'Home Chrome', { connected: false, approved: true, powers: ['storage'], powersSupported: false })] };
+  relay = status([teamChrome(true)], 0, true);
+  settings.alpha = { ...settings.alpha!, defaultPairingId: other, browsers: [projectBrowser(team, 'Office Chrome', { owner: null, yours: false, approved: true, powers: ['record'] }), projectBrowser(other, 'Hall Chrome', { owner: null, yours: false, connected: false, approved: true, powers: ['storage'], powersSupported: false })] };
   await render(null, null, 'all');
   await act(() => button('Manage Chrome').click());
   expect(document.body.querySelector('[aria-label="Powers in Beta"]')).toBeNull();
   expect(byLabel('Record video in Alpha').querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
   await act(async () => byLabel('Cookies and storage for approved sites in Alpha').click());
-  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: other, approvals: [{ pairingId: work, powers: ['record', 'storage'] }, { pairingId: other, powers: ['storage'] }] });
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: other, approvals: [{ pairingId: team, powers: ['record', 'storage'] }, { pairingId: other, powers: ['storage'] }] });
   expect(byLabel('Cookies and storage for approved sites in Alpha').querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
   await act(async () => button('Make default').click());
-  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 4, { defaultPairingId: work, approvals: [{ pairingId: work, powers: ['record', 'storage'] }, { pairingId: other, powers: ['storage'] }] });
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 4, { defaultPairingId: team, approvals: [{ pairingId: team, powers: ['record', 'storage'] }, { pairingId: other, powers: ['storage'] }] });
 });
 
 it('says an online Chrome’s extension must be updated to 5.11 for its powers to work', async () => {
@@ -216,7 +230,7 @@ it('pairs a Chrome in one stepper: a short code with its countdown, the fingerpr
   await act(async () => button('Finish').click());
   expect(updateAccountBrowser).toHaveBeenCalledWith(fresh, { name: 'Laptop Chrome' });
   expect(updateProjectBrowserSettings).toHaveBeenCalledTimes(1);
-  expect(updateProjectBrowserSettings).toHaveBeenCalledWith('beta', 5, { defaultPairingId: fresh, approvals: [{ pairingId: fresh, powers: [] }] });
+  expect(updateProjectBrowserSettings).toHaveBeenCalledWith('beta', 5, { defaultPairingId: null, approvals: [{ pairingId: fresh, powers: [] }] });
   expect(document.body.textContent).not.toContain('Use it in projects');
 });
 
@@ -270,15 +284,43 @@ function chromeCards(): Record<string, string> {
   return Object.fromEntries([...section.querySelectorAll('[data-slot="card"]')].map(card => [card.querySelector('[data-slot="card-title"]')?.lastElementChild?.textContent ?? '', card.textContent ?? '']));
 }
 
-it('lists only the viewer’s own Chromes on You › Browsers, and offers no Make default there', async () => {
-  relay = status([confirmed(work, 'Work Chrome'), teamChrome(true), anaChrome], 0, true);
+it('lists only the viewer’s own Chromes on You › Browsers, each with Your default or Make default, which sets or clears their default; their projects offer no project Make default', async () => {
+  const laptop = '00000000-0000-4000-8000-000000000006';
+  relay = status([{ ...confirmed(work, 'Work Chrome'), yourDefault: true }, { ...confirmed(laptop, 'Laptop Chrome'), yourDefault: false }, teamChrome(true), anaChrome], 0, true);
   settings.alpha = { ...settings.alpha!, browsers: [{ ...settings.alpha!.browsers[0]!, approved: true }] };
+  vi.mocked(setDefaultAccountBrowser).mockImplementation(async pairingId => {
+    relay = { ...relay, pairings: relay.pairings.map(pairing => pairing.yours ? { ...pairing, yourDefault: pairing.pairingId === pairingId } : pairing) };
+    return relay;
+  });
   await render();
-  expect(Object.keys(chromeCards())).toEqual(['Work Chrome']);
+  expect(Object.keys(chromeCards())).toEqual(['Work Chrome', 'Laptop Chrome']);
   expect(container.querySelector('[data-chromes-everyone]')).toBeNull();
-  await act(() => button('Manage Chrome').click());
+  expect(chromeCards()['Work Chrome']).toContain('Your default');
+  expect(chromeCards()['Laptop Chrome']).not.toContain('Your default');
+  await act(async () => byLabel('Make Laptop Chrome your default').click());
+  expect(setDefaultAccountBrowser).toHaveBeenLastCalledWith(laptop);
+  expect(chromeCards()['Laptop Chrome']).toContain('Your default');
+  expect(chromeCards()['Work Chrome']).not.toContain('Your default');
+  await act(async () => button('Clear default').click());
+  expect(setDefaultAccountBrowser).toHaveBeenLastCalledWith(null);
+  expect(Object.values(chromeCards()).some(text => text.includes('Your default'))).toBe(false);
+  await act(() => [...document.body.querySelectorAll('button')].find(candidate => candidate.textContent === 'Manage Chrome')?.click());
+  const dialog = document.body.querySelector('[role="dialog"]');
   expect(byLabel('Approved in Alpha').querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
-  expect([...document.body.querySelectorAll('button')].some(candidate => candidate.textContent === 'Make default')).toBe(false);
+  expect([...dialog?.querySelectorAll('button') ?? []].some(candidate => candidate.textContent === 'Make default')).toBe(false);
+});
+
+it('offers no personal default on Team › Browsers: a team Chrome is made a project’s default where its approvals are edited', async () => {
+  relay = status([{ ...confirmed(work, 'Work Chrome'), yourDefault: false }, teamChrome(true)], 0, true);
+  settings.alpha = { ...settings.alpha!, browsers: [...settings.alpha!.browsers, projectBrowser(team, 'Office Chrome', { owner: null, yours: false, approved: true })] };
+  await render(null, null, 'team');
+  expect(Object.keys(chromeCards())).toEqual(['Office Chrome']);
+  expect(chromeCards()['Office Chrome']).not.toContain('Make default');
+  expect(chromeCards()['Office Chrome']).not.toContain('Your default');
+  await act(() => button('Manage Chrome').click());
+  await act(async () => button('Make default').click());
+  expect(updateProjectBrowserSettings).toHaveBeenLastCalledWith('alpha', 3, { defaultPairingId: team, approvals: [{ pairingId: team, powers: [] }] });
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Project default');
 });
 
 it('lists an Owner’s Team › Browsers as the team’s Chromes, with another person’s under Everyone by name', async () => {

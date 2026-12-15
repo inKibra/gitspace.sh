@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { browserApproveRefusal, browserManageRefusal, browserOwnerRefusal, browserUnpairRefusal, browserUseRefusal, browserVisible, teamBrowserManager, type BrowserTeam, type BrowserUse, type BrowserViewer, type OwnedChrome } from './browser-owners.js';
+import { browserApproveRefusal, browserManageRefusal, browserOwnerRefusal, browserPersonDefaultRefusal, browserProjectDefaultRefusal, browserUnpairRefusal, browserUseRefusal, browserVisible, defaultChrome, teamBrowserManager, type BrowserTeam, type BrowserUse, type BrowserViewer, type OwnedChrome } from './browser-owners.js';
 import { browserPairingCode, browserUnbase64, RuntimeBrowserTrustSchema, RuntimeAccountBrowserPairingSchema, RuntimeAccountBrowserPairingCodeSchema, RuntimeAccountBrowserRelayStatusSchema, RuntimeAccountBrowserGrantSchema, RuntimeBrowserCaptureSchema, RuntimeSecureFillResultSchema, verifyRuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserAuthorization, type RuntimeAccountBrowserPairing, type RuntimeAccountBrowserRelayStatus, type RuntimeAccountBrowserSignedGrant, type RuntimeBrowserCapture, type RuntimeBrowserConnectedTab, type RuntimeBrowserOwner, type RuntimeBrowserShare, type RuntimeBrowserTrust, type RuntimeProjectBrowserSettings, type RuntimeSecureFillResult } from '@gitspace/protocol-runtime';
 // Comments (`browser-comments.ts`): your Chrome's in-page comment tool, and threads changed in a workspace.
 import { BROWSER_COMMENT_CROP_BYTES, RuntimeBrowserCommentChromeRequestSchema, type RuntimeBrowserCommentAuthor, type RuntimeBrowserCommentFilter, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentWrite } from '@gitspace/protocol-runtime';
@@ -54,6 +54,9 @@ type StoredPairing = z.infer<typeof Pairing>;
 function chromeName(pairing: StoredPairing): string { return pairing.name ?? `Chrome ${pairing.pairingId.slice(0, 8)}`; }
 /** The Chromes this release unpaired at its first start (`start`) that the Owners and Admins were not told of yet. */
 const UNPAIRED_NOTICE = 'browser.relay.unpaired-notice';
+/** A person's default Chrome, one per person in every project: the pairing id of one of their own Chromes, by their
+ * principal. No row: they have none. Read through `personDefault`, which drops one whose Chrome is no longer theirs. */
+const PERSON_DEFAULT = 'browser.relay.person-default:';
 /** Why a relay call a person made from GitSpace was refused or could not be done, as its HTTP route answers it. */
 export type BrowserRelayAnswer<T> = { ok: true; value: T } | BrowserRequestFailure;
 const Proof = z.object({ pairing: z.literal('client'), pairingId: z.string().uuid(), clientNonce: z.string().regex(/^[a-f0-9]{64}$/), publicKey: z.string().max(128), proof: z.string().max(128), code: z.string().max(256).optional() });
@@ -381,7 +384,29 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     return connection;
   }
   private async registry() { return Registry.parse(await this.ctx.storage.get('browser.relay.pairings') ?? { pairings: [] }); }
-  private async projectPreferences(projectId: string) { return ProjectSettings.parse(await this.ctx.storage.get(`browser.relay.project:${projectId}`) ?? { revision: 0, defaultPairingId: null, approvals: [] }); }
+  /** A project's stored approvals and default. A project's default is a team Chrome: a stored default naming a
+   * person's Chrome is moved when it is read, becoming its owner's default when they have none, and the project is left
+   * with no default (its revision bumped, as `unpair` does). */
+  private async projectPreferences(projectId: string) {
+    const key = `browser.relay.project:${projectId}`;
+    const stored = ProjectSettings.parse(await this.ctx.storage.get(key) ?? { revision: 0, defaultPairingId: null, approvals: [] });
+    const pairingId = stored.defaultPairingId;
+    if (pairingId === null) return stored;
+    const owner = (await this.registry()).pairings.find(pairing => pairing.pairingId === pairingId)?.ownerPrincipal ?? null;
+    if (owner === null) return stored;
+    const moved = { ...stored, revision: stored.revision + 1, defaultPairingId: null };
+    await this.ctx.storage.transaction(async tx => {
+      if (await tx.get(`${PERSON_DEFAULT}${owner}`) === undefined) await tx.put(`${PERSON_DEFAULT}${owner}`, pairingId);
+      await tx.put(key, moved);
+    });
+    return moved;
+  }
+  /** The default Chrome of person `principalId` among `pairings`: a confirmed Chrome of their own, else null. */
+  private async personDefault(principalId: string | null, pairings: readonly StoredPairing[]): Promise<string | null> {
+    if (principalId === null) return null;
+    const stored = z.string().uuid().optional().parse(await this.ctx.storage.get(`${PERSON_DEFAULT}${principalId}`));
+    return stored !== undefined && pairings.some(pairing => pairing.pairingId === stored && pairing.state === 'confirmed' && pairing.ownerPrincipal === principalId) ? stored : null;
+  }
   /** Whose each of `pairings` is, as the ownership rules read a Chrome (`browser-owners.ts`) and as GitSpace shows it,
    * and whether a principal is a bot. The team's people are read only when one of them is a person's. */
   private async owners(pairings: readonly StoredPairing[]) {
@@ -439,29 +464,50 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     return owner ? { principalId: owner.principalId, name: owner.name } : { name: chromeName(pairing) };
   }
   /** A project's Chromes as a workspace's agents and its Browser tab see them for `use` (`browser-owners.ts`): the
-   * team's, those of the people `use` names, and others' this project approved, each with why `use` cannot use it now. */
+   * team's, those of the people `use` names, and others' this project approved, each with why `use` cannot use it now,
+   * and the default Chrome of the person `use` acts as. */
   async projectSettings(projectId: string, use: BrowserUse) {
     const [preferences, registry] = await Promise.all([this.projectPreferences(projectId), this.registry()]);
     const confirmed = registry.pairings.filter(pairing => pairing.state === 'confirmed'), owners = await this.owners(confirmed), bot = owners.bot(use.actor);
     const seen = confirmed.filter(pairing => pairing.ownerPrincipal === null || pairing.ownerPrincipal === use.actor || use.holders.includes(pairing.ownerPrincipal) || preferences.approvals.some(item => item.pairingId === pairing.pairingId && item.generation === pairing.generation));
-    return this.settings(projectId, preferences, seen, pairing => ({ owner: owners.owner(pairing), yours: false, canApprove: false, unavailable: browserUseRefusal(owners.chrome(pairing), use, bot) }));
+    return this.settings(projectId, preferences, seen, await this.personDefault(use.actor, seen), pairing => ({ owner: owners.owner(pairing), yours: false, canApprove: false, unavailable: browserUseRefusal(owners.chrome(pairing), use, bot) }));
   }
   /** A project's Chromes as `viewer` sees them in Plugins → Browsers (`browserVisible`), each with whether they change
-   * its approval and powers here; `projectManager`: they are one of the project's Leads, an Owner or an Admin. */
+   * its approval and powers here, and `viewer`'s own default Chrome; `projectManager`: they are one of the project's
+   * Leads, an Owner or an Admin. */
   async projectSettingsFor(projectId: string, viewer: BrowserViewer, projectManager: boolean) {
     const [preferences, registry] = await Promise.all([this.projectPreferences(projectId), this.registry()]);
     const seen = registry.pairings.filter(pairing => pairing.state === 'confirmed' && browserVisible({ owner: pairing.ownerPrincipal }, viewer)), owners = await this.owners(seen);
-    return this.settings(projectId, preferences, seen, pairing => ({ owner: owners.owner(pairing), yours: pairing.ownerPrincipal === viewer.principalId, canApprove: browserApproveRefusal(owners.chrome(pairing), viewer, projectManager) === null, unavailable: null }));
+    return this.settings(projectId, preferences, seen, await this.personDefault(viewer.principalId, seen), pairing => ({ owner: owners.owner(pairing), yours: pairing.ownerPrincipal === viewer.principalId, canApprove: browserApproveRefusal(owners.chrome(pairing), viewer, projectManager) === null, unavailable: null }));
   }
-  /** A project's settings over the confirmed `pairings` a reader sees. A default whose Chrome was forgotten, re-paired
-   * or reset, or is not one they see, is no default for them. */
-  private settings(projectId: string, preferences: z.infer<typeof ProjectSettings>, pairings: StoredPairing[], reader: (pairing: StoredPairing) => Pick<RuntimeProjectBrowserSettings['browsers'][number], 'owner' | 'yours' | 'canApprove' | 'unavailable'>) {
+  /** A project's settings over the confirmed `pairings` a reader sees, with the reader's person default
+   * (`personDefault`). A project default whose Chrome was forgotten, re-paired or reset, or is not one they see, is no
+   * default for them. */
+  private settings(projectId: string, preferences: z.infer<typeof ProjectSettings>, pairings: StoredPairing[], personDefaultPairingId: string | null, reader: (pairing: StoredPairing) => Pick<RuntimeProjectBrowserSettings['browsers'][number], 'owner' | 'yours' | 'canApprove' | 'unavailable'>) {
     const approval = (pairing: StoredPairing) => preferences.approvals.find(item => item.pairingId === pairing.pairingId && item.generation === pairing.generation);
     const defaultPairingId = pairings.some(pairing => pairing.pairingId === preferences.defaultPairingId && approval(pairing)) ? preferences.defaultPairingId : null;
-    return RuntimeProjectBrowserSettingsSchema.parse({ projectId, revision: preferences.revision, defaultPairingId, browsers: pairings.map(pairing => {
+    return RuntimeProjectBrowserSettingsSchema.parse({ projectId, revision: preferences.revision, defaultPairingId, personDefaultPairingId, browsers: pairings.map(pairing => {
       const approved = approval(pairing), connection = this.connection(pairing.pairingId);
       return { pairingId: pairing.pairingId, generation: pairing.generation, name: chromeName(pairing), note: pairing.note, connected: !!connection, approved: !!approved, takeover: connection?.takeover === true, powers: approved?.powers ?? [], powersSupported: connection?.powers === true, secureInput: connection?.secureInput === true, ...reader(pairing) };
     }) });
+  }
+  /** `viewer` makes one of their own Chromes their default (`browserPersonDefaultRefusal`), or with null has none. It is
+   * theirs in every project; a call uses it only where it is approved and available (`placement`). */
+  async setPersonDefault(viewer: BrowserViewer, pairingId: string | null): Promise<BrowserRelayAnswer<RuntimeAccountBrowserRelayStatus>> {
+    const key = `${PERSON_DEFAULT}${viewer.principalId}`;
+    if (pairingId === null) await this.ctx.storage.delete(key);
+    else {
+      const refused = await this.refusal(viewer, pairingId, browserPersonDefaultRefusal);
+      if (refused) return refused;
+      const set = await this.ctx.blockConcurrencyWhile(async () => {
+        const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId);
+        if (pairing?.state !== 'confirmed' || pairing.ownerPrincipal !== viewer.principalId) return false;
+        await this.ctx.storage.put(key, pairingId);
+        return true;
+      });
+      if (!set) return { ok: false, status: 409, code: 'PERSON_DEFAULT_REJECTED', message: 'Only a paired Chrome of yours whose fingerprint you confirmed can be your default' };
+    }
+    return { ok: true, value: await this.status(viewer) };
   }
   /** `viewer` changes a project's approvals, their powers and its default, as `projectSettingsFor` showed them: each
    * approval they add, remove or give other powers takes `browserApproveRefusal` (a personal Chrome's owner alone; a team
@@ -495,11 +541,14 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       }
       const removed = current.approvals.filter(prior => !approvals.some(next => next.pairingId === prior.pairingId && next.generation === prior.generation));
       for (const prior of removed) { const pairing = paired(prior); const refusal = pairing ? refused(pairing) : null; if (refusal) return refusal; }
-      // The default as the viewer saw it; a change takes the right to approve both Chromes.
+      // The default as the viewer saw it; a change takes the right to approve both Chromes, and a team Chrome.
       const currentDefault = current.approvals.some(item => item.pairingId === current.defaultPairingId && paired(item)) ? current.defaultPairingId : null;
       const shownDefault = seen(currentDefault) ? currentDefault : null;
       let defaultPairingId = currentDefault;
       if (preferences.defaultPairingId !== shownDefault) {
+        const asked = seen(preferences.defaultPairingId);
+        const personal = asked ? browserProjectDefaultRefusal(owners.chrome(asked)) : null;
+        if (personal !== null) return { ok: false, status: 409, code: 'PROJECT_BROWSER_UPDATE_REJECTED', message: personal };
         const replaced = confirmed.find(pairing => pairing.pairingId === currentDefault);
         const kept = replaced ? refused(replaced) : null;
         // A default the viewer doesn't see stays as it is; one they see but may not change refuses the write.
@@ -628,18 +677,18 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       await this.ctx.storage.put('browser.relay.cloud', sessions);
     });
   }
-  /** The pairings `viewer` sees as Plugins → Browsers shows them (`browserVisible`), each with whose it is and what they
-   * may do with it, and how many workspaces have their cloud browser open. */
+  /** The pairings `viewer` sees as Plugins → Browsers shows them (`browserVisible`), each with whose it is, what they
+   * may do with it and whether it is their default Chrome, and how many workspaces have their cloud browser open. */
   async status(viewer: BrowserViewer) {
     const registry = await this.registry(), now = Date.now();
-    const seen = registry.pairings.filter(pairing => browserVisible({ owner: pairing.ownerPrincipal }, viewer)), owners = await this.owners(seen);
+    const seen = registry.pairings.filter(pairing => browserVisible({ owner: pairing.ownerPrincipal }, viewer)), owners = await this.owners(seen), mine = await this.personDefault(viewer.principalId, seen);
     const cloudWorkspaces = Object.values(CloudSessions.parse(await this.ctx.storage.get('browser.relay.cloud') ?? {})).filter(at => now - at < CLOUD_OPEN_MS).length;
     return RuntimeAccountBrowserRelayStatusSchema.parse({ cloudWorkspaces, teamManager: teamBrowserManager(viewer.accountRole), pairings: await Promise.all(seen.map(async pairing => {
       // An unconfirmed pairing reports nothing its extension said: its hello could claim anything.
       const confirmed = pairing.state === 'confirmed', chrome = owners.chrome(pairing);
       return { pairingId: pairing.pairingId, generation: pairing.generation, name: chromeName(pairing), note: pairing.note, state: pairing.state, expiresAt: pairing.expiresAt, pairedKeyFingerprint: pairing.publicKey ? await fingerprint(pairing.publicKey) : null, connected: !!this.connection(pairing.pairingId), extension: pairing.extension ?? null,
         chromeVersion: confirmed ? pairing.chromeVersion ?? null : null, platform: confirmed ? pairing.platform ?? null : null, seenAt: pairing.seenAt ?? null, pairedAt: pairing.pairedAt ?? null, agentsUsing: this.agentsUsing(pairing.pairingId),
-        owner: owners.owner(pairing), yours: pairing.ownerPrincipal === viewer.principalId, canManage: browserManageRefusal(chrome, viewer) === null, canUnpair: browserUnpairRefusal(chrome, viewer) === null };
+        owner: owners.owner(pairing), yours: pairing.ownerPrincipal === viewer.principalId, canManage: browserManageRefusal(chrome, viewer) === null, canUnpair: browserUnpairRefusal(chrome, viewer) === null, yourDefault: pairing.pairingId === mine };
     })) });
   }
   /** Why `viewer` may not act on pairing `pairingId` by `rule`: unknown to them (also one they don't see), or refused. */
@@ -682,9 +731,10 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     this.ctx.waitUntil(this.inform(pairingId));
     return { ok: true, value: await this.status(viewer) };
   }
-  /** The Chrome a relay call of a workspace uses for `use` (`browser-owners.ts`): `pairingId`, else the project default,
-   * else the only approved Chrome it may use. Each refusal says what the agent can do about it (pass a pairingId, or ask
-   * the user to pair, approve, hold the workspace or open a Chrome). */
+  /** The Chrome a relay call of a workspace uses for `use` (`browser-owners.ts`): `pairingId`, else among the approved
+   * Chromes it may use the default of the person `use` acts as, else the project default, else the only one
+   * (`defaultChrome`). Each refusal says what the agent can do about it (pass a pairingId, or ask the user to pair,
+   * approve, hold the workspace or open a Chrome). */
   async placement(projectId: string, pairingId: string | undefined, use: BrowserUse) {
     const [preferences, registry] = await Promise.all([this.projectPreferences(projectId), this.registry()]);
     const confirmed = registry.pairings.filter(item => item.state === 'confirmed'), owners = await this.owners(confirmed), bot = owners.bot(use.actor);
@@ -701,9 +751,8 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (namedRefusal) throw new Error(`${namedRefusal}. ${usable.length ? `Pass one of these pairingIds instead: ${list(usable)}.` : USE_HINT}`);
     if (!usable.length) throw new Error(`No Chrome approved for this project can be used here: ${approved.map(item => refusal(item)).join('; ')}. ${USE_HINT}`);
     // A default whose Chrome was forgotten, re-paired or reset, or that this use may not use, is no default.
-    const fallback = usable.some(item => item.pairingId === preferences.defaultPairingId) ? preferences.defaultPairingId : null;
-    const selected = pairingId ?? fallback ?? (usable.length === 1 ? usable[0]?.pairingId : undefined);
-    if (!selected) throw new Error(`Several Chromes are approved for this project and none is its default: ${list(usable)}. Pass the pairingId of the one to use.`);
+    const selected = pairingId ?? defaultChrome(usable.map(item => item.pairingId), await this.personDefault(use.actor, confirmed), preferences.defaultPairingId)?.pairingId;
+    if (!selected) throw new Error(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${list(usable)}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
     const pairing = usable.find(item => item.pairingId === selected);
     if (!pairing) throw new Error(`${pairingId ? `Chrome ${pairingId}` : 'The project default Chrome'} is not approved for this project. Approved: ${list(usable)}. Pass one of their pairingIds, or ask the user to approve that Chrome in Plugins → Browsers or in this workspace’s Browser tab.`);
     if (!this.connection(pairing.pairingId)) throw this.offline(pairing, usable);
@@ -715,7 +764,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
    * audit row is written in the vault's own transaction, so when the vault cannot be reached the Chrome stays paired
    * and the caller is told to try again, and no Chrome is ever unpaired without its row. The transaction that drops the
    * pairing also drops every project's approvals of it, clears each project default naming it (bumping that project's
-   * revision), and deletes its Everything grants. */
+   * revision) and its owner's default when it is that, and deletes its Everything grants. */
   async unpair(viewer: BrowserViewer, pairingId: string): Promise<BrowserRelayAnswer<RuntimeAccountBrowserRelayStatus>> {
     const refused = await this.refusal(viewer, pairingId, browserUnpairRefusal);
     if (refused) return refused;
@@ -737,6 +786,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
           const defaultPairingId = settings.defaultPairingId === pairingId ? null : settings.defaultPairingId;
           if (approvals.length !== settings.approvals.length || defaultPairingId !== settings.defaultPairingId) await tx.put(key, { revision: settings.revision + 1, defaultPairingId, approvals });
         }
+        for (const [key, stored] of await tx.list({ prefix: PERSON_DEFAULT })) if (stored === pairingId) await tx.delete(key);
         for (const key of (await tx.list({ prefix: `${EVERYTHING}${pairingId}:` })).keys()) await tx.delete(key);
       });
       this.bound(pairingId)?.socket.close(1008, 'Browser unpaired');

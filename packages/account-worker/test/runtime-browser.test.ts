@@ -42,7 +42,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   harnesses.push(harness);
   const root = await harness.root(BACKGROUND_CONTEXT);
   /** `revision`: the commit the approved sites were read at; `relayContent`: what the relay answers a step instead of `{ targetId }`. */
-  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; source: BrowserSitesSource; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' }, relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], powers: [], powersSupported: true, everything: null };
+  const state: { root: boolean; projectApproved: boolean; defaultMachineId: string | null; origins: string[]; levels: Record<string, BrowserSiteLevel>; source: BrowserSitesSource; relayContent: RuntimeToolResult['content'] | null; status: RuntimeBrowserStatus; unapproved: RuntimeProjectBrowserSettings['browsers']; personDefault: string | null; machineFailure?: string; powers: BrowserPower[]; powersSupported: boolean; everything: BrowserEverything | null } = { root: true, projectApproved: true, defaultMachineId: null, origins: ['example.com', 'other.test'], levels: {}, source: { kind: 'repository', commit: 'dd0a1575c2e9f4b3a8d6e1f0c7b2a9d4e5f6a7b8' }, relayContent: null, status: RuntimeBrowserStatusSchema.parse({ groups: [], records: [] }), unapproved: [], personDefault: null, powers: [], powersSupported: true, everything: null };
   const dispatches: Array<RuntimeToolDispatch | RuntimeAccountBrowserAuthorization> = [];
   const pairing = { kind: 'account-relay' as const, accountId: 'account', pairingId: crypto.randomUUID(), generation: 1, approvalId: crypto.randomUUID() };
   const forgottenPairings = new Set<string>();
@@ -83,7 +83,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     } } });
   const relay = {
     async browserRelayPlacement(projectId: string, pairingId?: string) { if (projectId !== identity.projectId || !state.projectApproved) throw new Error('Chrome is not approved for this project'); knownPairings.set(pairing.pairingId, { ...pairing }); const selected = knownPairings.get(pairingId ?? pairing.pairingId); if (!selected) throw new Error('Unknown Chrome'); return selected; },
-    async browserRelayProjectSettings(projectId: string) { return { projectId, revision: 1, defaultPairingId: pairing.pairingId, browsers: [...[...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId, generation }) => ({ pairingId, generation, approved: state.projectApproved, connected: !offlinePairings.has(pairingId), name: 'Work Chrome', note: 'Production account', takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: 'account', name: 'Brad' }, yours: false, canApprove: false, unavailable: null })), ...state.unapproved] }; },
+    async browserRelayProjectSettings(projectId: string) { return { projectId, revision: 1, defaultPairingId: pairing.pairingId, personDefaultPairingId: state.personDefault, browsers: [...[...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId, generation }) => ({ pairingId, generation, approved: state.projectApproved, connected: !offlinePairings.has(pairingId), name: 'Work Chrome', note: 'Production account', takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: 'account', name: 'Brad' }, yours: false, canApprove: false, unavailable: null })), ...state.unapproved] }; },
     /** The approval's powers and Everything for this workspace on each approved Chrome (`browser-powers.ts`). */
     async browserRelayPowers(projectId: string) { return state.projectApproved && projectId === identity.projectId ? [...knownPairings.values()].filter(browser => !forgottenPairings.has(browser.pairingId)).map(({ pairingId }) => ({ pairingId, name: 'Work Chrome', powers: state.powers, supported: state.powersSupported, everything: state.everything })) : []; },
     async browserRelayEverything(_projectId: string, _workspaceId: string, _pairingId: string, on: boolean) { state.everything = on ? { expiresAt: new Date(Date.now() + BROWSER_EVERYTHING_MS).toISOString() } : null; return state.everything; },
@@ -414,10 +414,26 @@ test('chromes lists the project’s Chromes for the agent without touching a bro
   const home = crypto.randomUUID();
   f.state.unapproved = [{ pairingId: home, generation: 1, name: 'Home', note: '', connected: false, approved: false, takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: 'account', name: 'Brad' }, yours: false, canApprove: false, unavailable: null }];
   const chromes = { ...f.input, args: RuntimeBrowserToolArgumentsSchema.parse({ action: 'chromes' }), requestId: 'chromes', attemptId: 'chromes' };
-  expect((await f.authority.execute(chromes)).content).toEqual([{ type: 'text', text: `Chromes this workspace may see:\n- "Work Chrome" pairingId=${f.pairing.pairingId}: Brad’s, online, approved, default. Note: Production account\n- "Home" pairingId=${home}: Brad’s, offline, not approved\nsource:"relay" uses the default Chrome unless you pass another available pairingId. Only an approved, online Chrome available here takes calls; an offline one is never replaced by another.` }]);
+  expect((await f.authority.execute(chromes)).content).toEqual([{ type: 'text', text: `Chromes this workspace may see:\n- "Work Chrome" pairingId=${f.pairing.pairingId}: Brad’s, online, approved, project default. Note: Production account\n- "Home" pairingId=${home}: Brad’s, offline, not approved\nsource:"relay" uses "Work Chrome", the project default, unless you pass another available pairingId. With no pairingId, an approved Chrome available here is picked in this order: the default Chrome of the person the turn acts for, the project default, the only one. Only an approved, online Chrome available here takes calls; an offline one is never replaced by another.` }]);
   f.state.root = false;
   expect((await f.authority.execute({ ...chromes, attemptId: 'child' })).content).toEqual([{ type: 'text', text: 'The user’s Chrome (source:"relay") is main-agent-only; subagents use the headless browser.' }]);
   expect(f.dispatches).toEqual([]); expect(f.sessions).toEqual([]);
+});
+test('a call naming no Chrome uses the default of the person its turn acts for while it is approved and available here, else the project default; chromes and the Browser tab say which and why', async () => {
+  const f = await fixture(); await f.authority.prepare(f.input);
+  const laptop = crypto.randomUUID();
+  const mine = { pairingId: laptop, generation: 1, name: 'Laptop', note: '', connected: true, approved: true, takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: 'account', name: 'Brad' }, yours: false, canApprove: false, unavailable: null };
+  f.state.unapproved = [mine]; f.state.personDefault = laptop;
+  const said = async (attemptId: string) => { const [part] = (await f.authority.execute({ ...f.input, args: RuntimeBrowserToolArgumentsSchema.parse({ action: 'chromes' }), requestId: attemptId, attemptId })).content; return part?.type === 'text' ? part.text : ''; };
+  const uses = async () => RuntimeBrowserOverviewSchema.parse(await f.authority.manage(f.input.conversationId, undefined, { action: 'overview' })).chromes.map(chrome => [chrome.name, chrome.uses]);
+  const personal = await said('person');
+  expect(personal).toContain(`- "Laptop" pairingId=${laptop}: Brad’s, online, approved, Brad’s default\n`);
+  expect(personal).toContain('source:"relay" uses "Laptop", the default Chrome of the person this turn acts for, unless you pass another available pairingId.');
+  expect(await uses()).toEqual([['Work Chrome', undefined], ['Laptop', 'person']]);
+  // Not available to this turn: the project default answers.
+  f.state.unapproved = [{ ...mine, unavailable: '"Laptop" is Brad’s Chrome, used only while Brad holds this workspace' }];
+  expect(await said('project')).toContain('source:"relay" uses "Work Chrome", the project default, unless you pass another available pairingId.');
+  expect(await uses()).toEqual([['Work Chrome', 'project'], ['Laptop', undefined]]);
 });
 test('debug and storage on your Chrome need their power, refused before signing with how to turn it on; storage reaches approved sites only; Everything signs into the main agent’s grant and lifts the sites; an old extension gets neither; the cloud browser needs nothing', async () => {
   const f = await fixture(); f.attachments.splice(0);
@@ -481,7 +497,7 @@ test('the Browser tab sees the approved sites and their commit, the cloud browse
     cloud: { groupId: cloud.groupId, running: 1, tabs: [{ targetId: 'cloud-tab', url: 'https://example.com/', title: 'Example', addedBy: null, usable: true, holder: 'agent' }], held: [] },
     machines: [],
     chromes: [
-      { pairingId: f.pairing.pairingId, name: 'Work Chrome', note: 'Production account', connected: true, approved: true, isDefault: true, groupId: relay.groupId, groupName: 'Workspace', groupColor: 'blue', running: 2, agents: [agent], tabs: [{ targetId: 'dragged', url: 'https://news.example/', title: 'News', addedBy: 'you', usable: true, holder: 'agent' }], held: [], takeover: false, powers: [], powersSupported: false, everything: null, owner: { principalId: 'account', name: 'Brad' }, unavailable: null },
+      { pairingId: f.pairing.pairingId, name: 'Work Chrome', note: 'Production account', connected: true, approved: true, isDefault: true, groupId: relay.groupId, groupName: 'Workspace', groupColor: 'blue', running: 2, agents: [agent], tabs: [{ targetId: 'dragged', url: 'https://news.example/', title: 'News', addedBy: 'you', usable: true, holder: 'agent' }], held: [], takeover: false, powers: [], powersSupported: false, everything: null, owner: { principalId: 'account', name: 'Brad' }, unavailable: null, uses: 'project' },
       { pairingId: home, name: 'Home', note: '', connected: false, approved: false, isDefault: false, groupId: null, groupName: null, groupColor: null, running: 0, agents: [], tabs: [], held: [], takeover: false, powers: [], powersSupported: false, everything: null, owner: { principalId: 'account', name: 'Brad' }, unavailable: null },
     ],
     runs: [],
@@ -608,7 +624,7 @@ test('a relay call through the relay object explains itself when no Chrome is pa
   await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.');
   const chrome = await connectChrome(stub), named = `"Chrome ${chrome.pairingId.slice(0, 8)}" (${chrome.pairingId}`;
   await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.`);
-  await answered(stub.browserRelaySetProjectSettings('project', 0, { defaultPairingId: chrome.pairingId, approvals: [{ pairingId: chrome.pairingId }] }, OWNER_VIEWER, true));
+  await answered(stub.browserRelaySetProjectSettings('project', 0, { defaultPairingId: null, approvals: [{ pairingId: chrome.pairingId }] }, OWNER_VIEWER, true));
   chrome.socket.close();
   await expect.poll(async () => (await stub.browserRelayProjectSettings('project', OWNER_USE)).browsers[0]?.connected).toBe(false);
   await expect(f.authority.prepare({ ...f.input, attemptId: 'offline' })).rejects.toThrow(`${named}) is approved but offline: its GitSpace extension is not connected. Ask the user to open that Chrome.`);

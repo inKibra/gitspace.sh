@@ -155,17 +155,48 @@ it('shows each approved site as host · level', async () => {
   expect(sites).toEqual(['httpbin.org· interact', 'github.com· read', 'localhost· full']);
 });
 
-it('offers to approve a confirmed Chrome when none is approved here, making it the default', async () => {
-  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 4, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: 'staging admin', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: brads.owner, yours: true, canApprove: true, unavailable: null }] };
+it('offers to approve a confirmed team Chrome when none is approved here, making it the default', async () => {
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 4, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: 'staging admin', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: null, yours: false, canApprove: true, unavailable: null }] };
   vi.mocked(projectBrowserSettings).mockResolvedValue(settings);
+  overview = { ...overview, chromes: overview.chromes.map(chrome => ({ ...chrome, owner: null })) };
   vi.mocked(updateProjectBrowserSettings).mockImplementation(async () => { overview = { ...overview, chromes: overview.chromes.map(chrome => ({ ...chrome, approved: true, isDefault: true })) }; return settings; });
   await render();
   expect(container.textContent).toContain("Agents here can't use a Chrome yet");
-  expect(container.textContent).toContain('Work Chrome is paired and online, but not approved for Ledger');
+  expect(container.textContent).toContain('Work Chrome is paired and online, but not approved for Ledger. Approving makes it the project default, since Ledger has none.');
   await act(async () => button('Approve Work Chrome for Ledger').click());
   expect(updateProjectBrowserSettings).toHaveBeenCalledWith('project', 4, { defaultPairingId: work, approvals: [{ pairingId: work, powers: [] }] });
   expect(container.textContent).not.toContain("Agents here can't use a Chrome yet");
   expect(container.querySelector(`[aria-label="Work Chrome"]`)?.textContent).toContain('Project default');
+});
+
+it('approves a Chrome of yours without making it the project default, which is a team Chrome', async () => {
+  const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 4, defaultPairingId: null, browsers: [{ pairingId: work, name: 'Work Chrome', note: '', generation: 1, connected: true, approved: false, takeover: false, powers: [], powersSupported: true, secureInput: false, owner: brads.owner, yours: true, canApprove: true, unavailable: null }] };
+  vi.mocked(projectBrowserSettings).mockResolvedValue(settings);
+  vi.mocked(updateProjectBrowserSettings).mockResolvedValue(settings);
+  await render();
+  expect(container.textContent).toContain('Work Chrome is paired and online, but not approved for Ledger.');
+  expect(container.textContent).not.toContain('Approving makes it the project default');
+  await act(async () => button('Approve Work Chrome for Ledger').click());
+  expect(updateProjectBrowserSettings).toHaveBeenCalledWith('project', 4, { defaultPairingId: null, approvals: [{ pairingId: work, powers: [] }] });
+});
+
+it('says which Chrome a request naming none uses now and why: the default Chrome of the person whose turn it is, the project default, or the only approved one', async () => {
+  const office = { pairingId: home, name: 'Office Chrome', note: '', connected: true, approved: true, ...empty, owner: null, unavailable: null };
+  const cases = [
+    { uses: 'person', work: true, said: 'A request that names no Chrome uses this one now: it is Brad’s default Chrome, which comes before the project’s.' },
+    { uses: 'project', work: false, said: 'A request that names no Chrome uses this one now: it is the project default.' },
+    { uses: 'only', work: false, said: 'A request that names no Chrome uses this one now: it is the only approved Chrome usable here.' },
+  ] as const;
+  for (const { uses, work: onWork, said } of cases) {
+    overview = { ...overview, chromes: [{ ...chromeWithTab()[0]!, isDefault: false, ...(onWork ? { uses } : {}) }, { ...office, isDefault: uses === 'project', ...(onWork ? {} : { uses }) }] };
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render();
+    const [using, other] = onWork ? ['Work Chrome', 'Office Chrome'] : ['Office Chrome', 'Work Chrome'];
+    expect(container.querySelector(`[aria-label="${using}"] [data-chrome-uses]`)?.textContent).toBe(said);
+    expect(container.querySelector(`[aria-label="${other}"] [data-chrome-uses]`)).toBeNull();
+    expect(container.querySelector('[aria-label="Work Chrome"]')?.textContent?.includes('Brad’s default')).toBe(uses === 'person');
+  }
 });
 
 it('turns a power on for an approved Chrome from its card, keeping its other powers, and asks for 5.11 before offering Everything', async () => {

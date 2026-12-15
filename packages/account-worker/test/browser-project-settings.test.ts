@@ -13,13 +13,14 @@ type Chrome = { pairingId: string; generation: number; socket: WebSocket; ready:
 async function keys() { const key = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']); return { key, publicKey: browserBase64(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey))) }; }
 function frame(socket: WebSocket) { return new Promise<unknown>(resolve => socket.addEventListener('message', event => resolve(JSON.parse(String(event.data))), { once: true })); }
 /** `restart` swaps in a relay object with no memory over the same storage and sockets; the live relay keeps serving
- * the extension sockets, as a relay woken from hibernation would. */
+ * the extension sockets, as a relay woken from hibernation would. `chrome` pairs a team Chrome: a project's default is
+ * one (`browser-owners.ts`). */
 async function fixture(run: (relay: HostedBrowserRelay, chrome: (name: string, hello?: object) => Promise<Chrome>, root: Identity, restart: (workspaces?: BrowserWorkspaces) => AccountBrowserRelay, sockets: () => WebSocket[]) => Promise<void>) {
   await runInDurableObject(env.RELAY.getByName(crypto.randomUUID()), async (instance, state) => {
     let relay: HostedBrowserRelay = hostedBrowserRelay(instance);
     const root = await keys(), sockets: WebSocket[] = [];
     async function chrome(name: string, hello: object = {}) {
-      const pairing = await relay.pair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, 'wss://account.test/api/browser-relay/extension');
+      const pairing = await relay.pair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, 'wss://account.test/api/browser-relay/extension', null);
       const response = await relay.fetch(new Request('https://account.test/api/browser-relay/extension', { headers: { upgrade: 'websocket', origin: `chrome-extension://${'a'.repeat(32)}`, 'cf-connecting-ip': `192.0.2.${sockets.length + 1}` } }));
       if (!response.webSocket) throw new Error('Missing socket');
       const socket = response.webSocket, challenge = frame(socket); sockets.push(socket); socket.accept();
@@ -105,7 +106,7 @@ test('offline approved Chrome remains discoverable and refuses dispatch without 
   await relay.setProjectSettings('project', 0, { defaultPairingId: a.pairingId, approvals: [{ pairingId: a.pairingId }, { pairingId: b.pairingId }] });
   const pending = await authorization(root, await relay.placement('project', a.pairingId));
   const closed = new Promise<void>(resolve => a.socket.addEventListener('close', () => resolve(), { once: true })); a.socket.close(); await closed;
-  expect((await relay.projectSettings('project')).browsers).toContainEqual({ pairingId: a.pairingId, generation: a.generation, name: 'Work', note: 'Local Chrome', connected: false, approved: true, takeover: false, powers: [], powersSupported: false, secureInput: false, owner: { principalId: env.ACCOUNT_ID, name: 'Someone' }, yours: false, canApprove: false, unavailable: null });
+  expect((await relay.projectSettings('project')).browsers).toContainEqual({ pairingId: a.pairingId, generation: a.generation, name: 'Work', note: 'Local Chrome', connected: false, approved: true, takeover: false, powers: [], powersSupported: false, secureInput: false, owner: null, yours: false, canApprove: false, unavailable: null });
   const other = `"Chrome ${b.pairingId.slice(0, 8)}" (${b.pairingId}, online)`;
   await expect(relay.placement('project')).rejects.toThrow(`"Work" (${a.pairingId}) is approved but offline: its GitSpace extension is not connected. Ask the user to open that Chrome, or pass another approved pairingId: ${other}.`);
   await expect(relay.execute(pending)).rejects.toThrow(`"Work" (${a.pairingId}) is approved but offline: its GitSpace extension is not connected. Ask the user to open that Chrome.`); expect(b.operations).toEqual([]);
@@ -422,7 +423,7 @@ test('a relay call that cannot run says why and what to do, naming the Chromes i
   await relay.setProjectSettings('project', 0, { defaultPairingId: null, approvals: [{ pairingId: a.pairingId }] });
   await expect(relay.placement('project', b.pairingId)).rejects.toThrow(`Chrome ${b.pairingId} is not approved for this project. Approved: ${work}. Pass one of their pairingIds, or ask the user to approve that Chrome in Plugins → Browsers or in this workspace’s Browser tab.`);
   await relay.setProjectSettings('project', 1, { defaultPairingId: null, approvals: [{ pairingId: a.pairingId }, { pairingId: b.pairingId }] });
-  await expect(relay.placement('project')).rejects.toThrow(`Several Chromes are approved for this project and none is its default: ${work}, ${home}. Pass the pairingId of the one to use.`);
+  await expect(relay.placement('project')).rejects.toThrow(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${work}, ${home}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
   const refusals: string[] = [];
   for (const pairingId of [undefined, crypto.randomUUID()]) refusals.push(await relay.placement('project', pairingId).then(() => '', (error: unknown) => String(error)));
   refusals.push(await relay.placement('other').then(() => '', (error: unknown) => String(error)));

@@ -525,7 +525,7 @@ test('your Chrome gets the signed fill and the value in one frame, only when its
       if (!status || status.state !== 'pending-confirmation') throw new Error('Expected unconfirmed identity');
       await relay.confirm(pairing.pairingId, status.pairedKeyFingerprint);
       const settings = await relay.projectSettings('project');
-      await relay.setProjectSettings('project', settings.revision, { defaultPairingId: pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: [] })), { pairingId: pairing.pairingId, powers: [] }] });
+      await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: [] })), { pairingId: pairing.pairingId, powers: [] }] });
       const placement = await relay.placement('project', pairing.pairingId);
       const frames: string[] = [];
       socket.addEventListener('message', event => {

@@ -470,6 +470,8 @@ export class UserRelayDO extends BudgetedDurableObject {
   browserRelayUnpair(viewer: BrowserViewer, pairingId: string) { return this.browserRelay.unpair(viewer, pairingId); }
   browserRelayConfirm(viewer: BrowserViewer, pairingId: string, fingerprint: string) { return this.browserRelay.confirm(viewer, pairingId, fingerprint); }
   browserRelaySetChrome(viewer: BrowserViewer, pairingId: string, change: { name?: string; note?: string }) { return this.browserRelay.setChrome(viewer, pairingId, change); }
+  /** `viewer` makes one of their own Chromes their default Chrome, or with null has none. */
+  browserRelaySetPersonDefault(viewer: BrowserViewer, pairingId: string | null) { return this.browserRelay.setPersonDefault(viewer, pairingId); }
   /** A confirmed Chrome's name, extension protocol and owner; and why a person may not watch, take over, share or
    * allow Everything on a Chrome from GitSpace (its owner alone, for a personal one). */
   browserRelayChrome(pairingId: string) { return this.browserRelay.chrome(pairingId); }
@@ -1302,14 +1304,14 @@ export default {
     if (url.pathname === DICTATION_PATH) return serveDictation(request, env, workersAiDictation(env.AI));
     // A ghost's socket: a read-only, memory-only chat about one session (`ghost.ts`).
     if (url.pathname === GHOST_PATH) return serveGhost(request, env);
-    if (url.pathname === '/api/services/approve' || /^\/api\/browser-relay\/(pair|status|unpair|confirm|chrome|project-status|project-update|extension\.zip)$/u.test(url.pathname)) {
+    if (url.pathname === '/api/services/approve' || /^\/api\/browser-relay\/(pair|status|unpair|confirm|chrome|default|project-status|project-update|extension\.zip)$/u.test(url.pathname)) {
       if (request.method !== 'POST' || request.headers.get('origin') !== new URL(env.ACCOUNT_URL).origin) return jsonError(403, 'ORIGIN_REJECTED', 'Account origin required');
       const declared = request.headers.get('content-length');
       if (declared !== null && (!/^\d+$/u.test(declared) || !Number.isSafeInteger(Number(declared)))) return jsonError(400, 'REQUEST_LENGTH_INVALID', 'Invalid request content length');
       if (declared !== null && Number(declared) > REQUEST_MAX_BYTES) return jsonError(413, 'REQUEST_TOO_LARGE', 'Account request exceeds size limit');
       const body = new Uint8Array(await request.arrayBuffer());
       if (body.byteLength > REQUEST_MAX_BYTES) return jsonError(413, 'REQUEST_TOO_LARGE', 'Account request exceeds size limit');
-      const mutatesPairing = /^\/api\/browser-relay\/(pair|unpair|confirm|chrome|project-update)$/u.test(url.pathname);
+      const mutatesPairing = /^\/api\/browser-relay\/(pair|unpair|confirm|chrome|default|project-update)$/u.test(url.pathname);
       const requiresWrite = mutatesPairing || url.pathname === '/api/services/approve';
       const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({
         header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body,
@@ -1353,6 +1355,12 @@ export default {
         const change = z.object({ pairingId: z.string().uuid(), name: RuntimeBrowserNameSchema.optional(), note: RuntimeBrowserNoteSchema.optional() }).safeParse(raw);
         if (!change.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser and a valid name or note are required');
         return browserRouteReply(await relay.browserRelaySetChrome(viewer, change.data.pairingId, { name: change.data.name, note: change.data.note }));
+      }
+      if (url.pathname.endsWith('/default')) {
+        // A person's default Chrome is their own to set: the relay refuses a Chrome that is not the signed-in person's.
+        const chosen = z.object({ pairingId: z.string().uuid().nullable() }).safeParse(raw);
+        if (!chosen.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser, or null for no default, is required');
+        return browserRouteReply(await relay.browserRelaySetPersonDefault(viewer, chosen.data.pairingId));
       }
       const parsed = z.object({ pairingId: z.string().uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).safeParse(raw);
       if (!parsed.success) return jsonError(400, 'PAIRING_REQUEST_INVALID', 'A paired browser identity is required');

@@ -9,7 +9,7 @@ import { BROWSER_DEBUG_DURATION_MS, BROWSER_DEBUG_KINDS, BROWSER_STORAGE_KINDS, 
 const id = z.string().min(1).max(256);
 const source = z.enum(['relay', 'headless']).default('headless').describe('headless: the cloud browser (the default); relay: the user\'s Chrome, main agent only.');
 /** `on` puts a headless step on that machine's headless browser instead of the cloud browser. */
-const selection = { source, on: RuntimeDispatchSelectionSchema.shape.on.describe('Only for a port with no service URL; prefer the cloud browser.'), pairingId: z.string().uuid().optional().describe('With relay: a Chrome from chromes that is available here; the project default when omitted.') };
+const selection = { source, on: RuntimeDispatchSelectionSchema.shape.on.describe('Only for a port with no service URL; prefer the cloud browser.'), pairingId: z.string().uuid().optional().describe('With relay: a Chrome from chromes that is available here. When omitted: the default Chrome of the person the turn acts for, else the project default, else the only approved Chrome available.') };
 const tab = { ...selection, targetId: id.describe('The tab, as tabs lists it.') };
 const capture = z.string().uuid().describe('The capture\'s id, as capture://<id> names it.');
 const scriptSites = z.array(BrowserOriginPatternSchema).max(32).optional().describe('On the user\'s Chrome: the granted sites (exact patterns) the script may use; every granted site that allows scripts when omitted.');
@@ -216,6 +216,10 @@ export type RuntimeBrowserPlatform = z.infer<typeof RuntimeBrowserPlatformSchema
  * team's, which an Owner or Admin paired as the team's. */
 export const RuntimeBrowserOwnerSchema = z.strictObject({ principalId: id, name: z.string().max(128) }).nullable();
 export type RuntimeBrowserOwner = z.infer<typeof RuntimeBrowserOwnerSchema>;
+/** Why a call that names no Chrome uses the one it does: it is the default of the person the turn acts for
+ * (`person`), the project's default (`project`), or the only approved Chrome available to the turn (`only`). */
+export const RuntimeBrowserDefaultReasonSchema = z.enum(['person', 'project', 'only']);
+export type RuntimeBrowserDefaultReason = z.infer<typeof RuntimeBrowserDefaultReasonSchema>;
 const browserPairingStatus = {
   connected: z.boolean(), pairingId: z.string().uuid(), generation: z.number().int().nonnegative(), name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, extension: RuntimeBrowserExtensionSchema.nullable(),
   /** Chrome's major version and OS as the Chrome last said them at its hello, kept while it is offline; null before
@@ -229,8 +233,9 @@ const browserPairingStatus = {
   /** Agents using the Chrome now, in every workspace of the account. */
   agentsUsing: z.number().int().nonnegative(),
   /** Whose it is; `yours`: the reader's own. `canManage`: the reader confirms, names and notes it (its owner; a team
-   * Chrome's Owners and Admins). `canUnpair`: the reader forgets it (its owner, and every Owner and Admin). */
-  owner: RuntimeBrowserOwnerSchema, yours: z.boolean(), canManage: z.boolean(), canUnpair: z.boolean(),
+   * Chrome's Owners and Admins). `canUnpair`: the reader forgets it (its owner, and every Owner and Admin).
+   * `yourDefault`: it is the reader's default Chrome; absent from a relay that keeps no person defaults. */
+  owner: RuntimeBrowserOwnerSchema, yours: z.boolean(), canManage: z.boolean(), canUnpair: z.boolean(), yourDefault: z.boolean().optional(),
 };
 export const RuntimeAccountBrowserIdentitySchema = z.discriminatedUnion('state', [
   z.strictObject({ ...browserPairingStatus, state: z.literal('awaiting-key'), pairedKeyFingerprint: z.null(), expiresAt: z.iso.datetime() }),
@@ -256,8 +261,11 @@ export type RuntimeProjectBrowserPreferences = z.infer<typeof RuntimeProjectBrow
  * Browsers): `yours` marks their own, `canApprove` the Chromes whose approval and powers they change here (their own;
  * a team Chrome's for the project's Leads, Owners and Admins), and `unavailable` is null. Read for a workspace: `yours`
  * and `canApprove` are false, and `unavailable` says why its agents cannot use the Chrome there now (another person's
- * Chrome they don't hold the workspace with, an automation or a bot's turn), null when they can. */
-export const RuntimeProjectBrowserSettingsSchema = z.strictObject({ projectId: id, revision: z.number().int().nonnegative(), defaultPairingId: z.string().uuid().nullable(), browsers: z.array(projectBrowserApproval.extend({ name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, generation: z.number().int().nonnegative(), connected: z.boolean(), approved: z.boolean(), takeover: z.boolean().default(false), powersSupported: z.boolean().default(false), secureInput: z.boolean().default(false),
+ * Chrome they don't hold the workspace with, an automation or a bot's turn), null when they can. `defaultPairingId`:
+ * the project's default, a team Chrome. `personDefaultPairingId`: the default Chrome of the reader, or for a workspace
+ * of the person its turn acts for, when it is one of `browsers`, else null; absent from a relay that keeps no person
+ * defaults. */
+export const RuntimeProjectBrowserSettingsSchema = z.strictObject({ projectId: id, revision: z.number().int().nonnegative(), defaultPairingId: z.string().uuid().nullable(), personDefaultPairingId: z.string().uuid().nullable().optional(), browsers: z.array(projectBrowserApproval.extend({ name: RuntimeBrowserNameSchema, note: RuntimeBrowserNoteSchema, generation: z.number().int().nonnegative(), connected: z.boolean(), approved: z.boolean(), takeover: z.boolean().default(false), powersSupported: z.boolean().default(false), secureInput: z.boolean().default(false),
   owner: RuntimeBrowserOwnerSchema, yours: z.boolean(), canApprove: z.boolean(), unavailable: z.string().max(512).nullable() })).max(32) });
 export type RuntimeProjectBrowserSettings = z.infer<typeof RuntimeProjectBrowserSettingsSchema>;
 export const RuntimeBrowserArtifactSchema = z.strictObject({ id, url: z.string().max(8192), mediaType: z.string().max(128), bytes: z.number().int().nonnegative(), expiresAt: z.iso.datetime() });
@@ -365,7 +373,9 @@ export type BrowserSitesSource = z.infer<typeof BrowserSitesSourceSchema>;
  * from GitSpace (from 5.10; offer "Update the extension" instead where it cannot). The cloud browser always can.
  * `powers`: what this project's approval gives agents on that Chrome; `powersSupported`: its extension enforces powers
  * (from 5.11); `everything`: Everything is on for this workspace there until `expiresAt`, else null. `owner`: whose the
- * Chrome is; `unavailable`: why a turn of the workspace's holders cannot use it now, null when it can. */
+ * Chrome is; `unavailable`: why a turn of the workspace's holders cannot use it now, null when it can. `isDefault`: it
+ * is the project's default. `uses`: a call of such a turn that names no Chrome uses this one, and why; absent on every
+ * other Chrome, and from a workspace that reports none. */
 export const RuntimeBrowserOverviewSchema = z.strictObject({
   sites: z.strictObject({ origins: z.array(z.strictObject({ pattern: BrowserOriginPatternSchema, level: BrowserSiteLevelSchema })), source: BrowserSitesSourceSchema }),
   cloud: z.strictObject({ groupId: z.string().uuid().nullable(), running: z.number().int().nonnegative(), tabs: z.array(RuntimeBrowserTabViewSchema).max(200), held: z.array(RuntimeBrowserHolderSchema).max(200).default([]) }),
@@ -374,7 +384,7 @@ export const RuntimeBrowserOverviewSchema = z.strictObject({
     groupId: z.string().uuid().nullable(), groupName: id.nullable(), groupColor: RuntimeBrowserGroupColorSchema.nullable(), running: z.number().int().nonnegative(), agents: z.array(RuntimeBrowserGroupAgentSchema).max(32), tabs: z.array(RuntimeBrowserTabViewSchema).max(200),
     held: z.array(RuntimeBrowserHolderSchema).max(200).default([]), takeover: z.boolean().default(false),
     powers: BrowserPowersSchema.default([]), powersSupported: z.boolean().default(false), everything: BrowserEverythingSchema.nullable().default(null),
-    owner: RuntimeBrowserOwnerSchema, unavailable: z.string().max(512).nullable(),
+    owner: RuntimeBrowserOwnerSchema, unavailable: z.string().max(512).nullable(), uses: RuntimeBrowserDefaultReasonSchema.optional(),
   })).max(32),
   /** Headless browsers on the workspace's attached machines (agents' headless steps run there when one is ready);
    * `error` when that machine could not answer. */

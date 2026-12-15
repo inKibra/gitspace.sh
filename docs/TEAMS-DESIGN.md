@@ -88,16 +88,18 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
 - **Someone else's pages** are reached from **People › person**: read-only, with **Revoke** (section 5).
 - **Every Settings action is a real dialog or wizard**, built from account-web's Dialog components with a step
   indicator. The mock's `flows/` folder is the reference for each one.
+- **A Chrome's default is a person's or the team's.** A person makes one of their own Chromes their default under You ›
+  Browsers (Make default, Clear default; `browser-relay/default` refuses a Chrome that is not theirs); a project's
+  default is a team Chrome, made so by its Leads, Owners and Admins where its approvals are edited. A call that names no
+  Chrome uses the default of the person whose turn it is when it is approved there and available, then the project's
+  team default, then the only approved Chrome available (`defaultChrome`); the workspace's Browser tab says which
+  Chrome that is and why. A project default stored earlier that names a person's Chrome becomes that person's default
+  (unless they have one) the next time the project's Chromes are read, and the project is left with none.
 
 ### Still proposed (2026-12-12; not built)
 
 - **Each thing is edited in one place.** A personal plugin is edited under You › Plugins; the AI page shows it
   read-only with a link there.
-- **A Chrome's default is a person's or the team's.** A person chooses their default Chrome under You › Browsers, one
-  of their own; a project's default is a team Chrome, chosen by its Leads, Owners and Admins. A call that names no
-  Chrome uses the default of the person whose turn it is, then the project's team default, then the only approved
-  Chrome available. Today one `defaultPairingId` per project can name a person's Chrome, which no one else's turn can
-  use.
 - **The AI page** replaces Usage in the sidebar:
   - **Your accounts:** connect, remove, usage per account, and the profiles that let each kind pay (today's My
     inference). An account a profile doesn't let pay says so and names who can change it.

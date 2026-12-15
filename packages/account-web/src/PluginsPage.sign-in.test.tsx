@@ -10,7 +10,7 @@ import type { BrowserPluginsState } from './BrowserPlugins.js';
 const noop = async () => undefined;
 const browsers: BrowserPluginsState = {
   relay: { cloudWorkspaces: 0, pairings: [], teamManager: false }, settings: {}, loading: false, error: null, refresh: noop, pollStatus: async () => ({ cloudWorkspaces: 0, pairings: [], teamManager: false }), downloadExtension: noop,
-  pair: async () => { throw new Error('Not paired in this test'); }, confirm: noop, updateChrome: noop, forget: noop, updateProject: noop,
+  pair: async () => { throw new Error('Not paired in this test'); }, confirm: noop, updateChrome: noop, setDefault: noop, forget: noop, updateProject: noop,
 };
 
 let container: HTMLDivElement;

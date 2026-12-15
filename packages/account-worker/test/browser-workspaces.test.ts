@@ -73,7 +73,7 @@ async function chrome(relay: UserRelayDO, root: Identity, ip: string, hello: obj
 }
 async function approve(relay: UserRelayDO, projectId: string, browser: Chrome) {
   const settings = await relay.browserRelayProjectSettings(projectId, OWNER_USE);
-  await answered(relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: browser.pairingId, approvals: [{ pairingId: browser.pairingId }] }, OWNER_VIEWER, true));
+  await answered(relay.browserRelaySetProjectSettings(projectId, settings.revision, { defaultPairingId: null, approvals: [{ pairingId: browser.pairingId }] }, OWNER_VIEWER, true));
 }
 /** A workspace request the Chrome's popup signs with its pairing key (`label` workspace unless said otherwise). */
 async function signed(browser: Chrome, body: object, label: 'workspace' | 'share' = 'workspace') {

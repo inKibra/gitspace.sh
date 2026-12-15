@@ -119,12 +119,12 @@ test('only its owner approves a person’s Chrome for a project or changes its p
 }));
 
 test('unpairing a Chrome drops every project’s approvals of it and the default naming it, and keeps the other Chromes’ approvals', () => fixture(async ({ relay, state, chrome, approve }) => {
-  const gone = await chrome('brad', brad), kept = await chrome('brad', brad);
-  expect(await approve('first', brad, false, [gone.pairingId, kept.pairingId])).toMatchObject({ ok: true });
-  expect(await approve('second', brad, false, [gone.pairingId])).toMatchObject({ ok: true });
-  const first = await relay.projectSettingsFor('first', brad, false);
-  expect(await relay.setProjectSettings('first', first.revision, { defaultPairingId: gone.pairingId, approvals: first.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers })) }, brad, false)).toMatchObject({ ok: true, value: { defaultPairingId: gone.pairingId } });
-  expect(await relay.unpair(brad, gone.pairingId)).toMatchObject({ ok: true });
+  const gone = await chrome(null, ada), kept = await chrome(null, ada);
+  expect(await approve('first', ada, true, [gone.pairingId, kept.pairingId])).toMatchObject({ ok: true });
+  expect(await approve('second', ada, true, [gone.pairingId])).toMatchObject({ ok: true });
+  const first = await relay.projectSettingsFor('first', ada, true);
+  expect(await relay.setProjectSettings('first', first.revision, { defaultPairingId: gone.pairingId, approvals: first.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers })) }, ada, true)).toMatchObject({ ok: true, value: { defaultPairingId: gone.pairingId } });
+  expect(await relay.unpair(ada, gone.pairingId)).toMatchObject({ ok: true });
   const Stored = z.object({ revision: z.number(), defaultPairingId: z.string().nullable(), approvals: z.array(z.object({ pairingId: z.string() })) });
   const stored = async (projectId: string) => Stored.parse(await state.storage.get(`browser.relay.project:${projectId}`));
   const kept1 = await stored('first');
@@ -292,3 +292,73 @@ test('a Member’s Chrome offers in its popup only the workspaces of projects th
     expect(await ask(team, { op: 'add', projectId: hidden.projectId, workspaceId: hidden.workspaceId, targetId: 'your-tab' })).toMatchObject({ ok: false, status: 403, code: 'WORKSPACE_CHROME_REFUSED' });
   });
 });
+
+test('a person makes one of their own Chromes their default and clears it; another person’s Chrome or a team Chrome is refused', () => fixture(async ({ relay, chrome }) => {
+  const own = await chrome('brad', brad), theirs = await chrome('theo', theo), team = await chrome(null, ada);
+  const mine = async (viewer: BrowserViewer) => (await relay.status(viewer)).pairings.filter(pairing => pairing.yourDefault).map(pairing => pairing.pairingId);
+  expect(await relay.setPersonDefault(brad, own.pairingId)).toMatchObject({ ok: true });
+  expect(await mine(brad)).toEqual([own.pairingId]);
+  // Theo's Chrome is unknown to Brad; Ada, an Admin, sees Brad's but it is not hers; the team's is no one's own.
+  expect(await relay.setPersonDefault(brad, theirs.pairingId)).toMatchObject({ ok: false, status: 404, code: 'PAIRING_NOT_FOUND' });
+  expect(await relay.setPersonDefault(ada, own.pairingId)).toMatchObject({ ok: false, status: 403, message: `"Chrome ${own.pairingId.slice(0, 8)}" is Brad’s Chrome, and your default is one of your own Chromes` });
+  expect(await relay.setPersonDefault(brad, team.pairingId)).toMatchObject({ ok: false, status: 403, message: expect.stringContaining('is the team’s Chrome, and your default is one of your own Chromes') });
+  expect(await mine(brad)).toEqual([own.pairingId]);
+  expect(await mine(ada)).toEqual([]);
+  expect(await relay.setPersonDefault(brad, null)).toMatchObject({ ok: true });
+  expect(await mine(brad)).toEqual([]);
+}));
+
+test('a project’s default is a team Chrome: making a person’s Chrome the project default is refused, saying where its owner makes it theirs', () => fixture(async ({ relay, chrome, approve }) => {
+  const own = await chrome('brad', brad), team = await chrome(null, ada);
+  expect(await approve('project', brad, false, [own.pairingId])).toMatchObject({ ok: true });
+  expect(await approve('project', ada, true, [team.pairingId])).toMatchObject({ ok: true });
+  const settings = await relay.projectSettingsFor('project', brad, true);
+  const approvals = settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers }));
+  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: own.pairingId, approvals }, brad, true)).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('Brad makes it their own default in Settings → You → Browsers') });
+  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: team.pairingId, approvals }, ada, true)).toMatchObject({ ok: true, value: { defaultPairingId: team.pairingId } });
+}));
+
+test('a call naming no Chrome uses the default of the person its turn acts for where it is approved and available, else the project default, else the only approved Chrome, else says what to do', () => fixture(async ({ relay, chrome, approve }) => {
+  const own = await chrome('brad', brad), first = await chrome(null, ada), second = await chrome(null, ada);
+  expect(await approve('project', brad, false, [own.pairingId])).toMatchObject({ ok: true });
+  expect(await approve('project', ada, true, [first.pairingId, second.pairingId])).toMatchObject({ ok: true });
+  const bradsTurn: BrowserUse = { actor: 'brad', holders: [] };
+  // No default: the agent is told how to name one or have one made.
+  await expect(relay.placement('project', undefined, bradsTurn)).rejects.toThrow('Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.');
+  const settings = await relay.projectSettingsFor('project', ada, true);
+  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: first.pairingId, approvals: settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers })) }, ada, true)).toMatchObject({ ok: true });
+  expect(await relay.placement('project', undefined, bradsTurn)).toMatchObject({ pairingId: first.pairingId });
+  expect(await relay.setPersonDefault(brad, own.pairingId)).toMatchObject({ ok: true });
+  expect(await relay.placement('project', undefined, bradsTurn)).toMatchObject({ pairingId: own.pairingId });
+  expect(await relay.projectSettings('project', bradsTurn)).toMatchObject({ defaultPairingId: first.pairingId, personDefaultPairingId: own.pairingId });
+  // Theo's turn, and a bot's in a workspace Brad holds, cannot use Brad's Chrome: the project default answers.
+  expect(await relay.placement('project', undefined, { actor: 'theo', holders: ['theo'] })).toMatchObject({ pairingId: first.pairingId });
+  expect(await relay.placement('project', undefined, { actor: 'helper', holders: ['brad'] })).toMatchObject({ pairingId: first.pairingId });
+  // Where Brad's Chrome is not approved, the project's only approved Chrome answers.
+  expect(await approve('other', ada, true, [second.pairingId])).toMatchObject({ ok: true });
+  expect(await relay.placement('other', undefined, bradsTurn)).toMatchObject({ pairingId: second.pairingId });
+}));
+
+test('a project default stored before it had to be a team Chrome, naming a person’s Chrome, becomes its owner’s default unless they have one, and leaves the project with none', () => fixture(async ({ relay, state, chrome }) => {
+  const own = await chrome('brad', brad), other = await chrome('brad', brad), team = await chrome(null, ada);
+  const approval = (pairing: Paired) => ({ pairingId: pairing.pairingId, generation: pairing.generation, approvalId: crypto.randomUUID(), powers: [] });
+  // As the release before stored them: Brad's Chrome the default of two projects, a team Chrome the default of a third.
+  await state.storage.put('browser.relay.project:first', { revision: 3, defaultPairingId: own.pairingId, approvals: [approval(own), approval(team)] });
+  await state.storage.put('browser.relay.project:second', { revision: 5, defaultPairingId: other.pairingId, approvals: [approval(other)] });
+  await state.storage.put('browser.relay.project:team', { revision: 2, defaultPairingId: team.pairingId, approvals: [approval(team)] });
+  const Stored = z.object({ revision: z.number(), defaultPairingId: z.string().nullable() });
+  const stored = async (projectId: string) => Stored.parse(await state.storage.get(`browser.relay.project:${projectId}`));
+  const bradsTurn: BrowserUse = { actor: 'brad', holders: [] };
+  expect(await relay.placement('first', undefined, bradsTurn)).toMatchObject({ pairingId: own.pairingId });
+  expect(await stored('first')).toEqual({ revision: 4, defaultPairingId: null });
+  expect((await relay.status(brad)).pairings.filter(pairing => pairing.yourDefault).map(pairing => pairing.pairingId)).toEqual([own.pairingId]);
+  // Brad already has a default: the second project's is cleared and his own stays.
+  expect(await relay.projectSettings('second', bradsTurn)).toMatchObject({ defaultPairingId: null, personDefaultPairingId: own.pairingId });
+  expect(await stored('second')).toEqual({ revision: 6, defaultPairingId: null });
+  // A team default stays as it was.
+  expect(await relay.projectSettings('team', bradsTurn)).toMatchObject({ revision: 2, defaultPairingId: team.pairingId });
+  expect(await stored('team')).toEqual({ revision: 2, defaultPairingId: team.pairingId });
+  // Unpairing a person's default Chrome leaves them none.
+  expect(await relay.unpair(brad, own.pairingId)).toMatchObject({ ok: true });
+  expect(await state.storage.get('browser.relay.person-default:brad')).toBeUndefined();
+}));

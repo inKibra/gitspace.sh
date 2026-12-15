@@ -34,7 +34,7 @@ async function chrome(relay: UserRelayDO, root: Identity, protocol: number) {
   if (!status || status.state !== 'pending-confirmation') throw new Error('Missing pending identity');
   await answered(relay.browserRelayConfirm(OWNER_VIEWER, pairing.pairingId, status.pairedKeyFingerprint));
   const settings = await relay.browserRelayProjectSettings('project', OWNER_USE);
-  await answered(relay.browserRelaySetProjectSettings('project', settings.revision, { defaultPairingId: pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] }, OWNER_VIEWER, true));
+  await answered(relay.browserRelaySetProjectSettings('project', settings.revision, { defaultPairingId: null, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] }, OWNER_VIEWER, true));
   const operations: Operation[] = [];
   const tabs = [{ targetId: 'your-tab', title: 'Docs', url: 'https://example.com/docs', addedBy: 'you' }];
   socket.addEventListener('message', event => {

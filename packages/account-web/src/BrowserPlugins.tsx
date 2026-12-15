@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, type RuntimeAccountBrowserPairingCode, type RuntimeAccountBrowserRelayStatus, type RuntimeProjectBrowserPreferences, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
 import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputCopy, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { Cloud01, Monitor01, Plus, RefreshCcw01, SearchMd, Trash01 } from '@untitledui/icons';
-import { accountBrowserStatus, confirmAccountBrowser, downloadAccountBrowserExtension, pairAccountBrowser, projectBrowserSettings, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
-import { approveChrome, projectApprovals, withPower } from './browser-approvals.js';
+import { accountBrowserStatus, confirmAccountBrowser, downloadAccountBrowserExtension, pairAccountBrowser, projectBrowserSettings, setDefaultAccountBrowser, unpairAccountBrowser, updateAccountBrowser, updateProjectBrowserSettings } from './browser-relay-client.js';
+import { approveChrome, becomesProjectDefault, projectApprovals, withPower } from './browser-approvals.js';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { formatClock } from './capture/CapturePlayer.js';
@@ -34,6 +34,8 @@ export interface BrowserPluginsState {
   confirm(pairingId: string, fingerprint: string): Promise<void>;
   /** Names a Chrome or sets its note for agents. */
   updateChrome(pairingId: string, change: { name?: string; note?: string }): Promise<void>;
+  /** Makes one of the viewer's own Chromes their default, or with null none. */
+  setDefault(pairingId: string | null): Promise<void>;
   forget(pairingId: string): Promise<void>;
   updateProject(projectId: string, expectedRevision: number, preferences: RuntimeProjectBrowserPreferences): Promise<void>;
 }
@@ -116,6 +118,7 @@ export function useBrowserPlugins(projects: readonly Project[]): BrowserPluginsS
     // A confirmed Chrome joins every project's list, unapproved.
     confirm: async (pairingId, fingerprint) => { setRelay(await confirmAccountBrowser(pairingId, fingerprint)); setSettings(await loadSettings()); },
     updateChrome: async (pairingId, change) => { setRelay(await updateAccountBrowser(pairingId, change)); },
+    setDefault: async (pairingId) => { setRelay(await setDefaultAccountBrowser(pairingId)); },
     forget: async (pairingId) => { setRelay(await unpairAccountBrowser(pairingId)); setSettings(await loadSettings()); },
     updateProject: async (projectId, expectedRevision, preferences) => {
       const value = await updateProjectBrowserSettings(projectId, expectedRevision, preferences);
@@ -205,6 +208,10 @@ export function BrowserPlugins({ whose, projects, browsers, query, onPair, manag
       <CardFooter className="gap-2">
         <ChromeOwnerBadge pairing={pairing} />
         {pairing.extension?.updateRequired ? <Badge color="red">Update the extension</Badge> : <Badge color={pairing.connected ? 'green' : 'gray'}>{pairing.connected ? 'Online' : pairing.seenAt ? `Offline · seen ${ago(pairing.seenAt, now)}` : 'Offline'}</Badge>}
+        {/* Your default Chrome is set on You › Browsers, on your own Chromes; a relay that keeps none reports no `yourDefault`. */}
+        {whose !== 'yours' || !pairing.yours || pairing.yourDefault === undefined ? null : pairing.yourDefault
+          ? <><Badge color="gray">Your default</Badge><Button variant="ghost" disabled={action.pending !== null} loading={action.pending === `default:${pairing.pairingId}`} onClick={() => void action.run(`default:${pairing.pairingId}`, () => browsers.setDefault(null))}>Clear default</Button></>
+          : <Button variant="ghost" aria-label={`Make ${pairing.name} your default`} disabled={action.pending !== null} loading={action.pending === `default:${pairing.pairingId}`} onClick={() => void action.run(`default:${pairing.pairingId}`, () => browsers.setDefault(pairing.pairingId))}>Make default</Button>}
         {approved.length || !pairing.canManage ? <Button variant="ghost" onClick={() => setManaging(pairing.pairingId)}>Manage Chrome</Button> : <Button variant="secondary" onClick={() => setManaging(pairing.pairingId)}>Approve for projects</Button>}
         {pairing.canUnpair ? <Button variant="tertiary" size="icon-compact" aria-label={`Forget ${pairing.name}`} disabled={action.pending !== null} loading={action.pending === pairing.pairingId} onClick={() => forget(pairing)}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button> : null}
       </CardFooter>
@@ -214,7 +221,7 @@ export function BrowserPlugins({ whose, projects, browsers, query, onPair, manag
     <section className="flex flex-col gap-3" aria-labelledby="paired-chromes">
       <div><h2 id="paired-chromes" className="text-subtitle font-medium text-foreground">Chromes</h2><p className="text-body text-muted-foreground">Chromes running the GitSpace extension. Agents in a project use one only once it is approved for that project.</p></div>
       <p className="text-caption text-muted-foreground">{whose === 'yours'
-        ? 'A Chrome of yours works only in workspaces you hold, in projects you approve it for; you manage it, and Owners and Admins can unpair it.'
+        ? 'A Chrome of yours works only in workspaces you hold, in projects you approve it for; you manage it, and Owners and Admins can unpair it. Your default is the one your turns use when a request names no Chrome, before the project’s default.'
         : whose === 'team' ? 'A team Chrome works in any workspace of the projects that approve it; Owners and Admins pair and manage it.'
           : 'A team Chrome works in any workspace of the projects that approve it; Owners and Admins pair and manage it. A Chrome of yours works only in workspaces you hold, in projects you approve it for; you manage it, and Owners and Admins can unpair it.'}</p>
       {browsers.error ? <p role="alert" className="text-caption text-destructive">{browsers.error}<Button variant="ghost" size="compact" onClick={() => void browsers.refresh()}>Retry</Button></p> : null}
@@ -246,12 +253,13 @@ export function BrowserPlugins({ whose, projects, browsers, query, onPair, manag
         <CardFooter><Badge color="blue">Built in</Badge></CardFooter>
       </Card></CardGroup>
     </section>
-    {managed ? <ManageChromeDialog key={managed.pairingId} pairing={managed} offerDefault={whose !== 'yours'} projects={projects} browsers={browsers} onClose={() => setManaging(null)} /> : null}
+    {managed ? <ManageChromeDialog key={managed.pairingId} pairing={managed} projects={projects} browsers={browsers} onClose={() => setManaging(null)} /> : null}
   </div>;
 }
 
-/** `offerDefault`: Make default, which sets the project's default Chrome, is offered (not on You › Browsers). */
-function ManageChromeDialog({ pairing, offerDefault, projects, browsers, onClose }: { pairing: ConfirmedPairing; offerDefault: boolean; projects: readonly Project[]; browsers: BrowserPluginsState; onClose(): void }) {
+/** A Chrome's name, note and approvals. Make default, which sets a project's default Chrome, is offered on a team
+ * Chrome only: a person's Chrome is never a project's default, and its rows show nothing for it. */
+function ManageChromeDialog({ pairing, projects, browsers, onClose }: { pairing: ConfirmedPairing; projects: readonly Project[]; browsers: BrowserPluginsState; onClose(): void }) {
   const [name, setName] = useState(pairing.name);
   const [note, setNote] = useState(pairing.note);
   const { pending, error, run } = useSerialAction('Manage Chrome');
@@ -281,7 +289,7 @@ function ManageChromeDialog({ pairing, offerDefault, projects, browsers, onClose
       {pairing.extension?.updateRequired ? <div className="flex flex-col gap-2"><p className="text-caption text-destructive">This GitSpace release refuses the extension as too old. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div>
         : pairing.connected && !powersSupported ? <div className="flex flex-col gap-2"><p className="text-caption text-[#b45309]">Update the extension in this Chrome to 5.11 for powers to work: the ones you turn on are kept, but this version cannot enforce them. Download it again and reload it on Chrome&apos;s extensions page (paste this in the address bar):</p><ChromeExtensionsCopy /></div> : null}
       <section className="flex flex-col gap-2" aria-label="Projects">
-        <div><h3 className="text-body font-medium text-foreground">Projects</h3><p className="text-caption text-muted-foreground">{pairing.owner === null ? 'A project’s Leads, Owners and Admins approve a team Chrome for it, not a repository setting.' : pairing.yours ? 'Approving is yours alone, not a repository setting.' : `Only ${pairing.owner.name} approves this Chrome for projects.`} Each workspace gets its own tab group; the project&apos;s approved sites still apply. The default answers requests that don&apos;t name a Chrome. Powers give agents in that project more on this Chrome.</p></div>
+        <div><h3 className="text-body font-medium text-foreground">Projects</h3><p className="text-caption text-muted-foreground">{pairing.owner === null ? 'A project’s Leads, Owners and Admins approve a team Chrome for it, not a repository setting.' : pairing.yours ? 'Approving is yours alone, not a repository setting.' : `Only ${pairing.owner.name} approves this Chrome for projects.`} Each workspace gets its own tab group; the project&apos;s approved sites still apply. {pairing.owner === null ? 'The project default answers requests that don’t name a Chrome, after the default Chrome of the person whose turn it is.' : pairing.yours ? 'A project’s default is a team Chrome; make this one your default in Settings › You › Browsers.' : 'A project’s default is a team Chrome.'} Powers give agents in that project more on this Chrome.</p></div>
         {projects.length === 0 ? <p className="text-caption text-muted-foreground">Create a project first.</p> : <div className="flex flex-col divide-y divide-border rounded-xl border border-border">{projects.map(project => {
           const settings = browsers.settings[project.id];
           const browser = settings?.browsers.find(item => item.pairingId === id);
@@ -292,7 +300,7 @@ function ManageChromeDialog({ pairing, offerDefault, projects, browsers, onClose
           const readOnly = settings !== undefined && !browser?.canApprove;
           return <div key={project.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 break-words text-body">{project.name}</span>
-            {approved ? isDefault ? <Badge color="gray">Project default</Badge> : readOnly || !offerDefault ? null : <Button variant="ghost" size="compact" disabled={pending !== null} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
+            {approved && pairing.owner === null ? isDefault ? <Badge color="gray">Project default</Badge> : readOnly ? null : <Button variant="ghost" size="compact" disabled={pending !== null} onClick={() => update(project.id, `default:${project.id}`, current => ({ defaultPairingId: id, approvals: projectApprovals(current) }))}>Make default</Button> : null}
             {readOnly ? <Badge color={approved ? 'green' : 'gray'}>{approved ? 'Approved' : 'Not approved'}</Badge> : <Switch aria-label={`Approved in ${project.name}`} label={approved ? 'Approved' : 'Not approved'} checked={approved} disabled={pending !== null || !settings} onToggle={() => update(project.id, `approve:${project.id}`, current => approved
               ? { defaultPairingId: current.defaultPairingId === id ? null : current.defaultPairingId, approvals: projectApprovals(current).filter(item => item.pairingId !== id) }
               : approveChrome(current, id))} />}
@@ -444,7 +452,7 @@ export function PairChromeDialog({ request, startTeam = false, projects, browser
           const chosen = selected.includes(project.id);
           return <div key={project.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
             <span className="min-w-0 flex-1 break-words text-body">{project.name}</span>
-            {chosen && settings?.defaultPairingId === null ? <p className="text-caption text-muted-foreground">No default yet · this becomes it</p> : null}
+            {chosen && settings && pairingId && becomesProjectDefault(settings, pairingId) ? <p className="text-caption text-muted-foreground">No default yet · this becomes it</p> : null}
             <Switch aria-label={`Approve for ${project.name}`} label={chosen ? 'Approved' : 'Not approved'} checked={chosen} disabled={pending !== null || !confirmed || !settings?.browsers.some(item => item.pairingId === pairingId && item.canApprove)} onToggle={() => setSelected(current => current.includes(project.id) ? current.filter(item => item !== project.id) : [...current, project.id])} />
           </div>;
         })}</div> : <p className="text-caption text-muted-foreground">Create a project first.</p>}

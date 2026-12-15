@@ -18,7 +18,7 @@ import { CAPTURE_FILES, captureFolder, captureName, captureView, captureViews, r
 import { browserRunSummary, logBrowserRun, recentBrowserRuns, viewNames, type BrowserRunEnd, type BrowserRunRow } from './browser-runs.js';
 import { COMMENT_CROPS, workspaceCommentThreads, writeWorkspaceComment, type CommentWritten } from './browser-comments.js';
 import type { SessionControlServices } from '@gitspace/runtime-core/session-controls';
-import type { BrowserUse } from './browser-owners.js';
+import { defaultChrome, type BrowserUse } from './browser-owners.js';
 import type { RuntimeAccountBrowserAuthorization, RuntimeAccountBrowserPlacement } from '@gitspace/protocol-runtime';
 import type { RuntimeTakeoverTab } from '@gitspace/protocol-runtime';
 import { SECURE_INPUT_TTL_MS, type RuntimeAskSecureInputArguments, type RuntimeFillSecretArguments, type RuntimeSecretFilled, type RuntimeSecureFillResult, type RuntimeSecureInputField, type RuntimeSecureInputQuestion } from '@gitspace/protocol-runtime';
@@ -326,6 +326,12 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (saved.fingerprint !== fingerprint) throw new Error('Browser attempt identity reused');
     return saved.card;
   }
+  /** The Chrome of `settings` a call naming none uses, and why (`defaultChrome`): among those approved for the project
+   * and available to the turn `settings` was read for, its person's default, else the project's, else the only one. */
+  function unnamedChrome(settings: RuntimeProjectBrowserSettings) {
+    const usable = settings.browsers.filter(browser => browser.approved && browser.unavailable === null);
+    return defaultChrome(usable.map(browser => browser.pairingId), settings.personDefaultPairingId ?? null, settings.defaultPairingId);
+  }
   /** `chromes`: the project's Chromes as the agent may choose among them. It touches no browser and signs nothing. */
   async function chromes(input: Input): Promise<RuntimeToolResult> {
     const conversation = await options.runtime().browserConversation(input.conversationId);
@@ -336,16 +342,19 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
     const approved = settings.browsers.filter(browser => browser.approved), usable = approved.filter(browser => browser.unavailable === null);
     const powers = approved.length ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
+    const uses = unnamedChrome(settings), used = settings.browsers.find(browser => browser.pairingId === uses?.pairingId);
     const rows = settings.browsers.map(browser => {
+      const marks = [browser.pairingId === settings.personDefaultPairingId && browser.owner ? `${browser.owner.name}’s default` : null, browser.pairingId === settings.defaultPairingId ? 'project default' : null].filter(mark => mark !== null);
       const chrome = powers.find(item => item.pairingId === browser.pairingId);
       const granted = chrome ? [...chrome.powers, ...(chrome.everything ? [`Everything until ${chrome.everything.expiresAt}`] : [])] : [];
-      return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.owner ? `${browser.owner.name}’s` : 'the team’s'}, ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${browser.pairingId === settings.defaultPairingId ? ', default' : ''}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.unavailable ? `. Not available here: ${browser.unavailable}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
+      return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.owner ? `${browser.owner.name}’s` : 'the team’s'}, ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${marks.map(mark => `, ${mark}`).join('')}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.unavailable ? `. Not available here: ${browser.unavailable}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
     });
     const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.'
       : !usable.length ? 'None of the approved Chromes is available here: a person’s own Chrome is used only while they hold this workspace, and automations and bots’ turns use team Chromes only.'
-      : usable.some(browser => browser.pairingId === settings.defaultPairingId) ? 'source:"relay" uses the default Chrome unless you pass another available pairingId.'
-      : usable.length === 1 ? 'source:"relay" uses the one available approved Chrome unless you pass another available pairingId.' : 'No available Chrome is the default: pass the pairingId of an available approved Chrome with source:"relay".';
-    return reply(`Chromes this workspace may see:\n${rows.join('\n')}\n${rule} Only an approved, online Chrome available here takes calls; an offline one is never replaced by another.`);
+      : !uses || !used ? 'No available Chrome is the default of the person this turn acts for or of the project: pass the pairingId of an available approved Chrome with source:"relay".'
+      : `source:"relay" uses "${used.name}", ${uses.why === 'person' ? 'the default Chrome of the person this turn acts for' : uses.why === 'project' ? 'the project default' : 'the one available approved Chrome'}, unless you pass another available pairingId.`;
+    const order = usable.length ? ' With no pairingId, an approved Chrome available here is picked in this order: the default Chrome of the person the turn acts for, the project default, the only one.' : '';
+    return reply(`Chromes this workspace may see:\n${rows.join('\n')}\n${rule}${order} Only an approved, online Chrome available here takes calls; an offline one is never replaced by another.`);
   }
   /** `comments`: the workspace's comment threads as the agent reads them, newest first, crops as drive addresses. It
    * touches no browser and signs nothing, so subagents read them too. */
@@ -501,7 +510,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     const settings = conversation.root && env.RELAY ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(null)) : undefined;
     const powers = settings && env.RELAY && settings.browsers.some(browser => browser.approved) ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     if (settings) {
-      const document = await workspaceBrowsersDocument(storage);
+      const document = await workspaceBrowsersDocument(storage), unnamed = unnamedChrome(settings);
       for (const browser of settings.browsers) {
         // The newest report of the workspace's group on this Chrome, or the group before the Chrome has reported it.
         const row = document.chrome.find(group => group.pairingId === browser.pairingId);
@@ -513,7 +522,8 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
           // An offline Chrome's last report may still list agents its extension no longer runs.
           agents: browser.connected ? row?.agents ?? [] : [],
           tabs: row?.tabs.map(tab => ({ targetId: tab.targetId, url: tab.url, title: tab.title, addedBy: tab.addedBy, usable: tab.usable, holder: held.some(item => item.targetId === tab.targetId) ? 'you' : 'agent' })) ?? [],
-          held, takeover: browser.takeover, powers: browser.powers, powersSupported: browser.powersSupported, everything: powers.find(item => item.pairingId === browser.pairingId)?.everything ?? null, owner: browser.owner, unavailable: browser.unavailable });
+          held, takeover: browser.takeover, powers: browser.powers, powersSupported: browser.powersSupported, everything: powers.find(item => item.pairingId === browser.pairingId)?.everything ?? null, owner: browser.owner, unavailable: browser.unavailable,
+          ...(unnamed?.pairingId === browser.pairingId ? { uses: unnamed.why } : {}) });
       }
     }
     const runs = (await recentBrowserRuns(storage)).map(({ where, ...run }) => ({ ...run, where: where.kind === 'chrome' ? { kind: where.kind, name: settings?.browsers.find(browser => browser.pairingId === where.pairingId)?.name ?? null } : where }));
@@ -715,14 +725,15 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     return RuntimeBrowserStatusSchema.parse({ groups: statuses.flatMap(item => item.groups).slice(0, 200), records: statuses.flatMap(item => item.records).slice(0, 200) });
   }
   /** The Chrome a call of conversation `conversationId` on your Chrome names, as the browser tool would use it: the one
-   * `pairingId` names, else the project's default, else its only approved one. It must be approved for this project and
-   * available to the conversation (`browser-owners.ts`). */
+   * `pairingId` names, else the one `unnamedChrome` picks (the default of the person it acts as, the project's default,
+   * the only approved one). It must be approved for this project and available to the conversation
+   * (`browser-owners.ts`). */
   async function projectChrome(pairingId: string | undefined, conversationId: string) {
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
     const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(conversationId));
-    const approved = settings.browsers.filter(browser => browser.approved && browser.unavailable === null);
-    const browser = pairingId ? settings.browsers.find(item => item.pairingId === pairingId) : approved.find(item => item.pairingId === settings.defaultPairingId) ?? (approved.length === 1 ? approved[0] : undefined);
-    if (!browser) throw new Error(pairingId ? 'No Chrome with that pairingId is one this workspace may see: web_browser chromes lists them.' : 'This project has no default Chrome available here: pass the pairingId of the Chrome with the tab (web_browser chromes lists them).');
+    const unnamed = unnamedChrome(settings);
+    const browser = settings.browsers.find(item => item.pairingId === (pairingId ?? unnamed?.pairingId));
+    if (!browser) throw new Error(pairingId ? 'No Chrome with that pairingId is one this workspace may see: web_browser chromes lists them.' : 'No Chrome available here is the default of the person this turn acts for or of this project: pass the pairingId of the Chrome with the tab (web_browser chromes lists them).');
     if (!browser.approved) throw new Error(`Chrome "${browser.name}" is not approved for this project.`);
     if (browser.unavailable) throw new Error(browser.unavailable);
     return browser;

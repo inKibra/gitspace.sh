@@ -42,7 +42,8 @@ test('confirmed Chromes execute independently and rejecting candidates or forget
   const authority = await signRuntimeBrowserAuthorityCertificate({ accountId: env.ACCOUNT_ID, projectId: 'project', workspaceId: 'workspace', publicKey: workspace.publicKey, issuedAt: new Date().toISOString(), expiresAt }, root.key.privateKey);
   const browsers = [];
   for (const name of ['Chrome A', 'Chrome B']) {
-    const pairing = await relay.pair({ ...trust, publicKey: root.publicKey }, 'wss://account.test/api/browser-relay/extension');
+    // Team Chromes: a project's default is one, and the first approved becomes it.
+    const pairing = await relay.pair({ ...trust, publicKey: root.publicKey }, 'wss://account.test/api/browser-relay/extension', null);
     const connection = await connect(relay, name === 'Chrome A' ? '192.0.2.10' : '192.0.2.11');
     await prove(connection, await keys(), pairing);
     const identity = (await relay.status()).pairings.find(item => item.pairingId === pairing.pairingId);
@@ -91,7 +92,7 @@ test('a grant with a site at read reaches only an extension whose hello says it 
     if (!identity || identity.state !== 'pending-confirmation') throw new Error('Expected unconfirmed identity');
     await relay.confirm(pairing.pairingId, identity.pairedKeyFingerprint);
     const settings = await relay.projectSettings('project');
-    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId ?? pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] });
+    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] });
     const placement = await relay.placement('project', pairing.pairingId);
     const authorized: unknown[] = [];
     connection.socket.addEventListener('message', event => { const message = z.object({ id: z.number(), operation: z.string(), authorization: z.unknown().optional() }).parse(JSON.parse(String(event.data))); if (message.operation === 'authorize') authorized.push(message.authorization); connection.socket.send(JSON.stringify({ id: message.id, result: message.operation === 'tabs' ? [] : {} })); });
@@ -124,7 +125,7 @@ test('powers and Everything reach only an extension whose hello says powers; the
     if (!identity || identity.state !== 'pending-confirmation') throw new Error('Expected unconfirmed identity');
     await relay.confirm(pairing.pairingId, identity.pairedKeyFingerprint);
     const settings = await relay.projectSettings('project');
-    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId ?? pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId, powers }) => ({ pairingId, powers })), { pairingId: pairing.pairingId, powers: ['debug'] }] });
+    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId, powers }) => ({ pairingId, powers })), { pairingId: pairing.pairingId, powers: ['debug'] }] });
     const placement = await relay.placement('project', pairing.pairingId);
     const authorized: unknown[] = [], notices: unknown[] = [], groupId = crypto.randomUUID();
     connection.socket.addEventListener('message', event => {
@@ -184,7 +185,7 @@ test('a single step on a Chrome ends with a `stepEnded` notice, however it ended
     if (!identity || identity.state !== 'pending-confirmation') throw new Error('Expected unconfirmed identity');
     await relay.confirm(pairing.pairingId, identity.pairedKeyFingerprint);
     const settings = await relay.projectSettings('project');
-    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId ?? pairing.pairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] });
+    await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId, approvals: [...settings.browsers.filter(browser => browser.approved).map(({ pairingId }) => ({ pairingId })), { pairingId: pairing.pairingId }] });
     const placement = await relay.placement('project', pairing.pairingId);
     const grant = await signRuntimeAccountBrowserGrant({ projectId: 'project', workspaceId: 'workspace', placement, groupId: crypto.randomUUID(), groupName: 'Workspace', source: 'relay', stepsOnly: [], origins: ['example.com'], expiresAt }, workspace.key.privateKey, authority);
     const notices: unknown[] = [];
