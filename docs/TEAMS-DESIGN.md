@@ -383,6 +383,9 @@ resources a turn uses.
     for a change that needs one. A prompt it sends to a workspace reports its start and its end back to the thread.
   - **Older installs.** An app made from the manifest before the assistant lacks the history scopes: it answers
     mentions only, in fixed sentences, and the Owners and Admins get a Needs-you row to update the app and reinstall.
+    An app made before channel reading holds every scope but not the two channel events, which GitSpace cannot see
+    (the update is detected from scopes): it gets no row, and the reading kinds read nothing until an Admin pastes the
+    manifest Settings shows (**Show the manifest**) into the app in Slack.
   - **Slack's Agents & AI Apps.** An Owner or Admin may turn it on in Settings (off by default). The manifest then adds
     the assistant panel, the `assistant:write` scope and the `assistant_thread_started` and
     `assistant_thread_context_changed` events, so the app needs the same update and reinstall. With the scope granted,

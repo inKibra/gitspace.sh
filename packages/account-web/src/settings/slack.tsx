@@ -37,6 +37,7 @@ const CHANNEL_READING: readonly string[] = [
   'Slack → Project Chatter and Ghost thread updates make GitSpace read this channel without being mentioned. Once a thread, or the channel outside threads, has been quiet for 90 seconds (5 minutes at most), GitSpace reads the thread (up to 30 messages) or the channel’s latest 15 messages, and sends the last 15 to the Decisions service of the team’s Default inference profile: everyone’s messages, people not linked to GitSpace included. GitSpace keeps none of what it sent.',
   'Slack → Project Chatter: when that service judges that a teammate linked to GitSpace stated a decision, priority, constraint or blocker, GitSpace copies the new messages of linked teammates, word for word and up to 800 characters in all, into the Chatter of the first project picked above, where that project’s agents read them. They are kept until 90 days after their topic’s last post. Nobody else’s messages are copied.',
   'Ghost thread updates: when that service judges that a workspace’s or the project’s agent knows something the thread needs, GitSpace puts the last 12 messages (up to 4,000 characters) to a ghost of it: a reader of that agent’s session that asks the Default profile’s model, lives in memory only and is gone 10 minutes after its last answer. GitSpace writes that question to no storage and no log. An answer a second model check finds worth posting is posted in the thread, as the agent’s words, at most once every 30 minutes a thread.',
+  'Slack sends channel messages only to an app whose manifest subscribes to message.channels and message.groups. An app created in Slack before these two kinds existed does not, and GitSpace cannot see which manifest Slack holds, so it shows no update for it: copy the manifest under Show the manifest on the Slack app page, paste it in Slack under the app’s settings › App Manifest and save. Until then these two kinds read nothing.',
   'To stop either, clear it here and save, or remove the channel; GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.',
 ];
 
@@ -176,8 +177,8 @@ export function SlackAppSettings({ projects }: { projects: readonly SlackProject
       ]} />
       <Hint>In Slack, open the app’s settings › App Manifest, replace it with the copied manifest and save. Then press Reinstall here and allow the new scopes; channels, links and people stay as they are.</Hint>
       {reinstall.error ? <FlowError>{reinstall.error}</FlowError> : null}
-      <details><summary className="cursor-pointer text-caption text-muted-foreground">Show the manifest</summary><pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-muted p-2 text-[11px]" data-slack-manifest-json="">{state.manifest}</pre></details>
     </div> : null}
+    {state?.app ? <details className="pt-2"><summary className="cursor-pointer text-caption text-muted-foreground">Show the manifest</summary><pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-muted p-2 text-[11px]" data-slack-manifest-json="">{state.manifest}</pre></details> : null}
     {state?.app ? <details className="pt-2" data-slack-scopes="">
       <summary className="cursor-pointer text-caption text-muted-foreground">What each Slack scope is for</summary>
       <dl className="mt-1 flex flex-col gap-1 text-caption">

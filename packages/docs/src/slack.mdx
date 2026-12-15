@@ -54,6 +54,8 @@ With either kind picked, once a thread (or the channel outside threads) has been
 
 To stop either, choose **Edit** on the channel, clear it and save, or choose **Remove**. GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.
 
+Slack sends channel messages only to an app whose manifest subscribes to `message.channels` and `message.groups`. An app created in Slack before these two kinds existed does not, and GitSpace cannot see which manifest Slack holds, so it shows no **Needs reinstall** for it. Open **Show the manifest** under the Slack app in Settings, copy it, and in Slack replace the app's settings › **App Manifest** with it and save. Until then these two kinds read nothing.
+
 ## Link your Slack account
 
 @GitSpace answers as the GitSpace person it knows you as. It knows you when:
