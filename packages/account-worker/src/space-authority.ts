@@ -214,13 +214,19 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
 
   /** Every owner's handler clears or moves its own wake, so an alarm that finds nothing due leaves none behind. */
   async alarm(): Promise<void> {
-    const due = this.ctx.storage.sql.exec<{ owner: string }>("SELECT owner FROM runtime_alarms WHERE timestamp <= ? AND owner <> 'runtime'", Date.now()).toArray();
+    const due = this.ctx.storage.sql.exec<{ owner: string; timestamp: number }>("SELECT owner, timestamp FROM runtime_alarms WHERE timestamp <= ? AND owner <> 'runtime'", Date.now()).toArray();
     await this.flushPortableLfs();
     if (due.some(row => row.owner === 'presence')) await this.applyPresence();
     if (due.some(row => row.owner === 'presence-notice')) await this.noticeOfflineMachines();
     if (due.some(row => row.owner === 'assignments')) await this.publishMachineAssignments();
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     if (due.some(row => row.owner === 'space-api')) await this.fireSpaceApiTimers();
+    // Safety backstop: any due non-runtime alarm whose handler returned without deleting or
+    // advancing its timestamp would otherwise re-fire immediately in a tight 80 Hz spin loop.
+    for (const row of due) {
+      const remaining = this.ctx.storage.sql.exec<{ timestamp: number }>('SELECT timestamp FROM runtime_alarms WHERE owner=?', row.owner).toArray()[0];
+      if (remaining && remaining.timestamp <= row.timestamp) await this.scheduleAlarm(row.owner, null);
+    }
     const wake = this.ctx.storage.sql.exec<{ timestamp: number }>("SELECT timestamp FROM runtime_alarms WHERE owner='runtime'").toArray()[0];
     if (wake && wake.timestamp <= Date.now()) {
       // Push the runtime alarm forward as a safety net BEFORE calling getRuntime().wake() so a crash or DO eviction
@@ -1739,23 +1745,29 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return write;
   }
 
+  private async clearAssignmentsAlarm(): Promise<void> {
+    if (this.ctx.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='assignments'").toArray().length) {
+      await this.scheduleAlarm('assignments', null);
+    }
+  }
+
   private async writeMachineAssignments(include: readonly string[]): Promise<void> {
     // A paused workspace runs nothing, so its assignments do not change.
-    if (this.storageBreakerStatus().quarantined) return;
+    if (this.storageBreakerStatus().quarantined) { await this.clearAssignmentsAlarm(); return; }
     const stored = await this.ctx.storage.get('runtime.identity');
-    if (stored === undefined) return;
+    if (stored === undefined) { await this.clearAssignmentsAlarm(); return; }
     const identity = RuntimeIdentitySchema.parse(stored);
     const rows = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_attachments'").toArray().length
       ? this.ctx.storage.sql.exec<{ record: string; secret: string }>('SELECT record,secret FROM runtime_attachments').toArray().map(row => ({ attachment: RuntimeAttachmentSchema.parse(JSON.parse(row.record)), sealedSecret: row.secret }))
       : [];
     // Every machine ever attached here: one whose attachments are all detached is written holding none.
     const machineIds = [...new Set([...rows.map(row => row.attachment.machineId), ...include])].sort();
-    if (!machineIds.length) return;
+    if (!machineIds.length) { await this.clearAssignmentsAlarm(); return; }
     const live = rows.filter(row => row.attachment.state !== 'detached');
     const checkpoint = await readCurrentCheckpoint(this.ctx.storage);
     // Every repository's checkpoint: a workspace of several sends each in its source's `checkouts`.
     const written = JSON.stringify([identity, machineIds, live, checkpoint, this.sourceServices().checkpoints()], (key, field: unknown) => key.endsWith('At') ? undefined : field);
-    if (written === this.assignmentsWritten) return;
+    if (written === this.assignmentsWritten) { await this.clearAssignmentsAlarm(); return; }
     let source: MachineWorkspaceAssignments['source'] = null;
     let sourceFailure: { error: unknown } | null = null;
     if (checkpoint && live.length) {
@@ -1777,7 +1789,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       this.publishedAttachedMachines = attachedKey;
       this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
     }
-    if (this.ctx.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='assignments'").toArray().length) await this.scheduleAlarm('assignments', null);
+    await this.clearAssignmentsAlarm();
   }
 
   async runtimeCacheAttachmentRequest(raw: unknown) {

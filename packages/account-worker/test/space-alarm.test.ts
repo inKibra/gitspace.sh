@@ -15,3 +15,15 @@ it('an alarm drive with nothing due leaves no alarm: a wake of an earlier releas
     expect(await state.storage.getAlarm()).toBeNull();
   });
 });
+
+it('an overdue assignments alarm on a deleting or detached workspace is cleared instead of spinning forever', async () => {
+  const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:alarm-overdue-assignments`);
+  await runInDurableObject(space, async (_instance, state) => {
+    const past = Date.now() - 60_000;
+    state.storage.sql.exec("INSERT INTO runtime_alarms(owner,timestamp) VALUES('assignments',?)", past);
+    await state.storage.setAlarm(Date.now() + 60_000);
+    await new SpaceAuthorityDO(state, env).alarm();
+    expect(state.storage.sql.exec('SELECT owner FROM runtime_alarms').toArray()).toEqual([]);
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+});
