@@ -268,10 +268,10 @@ describe('AppSidebar stacks', () => {
     const api = rowOf(html, 'bakery-api');
     // After the name and before the phase pips that open the second line; it gives way before the name does.
     expect(api.indexOf('>bakery-api</span>')).toBeLessThan(api.indexOf('>on bakery-core</span>'));
-    expect(api.indexOf('>on bakery-core</span>')).toBeLessThan(api.indexOf('aria-label="Phase: Code"'));
+    expect(api.indexOf('>on bakery-core</span>')).toBeLessThan(api.indexOf('aria-label="Phase: Work"'));
     expect(api).toMatch(/shrink-\[1000\][^>]*title="Stacked on bakery-core: it merges after it\. 2 commits behind bakery-core\. to take it in: git rebase feature\/bakery-core"/u);
     // How far behind sits on the second line; the row's title says it all.
-    expect(api.indexOf('aria-label="Phase: Code"')).toBeLessThan(api.indexOf('title="2 commits behind bakery-core">2 behind</span>'));
+    expect(api.indexOf('aria-label="Phase: Work"')).toBeLessThan(api.indexOf('title="2 commits behind bakery-core">2 behind</span>'));
     expect(api).toContain('title="feature/bakery-api · Status unknown · on bakery-core · 2 behind"');
     // Up to date: no marker.
     expect(rowOf(html, 'bakery-web')).not.toContain(' behind</span>');

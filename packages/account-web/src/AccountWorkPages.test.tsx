@@ -91,7 +91,7 @@ function settings(projectId: string, page: ProjectSettingsPageProps['page'], pro
 
 it.each([
   { initialPhase: undefined, expectedPhase: 'plan', expectedLabel: 'Plan' },
-  { initialPhase: 'code' as const, expectedPhase: 'code', expectedLabel: 'Code' },
+  { initialPhase: 'code' as const, expectedPhase: 'code', expectedLabel: 'Work' },
 ])('shows and submits $expectedLabel when initialPhase is $initialPhase', async ({ initialPhase, expectedPhase, expectedLabel }) => {
   const create = vi.fn();
   await act(() => root.render(<CreateWorkspaceDialog projectId="alpha" workspaces={[]} initialPhase={initialPhase} pending={false} error={null} onOpenChange={vi.fn()} onSubmit={create} />));

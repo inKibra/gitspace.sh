@@ -37,10 +37,10 @@ it('lists every phase and says why one is refused before it is chosen; a move re
   const onSetWorkspacePhase = vi.fn<NonNullable<GitSpaceShellProps['onSetWorkspacePhase']>>(async () => undefined);
   await act(() => root.render(<GitSpaceShell {...props} onSetWorkspacePhase={onSetWorkspacePhase} />));
   const trigger = container.querySelector<HTMLElement>('[aria-label="Workspace phase"]');
-  expect(trigger?.textContent).toContain('Code');
+  expect(trigger?.textContent).toContain('Work');
   await act(() => trigger!.click());
   expect(document.body.textContent).toContain('Phase · never ahead of its parent');
-  expect(phase('Code')?.getAttribute('aria-checked')).toBe('true');
+  expect(phase('Work')?.getAttribute('aria-checked')).toBe('true');
   expect(phase('Ship')?.getAttribute('aria-disabled')).toBe('true');
   expect(document.body.textContent).toContain('Stacked on relay-hardening, which is in Review; move it forward first, or unstack this');
   expect(phase('Plan')?.getAttribute('aria-disabled')).toBe('true');
@@ -62,5 +62,5 @@ it('keeps the phase and shows the server’s refusal when the server still refus
   await act(async () => phase('Review')!.click());
   expect(toast()?.getAttribute('role')).toBe('alert');
   expect(toast()?.textContent).toContain(refusal);
-  expect(container.querySelector('[aria-label="Workspace phase"]')?.textContent).toContain('Code');
+  expect(container.querySelector('[aria-label="Workspace phase"]')?.textContent).toContain('Work');
 });

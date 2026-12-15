@@ -169,9 +169,10 @@ it('turns Slack’s Agents & AI Apps surface on, then shows the update its scope
   expect(update).toContain('This install lacks assistant:write. Until it is updated, Slack’s Agents & AI Apps surface stays off');
   expect(update).toContain('Subscribes to assistant_thread_started, assistant_thread_context_changed');
   expect(update).not.toContain('message.im');
-  // What each scope is for, as the Admin allows it: history is read only when someone asks, and nothing is stored.
+  // What each scope is for, as the Admin allows it: history is read when someone asks or in channels opted into
+  // Slack → Project Chatter or Ghost thread updates, and no message text is stored.
   const scopes = document.body.querySelector('[data-slack-scopes]')?.textContent ?? '';
-  expect(scopes).toContain('only when someone mentions @GitSpace or messages it');
-  expect(scopes).toContain('does not subscribe to message.channels');
+  expect(scopes).toContain('when @GitSpace is mentioned, and in channels you explicitly opt into');
+  expect(scopes).toContain('Raw Slack messages are never stored');
   expect(scopes).toContain('GitSpace stores no Slack message text');
 });
