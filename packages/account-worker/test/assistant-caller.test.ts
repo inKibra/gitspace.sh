@@ -210,4 +210,23 @@ describe('the assistant acting as the person who asked', () => {
     invalidateDeviceAuthority();
     expect(await refusal(await run(actor, 'project.list'))).toEqual({ code: 'RPC_DEVICE_UNKNOWN', message: 'The client this call came through is revoked or expired' });
   });
+
+  it('admits a linked Slack user through requireRuntimeAccess for runtime.submit instead of rejecting their synthetic device', async () => {
+    await browser();
+    const { teamId } = await installSlack();
+    const lead = await person(teamId, 'member', 'link');
+    const { projectId } = await project(lead.principalId);
+    const outcome = await run(lead.actor, 'runtime.submit', {
+      projectId,
+      workspaceId: 'ws-nonexistent-check',
+      requestId: crypto.randomUUID(),
+      text: 'Pull latest commits and update Review Guide.',
+    });
+    expect(outcome.status).toBe('answered');
+    if (outcome.status !== 'answered') return;
+    const body = await outcome.response.text();
+    // Must clear device authorization (no "Runtime authorization has expired or lacks permission") and reach workspace visibility check.
+    expect(body).not.toContain('Runtime authorization has expired or lacks permission');
+    expect(body).toContain('Workspace does not belong to the requested project');
+  });
 });

@@ -111,7 +111,7 @@ async function readBody(request: Pick<Request, 'body'>): Promise<Uint8Array | nu
  * `confirmation`: the step-up `handleAccountCloudRpc` spent for a `PROCEDURE_STEP_UP` call, and the client it came
  * through, for the audit rows its handler writes. `through`: the client, or the manager acting for a bot, that the
  * batch's own audit rows name as `via`. */
-function accountRouter(env: Env, userId: string, deviceId: string, scope: DeviceScope, principalId: string, accountRole: AccountRole, bot: boolean, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null, through: { via: string | null; viaDevice: string | null }, confirmingInvite: { token: string; signerDeviceId: string } | null = null) {
+function accountRouter(env: Env, userId: string, deviceId: string, scope: DeviceScope, principalId: string, accountRole: AccountRole, bot: boolean, origin: string, stepUp: string | null, confirmation: AuditConfirmation | null, through: { via: string | null; viaDevice: string | null }, confirmingInvite: { token: string; signerDeviceId: string } | null = null, admittedDevice: VerifiedDevice | null = null) {
   const viewer: ProjectViewer = { principalId, accountRole };
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -134,8 +134,11 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
     return view;
   };
-  /** The current grant from the isolate's registry; a revocation reaches it within one refresh. */
-  const currentDevice = async () => {
+  /** The current grant from the isolate's registry; a revocation reaches it within one refresh.
+   * Synthetic Slack assistant devices (`slackDeviceUser`) hold no grant row in DeviceAuthority; they use the
+   * `VerifiedDevice` admitted for this call by `assistantCaller` (`slackPersonCaller`). */
+  const currentDevice = async (): Promise<VerifiedDevice> => {
+    if (admittedDevice !== null && slackDeviceUser(deviceId) !== null) return admittedDevice;
     const device = (await currentView()).device(deviceId, Date.now());
     if (!device) throw new Error('Device authority has expired or been revoked');
     return device;
@@ -586,7 +589,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, confirmation);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
-    runtime: runtimeCloudProcedures(env, userId, deviceId, viewer),
+    runtime: runtimeCloudProcedures(env, userId, deviceId, viewer, currentDevice),
     inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
     speech: speechCloudProcedures(env, userId, deviceId, viewer),
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations, spaceApi: configuration.spaceApi,
@@ -799,7 +802,7 @@ async function answerInCloud(env: Env, userId: string, request: Request, envelop
   const confirmation = confirmedWith === null ? null : { confirmedWith, via: client ? device.label : null, viaDevice: client ? device.deviceId : null };
   const through = caller.via ? { via: caller.via, viaDevice: device.deviceId } : client ? { via: device.label, viaDevice: device.deviceId } : { via: null, viaDevice: null };
   const handler = createFetchHandler({
-    router: accountRouter(env, userId, device.deviceId, device.scope, caller.principalId, caller.accountRole, caller.bot, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation, through, confirmingInvite), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
+    router: accountRouter(env, userId, device.deviceId, device.scope, caller.principalId, caller.accountRole, caller.bot, env.ACCOUNT_URL, request.headers.get(STEP_UP_HEADER), confirmation, through, confirmingInvite, device), endpoint: new URL(request.url).pathname, maxBatchItems: MAX_BATCH_ITEMS, maxRequestBytes: MAX_REQUEST_BYTES, contractVersion: contractVersion ??= contractDigest(gitspaceContract), createContext: () => ({}),
     // Incident IDs shown to users must lead somewhere: log the cause server-side, never in the response.
     onInternalError: ({ incidentId, phase, cause, procedurePath }) => {
       console.error(JSON.stringify({ event: 'rpc_internal_error', incidentId, phase, procedurePath, message: cause instanceof Error ? cause.message : String(cause), stack: cause instanceof Error ? cause.stack : undefined }));
