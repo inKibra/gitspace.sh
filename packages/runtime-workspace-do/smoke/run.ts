@@ -91,8 +91,9 @@ try {
       assert.equal(line.totalBytes, Object.values(line.holders).reduce((sum, bytes) => sum + bytes, 0));
       assert.equal(line.truncated, false);
     }
-    // The main conversation's view keeps its newest 256 entries: 2.56 million characters of the 3 million seeded.
-    assert(conversation.holders.conversationViews! >= 2_560_000, `A large conversation's views counted ${conversation.holders.conversationViews} bytes`);
+    // The main conversation's view keeps its newest messages within the snapshot's budget (`boundSnapshotMessages`:
+    // 128,000 characters a conversation, 8,192 a message) of the 3 million seeded.
+    assert(conversation.holders.conversationViews! >= 100_000 && conversation.holders.conversationViews! < 200_000, `A large conversation's views counted ${conversation.holders.conversationViews} bytes`);
     assert(conversation.holders.taskViews! < 100_000, `Task views counted ${conversation.holders.taskViews} bytes before any task held a result`);
     // The snapshot is built from the views and shares their text, which counts once.
     assert(conversation.holders.snapshot! < 500_000, `The snapshot counted ${conversation.holders.snapshot} bytes of the views' text again`);
@@ -122,7 +123,7 @@ try {
   // A reset during the open's rebuild or the alarm's conversation recovery is reported on the next open: the stage it
   // reached and how much it held.
   const resetMarks = z.array(z.object({ step: z.string(), detail: z.string() }));
-  assert.deepEqual(resetMarks.parse(await request('/reset-marks?stage=open')), [{ step: 'runtime open', detail: 'rebuilding the snapshot: reading tasks and building it from 1 conversations (0.3 MB of entries read, 0.3 MB of views)' }]);
+  assert.deepEqual(resetMarks.parse(await request('/reset-marks?stage=open')), [{ step: 'runtime open', detail: 'rebuilding the snapshot: reading tasks and building it from 1 conversations (0.3 MB of entries read, 0.0 MB of views)' }]);
   assert.deepEqual(resetMarks.parse(await request('/reset-marks?stage=recovery')), [{ step: 'conversation recovery', detail: '1 conversations, lifecycle documents 0.6 MB' }]);
   console.log('PASS a reset during the open or recovery names the stage and its sizes on the next open');
 
