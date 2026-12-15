@@ -890,6 +890,39 @@ test('a merge over a cloud that also moved reads only the directories either sid
   } finally { await f.close(); }
 });
 
+test('a merge where the cloud and the machine took the same commit reads none of its files, only what the machine has not committed', async () => {
+  const f = await fixture();
+  try {
+    const blob = (value: string) => git.writeBlob({ fs, dir: f.dir, blob: text.encode(value) });
+    const shared = async (value: string) => git.writeTree({ fs, dir: f.dir, tree: await Promise.all(Array.from({ length: 20 }, async (_, index) => ({ path: `file-${index}`, mode: '100644', type: 'blob' as const, oid: await blob(`${value} ${index}\n`) }))) });
+    const marked = await blob('<<<<<<< cloud\nours\n=======\ntheirs\n>>>>>>> machine\n');
+    const edited = await blob('machine edit\n');
+    const root = async (sharedTree: string, cloudFile: string, machineFile: string, both: string | null) => git.writeTree({ fs, dir: f.dir, tree: [
+      { path: 'shared', mode: '040000', type: 'tree', oid: sharedTree }, { path: 'cloud-notes', mode: '100644', type: 'blob', oid: cloudFile }, { path: 'machine-notes', mode: '100644', type: 'blob', oid: machineFile },
+      ...both ? [{ path: 'both-marked', mode: '100644', type: 'blob' as const, oid: both }] : [],
+    ] });
+    const commit = async (tree: string) => git.writeCommit({ fs, dir: f.dir, commit: { tree, parent: [f.previous.worktreeCommit], author, committer: author, message: 'snapshot\n' } });
+    const checkpoint = async (tree: string, headCommit: string): Promise<RuntimeGitCheckpoint> => {
+      const worktreeCommit = await commit(tree);
+      return { ...f.previous, worktreeCommit, trackedWorktreeCommit: worktreeCommit, indexCommit: worktreeCommit, worktreeTree: tree, indexTree: tree, headCommit, conflicts: [] };
+    };
+    const [before, after, plain] = await Promise.all([shared('before'), shared('after'), blob('before\n')]);
+    const baseTree = await root(before, plain, plain, null);
+    const baseHead = await commit(baseTree);
+    // Both sides are on the commit that changed the twenty shared files. The machine has it committed; its own edit and a
+    // file both sides hold with markers are not committed there.
+    const head = await commit(await root(after, plain, plain, null));
+    const base = await checkpoint(baseTree, baseHead);
+    const cloud = await checkpoint(await root(after, await blob('cloud edit\n'), plain, marked), head);
+    const machine = await checkpoint(await root(after, plain, edited, marked), head);
+    const reads: string[] = [];
+    const plan = await planSnapshotMerge({ ...f.repo, readBlob: async (oid: string) => { reads.push(oid); return f.repo.readBlob(oid); } }, base, cloud, machine);
+    expect(reads.sort()).toEqual([edited, marked].sort());
+    expect(plan.conflicts).toEqual(['both-marked']);
+    expect(plan.mutations?.map(mutation => mutation.path)).toEqual(['machine-notes']);
+  } finally { await f.close(); }
+});
+
 for (const publication of ['cloud', 'cache', 'initial', 'recovery'] as const) test(`${publication} marker scanning ignores non-text marker-like objects`, async () => {
   const f = await fixture();
   try {

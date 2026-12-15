@@ -247,7 +247,9 @@ export async function planSnapshotMerge(repo: Reader, base: RuntimeGitCheckpoint
         if (options.forcePublication && worktree && path !== 'HEAD' && await entryHasMarkers(b)) introduced.add(path);
         continue;
       }
-      if (same(b, c)) { if (worktree) updateMarkers(path, await entryHasMarkers(c)); continue; }
+      // Both sides hold the same entry (each took the same base-branch commit, say): like a change only the machine
+      // made, it is read for markers only where the machine has not committed it.
+      if (same(b, c)) { if (worktree) updateMarkers(path, await machineHasMarkers(path, c)); continue; }
       const structural = structuralAt(path);
       if (same(a, b) && !structural) { mutations.push({ path, content: null, ...(c ?? {}) }); if (worktree) updateMarkers(path, await machineHasMarkers(path, c)); continue; }
       const [before, ours, theirs] = await Promise.all([text(a), text(b), text(c)]);
