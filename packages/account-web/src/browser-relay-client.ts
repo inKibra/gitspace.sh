@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RuntimeAccountBrowserPairingCodeSchema, RuntimeAccountBrowserRelayStatusSchema, RuntimeProjectBrowserSettingsSchema, type RuntimeProjectBrowserPreferences } from '@gitspace/protocol-runtime';
+import { appUpdate } from './app-update.js';
 import { createDeviceSignedFetch } from './device.js';
 import { currentDevice, deviceRejected } from './device-session.js';
 
@@ -24,41 +25,43 @@ async function request(...[action, body]:
   }
   return response;
 }
+/** The relay's answer as this page's bundle reads it. The relay's schemas take no key they don't name, so an answer
+ * the bundle cannot read comes from a release newer than the page: the reload notice shows (`appUpdate`), and the
+ * call fails saying so instead of with the parser's words. */
+async function answered<T extends z.ZodType>(value: T, response: Response): Promise<z.infer<T>> {
+  const body = z.object({ status: z.literal('ok'), value: z.unknown() }).safeParse(await response.json());
+  const result = body.success ? value.safeParse(body.data.value) : body;
+  if (result.success) return result.data;
+  appUpdate.seen();
+  throw new Error('GitSpace was updated since this page loaded. Reload to see your Chromes.');
+}
 export async function accountBrowserStatus() {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('status')).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserRelayStatusSchema, await request('status'));
 }
 /** Starts pairing a Chrome, yours or (for an Owner or Admin) the team's: its short code to type into the extension's
  * popup. */
 export async function pairAccountBrowser(team: boolean) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserPairingCodeSchema }).parse(await (await request('pair', { team })).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserPairingCodeSchema, await request('pair', { team }));
 }
 export async function unpairAccountBrowser(pairingId: string) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('unpair', { pairingId })).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserRelayStatusSchema, await request('unpair', { pairingId }));
 }
 export async function confirmAccountBrowser(pairingId: string, fingerprint: string) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('confirm', { pairingId, fingerprint })).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserRelayStatusSchema, await request('confirm', { pairingId, fingerprint }));
 }
 /** Names a paired Chrome or sets its note for agents; both are the Chrome's, shown in every project. */
 export async function updateAccountBrowser(pairingId: string, change: { name?: string; note?: string }) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('chrome', { pairingId, ...change })).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserRelayStatusSchema, await request('chrome', { pairingId, ...change }));
 }
 /** Makes one of your own Chromes your default, the one your turns use when a request names none; null: none is. */
 export async function setDefaultAccountBrowser(pairingId: string | null) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeAccountBrowserRelayStatusSchema }).parse(await (await request('default', { pairingId })).json());
-  return result.value;
+  return answered(RuntimeAccountBrowserRelayStatusSchema, await request('default', { pairingId }));
 }
 export async function projectBrowserSettings(projectId: string) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeProjectBrowserSettingsSchema }).parse(await (await request('project-status', { projectId })).json());
-  return result.value;
+  return answered(RuntimeProjectBrowserSettingsSchema, await request('project-status', { projectId }));
 }
 export async function updateProjectBrowserSettings(projectId: string, expectedRevision: number, preferences: RuntimeProjectBrowserPreferences) {
-  const result = z.object({ status: z.literal('ok'), value: RuntimeProjectBrowserSettingsSchema }).parse(await (await request('project-update', { projectId, expectedRevision, preferences })).json());
-  return result.value;
+  return answered(RuntimeProjectBrowserSettingsSchema, await request('project-update', { projectId, expectedRevision, preferences }));
 }
 export async function downloadAccountBrowserExtension() {
   const response = await request('extension.zip');

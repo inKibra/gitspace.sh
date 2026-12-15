@@ -13,7 +13,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
-import { appUpdate, rpcClient, stepUpRpcClient } from './rpc-client.js';
+import { appUpdate } from './app-update.js';
+import { rpcClient, stepUpRpcClient } from './rpc-client.js';
 import { currentDevice, DEVICE_REJECTED_EVENT, deviceRejected, setCurrentDevice } from './device-session.js';
 import { enrollDevice, type BrowserDevice } from './device.js';
 import { requestMcpAccess } from './mcp-access.js';
@@ -1753,6 +1754,8 @@ function AccountMachines() {
   const deploymentValue = useRetainedQueryValue(deployment, 'deployment');
   const connections = useResultQuery(rpcClient.mcp.connections.list, {});
   const connectionValues = useRetainedQueryValue(connections, 'connections');
+  // The names of the people whose machines the page shows.
+  const people = useRetainedQueryValue(useResultQuery(rpcClient.people.list, {}), 'people');
   const viewer = useViewer();
   const snapshot = directory.value;
   const staff = viewer !== null && whyAccount(viewer.accountRole, 'account.connections') === null;
@@ -1771,6 +1774,7 @@ function AccountMachines() {
   });
   return <MachinesPage machines={snapshot?.machines} placements={snapshot?.placements ?? []} workspaces={snapshot?.workspaces ?? []} projects={snapshot?.projects ?? []} servers={servers}
     deployment={deploymentValue ?? null} error={directory.transportError ? `Machine directory: ${rpcErrorMessage(directory.transportError, 'account directory')}` : null}
+    viewerId={viewer?.principalId ?? null} people={(people ?? []).map((person) => ({ principalId: person.principalId, name: person.displayName ?? person.email ?? person.principalId }))}
     onOpenWorkspace={selectInspection} onConfigure={() => navigateProductUrl(settingsUrl(staff ? 'machines' : 'my-machines'))} decisions={<MachineProfileDecisions whose="all" />} />;
 }
 

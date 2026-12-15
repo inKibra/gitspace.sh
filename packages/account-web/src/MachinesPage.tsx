@@ -3,10 +3,11 @@ import type { FleetMachineDefinition } from '@gitspace/protocol/account-director
 import { commandSandboxLabel, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
-import type { ReactElement, ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { machineReleaseText } from './release.js';
+import { ScopeBadge } from './settings/scope.js';
 
 type MachineState = FleetMachineDefinition['state'];
 const STATE_LABEL: Record<MachineState, string> = {
@@ -30,13 +31,31 @@ export interface MachinesPageProps {
   error: string | null;
   onOpenWorkspace(projectId: string, workspaceId: string | null): void;
   onConfigure(): void;
+  /** The viewer's principal, and the names of the people whose machines the viewer sees (Owners and Admins see
+   * everyone's): each card says whose its machine is. */
+  viewerId: string | null;
+  people: readonly { principalId: string; name: string }[];
   /** The machine profiles waiting for the viewer's decision on their machines and each machine's state for them. */
   decisions?: ReactNode;
 }
 
+/** How many of a machine's workspaces its card names before the rest fold behind "Show all". */
+const WORKSPACES_SHOWN = 3;
+
+/** The workspaces a machine runs: the first few by name, the rest behind "Show all N". */
+function MachineWorkspaces({ runs, onOpen }: { runs: readonly { projectId: string; workspaceId: string | null; name: string }[]; onOpen: MachinesPageProps['onOpenWorkspace'] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? runs : runs.slice(0, WORKSPACES_SHOWN);
+  return <>
+    <span className="font-medium text-foreground">{runs.length ? `Runs ${runs.length} ${runs.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
+    {shown.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpen(run.projectId, run.workspaceId)}>{run.name}</button>)}
+    {runs.length > WORKSPACES_SHOWN ? <button type="button" aria-expanded={all} className="text-left text-muted-foreground hover:text-foreground hover:underline" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${runs.length}`}</button> : null}
+  </>;
+}
+
 /** The account's machines as a live page: each machine's state, release, the workspaces placed on it and the MCP
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
-export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, decisions }: MachinesPageProps): ReactElement {
+export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, viewerId, people, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
   const runs = (machineId: string) => {
     const items: Array<{ projectId: string; workspaceId: string | null; name: string }> = [];
@@ -64,7 +83,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
   // Online: running, meant to run, and reachable at an endpoint.
   const online = (machines ?? []).filter((machine) => machine.state === 'online' && machine.desiredState === 'online' && machine.rpcEndpoint !== null);
   return <PageCanvas>
-    <PageHeader kicker="Team" title="Machines" description="What each machine is doing now: its state, its release and the workspaces it runs." actions={configure} />
+    <PageHeader kicker="Yours and the team’s" title="Machines" description="What each machine is doing now: whose it is, its state, its release and the workspaces it runs." actions={configure} />
     {error ? <p role="alert" className="pb-4 text-caption text-destructive">{error}</p> : null}
     {machines === undefined ? <p className="text-body text-muted-foreground">Loading machines…</p>
       : machines.length === 0 ? <EmptyState icon={<Server01 width={24} height={24} strokeWidth={1.5} />} title="No machines" description="Add a computer or a cloud machine in Settings → Machines." action={configure} />
@@ -80,6 +99,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                   <CardTitle><span className="inline-flex min-w-0 items-center gap-2"><Icon width={16} height={16} strokeWidth={1.5} /><span className="truncate">{machine.label}</span></span></CardTitle>
                   <CardDescription>
                     <span className="inline-flex flex-wrap items-center gap-2">
+                      <ScopeBadge whose={machine.owner === undefined ? 'team' : machine.owner === viewerId ? 'yours' : { name: people.find((person) => person.principalId === machine.owner)?.name ?? 'Someone' }} />
                       <Badge size="compact" color={machine.kind === 'sandbox' ? 'blue' : 'gray'}>{machine.kind === 'sandbox' ? 'Cloud' : 'Computer'}</Badge>
                       <span className="inline-flex items-center gap-1.5"><StatusDot color={STATE_COLOR[machine.state]} pulse={online.includes(machine)} />{STATE_LABEL[machine.state]}</span>
                     </span>
@@ -90,8 +110,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
                     <span className="text-muted-foreground">Command sandbox: {commandSandboxLabel(reportedCommandSandbox(deployment?.machineFeatures?.[machine.id] ?? []))}</span>
-                    <span className="font-medium text-foreground">{placed.length ? `Runs ${placed.length} ${placed.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
-                    {placed.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpenWorkspace(run.projectId, run.workspaceId)}>{run.name}</button>)}
+                    <MachineWorkspaces runs={placed} onOpen={onOpenWorkspace} />
                     {servers.some((server) => server.machineId === machine.id) ? <div data-machine-servers="" className="flex flex-col gap-1 pt-2">
                       <span className="font-medium text-foreground">MCP servers</span>
                       {servers.filter((server) => server.machineId === machine.id).map((server) => <span key={`${server.scope}:${server.id}`} data-server={server.id} className="inline-flex flex-wrap items-center gap-1.5 text-muted-foreground">

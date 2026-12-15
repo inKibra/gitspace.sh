@@ -37,7 +37,7 @@ const rpc = vi.hoisted(() => {
 });
 const device = vi.hoisted(() => ({ deviceId: 'device-a', userId: 'user-a', label: 'Test browser', publicKey: 'key', keyPair: {}, enrolledAt: 0, enrollUrl: 'https://example.gitspace.sh', canDelegate: false }));
 
-vi.mock('./rpc-client.js', () => ({ homeRpcUrl: '/rpc', rpcClient: rpc.client, appUpdate: { subscribe: () => () => {}, current: () => false } }));
+vi.mock('./rpc-client.js', () => ({ homeRpcUrl: '/rpc', rpcClient: rpc.client }));
 vi.mock('./device.js', async (importOriginal) => ({ ...await importOriginal<typeof Device>(), loadDevice: async () => device }));
 // The account directory socket never opens in these tests: nothing the workspace shows may wait for it.
 vi.mock('./account-directory-transport.js', () => ({ accountDirectorySource: async function* (): AsyncGenerator<never> { await Promise.withResolvers<void>().promise; } }));

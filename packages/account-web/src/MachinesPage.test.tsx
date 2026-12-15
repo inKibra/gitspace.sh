@@ -33,7 +33,7 @@ function machine(id: string, label: string, state: FleetMachineDefinition['state
 it('lists each machine with its state, release and the workspaces placed on it, and sends Configure to Settings → Machines', async () => {
   const onOpenWorkspace = vi.fn<MachinesPageProps['onOpenWorkspace']>();
   const onConfigure = vi.fn<MachinesPageProps['onConfigure']>();
-  await act(() => root.render(<MachinesPage servers={[]}
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]}
     machines={[machine('studio', 'Studio desk', 'online', 'physical'), machine('desktop', 'Spare cloud', 'sleeping', 'sandbox')]}
     placements={[
       { spaceId: 'bakery-menu', projectId: 'bakery', kind: 'worktree', holderId: 'studio', state: 'open', generation: 1, endpoint: 'https://studio.test' },
@@ -62,7 +62,7 @@ it('lists each machine with its state, release and the workspaces placed on it, 
 
 it('lists cloud workspaces attached to a machine as execution caches alongside legacy placements', async () => {
   const onOpenWorkspace = vi.fn<MachinesPageProps['onOpenWorkspace']>();
-  await act(() => root.render(<MachinesPage servers={[]}
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]}
     machines={[machine('team-1', 'gitspace-team-1', 'online', 'physical')]}
     placements={[]}
     workspaces={[
@@ -82,7 +82,7 @@ it('lists cloud workspaces attached to a machine as execution caches alongside l
 });
 
 it('lists the MCP servers pinned to each machine: whose they are and, for the team’s, the projects that turn them on', async () => {
-  await act(() => root.render(<MachinesPage
+  await act(() => root.render(<MachinesPage viewerId={null} people={[]}
     machines={[machine('ledger-cloud-2', 'ledger-cloud-2', 'online', 'physical'), machine('studio', 'Studio desk', 'online', 'physical')]}
     placements={[]} workspaces={[]} projects={[{ id: 'crumb', name: 'Crumb' }]}
     servers={[
@@ -97,7 +97,7 @@ it('lists the MCP servers pinned to each machine: whose they are and, for the te
 });
 
 it('shows the command sandbox each machine reports, and unknown for one whose release reports none', async () => {
-  await act(() => root.render(<MachinesPage servers={[]} placements={[]} workspaces={[]} projects={[]}
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
     machines={[machine('linux', 'Linux desk', 'online', 'physical'), machine('mac', 'Mac laptop', 'online', 'physical'), machine('cloud', 'Cloud', 'online', 'sandbox'), machine('older', 'Older desk', 'online', 'physical')]}
     deployment={{ ...deploymentStatusFixture, machineFeatures: { linux: ['repositories', 'command-sandbox:landlock-abi-7'], mac: ['command-sandbox:seatbelt'], cloud: ['command-sandbox:unavailable'], older: ['repositories'] } }}
     error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
@@ -109,7 +109,7 @@ it('shows the command sandbox each machine reports, and unknown for one whose re
 });
 
 it('shows a machine that failed its release update with the reason, in warning style, and one taking it as updating', async () => {
-  const render = (deployment: MachinesPageProps['deployment']) => act(() => root.render(<MachinesPage servers={[]} machines={[machine('studio', 'Studio desk', 'online', 'physical')]} placements={[]} workspaces={[]} projects={[]}
+  const render = (deployment: MachinesPageProps['deployment']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} machines={[machine('studio', 'Studio desk', 'online', 'physical')]} placements={[]} workspaces={[]} projects={[]}
     deployment={deployment} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} />));
   await render(failedUpdateFixture);
   const release = container.querySelector<HTMLElement>('[data-machine="studio"] [role="alert"]');
@@ -119,4 +119,33 @@ it('shows a machine that failed its release update with the reason, in warning s
   await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha!, state: 'updating', error: null } } } });
   expect(container.querySelector('[data-machine="studio"]')?.textContent).toContain('On v0.2.0-rc.94 · Updating to v0.2.0-rc.95…');
   expect(container.querySelector('[data-machine="studio"] [role="alert"]')).toBeNull();
+});
+
+it('says whose each machine is: the team’s, the viewer’s, or another person’s by name', async () => {
+  await act(() => root.render(<MachinesPage servers={[]} placements={[]} workspaces={[]} projects={[]} deployment={null} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()}
+    viewerId="p-maya" people={[{ principalId: 'p-maya', name: 'Maya' }, { principalId: 'p-sam', name: 'Sam' }]}
+    machines={[machine('shared', 'Build box', 'online', 'physical'), { ...machine('laptop', 'Maya’s laptop', 'online', 'physical'), owner: 'p-maya' }, { ...machine('desk', 'Sam’s desk', 'offline', 'physical'), owner: 'p-sam' }, { ...machine('gone', 'Old desk', 'offline', 'physical'), owner: 'p-left' }]} />));
+  const badge = (id: string) => container.querySelector(`[data-machine="${id}"] [data-slot="card-description"]`)?.textContent ?? container.querySelector(`[data-machine="${id}"]`)?.textContent ?? '';
+  expect(badge('shared')).toContain('Team');
+  expect(badge('laptop')).toContain('Yours');
+  expect(badge('laptop')).not.toContain('Team');
+  expect(badge('desk')).toContain('Sam’s');
+  expect(badge('gone')).toContain('Someone’s');
+});
+
+it('names a machine’s first three workspaces and folds the rest behind Show all, which Show fewer folds again', async () => {
+  const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'];
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} projects={[{ id: 'bakery', name: 'Bakery' }]} deployment={null} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()}
+    machines={[machine('studio', 'Studio desk', 'online', 'physical'), machine('spare', 'Spare', 'online', 'physical')]}
+    workspaces={[...names.map((name, index) => ({ id: `ws-${index}`, projectId: 'bakery', name, attachedMachineIds: ['studio'] })), { id: 'ws-spare', projectId: 'bakery', name: 'Solo', attachedMachineIds: ['spare'] }]} />));
+  const card = container.querySelector<HTMLElement>('[data-machine="studio"]')!;
+  const buttons = () => Array.from(card.querySelectorAll('button'), (button) => button.textContent);
+  expect(card.textContent).toContain('Runs 5 workspaces');
+  expect(buttons()).toEqual(['Alpha', 'Bravo', 'Charlie', 'Show all 5', 'Configure']);
+  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'Show all 5')!.click());
+  expect(buttons()).toEqual([...names, 'Show fewer', 'Configure']);
+  await act(() => Array.from(card.querySelectorAll('button')).find((button) => button.textContent === 'Show fewer')!.click());
+  expect(buttons()).toEqual(['Alpha', 'Bravo', 'Charlie', 'Show all 5', 'Configure']);
+  // A machine with few workspaces has nothing to fold.
+  expect(Array.from(container.querySelectorAll('[data-machine="spare"] button'), (button) => button.textContent)).toEqual(['Solo', 'Configure']);
 });

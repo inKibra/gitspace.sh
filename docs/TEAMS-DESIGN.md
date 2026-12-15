@@ -118,6 +118,38 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
 - **Open:** whether a Member should see which team plugins and skills exist beyond the ones their projects enable.
   Proposed: no; "What your agents get" shows what reaches their projects.
 
+### Proposed: one page per thing (2026-12-15; not built; replaces the You/Team page pairs if accepted)
+
+The You/Team split fits what has one scope (a profile, a passkey, the people of the team) and not what has three.
+Approved scripts, skills, plugins and secrets each exist as a person's, a project's and the team's, so two nav groups
+give two or three pages per thing and no page that shows what a project's agents actually get. The Automations page
+is the pattern that works: one page, "All projects" above the title, a project picked from it (`ProjectPicker`, `?for=`).
+
+| Group | Pages | Who |
+|---|---|---|
+| **You** | Profile, Git identity, Defaults, Agent preferences, Passkeys and devices, MCP clients, Slack link | Everyone |
+| **Library** | Skills, Approved scripts, Plugins, Secrets & values | Everyone; each sees what reaches them |
+| **Fleet** | Machines, Browsers, Machine profiles | Everyone; each sees their own and the team's |
+| **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Source, Runtime, Audit log | Owners and Admins |
+
+- **A Library or Fleet page is one list.** Above the title, the scope: **All · Mine · Team · <project>** (the
+  Automations picker, with Mine and Team beside the projects). Each row carries its scope badge (Yours, Team, the
+  project's name, or "<name>’s" for Owners and Admins). Choosing a project shows what that project's agents get: the
+  team's and the project's items that are on there, and the viewer's own. New asks for the scope first, offering only
+  the scopes the viewer's role allows.
+- **A Member** sees their own items, the items of the projects they are in, and the team's items that are on in those
+  projects (decided 2026-12-15). They change only their own. Owners and Admins see and manage every scope; a project's
+  Leads manage the project scope.
+- **Slack is a Team page**: the Slack app (install, update, Agents & AI Apps, the assistant's model) and its
+  channels, which today sit at the bottom of Team › Plugins. A person's Slack link stays under You.
+- **Inference** stays split by what it is: a person's provider accounts move to the AI page (above), the team's
+  profiles and accounts stay under Team.
+- **Project settings** keeps Members, Repositories, Inference, Environment and Automations; its Plugins and Secrets
+  pages become the Library pages opened on that project.
+- **Long lists fold.** A row names at most three of what hangs off it (a machine's workspaces, a profile's projects)
+  and counts the rest.
+- **Old addresses** (`?page=my-skills`, `?page=skills`, …) open the Library or Fleet page on Mine or Team.
+
 ### Project settings
 
 A full page with **"← Back to <project>"**. Sections: **Members, Repositories, Inference, Plugins, Secrets,
