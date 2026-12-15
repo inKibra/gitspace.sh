@@ -59,17 +59,21 @@ async function setupSyncTest(opts?: {
   onCommit?: (candidate: RuntimeSnapshotCommitInput['checkpoint'], previous: string | null, checkout: string) => Promise<RuntimeSnapshotCommitInput['checkpoint']>;
   onFetch?: (commit: string) => Promise<void>;
   onBash?: (checkout: string, command: string) => Promise<string>;
+  /** Starts the executor again on a root an earlier one closed, with the checkpoint the cloud holds for it. */
+  reopen?: { root: string; checkpoint: RuntimeSnapshotCommitInput['checkpoint'] };
 }) {
   const baseTmp = await realpath(tmpdir());
-  const root = await mkdtemp(join(baseTmp, 'gitspace-sync-fences-'));
+  const root = opts?.reopen?.root ?? await mkdtemp(join(baseTmp, 'gitspace-sync-fences-'));
   const checkout = join(root, 'spaces', 'project', 'workspace');
-  await mkdir(checkout, { recursive: true });
-  await git(checkout, 'init', '-b', 'main');
-  await git(checkout, 'config', 'user.name', 'Fence Test');
-  await git(checkout, 'config', 'user.email', 'fence@example.invalid');
-  await writeFile(join(checkout, 'schema.ts'), 'export const v = 0;\n');
-  await git(checkout, 'add', '.');
-  await git(checkout, 'commit', '-m', 'initial');
+  if (!opts?.reopen) {
+    await mkdir(checkout, { recursive: true });
+    await git(checkout, 'init', '-b', 'main');
+    await git(checkout, 'config', 'user.name', 'Fence Test');
+    await git(checkout, 'config', 'user.email', 'fence@example.invalid');
+    await writeFile(join(checkout, 'schema.ts'), 'export const v = 0;\n');
+    await git(checkout, 'add', '.');
+    await git(checkout, 'commit', '-m', 'initial');
+  }
   const headCommit = await git(checkout, 'rev-parse', 'HEAD');
 
   let attachment = RuntimeAttachmentSchema.parse({
@@ -83,7 +87,7 @@ async function setupSyncTest(opts?: {
     capabilities: ['read', 'write', 'edit', 'checkpoint', 'bash'],
     updatedAt: new Date().toISOString(),
   });
-  let checkpoint: RuntimeSnapshotCommitInput['checkpoint'] | null = null;
+  let checkpoint: RuntimeSnapshotCommitInput['checkpoint'] | null = opts?.reopen?.checkpoint ?? null;
   const commits: Array<{ candidate: RuntimeSnapshotCommitInput['checkpoint']; previous: string | null; files: Record<string, string> }> = [];
   let triggerWatch: ((path: string) => Promise<void>) | null = null;
   const readTreeFiles = async (commit: string): Promise<Record<string, string>> => {
@@ -282,5 +286,63 @@ test('failed install after accepted cloud merge persists pending_install instead
     }
   } finally {
     await ctx.close();
+  }
+}, 20_000);
+
+test('a snapshot journal written before pending_install opens, keeps its committed base and syncs', async () => {
+  const first = await setupSyncTest();
+  let reopenedRuntime: MachineExecutorRuntime | null = null;
+  const worktreeCommit = (stored: string | null) => z.object({ worktreeCommit: z.string() }).parse(JSON.parse(stored ?? 'null')).worktreeCommit;
+  try {
+    const committed = first.getCheckpoint()!;
+    await first.runtime.close();
+    // The journal as the previous release wrote it: the same rows under the table without the column.
+    const db = new Database(first.dbPath);
+    let rows: Array<{ attachment: string; revision: number; pending: string | null; committed: string | null }>;
+    try {
+      rows = db.query<{ attachment: string; revision: number; pending: string | null; committed: string | null }, []>('SELECT attachment, revision, pending, committed FROM snapshots').all();
+      expect(rows).toHaveLength(1);
+      expect(worktreeCommit(rows[0]!.committed)).toBe(committed.worktreeCommit);
+      db.exec('DROP TABLE snapshots; CREATE TABLE IF NOT EXISTS snapshots (attachment TEXT PRIMARY KEY, revision INTEGER NOT NULL, pending TEXT, committed TEXT)');
+      for (const row of rows) db.query('INSERT INTO snapshots(attachment, revision, pending, committed) VALUES(?, ?, ?, ?)').run(row.attachment, row.revision, row.pending, row.committed);
+      expect(db.query<{ name: string }, []>('PRAGMA table_info(snapshots)').all().map(column => column.name)).toEqual(['attachment', 'revision', 'pending', 'committed']);
+    } finally {
+      db.close();
+    }
+
+    // Opening it adds the column and keeps the row (its revision is stamped again): the sync on open has nothing to upload.
+    const reopened = await setupSyncTest({ reopen: { root: first.root, checkpoint: committed } });
+    reopenedRuntime = reopened.runtime;
+    expect(reopened.commits).toEqual([]);
+    const read = () => {
+      const opened = new Database(first.dbPath, { readonly: true });
+      try {
+        return {
+          columns: opened.query<{ name: string }, []>('PRAGMA table_info(snapshots)').all().map(column => column.name),
+          rows: opened.query<{ attachment: string; revision: number; pending: string | null; committed: string | null; pending_install: string | null }, []>('SELECT attachment, revision, pending, committed, pending_install FROM snapshots').all(),
+        };
+      } finally {
+        opened.close();
+      }
+    };
+    const upgraded = read();
+    expect(upgraded.columns).toEqual(['attachment', 'revision', 'pending', 'committed', 'pending_install']);
+    expect(upgraded.rows.map(({ revision: _revision, ...row }) => row)).toEqual(rows.map(({ revision: _revision, ...row }) => ({ ...row, pending_install: null })));
+    expect(upgraded.rows[0]!.revision).toBeGreaterThanOrEqual(rows[0]!.revision);
+
+    // An edit then syncs on top of the base the old journal held.
+    await writeFile(join(first.checkout, 'schema.ts'), 'export const v = "after upgrade";\n');
+    await reopened.runtime.sync();
+    expect(reopened.commits).toHaveLength(1);
+    expect(reopened.commits[0]!.previous).toBe(committed.worktreeCommit);
+    expect(reopened.commits[0]!.files['schema.ts']).toBe('export const v = "after upgrade";');
+    const after = read();
+    expect(after.rows).toHaveLength(1);
+    expect(worktreeCommit(after.rows[0]!.committed)).toBe(reopened.commits[0]!.candidate.worktreeCommit);
+    expect(after.rows[0]!.pending).toBeNull();
+    expect(after.rows[0]!.pending_install).toBeNull();
+  } finally {
+    await reopenedRuntime?.close();
+    await rm(first.root, { recursive: true, force: true });
   }
 }, 20_000);
