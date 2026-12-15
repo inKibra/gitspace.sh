@@ -608,6 +608,14 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       .map(row => ({ workspaceId: row.workspace_id, projectId: row.project_id }));
   }
 
+  /** The workspaces `viewer` sees, with their projects: `workspaceLocations` narrowed as `locateWorkspace` narrows one. */
+  visibleWorkspaceLocations(viewer: ProjectViewer): { workspaceId: string; projectId: string }[] {
+    const locations = this.workspaceLocations();
+    if (viewer.accountRole === 'owner') return locations;
+    const projects = this.memberships(viewer.principalId);
+    return locations.filter(location => projects.has(location.projectId));
+  }
+
   /** The projects a principal has a row in, with their role id in each. */
   private memberships(principalId: string): Map<string, string> {
     return new Map(this.ctx.storage.sql.exec<{ project_id: string; role_id: string }>('SELECT project_id,role_id FROM project_members WHERE principal_id=?', principalId).toArray()

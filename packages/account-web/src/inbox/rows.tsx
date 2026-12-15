@@ -421,15 +421,17 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <span className="truncate font-mono text-[11px] text-muted-foreground">{incident.className} · {incident.objectId.slice(0, 12)}…</span>
       </div>
     </div>
-    {inspecting ? <StorageInspection objectId={incident.objectId} label={label} /> : null}
+    {sources.managesStorage && inspecting ? <StorageInspection objectId={incident.objectId} label={label} /> : null}
     <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
       {workspaceId !== null && projectId !== null ? <Button variant="ghost" size="compact" onClick={() => onOpen(projectId, workspaceId)}>Open</Button> : null}
-      <Button variant="ghost" size="compact" aria-expanded={inspecting} onClick={() => setInspecting(open => !open)}>{inspecting ? 'Hide storage' : 'Inspect'}</Button>
-      {paused ? null : <>
-        <Button variant="ghost" size="compact" onClick={() => held.hold(item.key, { label: 'Dismissed · alerts snoozed 6 h', about: label, run: () => resumeObject(incident.objectId) })}>Dismiss</Button>
-        <Button variant="secondary" size="compact" onClick={() => held.hold(item.key, { label: 'Paused', about: label, run: () => pauseObject(incident.objectId, `Paused from the Inbox after an alert: ${incident.reason}`) })}>Pause</Button>
-      </>}
-      {paused ? <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Resumed', about: label, run: () => resumeObject(incident.objectId) })}>Resume</Button> : null}
+      {sources.managesStorage ? <>
+        <Button variant="ghost" size="compact" aria-expanded={inspecting} onClick={() => setInspecting(open => !open)}>{inspecting ? 'Hide storage' : 'Inspect'}</Button>
+        {paused ? null : <>
+          <Button variant="ghost" size="compact" onClick={() => held.hold(item.key, { label: 'Dismissed · alerts snoozed 6 h', about: label, run: () => resumeObject(incident.objectId) })}>Dismiss</Button>
+          <Button variant="secondary" size="compact" onClick={() => held.hold(item.key, { label: 'Paused', about: label, run: () => pauseObject(incident.objectId, `Paused from the Inbox after an alert: ${incident.reason}`) })}>Pause</Button>
+        </>}
+        {paused ? <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Resumed', about: label, run: () => resumeObject(incident.objectId) })}>Resume</Button> : null}
+      </> : null}
     </div>
   </Held></ColumnCard>;
 }

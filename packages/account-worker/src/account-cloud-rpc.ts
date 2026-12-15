@@ -600,7 +600,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     ...needsYouCloudProcedures(env, userId, viewer),
     scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),
-    storageIncidents: storageIncidentProcedures(env),
+    storageIncidents: storageIncidentProcedures(env, viewer),
     github: githubCloudProcedures(env, principalId),
     slack: slackCloudProcedures(env, principalId, currentDevice),
     assistant: assistantCloudProcedures(env, deviceId, viewer),

@@ -6,6 +6,7 @@
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { whyAccount } from '@gitspace/protocol/teams';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
@@ -82,12 +83,14 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   }), [resource]);
   const topics = useSynchronizedResource(resource, topicsSource).value;
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed, readDismissed);
-  const viewer = useViewer()?.principalId ?? null;
+  const viewer = useViewer();
+  const principalId = viewer?.principalId ?? null;
+  const managesStorage = viewer !== null && whyAccount(viewer.accountRole, 'account.resources') === null;
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
     providerConnected: providerConnected ?? null,
-  }), [rows, directory, incidents, topics, dismissed, viewer, needsYou, sponsors, providerConnected]);
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

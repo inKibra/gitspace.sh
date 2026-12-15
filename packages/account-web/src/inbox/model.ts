@@ -78,6 +78,8 @@ export interface InboxSources {
   dismissedMachines: ReadonlySet<string>;
   /** The principal looking; null before it is known, and then every item is addressed to them. */
   viewer: string | null;
+  /** Whether the viewer's team role inspects, pauses and resumes objects (`account.resources`): Owners and Admins. */
+  managesStorage: boolean;
   /** The viewer's Needs-you rows and notices not yet cleared, as the server read them. */
   needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */

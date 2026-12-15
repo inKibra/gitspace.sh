@@ -2362,6 +2362,54 @@ describe('the account policy by account role', () => {
     expect(parse(await revoke(owner, admin.deviceId))).toMatchObject({ status: 'ok', value: { deviceId: admin.deviceId } });
   });
 
+  it('lists a Member the storage incidents of their projects\' objects and their own, an Admin and the Owner every one, and refuses a Member an inspection', async () => {
+    const owner = await account();
+    const admin = await person('admin');
+    const member = await person('member');
+    const other = await person('member');
+    const [projectA, projectB, spaceA, spaceB] = ['project-a', 'project-b', 'space-a', 'space-b'].map((name) => `${name}-${crypto.randomUUID()}`);
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.putWorkspaceLocation(spaceA, projectA);
+    await index.putWorkspaceLocation(spaceB, projectB);
+    await runInDurableObject(index, (_instance, state) => {
+      for (const [projectId, principalId] of [[projectA, member.principalId], [projectB, other.principalId]]) {
+        state.storage.sql.exec("INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,'contributor','direct',?,?)", projectId, principalId, env.ACCOUNT_ID, new Date().toISOString());
+      }
+    });
+    const contextB = spaceContextName(env, env.ACCOUNT_ID, projectB, spaceB);
+    const objects = {
+      spaceA: env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${spaceA}`).toString(),
+      chatterA: env.PROJECT_CHATTER.idFromName(`${env.ACCOUNT_ID}:${projectA}`).toString(),
+      spaceB: env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${spaceB}`).toString(),
+      contextB: env.SPACE_CONTEXT.idFromName(contextB).toString(),
+      catalog: env.FLEET_CATALOG.idFromName(env.ACCOUNT_ID).toString(),
+      teamSkills: env.USER_SKILLS.idFromName(env.ACCOUNT_ID).toString(),
+      memberSkills: env.USER_SKILLS.idFromName(member.principalId).toString(),
+      otherSettings: env.USER_SETTINGS.idFromName(other.principalId).toString(),
+      unplaced: env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:unplaced-${crypto.randomUUID()}`).toString(),
+    };
+    // The watchdog records by id alone; an object that quarantines itself sends its name.
+    const names = new Map([['contextB', contextB], ['catalog', env.ACCOUNT_ID]]);
+    const state = env.ACCOUNT_STATE.getByName('account');
+    for (const [key, objectId] of Object.entries(objects)) {
+      await state.recordStorageIncident({ objectId, className: key, name: names.get(key) ?? null, kind: 'alert', reason: 'rows written', at: new Date().toISOString() });
+    }
+    const recorded = new Set(Object.values(objects));
+    const listed = async (caller: { request: (envelope: unknown) => Request }) => z.array(z.object({ objectId: z.string(), className: z.string(), name: z.string().nullable() })).parse(parse((await call(caller, 'storageIncidents.list')).text).value)
+      .filter((incident) => recorded.has(incident.objectId)).map((incident) => incident.className).sort();
+    expect(await listed(member)).toEqual(['chatterA', 'memberSkills', 'spaceA']);
+    expect(await listed(other)).toEqual(['contextB', 'otherSettings', 'spaceB']);
+    expect(await listed(admin)).toEqual(Object.keys(objects).sort());
+    expect(await listed(owner)).toEqual(Object.keys(objects).sort());
+    // What a Member is shown is named as an Owner's is.
+    expect(parse((await call(member, 'storageIncidents.list')).text).value).toContainEqual(expect.objectContaining({ objectId: objects.spaceA, name: `${env.ACCOUNT_ID}:${spaceA}` }));
+
+    const inspect = { objectId: objects.spaceA };
+    expect(await call(member, 'storageIncidents.inspect', inspect)).toEqual(refusal('Your team role (Member) can\'t manage team machines and browsers'));
+    expect((await call(admin, 'storageIncidents.inspect', inspect)).text).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
+    expect((await call(owner, 'storageIncidents.inspect', inspect)).text).not.toContain('ACCOUNT_ROLE_FORBIDDEN');
+  });
+
   it('lets a second Admin change a team plugin and a Lead turn it on in their project, never through anyone\'s own plugins', async () => {
     const owner = await account();
     const { projectId } = await inspectorWorkspace(owner.userId);

@@ -39,7 +39,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -227,6 +227,16 @@ it('names the workspace a storage incident is about, and keeps one row per objec
   expect(rows[0]).toContain('1.2M rows written');
   expect(rows[0]).toContain('SpaceAuthorityDO');
   expect(rows[1]).toContain('Storage alert: loyalty');
+});
+
+it('shows a storage incident\'s Inspect, Dismiss, Pause and Resume to Owners and Admins only', () => {
+  const incidents = [incident('obj-a', 'alert', minutesAgo(5), 'acct:slot-holds'), incident('obj-b', 'quarantine', minutesAgo(9), 'acct:loyalty')];
+  const controls = () => [...container.querySelectorAll('button')].map(element => element.textContent?.trim()).filter(label => label === 'Inspect' || label === 'Dismiss' || label === 'Pause' || label === 'Resume').sort();
+  render(withWorkspaces(sources([], { incidents }), ['slot-holds', 'loyalty']), <AccountRows scope={null} onOpen={() => {}} />);
+  expect(controls()).toEqual(['Dismiss', 'Inspect', 'Inspect', 'Pause', 'Resume']);
+  render(withWorkspaces(sources([], { incidents, managesStorage: false }), ['slot-holds', 'loyalty']), <AccountRows scope={null} onOpen={() => {}} />);
+  expect(container.textContent).toContain('Storage alert: slot-holds');
+  expect(controls()).toEqual([]);
 });
 
 it('puts paused objects first, then fresh alerts newest first, and folds alerts older than two days into one uncounted line', () => {

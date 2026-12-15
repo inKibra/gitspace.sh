@@ -615,10 +615,12 @@ export const PROCEDURE_POLICY = {
   'mcp.composio.tools': personal,
   'mcp.composio.updateTools': personal,
   'mcp.composio.disconnect': personal,
+  // Everyone lists the incidents they see: Owners and Admins every one, anyone else those of their projects' objects
+  // and their own (`visibleIncidents`). Inspecting reads an object's raw storage.
   'storageIncidents.list': view,
   'storageIncidents.resume': resources,
   'storageIncidents.pause': resources,
-  'storageIncidents.inspect': view,
+  'storageIncidents.inspect': resources,
   'github.state': view,
   'github.app.start': source,
   'github.app.rotateKey': source,

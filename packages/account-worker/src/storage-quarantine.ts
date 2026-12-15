@@ -7,6 +7,8 @@ import { storageIncidentsInspectContract, storageIncidentsListContract, storageI
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { acrossRelease } from './release-worker.js';
+import type { ProjectViewer } from './project-authority.js';
+import { whyAccount } from '@gitspace/protocol/teams';
 
 declare const GITSPACE_WORKER_SHA: string | undefined;
 
@@ -184,6 +186,32 @@ export async function platformStorageControl(request: Request, env: Env): Promis
   }
 }
 
+/** The ids and names of a principal's own objects: settings, MCP connections and skills. */
+function principalObjectNames(env: Env, principalId: string): [objectId: string, name: string][] {
+  // A person's own skills and own machines' Git identity; the first Owner's are apart from the team's.
+  const own = personalObjectName(env.ACCOUNT_ID, principalId);
+  return [
+    ...[env.USER_SETTINGS, env.USER_MCP_CONNECTIONS, env.USER_SKILLS].map((namespace): [string, string] => [namespace.idFromName(principalId).toString(), principalId]),
+    ...[env.USER_SKILLS, env.USER_SETTINGS].map((namespace): [string, string] => [namespace.idFromName(own).toString(), own]),
+  ];
+}
+
+/** The ids and names of the objects of the projects and workspaces `locations` places: each project's authority,
+ * automations and Chatter, each workspace's authority and context. */
+function projectObjectNames(env: Env, locations: readonly { workspaceId: string; projectId: string }[]): [objectId: string, name: string][] {
+  const names: [string, string][] = [];
+  for (const projectId of new Set(locations.map(location => location.projectId))) {
+    const name = `${env.ACCOUNT_ID}:${projectId}`;
+    for (const namespace of [env.PROJECT_AUTHORITY, env.PROJECT_AUTOMATIONS, env.PROJECT_CHATTER]) names.push([namespace.idFromName(name).toString(), name]);
+  }
+  for (const { workspaceId, projectId } of locations) {
+    names.push([env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`]);
+    const context = spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId);
+    names.push([env.SPACE_CONTEXT.idFromName(context).toString(), context]);
+  }
+  return names;
+}
+
 /**
  * Incidents the platform's watchdog recorded by object id alone get the name their object was made under, found among
  * the account's principals, projects and workspaces (`idFromName` is computed here, no object is opened), so a reader
@@ -200,32 +228,30 @@ export async function namedIncidents(env: Env, incidents: StorageIncident[]): Pr
     console.error(JSON.stringify({ event: 'storage_incident_names_unread', error: error instanceof Error ? error.message : String(error) }));
     return incidents;
   }
-  const names = new Map<string, string>();
-  for (const principalId of principalIds) {
-    for (const namespace of [env.USER_SETTINGS, env.USER_MCP_CONNECTIONS, env.USER_SKILLS]) names.set(namespace.idFromName(principalId).toString(), principalId);
-    // A person's own skills and own machines' Git identity; the first Owner's are apart from the team's.
-    const own = personalObjectName(env.ACCOUNT_ID, principalId);
-    for (const namespace of [env.USER_SKILLS, env.USER_SETTINGS]) names.set(namespace.idFromName(own).toString(), own);
-  }
-  for (const projectId of new Set(locations.map(location => location.projectId))) {
-    const name = `${env.ACCOUNT_ID}:${projectId}`;
-    for (const namespace of [env.PROJECT_AUTHORITY, env.PROJECT_AUTOMATIONS, env.PROJECT_CHATTER]) names.set(namespace.idFromName(name).toString(), name);
-  }
-  for (const { workspaceId, projectId } of locations) {
-    names.set(env.SPACE_AUTHORITY.idFromName(`${env.ACCOUNT_ID}:${workspaceId}`).toString(), `${env.ACCOUNT_ID}:${workspaceId}`);
-    const context = spaceContextName(env, env.ACCOUNT_ID, projectId, workspaceId);
-    names.set(env.SPACE_CONTEXT.idFromName(context).toString(), context);
-  }
+  const names = new Map([...principalIds.flatMap(principalId => principalObjectNames(env, principalId)), ...projectObjectNames(env, locations)]);
   return incidents.map(incident => incident.name !== null ? incident : { ...incident, name: names.get(incident.objectId) ?? null });
 }
 
-/** The account's storage incidents, and pausing, inspecting and resuming an object (account administration, which the
- * account RPC checks before dispatch). */
-export function storageIncidentProcedures(env: Env) {
+/**
+ * The incidents `viewer` is shown. Owners and Admins (`account.resources`, which pauses, resumes and inspects) see
+ * every one. Anyone else sees those of the objects of projects they are in (`visibleWorkspaceLocations`) and of their
+ * own objects, matched by object id: an incident of a team-wide object, of another project or person, or of an object
+ * this finds no owner for is left out, so its name tells them nothing of a project they are not in.
+ */
+export async function visibleIncidents(env: Env, viewer: ProjectViewer, incidents: StorageIncident[]): Promise<StorageIncident[]> {
+  if (whyAccount(viewer.accountRole, 'account.resources') === null) return incidents;
+  const locations = await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).visibleWorkspaceLocations(viewer));
+  const shown = new Set([...principalObjectNames(env, viewer.principalId), ...projectObjectNames(env, locations)].map(([objectId]) => objectId));
+  return incidents.filter(incident => shown.has(incident.objectId));
+}
+
+/** The storage incidents `viewer` is shown (`visibleIncidents`), and pausing, inspecting and resuming an object
+ * (`account.resources`, which the account RPC checks before dispatch). */
+export function storageIncidentProcedures(env: Env, viewer: ProjectViewer) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const account = accountObject(env.ACCOUNT_STATE, 'account');
   const list = server.implement(storageIncidentsListContract).handler(async ({ errors }) => {
-    try { return ok(await namedIncidents(env, await account.listStorageIncidents())); }
+    try { return ok(await namedIncidents(env, await visibleIncidents(env, viewer, await account.listStorageIncidents()))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read storage incidents', message: error instanceof Error ? error.message : String(error) })); }
   });
   const resume = server.implement(storageIncidentsResumeContract).handler(async ({ input, errors }) => {
