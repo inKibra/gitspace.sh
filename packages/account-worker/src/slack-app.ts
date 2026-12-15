@@ -959,7 +959,7 @@ export class SlackApp {
     switch (milestone.kind) {
       case 'change-guide':
         baseKey = `guide:${milestone.workspaceId}:${milestone.revision}`;
-        text = `Change Guide is ready for ${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)}: *${escaped(milestone.title)}*`;
+        text = `Review Guide is ready for ${wsLink(milestone.projectId, milestone.workspaceId, milestone.workspaceName)}: *${escaped(milestone.title)}*`;
         break;
       case 'phase':
         baseKey = `phase:${milestone.workspaceId}:${milestone.to}`;

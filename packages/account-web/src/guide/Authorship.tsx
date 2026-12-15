@@ -1,4 +1,4 @@
-// Who made each part of a Change Guide, marked quietly: a filled dot for what the agent wrote (title, introduction,
+// Who made each part of a Review Guide, marked quietly: a filled dot for what the agent wrote (title, introduction,
 // sections, notes, the map's areas and paths, its diagrams), a hollow ring for what GitSpace computed (the diff, the
 // map's layout, read progress, acceptance). Hovering a mark says what it covers.
 import { Tooltip, badgeColors } from '@gitspace/ui';

@@ -286,7 +286,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           {errors.events ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{errors.events}</p> : null}
           {events.length < AUTOMATION_GITHUB_EVENTS.length ? <div><Button variant="ghost" size="compact" type="button" leadingIcon={PlusGlyph} onClick={addEvent}>Add an event</Button></div> : null}
         </> : null}
-        {triggerKind === 'label' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:code</span> in Code, <span className="font-mono">gitspace:review</span> in Review, <span className="font-mono">gitspace:ship</span> in Ship.</p> : null}
+        {triggerKind === 'label' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:work</span> or <span className="font-mono">gitspace:code</span> in Work, <span className="font-mono">gitspace:review</span> in Review, <span className="font-mono">gitspace:ship</span> in Ship.</p> : null}
         {triggerKind === 'schedule' ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {schedule.preset === 'hourly' ? <Field label="At minute"><Select value={String(schedule.minute)} onValueChange={value => setSchedule(current => ({ ...current, minute: Number(value) }))}>
             <SelectTrigger aria-label="At minute" />{options(MINUTES.map(minute => ({ value: String(minute), label: `:${twoDigits(minute)}` })))}

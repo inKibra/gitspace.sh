@@ -18,9 +18,9 @@ import { restoreAppearance } from './appearance.js';
 const BOT = '@gitspace-bradleat';
 
 type RunStatus = 'running' | 'queued' | 'finished' | 'skipped' | 'failed';
-type Mode = 'Plan' | 'Code' | 'Review';
+type Mode = 'Plan' | 'Work' | 'Review';
 const STATUS_COLOR: Record<RunStatus, 'blue' | 'gray' | 'green' | 'amber' | 'red'> = { running: 'blue', queued: 'amber', finished: 'green', skipped: 'gray', failed: 'red' };
-const MODE_COLOR: Record<Mode, 'indigo' | 'emerald' | 'violet'> = { Plan: 'indigo', Code: 'emerald', Review: 'violet' };
+const MODE_COLOR: Record<Mode, 'indigo' | 'emerald' | 'violet'> = { Plan: 'indigo', Work: 'emerald', Review: 'violet' };
 
 const code = (text: string) => <code className="font-mono text-caption">{text}</code>;
 
@@ -56,7 +56,7 @@ const AUTOMATIONS: readonly Automation[] = [
     when: <>GitHub · label {code('gitspace:plan')}, {code('gitspace:code')} or {code('gitspace:review')} added to an issue or pull request</>,
     onlyIf: [],
     then: <>Start a workspace for it in the label's mode, with agent {code('default')}</>,
-    modes: ['Plan', 'Code', 'Review'], last: { at: '9 min ago', status: 'running' },
+    modes: ['Plan', 'Work', 'Review'], last: { at: '9 min ago', status: 'running' },
   },
   {
     id: 'triage', name: 'Triage new issues', enabled: true,
@@ -92,8 +92,8 @@ const AUTOMATIONS: readonly Automation[] = [
     id: 'ci', name: 'Fix failing CI on main', enabled: false,
     when: <>GitHub · check suite {code('completed')}</>,
     onlyIf: [<>conclusion is {code('failure')}</>, <>branch is {code('main')}</>],
-    then: <>Start a workspace for the branch with agent {code('default')} · starts in <strong className="font-semibold">Code</strong></>,
-    modes: ['Code'], last: { at: '3 d ago', status: 'finished' },
+    then: <>Start a workspace for the branch with agent {code('default')} · starts in <strong className="font-semibold">Work</strong></>,
+    modes: ['Work'], last: { at: '3 d ago', status: 'finished' },
   },
   {
     id: 'feedback', name: 'Review feedback to its workspace', enabled: true, linked: true, builtIn: true,
@@ -148,9 +148,9 @@ function gitspaceAutomations(source: GitSpaceSource): readonly Automation[] {
       id: 'pi', name: 'Upgrade pi', enabled: true,
       when: <>Watch {code('earendil-works/pi')} · release published</>,
       onlyIf: [<>not a prerelease</>],
-      then: <>Start a workspace in <strong className="font-semibold">Code</strong>: upgrade the {code('@earendil-works')} packages, run the tests, open a pull request</>,
+      then: <>Start a workspace in <strong className="font-semibold">Work</strong>: upgrade the {code('@earendil-works')} packages, run the tests, open a pull request</>,
       delivery: 'Checked once a day · a public repository your GitHub App is not installed on',
-      modes: ['Code'], last: { at: '9 d ago', status: 'finished' },
+      modes: ['Work'], last: { at: '9 d ago', status: 'finished' },
     },
     {
       id: 'deployments', name: 'Failed preview deployments', enabled: true,
@@ -274,7 +274,7 @@ function gitspaceRuns(source: GitSpaceSource): readonly Run[] {
     timeline: [
       { at: '09:00:02', label: `Checked ${UPSTREAM} releases (the upstream of ${FORK}, daily)` }, { at: '09:00:02', label: 'New release v0.2.0-rc.41' },
       { at: '09:00:03', label: 'Sent to the project agent' }, { at: '09:01:30', label: 'Project agent offered to bring it into ui-experiments' },
-      { at: '09:12:04', label: 'You chose Merge' }, { at: '09:12:05', label: 'Project agent started merge-v0-2-0-rc-41 in Code' },
+      { at: '09:12:04', label: 'You chose Merge' }, { at: '09:12:05', label: 'Project agent started merge-v0-2-0-rc-41 in Work' },
       { at: '09:31:40', label: `PR #18 opened on ${FORK}: v0.2.0-rc.41 into ui-experiments, 2 conflicts resolved` },
     ],
   };
@@ -288,8 +288,8 @@ function gitspaceRuns(source: GitSpaceSource): readonly Run[] {
     release,
     {
       id: 'g3', project: GITSPACE, status: 'finished', by: 'Upgrade pi', event: 'release · v1.4.0', subject: 'earendil-works/pi v1.4.0',
-      workspace: 'upgrade-pi-v1-4-0', outcome: 'Started in Code; PR #224 upgrades @earendil-works/* from 1.3.0 to 1.4.0', at: '9 d ago', checks: [{ label: 'not a prerelease', passed: true }],
-      timeline: [{ at: '23:00:01', label: 'Checked earendil-works/pi releases (daily)' }, { at: '23:00:01', label: 'New release v1.4.0' }, { at: '23:00:02', label: 'Started workspace upgrade-pi-v1-4-0 in Code' }, { at: '23:41:17', label: 'PR #224 opened and linked' }],
+      workspace: 'upgrade-pi-v1-4-0', outcome: 'Started in Work; PR #224 upgrades @earendil-works/* from 1.3.0 to 1.4.0', at: '9 d ago', checks: [{ label: 'not a prerelease', passed: true }],
+      timeline: [{ at: '23:00:01', label: 'Checked earendil-works/pi releases (daily)' }, { at: '23:00:01', label: 'New release v1.4.0' }, { at: '23:00:02', label: 'Started workspace upgrade-pi-v1-4-0 in Work' }, { at: '23:41:17', label: 'PR #224 opened and linked' }],
     },
   ];
 }
@@ -694,19 +694,19 @@ const REVIEW_PRESET: EditorPreset = {
 const PRESETS: Record<string, EditorPreset> = {
   'gitspace-release': {
     name: 'GitSpace releases', trigger: 'Watch a repository', event: 'Release', repository: UPSTREAM, prereleases: true,
-    then: 'Message the project agent', mode: 'Code',
+    then: 'Message the project agent', mode: 'Work',
     prompt: 'GitSpace {{release.tag}} is out: {{release.url}}. The GitSpace channel catalog names its build. Say what changes from this account\'s default release. If this project tracks upstream, ask whether to launch it; if it tracks a fork, ask whether to merge {{release.tag}} into the fork\'s branch in a workspace and open a pull request.',
     filters: [{ kind: 'tag', mode: 'is one of', values: ['v*'] }],
   },
   pi: {
     name: 'Upgrade pi', trigger: 'Watch a repository', event: 'Release', repository: 'earendil-works/pi', prereleases: false,
-    then: 'Start a workspace', mode: 'Code',
+    then: 'Start a workspace', mode: 'Work',
     prompt: 'earendil-works/pi {{release.tag}} is out: {{release.url}}. Upgrade the @earendil-works packages to it, check its notes for breaking changes ({{release.notes}}), run the tests and open a pull request.',
     filters: [{ kind: 'prerelease', mode: 'Not a prerelease', values: [] }],
   },
   deployments: {
     name: 'Failed preview deployments', trigger: 'Watch a repository', event: 'Deployment', repository: '', prereleases: false,
-    then: 'Send to the linked workspace', mode: 'Code',
+    then: 'Send to the linked workspace', mode: 'Work',
     prompt: 'The {{deployment.environment}} deployment of {{deployment.ref}} ended {{deployment.state}}: {{deployment.url}}. Find out why and fix it.',
     filters: [{ kind: 'environment', mode: 'is one of', values: ['preview'] }, { kind: 'state', mode: 'is one of', values: ['failure', 'error'] }],
   },
@@ -807,7 +807,7 @@ function Editor({ preset, onClose }: { preset: EditorPreset; onClose(): void }):
           variant={actions.has(action) ? 'primary' : 'secondary'}
           onClick={() => setActions(current => { const next = new Set(current); if (next.has(action)) next.delete(action); else next.add(action); return next; })}>
           <span className="font-mono">{action}</span></Button>)}</div> : null}
-        {trigger === 'Label added' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:code</span> in Code, <span className="font-mono">gitspace:review</span> in Review.</p> : null}
+        {trigger === 'Label added' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:code</span> in Work, <span className="font-mono">gitspace:review</span> in Review.</p> : null}
         {watching ? <>
           <Field label="Repository"><TextInput label="Blank: this project's repository" value={repository} onChange={setRepository} mono /></Field>
           <p className="text-caption text-muted-foreground">Blank watches this project's repository, or its upstream parent when the project tracks a fork. Any other <span className="font-mono">owner/name</span> you can read works too.</p>
@@ -831,7 +831,7 @@ function Editor({ preset, onClose }: { preset: EditorPreset; onClose(): void }):
         <strong className="text-body font-semibold">Then</strong>
         <Field label="Action"><Select value={then} onValueChange={setThen}><SelectTrigger aria-label="Action" />{options(actionsOffered)}</Select></Field>
         {then.startsWith('Start a workspace') ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Starts in"><Select value={mode} onValueChange={setMode}><SelectTrigger aria-label="Starts in" />{options(['Plan', 'Code', 'Review'])}</Select></Field>
+          <Field label="Starts in"><Select value={mode} onValueChange={setMode}><SelectTrigger aria-label="Starts in" />{options(['Plan', 'Work', 'Review'])}</Select></Field>
           <Field label="Agent"><Select value={agent} onValueChange={setAgent}><SelectTrigger aria-label="Agent" />{options(['default', 'reviewer', 'scout'])}</Select></Field>
         </div> : null}
         {then === 'Send to the linked workspace' ? <Field label="Delivery"><Select value={delivery} onValueChange={setDelivery}><SelectTrigger aria-label="Delivery" />{options(['Wakes the agent', 'A notice; the agent stays asleep'])}</Select></Field> : null}

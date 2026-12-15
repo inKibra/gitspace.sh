@@ -1,4 +1,4 @@
-// A Change Guide's walkthrough (docs/BLOCK-DOCUMENTS-DESIGN.md §6), played from the guide's header: the Sequence the
+// A Review Guide's walkthrough (docs/BLOCK-DOCUMENTS-DESIGN.md §6), played from the guide's header: the Sequence the
 // agent wrote with the revision, or for a guide written without one, the one built from its sections
 // (`builtWalkthrough`). It plays full-screen in the Sequence player, with speech where the workspace has a voice. A
 // frame shows the guide at a glance (its sections in lanes by kind, each as wide as its share of the files, with its

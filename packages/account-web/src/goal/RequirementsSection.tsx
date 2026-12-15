@@ -1,5 +1,5 @@
 // The goal's requirements, each a Requirement block (docs/BLOCK-DOCUMENTS-DESIGN.md §5): its title, description, status,
-// evidence and the Change Guide sections that show it, anchored `requirement:<id>` so comments name it. Only a person
+// evidence and the Review Guide sections that show it, anchored `requirement:<id>` so comments name it. Only a person
 // accepts (inspector.requirement.setAcceptance); the row then says who accepted it and when, and unticking reopens it.
 // Its Markdown form is `requirementMarkdown`.
 import { Badge, Button, useShape } from '@gitspace/ui';

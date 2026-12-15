@@ -59,7 +59,7 @@ describe('runtime to existing shell adapter', () => {
     const saved = {
       ...listed(workspace.id),
       relations: { dependsOn: ['related'], relatedTo: [], stackedOn: 'parent' },
-      stack: { waitsOn: ['related'], blocks: ['child'], findings: [{ code: 'ahead-of-parent' as const, message: 'Ahead of its parent: in Code while Parent, which it is stacked on, is in Plan', workspaceId: 'parent' }], position: { parentId: 'parent', parentBranch: 'parent', baseBranch: 'main', mergeBase: null, parentAhead: 3, parentMerged: 'not-merged' as const, baseRewritten: false, instruction: null } },
+      stack: { waitsOn: ['related'], blocks: ['child'], findings: [{ code: 'ahead-of-parent' as const, message: 'Ahead of its parent: in Work while Parent, which it is stacked on, is in Plan', workspaceId: 'parent' }], position: { parentId: 'parent', parentBranch: 'parent', baseBranch: 'main', mergeBase: null, parentAhead: 3, parentMerged: 'not-merged' as const, baseRewritten: false, instruction: null } },
     };
     const scope = runtimeScope(fixture(), { ...inspection, workspaces: [workspace, parent] }, { baseSpace: listedBase, workspaces: [saved] });
     expect(scope.workspaces.find(item => item.id === workspace.id)?.relations).toEqual(saved.relations);

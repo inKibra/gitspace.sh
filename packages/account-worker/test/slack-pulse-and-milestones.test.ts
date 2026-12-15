@@ -111,7 +111,7 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
       prNumbers: [859],
     });
 
-    // 1. Change Guide published -> posted once; duplicate revision 1 is deduped.
+    // 1. Review Guide published -> posted once; duplicate revision 1 is deduped.
     expect(await vault().slackNotifyThreadMilestone({
       kind: 'change-guide', projectId, workspaceId: 'ws-859', workspaceName: 'PR #859 review', revision: 1, title: 'ORD-15820 review fixes',
     })).toBe(1);
@@ -136,7 +136,7 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
 
     expect(posts).toHaveLength(4);
     expect(posts.every((p) => p.channel === 'C0ENG' && p.threadTs === '1700000001.000100')).toBe(true);
-    expect(posts[0]?.text).toContain('Change Guide is ready for');
+    expect(posts[0]?.text).toContain('Review Guide is ready for');
     expect(posts[0]?.text).toContain('ORD-15820 review fixes');
     expect(posts[1]?.text).toContain('moved into *Review*');
     expect(posts[2]?.text).toContain('Should we keep the fallback?');

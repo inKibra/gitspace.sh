@@ -18,7 +18,7 @@ export type VariantSlot = Exclude<InstructionSlot, 'base'>;
 export const VARIANT_SLOTS: readonly VariantSlot[] = ['project', 'workspace', 'plan', 'code', 'review', 'ship'];
 export const INSTRUCTION_SLOT_LABEL: Record<InstructionSlot, string> = {
   base: 'Base', project: 'Project agent only', workspace: 'Workspace agents only',
-  plan: 'Phase: Plan', code: 'Phase: Code', review: 'Phase: Review', ship: 'Phase: Ship',
+  plan: 'Phase: Plan', code: 'Phase: Work', review: 'Phase: Review', ship: 'Phase: Ship',
 };
 
 const variantText = (slot: VariantSlot) => z.string().refine((text) => new TextEncoder().encode(text).byteLength <= VARIANT_MAX_BYTES, { message: `The ${INSTRUCTION_SLOT_LABEL[slot]} section is at most 32 KiB` });

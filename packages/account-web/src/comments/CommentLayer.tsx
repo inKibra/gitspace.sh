@@ -1,5 +1,5 @@
 // Comments on what the agent wrote (docs/BLOCK-DOCUMENTS-DESIGN.md §3–§4): since the last message from a person or the
-// project agent, the Goal, the Change Guide and drive docs. In a message: a passage selected anywhere (prose, or any text
+// project agent, the Goal, the Review Guide and drive docs. In a message: a passage selected anywhere (prose, or any text
 // inside a block), a whole paragraph, heading, list item or quote (from an icon beside it), an item inside a block (a
 // table row, a step, a CallDiff line, a Sequence frame, a checklist item), a whole block, or a tool call. Thinking and
 // question blocks take none, and turns before that message take none: selecting text there shows a hint. In the Goal and
@@ -70,7 +70,7 @@ async function rowText(request: (command: RuntimeSessionCommand) => Promise<Runt
 }
 
 /** The comment layer of one open workspace's main conversation: its staged comments (the snapshot's
- * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Change Guide and on the drive docs shown
+ * `gitspace.comments`), the sent ones on the loaded turns, on the Goal and the Review Guide and on the drive docs shown
  * (the runtime's lookup, asked again when its revision moves or another drive doc shows), and the loaded rows that take
  * new ones (in the document's comment window). A Goal, Guide or drive doc comment's note and replies are read from the
  * transcript when their messages are not loaded. */
@@ -848,7 +848,7 @@ export function driveFileName(path: string): string {
 }
 
 /**
- * An entity of the Goal or a Change Guide revision (`requirement:<id>`, `decision:<entry id>`, `step:<id>`,
+ * An entity of the Goal or a Review Guide revision (`requirement:<id>`, `decision:<entry id>`, `step:<id>`,
  * `section:<id>`, `exhibit:<section id>:<path>`), or a drive doc (`drive`), as a commentable part of its document
  * (DocumentComments): its comment icon (in the column's gutter level with its first line while hovered; none without
  * `label`, a drive doc, which takes comments on its passages and blocks only), a selection or a paragraph's icon inside

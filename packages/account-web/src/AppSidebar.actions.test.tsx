@@ -191,8 +191,8 @@ it('draws each stack whole under its head\'s group, counts every workspace in th
   expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
 });
 
-/** A bakery: Billing UI (Review) on Billing export (Ship), Billing emails (Code) on Billing UI; Gift cards (Plan) on
- * Loyalty points (Code), waiting on Billing UI; Menu redesign (Review) on its own. */
+/** A bakery: Billing UI (Review) on Billing export (Ship), Billing emails (Work) on Billing UI; Gift cards (Plan) on
+ * Loyalty points (Work), waiting on Billing UI; Menu redesign (Review) on its own. */
 function bakery(relations: Partial<Record<string, GraphRelations>> = {}): SidebarProject {
   const workspace = (id: string, name: string, phase: SidebarWorkspace['phase'], color: 'green' | 'orange' | 'blue' | 'dim'): SidebarWorkspace => ({ id, projectId: 'bakery', name, branch: id, closedAt: null, phase, summary: summaryOf(color) });
   return {
@@ -232,7 +232,7 @@ it('stacks from the picker: rows show refusals with reasons, a click applies, an
   expect(pickRow('billing-emails').dataset.pick).toBe('refused');
   expect(pickRow('billing-emails').textContent).toContain('stacked on Billing UI');
   expect(pickRow('gift-cards').textContent).toContain('only in Plan; Billing UI is in Review');
-  expect(pickRow('loyalty-points').textContent).toContain('only in Code; Billing UI is in Review');
+  expect(pickRow('loyalty-points').textContent).toContain('only in Work; Billing UI is in Review');
   expect(pickRow('menu-redesign').dataset.pick).toBe('choice');
   await act(() => pickRow('gift-cards').click());
   expect(onSetRelations).not.toHaveBeenCalled();
@@ -330,7 +330,7 @@ it('lists every phase in the row menu, a refused one disabled with why, and repo
   await openMenu('Billing UI');
   expect(phase('Review')?.getAttribute('aria-checked')).toBe('true');
   expect(phase('Plan')?.getAttribute('aria-disabled')).toBe('true');
-  expect(document.body.textContent).toContain('Billing emails is in Code and stacked on this; move it back first, or unstack it');
+  expect(document.body.textContent).toContain('Billing emails is in Work and stacked on this; move it back first, or unstack it');
   expect(phase('Ship')?.getAttribute('aria-disabled')).toBeNull();
   await act(() => root.unmount());
   root = createRoot(container);
@@ -418,7 +418,7 @@ it('leaves a stack from the picker: the next in line is marked, refusals say why
   expect(pickRow('billing-ui').textContent).toContain('next in line');
   expect(pickRow('menu-redesign').textContent).not.toContain('next in line');
   expect(pickRow('billing-emails').dataset.pick).toBe('refused');
-  expect(pickRow('billing-emails').textContent).toContain('Billing emails is in Code; Billing UI and Menu redesign are in Review');
+  expect(pickRow('billing-emails').textContent).toContain('Billing emails is in Work; Billing UI and Menu redesign are in Review');
   expect(pickRow('gift-cards').textContent).toContain('not in Billing export\'s stack');
   expect(pickRow('menu-redesign').dataset.pick).toBe('choice');
   await act(() => pickRow('menu-redesign').focus());

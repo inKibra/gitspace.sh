@@ -25,7 +25,7 @@ afterEach(async () => {
   if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
 });
 
-// agent-blame (Code) is stacked on relay-hardening (Review), and follow-up (Code) is stacked on agent-blame.
+// agent-blame (Work) is stacked on relay-hardening (Review), and follow-up (Work) is stacked on agent-blame.
 const [open, parent] = verticalSliceFixture.workspaces as [WorkspaceView, WorkspaceView];
 const scope: WorkspaceView = { ...open, relations: { dependsOn: [], relatedTo: [], stackedOn: parent.id } };
 const member: WorkspaceView = { ...open, id: 'workspace-d', name: 'follow-up', branch: 'follow-up', relations: { dependsOn: [], relatedTo: [], stackedOn: open.id } };
@@ -44,7 +44,7 @@ it('lists every phase and says why one is refused before it is chosen; a move re
   expect(phase('Ship')?.getAttribute('aria-disabled')).toBe('true');
   expect(document.body.textContent).toContain('Stacked on relay-hardening, which is in Review; move it forward first, or unstack this');
   expect(phase('Plan')?.getAttribute('aria-disabled')).toBe('true');
-  expect(document.body.textContent).toContain('follow-up is in Code and stacked on this; move it back first, or unstack it');
+  expect(document.body.textContent).toContain('follow-up is in Work and stacked on this; move it back first, or unstack it');
   await act(() => phase('Ship')!.click());
   expect(onSetWorkspacePhase).not.toHaveBeenCalled();
   await act(async () => phase('Review')!.click());
@@ -55,7 +55,7 @@ it('lists every phase and says why one is refused before it is chosen; a move re
 });
 
 it('keeps the phase and shows the server’s refusal when the server still refuses a move', async () => {
-  const refusal = 'agent-blame is in Review now, not Code; nothing was changed';
+  const refusal = 'agent-blame is in Review now, not Work; nothing was changed';
   const onSetWorkspacePhase = vi.fn(async () => { throw new Error(refusal); });
   await act(() => root.render(<GitSpaceShell {...props} onSetWorkspacePhase={onSetWorkspacePhase} />));
   await act(() => container.querySelector<HTMLElement>('[aria-label="Workspace phase"]')!.click());

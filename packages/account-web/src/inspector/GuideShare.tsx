@@ -16,7 +16,7 @@ const EXPIRY_OPTIONS = [
   { value: '2592000000', label: 'In 30 days' },
 ];
 
-/** Shares the current Change Guide revision read-only: links pin that revision and can expire or be revoked. */
+/** Shares the current Review Guide revision read-only: links pin that revision and can expire or be revoked. */
 export function GuideShareButton({ revision, shares }: { revision: number; shares: GuideShareHandlers }) {
   const [open, setOpen] = useState(false);
   const [links, setLinks] = useState<readonly GuideShareView[] | null>(null);

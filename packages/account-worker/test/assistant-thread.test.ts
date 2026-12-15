@@ -31,8 +31,8 @@ describe('the assistant thread object (A3)', () => {
     expect(await assistantThreadId(key)).toBe(await assistantThreadId(slackKey(maya, '1764590000.000100')));
     expect(await (await assistantThread(env, key)).open(key)).toEqual({ subject: null, lastAnswer: null });
     await (await assistantThread(env, key)).setSubject(maya, { kind: 'workspace', id: 'w-slot-holds' });
-    await (await assistantThread(env, key)).recordAnswer(maya, '*Crumb* · slot-holds: Code, working');
-    expect(await (await assistantThread(env, key)).open(key)).toEqual({ subject: { kind: 'workspace', id: 'w-slot-holds' }, lastAnswer: '*Crumb* · slot-holds: Code, working' });
+    await (await assistantThread(env, key)).recordAnswer(maya, '*Crumb* · slot-holds: Work, working');
+    expect(await (await assistantThread(env, key)).open(key)).toEqual({ subject: { kind: 'workspace', id: 'w-slot-holds' }, lastAnswer: '*Crumb* · slot-holds: Work, working' });
   });
 
   it('gives a second asker in the same Slack thread a thread of their own, which cannot read the first one’s', async () => {

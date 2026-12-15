@@ -3874,7 +3874,7 @@ export const inspectorRevokeArtifactShareContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), id: wire.string }))
   .output(wire.object({ revoked: wire.boolean })).errors(inspectorMutationErrors).mutation();
 
-/** A read-only link to one revision of a workspace's Change Guide, covering `repositories` (GitHub `owner/name`), led
+/** A read-only link to one revision of a workspace's Review Guide, covering `repositories` (GitHub `owner/name`), led
  * by `repository`, the workspace's first. `public`: anyone with the link (every repository public); `github`: readers
  * sign in with GitHub and must be able to read every one. */
 export const GuideShareViewCodec = wire.object({
@@ -3889,15 +3889,15 @@ export const GuideShareViewCodec = wire.object({
   expiresAt: wire.nullable(wire.string),
 });
 export type GuideShareView = InputOf<typeof GuideShareViewCodec>;
-/** Every stored revision of the workspace's Change Guide, newest first. */
+/** Every stored revision of the workspace's Review Guide, newest first. */
 export const inspectorGuideRevisionsContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }) }))
   .output(wire.array(ChangeGuideRevisionSummaryCodec)).errors(inspectorReadErrors).query();
-/** One revision of the workspace's Change Guide with its sections and reviewer state; the latest when `revision` is absent. */
+/** One revision of the workspace's Review Guide with its sections and reviewer state; the latest when `revision` is absent. */
 export const inspectorGetGuideContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), revision: wire.optional(wire.integer({ min: 1 })) }))
   .output(ChangeGuideViewCodec).errors(inspectorReadErrors).query();
-/** One exhibit's diff in a revision of the workspace's Change Guide (the latest when `revision` is absent), between that
+/** One exhibit's diff in a revision of the workspace's Review Guide (the latest when `revision` is absent), between that
  * revision's recorded base and head commits; with `sinceRevision`, between that earlier revision's head and this one's. */
 export const inspectorGuideDiffContract = gitspaceRpc.procedure()
   .input(wire.object({

@@ -85,7 +85,7 @@ export class FixedAnswer {
     return lines.length === 0 ? 'You see no projects in GitSpace yet.' : `Your projects:\n${capped(lines)}`;
   }
 
-  /** "*Crumb* · slot-holds: Code, working · 1 waiting on you". */
+  /** "*Crumb* · slot-holds: Work, working · 1 waiting on you". */
   private line(workspaceId: string): string {
     const workspace = this.workspaces.find((candidate) => candidate.id === workspaceId);
     const waiting = this.items.filter((entry) => entry.row.workspaceId === workspaceId).length;

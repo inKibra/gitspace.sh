@@ -15,7 +15,7 @@ Start with the **Goal**. Record the outcome, constraints, and observable require
 
 Agents keep two more typed records with the Goal: a **Workflow**, the workspace's execution contract, and a **Rubric**, how the result will be judged. Agents read the latest Goal, Workflow and Rubric before each provider request.
 
-In Plan, the agent proposes a plan with `propose_plan`: a Markdown summary and its steps, each with the files it touches and the requirements it advances. The plan shows in the chat as the agent's message, with its steps under it and an approval bar. **Approve plan** moves the workspace into Code and loads the agent's todo list from the steps; each step is marked done as the agent completes it. Text in the message box when you press it goes with the approval as your note. To ask for changes, comment on the plan's lines or write a message, and send it without approving: the plan stays unapproved and the agent revises it. A new proposal revises the plan, and steps with the same ID keep their progress.
+In Plan, the agent proposes a plan with `propose_plan`: a Markdown summary and its steps, each with the files it touches and the requirements it advances. The plan shows in the chat as the agent's message, with its steps under it and an approval bar. **Approve plan** moves the workspace into Work and loads the agent's todo list from the steps; each step is marked done as the agent completes it. Text in the message box when you press it goes with the approval as your note. To ask for changes, comment on the plan's lines or write a message, and send it without approving: the plan stays unapproved and the agent revises it. A new proposal revises the plan, and steps with the same ID keep their progress.
 
 ## Build with context
 
@@ -117,7 +117,7 @@ Plugins have **Team** and **Yours** tabs. Owners and Admins manage team connecti
 
 Secrets are team secrets, project secrets, or your own values, each delivered by its rule. See [Environment › Secrets](/environment#secrets). Management pages return secret metadata, not stored plaintext.
 
-**Automations** belong to a project. Each one runs when its trigger fires and its conditions pass: on a schedule (a five-field expression in UTC, such as `0 6 * * *`), when you start it with **Run now**, on GitHub events on the project's repository (a pull request opened, a check suite completed, a comment, …), or when a `gitspace:plan`, `gitspace:code`, `gitspace:review` or `gitspace:ship` label is added to an issue or pull request. Conditions filter the event: base or head branch, author, draft, labels, changed files, conclusion, review state, whether it is linked, whether it mentions your bot. It then messages the project agent or a workspace, starts a workspace for the pull request, issue or branch (in Plan, Code, Review or Ship, linked to it), or sends the event to the workspace linked to it. Its instruction may name `{{automation.name}}`, `{{scheduled_for}}` on a schedule, `{{requested_by}}` when started by hand, and the event's fields on GitHub triggers (`{{pull_request.html_url}}`, `{{subject.url}}`, …); a field the trigger does not have is refused when you save. Runs execute in the cloud: a run is the workspace agent's next turn, and that agent attaches a machine only when its work needs one.
+**Automations** belong to a project. Each one runs when its trigger fires and its conditions pass: on a schedule (a five-field expression in UTC, such as `0 6 * * *`), when you start it with **Run now**, on GitHub events on the project's repository (a pull request opened, a check suite completed, a comment, …), or when a `gitspace:plan`, `gitspace:work` (or `gitspace:code`), `gitspace:review` or `gitspace:ship` label is added to an issue or pull request. Conditions filter the event: base or head branch, author, draft, labels, changed files, conclusion, review state, whether it is linked, whether it mentions your bot. It then messages the project agent or a workspace, starts a workspace for the pull request, issue or branch (in Plan, Code, Review or Ship, linked to it), or sends the event to the workspace linked to it. Its instruction may name `{{automation.name}}`, `{{scheduled_for}}` on a schedule, `{{requested_by}}` when started by hand, and the event's fields on GitHub triggers (`{{pull_request.html_url}}`, `{{subject.url}}`, …); a field the trigger does not have is refused when you save. Runs execute in the cloud: a run is the workspace agent's next turn, and that agent attaches a machine only when its work needs one.
 
 An event runs only if its author has write access to the repository or is on the project's **Trusted authors** list; for a comment the author is the commenter. Anyone else's events match no automation and appear in recent runs as **Skipped: author not trusted**. Schedules and manual runs are always trusted.
 
@@ -174,10 +174,10 @@ A completion claim is not proof. Attach evidence that demonstrates each observab
 
 ## Comment on what agents write
 
-Comments are how you respond to what an agent wrote. Select a passage, a block, or an item (a row, step, line or frame) in an agent's message, the **Goal**, the **Change Guide**, or a Markdown file in the drive, and choose **Comment**. A comment is staged above the composer and sent with your next message, each with its quote and anchor. The agent answers each comment with a reply, shown in the chat and under the comment.
+Comments are how you respond to what an agent wrote. Select a passage, a block, or an item (a row, step, line or frame) in an agent's message, the **Goal**, the **Review Guide**, or a Markdown file in the drive, and choose **Comment**. A comment is staged above the composer and sent with your next message, each with its quote and anchor. The agent answers each comment with a reply, shown in the chat and under the comment.
 
 - In the chat, you can comment on what the agent wrote since your last message. Once sent, those comments are locked.
-- On the Goal, the Change Guide and drive documents, a comment's thread stays open. When the agent changes the commented part, the thread shows **outdated**. A comment on a Change Guide section carries forward to the next revision while that section is unchanged.
+- On the Goal, the Review Guide and drive documents, a comment's thread stays open. When the agent changes the commented part, the thread shows **outdated**. A comment on a Review Guide section carries forward to the next revision while that section is unchanged.
 
 Comments live in the conversation: rewinding past a message removes its comments. Review threads from earlier releases stay readable, read-only; new feedback uses comments. In a team, people who don't hold the workspace leave [notes](/teams#workspace-notes) instead.
 
@@ -197,15 +197,15 @@ Anyone with the link can download the file without signing in. Do not share secr
 
 ## Explain the change
 
-The **Change Guide** turns the current diff, goal, journal, and evidence into a review path. It should explain the behavior, important code paths, tradeoffs, and proof. It is not a generated file list. Agents write it with the `review-guide-narrator` skill, with a diagram for most sections and a narrated walkthrough. A guide without a walkthrough plays one built from its sections.
+The **Review Guide** turns the current diff, goal, journal, and evidence into a review path. It should explain the behavior, important code paths, tradeoffs, and proof. It is not a generated file list. Agents write it with the `review-guide-narrator` skill, with a diagram for most sections and a narrated walkthrough. A guide without a walkthrough plays one built from its sections.
 
-**Share** on the Change Guide creates a link to it, with an optional expiry. A link to a guide of public repositories is public; otherwise the reader signs in with GitHub and must be able to read every repository it shows. Shares carry the walkthrough, not comments.
+**Share** on the Review Guide creates a link to it, with an optional expiry. A link to a guide of public repositories is public; otherwise the reader signs in with GitHub and must be able to read every repository it shows. Shares carry the walkthrough, not comments.
 
 ## Operate the result
 
 Shipping code does not make the workspace irrelevant. Keep services, events, release state, open comments, and rollback information with the workspace until the work is quiet.
 
-Move the workspace through `plan`, `code`, `review`, and `ship`. Phases are lanes: moving a workspace into Ship pushes nothing, and GitSpace doesn't start, wait for or block on CI when a workspace changes phase. Archive it only after the operational state agrees with the completion claim.
+Move the workspace through Plan, Work, Review, and Ship. Phases are lanes: moving a workspace into Ship pushes nothing, and GitSpace doesn't start, wait for or block on CI when a workspace changes phase. Archive it only after the operational state agrees with the completion claim.
 
 ## Chatter and ghosts
 

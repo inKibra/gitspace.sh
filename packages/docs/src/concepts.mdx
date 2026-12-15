@@ -55,10 +55,10 @@ Workspace phases are:
 
 | Phase | Purpose |
 | --- | --- |
-| `plan` | Define intent, requirements, and approach. |
-| `code` | Implement and verify the change. |
-| `review` | Read the diff, evidence, comments, and Change Guide. |
-| `ship` | Release the work and watch its operational state. |
+| Plan | Define intent, requirements, and approach. |
+| Work | Implement and verify the change. Tools and the MCP server name it by its id, `code`. |
+| Review | Read the diff, evidence, comments, and Review Guide. |
+| Ship | Release the work and watch its operational state. |
 
 Phases are lanes: they say where a workspace is. A person or its agent moves it. Moving a phase doesn't start, wait for or block on CI, and a CI result doesn't move a workspace.
 
@@ -124,7 +124,7 @@ Each workspace's Inspector has these tabs:
 | Tab | Shows |
 | --- | --- |
 | **Goal** | Intent and observable requirements, with their evidence. |
-| **Change Guide** | A reviewable explanation of the diff, with a narrated walkthrough. |
+| **Review Guide** | A reviewable explanation of the diff, with a narrated walkthrough. |
 | **Relations** | What the workspace is stacked on, what is stacked on it, and its planning labels. |
 | **Files** | The repository, and comparisons against the base branch. |
 | **Drive** | Files and proof produced by the work, at `drive://` addresses. |
@@ -139,7 +139,7 @@ Each workspace's Inspector has these tabs:
 
 Agents also keep a **Workflow** (the execution contract) and a **Rubric** (how the result will be judged) alongside the Goal. These records stay attached to the workspace instead of disappearing when an agent session ends.
 
-Opening Inspector does not open a checkout or start a machine. It can read cloud records such as the Goal, journal, Change Guide, and drive files while machines are offline. Cloud conversations and committed repository reads do not depend on a live checkout.
+Opening Inspector does not open a checkout or start a machine. It can read cloud records such as the Goal, journal, Review Guide, and drive files while machines are offline. Cloud conversations and committed repository reads do not depend on a live checkout.
 
 Cloud working-tree reads, edits, repository comparisons, and ordinary Git operations do not require a machine. Hooks, rebase or conflict work, LFS restoration, initial private or large imports, terminals, processes, and services require an explicitly selected machine. Unpublished local cache edits are not silently substituted for cloud state.
 

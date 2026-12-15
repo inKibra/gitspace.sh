@@ -1,4 +1,4 @@
-// The revisions of a workspace's Change Guide: a picker that shows an older revision read-only, the earlier revision a
+// The revisions of a workspace's Review Guide: a picker that shows an older revision read-only, the earlier revision a
 // reader compares against ("changes since"), and how each section differs from it. Sections compare by id and content
 // hash; a section without a hash compares by its whole content.
 import type { ChangeGuideRevisionSummary, ChangeGuideSection, ChangeGuideView, RepositoryDiffView } from '@gitspace/protocol';

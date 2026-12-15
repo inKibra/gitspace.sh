@@ -168,7 +168,7 @@ export function workspaceLabel(project: AutomationsProject | undefined, projectI
   return project?.workspaces.find(workspace => workspace.id === workspaceId)?.name ?? workspaceId;
 }
 
-/** "Every phase" (no phases), "Review only", "Code · Review"; all four read as every phase. */
+/** "Every phase" (no phases), "Review only", "Work · Review"; all four read as every phase. */
 export function phasesLabel(phases: readonly AutomationMode[] | undefined | null): string {
   if (!phases || phases.length === AUTOMATION_MODES.length) return 'Every phase';
   const [only] = phases;

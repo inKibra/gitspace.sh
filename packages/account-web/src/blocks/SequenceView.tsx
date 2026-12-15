@@ -56,7 +56,7 @@ function readingMs(frame: Frame): number {
 }
 
 /** One frame's content: an element drawn with the block's registry and state, a block of the document by ref, or a part
- * of the document its DocumentRefs draws (a Change Guide's section, diagram or exhibit). */
+ * of the document its DocumentRefs draws (a Review Guide's section, diagram or exhibit). */
 function FrameContent({ content }: { content: Frame['content'] }) {
   const rendering = useContext(BlockRendering);
   const documentRefs = useContext(DocumentRefs);

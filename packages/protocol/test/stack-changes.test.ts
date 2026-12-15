@@ -45,9 +45,9 @@ describe('leaveStack', () => {
 describe('leaveStackRefusal', () => {
   it.each([
     { case: 'a new head no moved member is ahead of', items: fork, newHead: 'Ledger', refusal: null },
-    { case: 'a member in an earlier phase than the moved members, grouped by phase', items: fork, newHead: 'Refunds', refusal: 'Refunds is in Plan; Invoices and Ledger are in Code' },
-    { case: 'members in different phases, each phase named', items: [...fork, item('Docs', 'review', 'Billing export')], newHead: 'Tax', refusal: 'Tax is in Plan; Docs is in Review; Invoices and Ledger are in Code' },
-    { case: 'a member of a member whose parent is further along', items: chain.map(entry => entry.id === 'Ledger' ? { ...entry, phase: 'code' as const } : entry), newHead: 'Ledger', refusal: 'Ledger is in Code; Invoices is in Review' },
+    { case: 'a member in an earlier phase than the moved members, grouped by phase', items: fork, newHead: 'Refunds', refusal: 'Refunds is in Plan; Invoices and Ledger are in Work' },
+    { case: 'members in different phases, each phase named', items: [...fork, item('Docs', 'review', 'Billing export')], newHead: 'Tax', refusal: 'Tax is in Plan; Docs is in Review; Invoices and Ledger are in Work' },
+    { case: 'a member of a member whose parent is further along', items: chain.map(entry => entry.id === 'Ledger' ? { ...entry, phase: 'code' as const } : entry), newHead: 'Ledger', refusal: 'Ledger is in Work; Invoices is in Review' },
     { case: 'archived members weigh nothing', items: fork, newHead: 'Invoices', refusal: null },
     { case: 'no open member: nothing to refuse', items: fork, newHead: 'Old export', refusal: null },
   ])('$case', ({ items, newHead, refusal }) => {

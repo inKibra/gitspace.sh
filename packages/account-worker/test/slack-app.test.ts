@@ -406,7 +406,7 @@ describe('@GitSpace answers (K2)', () => {
     const bodies = await teamModel('overview');
     await mention('U0MAYA', 'what am I working on?');
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    expect(seen.posts[0]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Work, working)');
     // The team's model read the question and Crumb's names, never Ledger's.
     expect(bodies.join('\n')).toContain('what am I working on?');
     expect(bodies.join('\n')).toContain('slot-holds');
@@ -448,7 +448,7 @@ describe('@GitSpace answers (K2)', () => {
     const bodies = await teamModel('overview');
     await mention('U0SAM', 'how is everything going?');
     await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.posts[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Code, working)');
+    expect(seen.posts[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Work, working)');
     expect(bodies.join('\n')).not.toContain('Ledger');
   });
 
@@ -543,20 +543,20 @@ describe('@GitSpace answers (K2)', () => {
     expect(none.status).toBe('none');
 
     // One opted-in channel with description: omitting channel posts directly
-    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'eng-v6', projectIds: [ids.crumb], kinds: ['phase', 'updates'], description: 'PR change guides and dev notes' });
-    const single = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Change guide ready.' });
+    await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'eng-v6', projectIds: [ids.crumb], kinds: ['phase', 'updates'], description: 'PR review guides and dev notes' });
+    const single = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Review guide ready.' });
     expect(single.status).toBe('posted');
-    expect(posted).toEqual([{ channel: 'C0ENG', threadTs: null, text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-1|PR #1>\nChange guide ready.` }]);
+    expect(posted).toEqual([{ channel: 'C0ENG', threadTs: null, text: `*Crumb* · <${env.ACCOUNT_URL}/?project=${ids.crumb}&amp;workspace=w-1|PR #1>\nReview guide ready.` }]);
 
     // Add a second opted-in channel: omitting channel returns ambiguous with both descriptions
     await vault().setSlackChannel(env.ACCOUNT_ID, { channel: 'v6-releases', projectIds: [ids.crumb], kinds: ['updates'], description: 'Deploy announcements only' });
     const ambig = await vault().slackPostUpdate({ projectId: ids.crumb, workspaceId: 'w-1', workspaceName: 'PR #1', text: 'Shipped!' });
     expect(ambig.status).toBe('ambiguous');
     expect(ambig.channels).toEqual([
-      { channelId: 'C0ENG', name: 'eng-v6', description: 'PR change guides and dev notes' },
+      { channelId: 'C0ENG', name: 'eng-v6', description: 'PR review guides and dev notes' },
       { channelId: 'C0REL', name: 'v6-releases', description: 'Deploy announcements only' },
     ]);
-    expect(ambig.message).toContain('#eng-v6 (PR change guides and dev notes)');
+    expect(ambig.message).toContain('#eng-v6 (PR review guides and dev notes)');
     expect(ambig.message).toContain('#v6-releases (Deploy announcements only)');
 
     // Picking a specific channel + threadTs posts there cleanly
@@ -631,7 +631,7 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     const bodies = await teamModel('overview');
     await mention('U0MAYA', 'WS 45', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Crumb* · ws-45: Code, idle');
+    expect(seen.posts[0]?.text).toBe('*Crumb* · ws-45: Work, idle');
     await mention('U0MAYA', '', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
     expect(seen.replies[0]?.text).toBe('Nothing is waiting on you in GitSpace.');
@@ -658,13 +658,13 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'oven', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Ledger* · oven: Code, idle');
+    expect(seen.posts[0]?.text).toBe('*Ledger* · oven: Work, idle');
 
     await index.releaseHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya });
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'oven', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('*Crumb* · oven: Code, idle');
+    expect(seen.posts[1]?.text).toBe('*Crumb* · oven: Work, idle');
     expect(bodies).toEqual([]);
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
@@ -680,12 +680,12 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await teamModel('project');
     await mention('U0MAYA', 'how is the project going?', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('• *Crumb* · oven: Code, idle');
+    expect(seen.posts[0]?.text).toBe('• *Crumb* · oven: Work, idle');
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
     await mention('U0MAYA', 'how is the project going?', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Code, idle)\n• *Ledger*: ledger-close (Code, idle)');
+    expect(seen.posts[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Work, idle)\n• *Ledger*: ledger-close (Work, idle)');
   });
 
   it('keeps a thread’s subject for its follow-ups over the channel’s project, and stores no question', async () => {
@@ -693,16 +693,16 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'ledger-close', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    expect(seen.posts[0]?.text).toBe('*Ledger* · ledger-close: Work, idle');
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.2', threadTs: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('*Ledger* · ledger-close: Code, idle');
+    expect(seen.posts[1]?.text).toBe('*Ledger* · ledger-close: Work, idle');
     expect(bodies).toHaveLength(1);
     // A new thread in the channel starts from the channel's project.
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.3' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.posts[2]?.text).toBe('• *Crumb* · oven: Code, idle');
+    expect(seen.posts[2]?.text).toBe('• *Crumb* · oven: Work, idle');
 
     const thread = await threadObject({ surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
     const stored = await runInDurableObject(thread, (_instance, state) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'assistant_%'").toArray()

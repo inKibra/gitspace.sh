@@ -303,7 +303,7 @@ export const BLOCK_COMPONENTS: Components<typeof blockCatalog> = {
     const fence = '`'.repeat(Math.max(3, ...[...props.source.matchAll(/`+/gu)].map((run) => run[0].length + 1)));
     return <GitSpaceMarkdown>{`${fence}mermaid\n${props.source}\n${fence}`}</GitSpaceMarkdown>;
   },
-  // The Change Guide's map, without a guide: no sections to open, no diffs to size the areas.
+  // The Review Guide's map, without a guide: no sections to open, no diffs to size the areas.
   FlowMap: ({ props }) => <ChangeMapView measured={false} sections={[]} map={{
     areas: props.areas.map((area) => ({ id: area.id, name: area.name, package: area.group, role: area.role ?? '', whatItDoes: area.note ?? '', files: [] })),
     paths: props.paths,

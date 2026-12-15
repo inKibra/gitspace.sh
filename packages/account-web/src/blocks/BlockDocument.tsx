@@ -1,4 +1,4 @@
-// The document a block is drawn in (one chat message, one Change Guide, one goal) and what its blocks share through it:
+// The document a block is drawn in (one chat message, one Review Guide, one goal) and what its blocks share through it:
 // the elements its ids name, drawn again by a BlockRef or a Sequence frame { ref }, and the stored message whose
 // required asks are workspace questions. A block drawn outside a document finds no ids and no message.
 import { SEQUENCE_FRAME_CONTENT_PATH, extractBlocks, fenceSpec, validateUiSpec, type UiBlockIssue } from '@gitspace/protocol/gitspace-ui';
@@ -28,14 +28,14 @@ export interface BlockDocumentValue {
   targets: ReadonlyMap<string, BlockTarget>;
   /** The stored chat message the blocks are in (its transcript item id); null elsewhere and while it streams. */
   messageId: string | null;
-  /** The Goal or Change Guide entity the blocks are in (`requirement:<id>`, `section:<id>`, …): their comments name it.
+  /** The Goal or Review Guide entity the blocks are in (`requirement:<id>`, `section:<id>`, …): their comments name it.
    * Null in a chat message. */
   entity?: string | null;
 }
 
 export const BlockDocument = createContext<BlockDocumentValue>({ targets: new Map(), messageId: null });
 
-/** The Goal or a Change Guide revision as the document its blocks are in: `markdown`, every Markdown field of it, whose
+/** The Goal or a Review Guide revision as the document its blocks are in: `markdown`, every Markdown field of it, whose
  * element ids a BlockRef or a Sequence frame names. */
 export function RecordBlockDocument({ markdown, children }: { markdown: readonly string[]; children: ReactNode }) {
   const key = markdown.join('\n\n');
@@ -115,11 +115,11 @@ export const BlockStagedAnswer = createContext<string | null>(null);
  * The block then takes no choice. Null elsewhere. */
 export const BlockQuestionClosed = createContext<string | null>(null);
 
-/** Draws a part of the document a Sequence frame names by a ref that is not a block id (a Change Guide walkthrough's
+/** Draws a part of the document a Sequence frame names by a ref that is not a block id (a Review Guide walkthrough's
  * `section:<id>`, `diagram:<id>`, `exhibit:<section id>:<path>`); null for a ref it does not know. Null outside such a
  * document. */
 export const DocumentRefs = createContext<((ref: string) => ReactNode | null) | null>(null);
 
-/** Around a Sequence started from outside its block (the Change Guide's Play): it opens full-screen and plays at once;
+/** Around a Sequence started from outside its block (the Review Guide's Play): it opens full-screen and plays at once;
  * `onClose` runs when that view closes. */
 export const SequenceStart = createContext<{ onClose(): void } | null>(null);

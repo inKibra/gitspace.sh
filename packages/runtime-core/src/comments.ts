@@ -86,7 +86,7 @@ export async function commentWindow(harness: Harness, storage: Storage, conversa
 }
 
 /** Stages a comment: on a turn of the comment window (`commentWindow`) of the conversation a turn anchor names, or on
- * the Goal, a Change Guide revision or a drive doc, whose comments never lock. A comment staged in the window stays
+ * the Goal, a Review Guide revision or a drive doc, whose comments never lock. A comment staged in the window stays
  * staged while automated inputs extend it. */
 export async function stageComment(harness: Harness, storage: Storage, conversation: Conversation, anchor: CommentAnchor, note: string, deviceId: string | null): Promise<StagedComment> {
   if (anchor.document.kind === 'turn') {
@@ -204,7 +204,7 @@ export async function addToCommentLookup(tx: Tx, additions: CommentLookupAdditio
 }
 
 /** The lookup's comments on the turns `turnIds` and on every revision of the open documents `documents` (the Goal, the
- * Change Guide, drive docs: only those of the files `drivePaths` names when it is given), and the replies to them, with
+ * Review Guide, drive docs: only those of the files `drivePaths` names when it is given), and the replies to them, with
  * the comments the replies in those turns answer. */
 export async function commentLookup(harness: Harness, turnIds: readonly string[], documents: readonly OpenDocumentKind[] = [], drivePaths?: readonly string[]): Promise<CommentLookup> {
   const lookup = await harness.snapshot(CommentLookupDoc, BACKGROUND_CONTEXT);

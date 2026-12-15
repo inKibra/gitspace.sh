@@ -63,7 +63,7 @@ const EXPECTED: Record<string, readonly string[]> = {
   benchmark: ['Menu ready, per page', 'Menu cache (abc1234)', '1.1 s', 'main · menu read from the database', '4 loads per page.', 'What the customer sees'],
   options: ['Where should the menu cache live?', 'Survives a deploy', 'Keep it in memory', 'Use Redis'],
   question: ['Show sold-out items greyed out?', '40 test orders', 'Grey them out', 'Hide them until restocked', 'Note for the agent', 'Add to message'],
-  steps: ['One order, end to end', 'storefront', 'Step 1 of 4', 'The customer taps', 'Play', 'Open this step in the Change Guide'],
+  steps: ['One order, end to end', 'storefront', 'Step 1 of 4', 'The customer taps', 'Play', 'Open this step in the Review Guide'],
   review: ['Three open review threads', '3 of 3 threads included', 'Guard the empty basket', 'src/kitchen.ts:88', 'Outdated', 'Open thread'],
   evidence: ['Is the menu faster, with no slower checkout?', '200 loads · def5678', '17 of 18', 'Checkout p95', 'abc1234'],
   requirements: ['Requirements', '1 of 3 requirements accepted', 'An edited item shows within a minute', 'optional'],
@@ -252,8 +252,8 @@ describe('block actions', () => {
     await waitFor(() => container.textContent?.includes('Adding to your message is not available here.') ?? false);
 
     await render(<BlockActionsProvider actions={{ stage: () => undefined }}><GitSpaceMarkdown>{fence('gitspace-ui', JSON.stringify(fixture('steps').spec))}</GitSpaceMarkdown></BlockActionsProvider>);
-    await waitFor(() => container.textContent?.includes('Open this step in the Change Guide') ?? false);
-    await click('Open this step in the Change Guide');
+    await waitFor(() => container.textContent?.includes('Open this step in the Review Guide') ?? false);
+    await click('Open this step in the Review Guide');
     await waitFor(() => container.textContent?.includes('Opening the Review Guide is not available here.') ?? false);
   });
 

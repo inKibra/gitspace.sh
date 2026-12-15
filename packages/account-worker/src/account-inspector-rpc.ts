@@ -614,25 +614,25 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const guide = await source.context.getChangeGuide(source.identity, input.revision);
-      if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Change Guide' : `Change Guide revision ${input.revision} does not exist` }));
+      if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Review Guide' : `Review Guide revision ${input.revision} does not exist` }));
       if (!guide.sections.some(section => section.exhibits.some(exhibit => exhibit.path === input.path))) {
-        return err(errors.InspectorState({ resource: 'change-guide', message: `${input.path} is not an exhibit of this Change Guide` }));
+        return err(errors.InspectorState({ resource: 'change-guide', message: `${input.path} is not an exhibit of this Review Guide` }));
       }
       if (input.sinceRevision !== undefined) {
         const since = await source.context.getChangeGuide(source.identity, input.sinceRevision);
-        if (!since) return err(errors.InspectorState({ resource: 'change-guide', message: `Change Guide revision ${input.sinceRevision} does not exist` }));
+        if (!since) return err(errors.InspectorState({ resource: 'change-guide', message: `Review Guide revision ${input.sinceRevision} does not exist` }));
         return ok(await withPinnedCloudCheckout(env, source, guideCommits(source, guide, since), checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
       }
-      if (guide.baseCommit === null) return err(errors.InspectorState({ resource: 'change-guide', message: 'This Change Guide predates recorded base commits. Regenerate it to see its diffs.' }));
+      if (guide.baseCommit === null) return err(errors.InspectorState({ resource: 'change-guide', message: 'This Review Guide predates recorded base commits. Regenerate it to see its diffs.' }));
       const commits = guideCommits(source, guide);
       // Guides put before each repository's base was recorded hold only the first repository's.
       const holder = locate(workspaceRepositories(source.workspace), input.path)?.repo;
-      if (holder && !Object.hasOwn(commits, holder.repoId)) return err(errors.InspectorState({ resource: 'change-guide', message: `This Change Guide records no base for repository ${holder.repoId}. Put the guide again to see its diffs there.` }));
+      if (holder && !Object.hasOwn(commits, holder.repoId)) return err(errors.InspectorState({ resource: 'change-guide', message: `This Review Guide records no base for repository ${holder.repoId}. Put the guide again to see its diffs there.` }));
       return ok(await withGuideCheckout(env, source, commits, checkout => cloudRepositoryDiff(env, userId, checkout, 'base', input.path)));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'Change Guide diff', message: error instanceof Error ? error.message : String(error) }));
+      return err(errors.OperationFailed({ operation: 'Review Guide diff', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const guideRevisions = server.implement(inspectorGuideRevisionsContract).handler(async ({ input, errors }) => {
@@ -642,19 +642,19 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'list Change Guide revisions', message: error instanceof Error ? error.message : String(error) }));
+      return err(errors.OperationFailed({ operation: 'list Review Guide revisions', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const getGuide = server.implement(inspectorGetGuideContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
       const guide = await source.context.getChangeGuide(source.identity, input.revision);
-      if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Change Guide' : `Change Guide revision ${input.revision} does not exist` }));
+      if (!guide) return err(errors.InspectorState({ resource: 'change-guide', message: input.revision === undefined ? 'This workspace has no Review Guide' : `Review Guide revision ${input.revision} does not exist` }));
       return ok(guide);
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'read Change Guide', message: error instanceof Error ? error.message : String(error) }));
+      return err(errors.OperationFailed({ operation: 'read Review Guide', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const listGuideShares = server.implement(inspectorListGuideSharesContract).handler(async ({ input, errors }) => {
@@ -673,7 +673,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
-      return err(errors.OperationFailed({ operation: 'share Change Guide', message: error instanceof Error ? error.message : String(error) }));
+      return err(errors.OperationFailed({ operation: 'share Review Guide', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const revokeGuideShare = server.implement(inspectorRevokeGuideShareContract).handler(async ({ input, errors }) => {

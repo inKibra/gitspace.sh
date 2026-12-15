@@ -736,10 +736,10 @@ export class SpaceContextDO extends BudgetedDurableObject {
   /** Writes the latest guide with its sections changed by `edit` as the next revision, through `writeChangeGuide`. */
   private editChangeGuide(input: InspectorIdentity & { expectedRevision: number; createdBy: string }, fold: (id: string) => string, edit: (sections: ChangeGuideSection[]) => ChangeGuideSection[]): ChangeGuideView {
     const current = this.readChangeGuide(this.requireIdentity(input), fold);
-    if (!current) throw new InspectorStateError('Change Guide does not exist; put the whole guide first');
+    if (!current) throw new InspectorStateError('Review Guide does not exist; put the whole guide first');
     this.assertRevision('change-guide', input.expectedRevision, current.revision);
     const { projectId, spaceId, revision, reviewerStates, createdAt, baseCommit, state, ...guide } = current;
-    if (baseCommit === null) throw new InspectorStateError('This Change Guide predates recorded base commits; put the whole guide to edit it');
+    if (baseCommit === null) throw new InspectorStateError('This Review Guide predates recorded base commits; put the whole guide to edit it');
     // An edited revision keeps the guide's commits, so it keeps the workspace state they were recorded at.
     return this.writeChangeGuide({ projectId, spaceId, expectedRevision: revision, guide: { ...guide, baseCommit, sections: edit(current.sections), createdBy: input.createdBy } }, fold, state ?? null);
   }
@@ -1165,9 +1165,9 @@ export class SpaceContextDO extends BudgetedDurableObject {
 
   private requireGuideVersion(revision: number, headCommit: string): GuideRow {
     const latest = this.latestGuideRow();
-    if (!latest) throw new InspectorStateError('Change Guide does not exist');
+    if (!latest) throw new InspectorStateError('Review Guide does not exist');
     this.assertRevision('change-guide', revision, latest.revision);
-    if (latest.head_commit !== headCommit) throw new InspectorStateError('Change Guide approval target does not match the pinned HEAD');
+    if (latest.head_commit !== headCommit) throw new InspectorStateError('Review Guide approval target does not match the pinned HEAD');
     return latest;
   }
 

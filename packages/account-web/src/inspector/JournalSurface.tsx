@@ -46,7 +46,7 @@ function journalMatches(entry: JournalEntryView, filter: JournalFilter): boolean
 }
 
 /** The workspace's journal as one log, newest first: text search and kind filters narrow it. A decision shows the
- * conversation messages it quotes, the Change Guide section it belongs to, and the decision it replaces or that
+ * conversation messages it quotes, the Review Guide section it belongs to, and the decision it replaces or that
  * replaced it. */
 export function JournalSurface({ entries, guide, artifactContent, artifactLoad, artifactErrors, onLoadArtifact, onOpenEvidence, onOpenSection }: {
   entries: readonly JournalEntryView[];

@@ -334,7 +334,7 @@ export type JournalCitation = z.infer<typeof journalCitationSchema>;
  * decision entry it replaces. */
 const journalDecisionFields = {
   citations: z.array(journalCitationSchema).max(32).optional().describe('Messages the decision rests on, quoted.'),
-  sectionId: idSchema.optional().describe('The Change Guide section the decision belongs to.'),
+  sectionId: idSchema.optional().describe('The Review Guide section the decision belongs to.'),
   supersedes: idSchema.optional().describe('An earlier decision entry this one replaces.'),
 };
 
@@ -525,7 +525,7 @@ export const changeGuideViewSchema = inspectorIdentitySchema.extend({
    * before guides recorded it (regenerate them to show their diffs). */
   baseCommit: gitObjectIdSchema.nullable(),
   title: shortTextSchema,
-  sections: z.array(changeGuideSectionSchema).max(512).refine(orderedUnique, 'Change Guide section ids must be unique'),
+  sections: z.array(changeGuideSectionSchema).max(512).refine(orderedUnique, 'Review Guide section ids must be unique'),
   reviewerStates: z.array(changeGuideReviewerStateSchema),
   createdAt: isoDateSchema,
   createdBy: idSchema,
@@ -535,7 +535,7 @@ export const changeGuideViewSchema = inspectorIdentitySchema.extend({
 }).strict().superRefine(refineGuideMapSections);
 export type ChangeGuideView = z.infer<typeof changeGuideViewSchema>;
 
-/** One stored revision of a workspace's Change Guide, as its revision picker lists it. `readerIds`: the reviewers who
+/** One stored revision of a workspace's Review Guide, as its revision picker lists it. `readerIds`: the reviewers who
  * marked at least one of its sections read. */
 export const changeGuideRevisionSummarySchema = z.object({
   revision: revisionSchema,
@@ -551,7 +551,7 @@ export const changeGuideRevisionSummarySchema = z.object({
 }).strict();
 export type ChangeGuideRevisionSummary = z.infer<typeof changeGuideRevisionSummarySchema>;
 
-/** A shared Change Guide as its public viewer reads it: the guide pinned at one revision, its repositories, the merge
+/** A shared Review Guide as its public viewer reads it: the guide pinned at one revision, its repositories, the merge
  * base its diffs compare against, and its introduction and map (absent on links shared before guides had them). Its
  * captures stay in the workspace's drive. `repository`: the workspace's first repository, whose commits the legacy
  * fields are. `repositories`: every GitHub repository (`owner/name`) the guide's exhibits and recorded state come from,
@@ -588,7 +588,7 @@ const changeGuideDraftShape = z.object({
   /** `git merge-base <baseRef> <headCommit>`, computed where the full history is: the guide's diffs compare against it. */
   baseCommit: gitObjectIdSchema.describe('git merge-base of baseRef and headCommit: the guide\'s diffs compare against it.'),
   title: shortTextSchema.describe('The change, in one line.'),
-  sections: z.array(changeGuideSectionSchema).max(512).refine(orderedUnique, 'Change Guide section ids must be unique').describe('The guide\'s sections, in reading order.'),
+  sections: z.array(changeGuideSectionSchema).max(512).refine(orderedUnique, 'Review Guide section ids must be unique').describe('The guide\'s sections, in reading order.'),
   createdBy: idSchema.describe('Who wrote this revision.'),
   ...changeGuideNarrativeFields,
 }).strict();
@@ -884,7 +884,7 @@ const otherWorkspace = z.string().min(1).optional().describe('The workspace; thi
 export const RuntimeWorkspaceCreateArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
   method: z.literal('create').describe('Create a workspace from an explicit source.'), workspaceId: z.string().min(1).optional().describe('An id for the new workspace; one is made from its name when omitted.'),
   name: z.string().trim().min(1).max(160).describe('The workspace\'s name.'), branch: z.string().min(1).max(512).describe('Its branch, new or existing.'),
-  phase: WorkspacePhaseSchema.default('plan').describe('Its first phase: plan (the default), code, review or ship.'),
+  phase: WorkspacePhaseSchema.default('plan').describe('Its first phase: plan (the default), code (shown as Work), review or ship.'),
   sourceKind: z.enum(['base', 'branch', 'workspace', 'pull-request']).describe('What it starts from: the project base, a branch, another workspace or a pull request.'), sourceRef: z.string().describe('Which one: the branch name, workspace id or pull request number; the base branch for base.'),
   dependsOn: z.array(z.string().min(1)).optional().describe('Workspaces it waits on: planning labels that never block anything.'),
   repositories: z.array(z.string().min(1)).optional().describe('The project repositories it checks out, by id, fixed at creation; every project repository when omitted.'),

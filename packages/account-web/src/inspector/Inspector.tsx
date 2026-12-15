@@ -87,7 +87,7 @@ export interface InspectorProps {
   onRequestArtifact(reference: Extract<EvidenceReference, { kind: 'artifact' }>, signal?: AbortSignal): Promise<InspectorArtifactContent>;
   artifactReferences?: readonly Extract<EvidenceReference, { kind: 'artifact' }>[];
   resourceRequest?: ResourceRequest;
-  /** Opens the Change Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`), asked from outside the Inspector (a chat block, a comment); a new serial opens it again. */
+  /** Opens the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`), asked from outside the Inspector (a chat block, a comment); a new serial opens it again. */
   guideSection?: { entity: string; serial: number };
   /** Opens the drive file a drive doc comment is on, scrolled to its anchor, asked from outside the Inspector (a comment
    * linked from the chat); a new serial opens it again. */
@@ -109,7 +109,7 @@ export interface InspectorProps {
   onClose?: () => void;
   onRequestRepositoryFile(path: string, mode: RepositoryMode): void;
   onRequestRepositoryDiff(path: string | null, mode: Exclude<RepositoryMode, 'current'>, baseRef?: string): void;
-  /** One exhibit's diff in a Change Guide revision: between its recorded base and head commits, or since an earlier revision's head. */
+  /** One exhibit's diff in a Review Guide revision: between its recorded base and head commits, or since an earlier revision's head. */
   onLoadGuideDiff(path: string, target: GuideDiffTarget): Promise<RepositoryDiffView>;
   onMarkGuideSectionRead(sectionId: string, revision: number, headCommit: string): Promise<void>;
   onGenerateChangeGuide?(): Promise<void>;

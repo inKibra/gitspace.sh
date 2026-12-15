@@ -140,7 +140,7 @@ describe('environment revisions', () => {
       expect(snapshotError(withVariants('# A', { workspace: 'No heading here.' }), null)).toBeNull();
       expect(snapshotError(withVariants('Plain.', { workspace: '# Heading' }), null)).toContain('Start with a heading');
       const stripeLike = ['sk', 'live', 'abcdefgh1234'].join('_');
-      expect(snapshotError(withVariants('# A', { phases: { code: lines('Fine.', `Key ${stripeLike}`) } }), null)).toStartWith('Phase: Code section, line 2 looks like a secret value (sk_live_abcd…)');
+      expect(snapshotError(withVariants('# A', { phases: { code: lines('Fine.', `Key ${stripeLike}`) } }), null)).toStartWith('Phase: Work section, line 2 looks like a secret value (sk_live_abcd…)');
       expect(snapshotError(withVariants('# A', { project: 'P' }), snapshot('# A'))).toBeNull();
       expect(snapshotError(withVariants('# A', { project: 'P' }), withVariants('# A', { project: 'P' }))).toBe('Nothing changed yet.');
     });

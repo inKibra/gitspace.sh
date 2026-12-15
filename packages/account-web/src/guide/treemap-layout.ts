@@ -1,4 +1,4 @@
-// Where the "Where it changed" treemap draws the files a Change Guide shows: each package a rectangle as large as the
+// Where the "Where it changed" treemap draws the files a Review Guide shows: each package a rectangle as large as the
 // lines its files change, and in it a tile per file as large as that file's lines, squarified (Bruls, Huizing and van
 // Wijk) so tiles stay near square. A package's files too small to read share one tile that says how many they are. The
 // same files at the same size always lay out the same way.
@@ -13,7 +13,7 @@ const INSET = 2;
 export const SMALLEST_TILE = 64 * 40;
 /** A package shows its name row when it is at least this wide and twice as tall as the row. */
 const HEADER_WIDTH = 64;
-/** Test files, by the rule account-machine's change guide analysis uses. */
+/** Test files, by the rule account-machine's review guide analysis uses. */
 const TEST_FILE = /(\.test\.|\.spec\.|__tests__\/)/u;
 /** How many leading folders a file no map area lists must share with a mapped file to take its package. */
 const NEAR_FOLDERS = 2;

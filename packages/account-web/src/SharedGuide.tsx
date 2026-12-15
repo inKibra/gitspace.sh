@@ -11,7 +11,7 @@ async function readError(response: Response): Promise<string> {
   return typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? body.error : `The link answered ${response.status}`;
 }
 
-/** The read-only page behind a Change Guide share link: the guide pinned at one revision, with each exhibit's diff.
+/** The read-only page behind a Review Guide share link: the guide pinned at one revision, with each exhibit's diff.
  * The page itself scrolls, so diffs load as they near the browser viewport. */
 export function SharedGuide() {
   const api = `/v1${window.location.pathname}`;

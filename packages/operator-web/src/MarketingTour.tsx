@@ -4,9 +4,9 @@ import { useState } from 'react';
 
 const chains = [
   { id: 'identity', label: 'Account identity', phase: 'Plan', tone: 'bg-blue-500' },
-  { id: 'fleet', label: 'Machine enrollment', phase: 'Code', tone: 'bg-emerald-500' },
+  { id: 'fleet', label: 'Machine enrollment', phase: 'Work', tone: 'bg-emerald-500' },
   { id: 'fleet', label: 'Placement controls', phase: 'Review', tone: 'bg-emerald-500' },
-  { id: 'identity', label: 'Browser grants', phase: 'Code', tone: 'bg-blue-500' },
+  { id: 'identity', label: 'Browser grants', phase: 'Work', tone: 'bg-blue-500' },
   { id: 'release', label: 'Account release', phase: 'Ship', tone: 'bg-violet-500' },
   { id: 'release', label: 'Rollback evidence', phase: 'Review', tone: 'bg-violet-500' },
 ] as const;
@@ -38,7 +38,7 @@ export function SelfModificationSection() {
 
 export function ChainSection() {
   const [active, setActive] = useState<string | null>('fleet');
-  const phases = ['Plan', 'Code', 'Review', 'Ship'] as const;
+  const phases = ['Plan', 'Work', 'Review', 'Ship'] as const;
   return <section className="mx-auto w-full max-w-7xl px-6 py-20 lg:px-10 lg:py-28">
     <div className="max-w-3xl"><Badge color="gray">Goal chains</Badge><h2 className="mt-5 text-balance text-[clamp(2.5rem,5vw,4.5rem)] font-semibold leading-[1] tracking-[-0.045em]">Big features ship in order.</h2><p className="mt-5 max-w-2xl text-subtitle leading-relaxed text-muted-foreground">Chain related goals across workspaces. Each link keeps its own owner, phase, evidence, and review state while blocked work waits for its ancestor.</p></div>
     <div className="mt-12 grid gap-3 lg:grid-cols-4">{phases.map((phase) => <div key={phase} className="rounded-xl bg-surface-2 p-3 shadow-surface-2"><div className="flex items-center justify-between px-2 py-2"><strong className="text-caption uppercase tracking-wider">{phase}</strong><span className="text-caption text-muted-foreground">{chains.filter((item) => item.phase === phase).length}</span></div><div className="mt-2 space-y-2">{chains.filter((item) => item.phase === phase).map((item) => { const selected = active === item.id; return <button key={item.label} type="button" onMouseEnter={() => setActive(item.id)} onFocus={() => setActive(item.id)} onClick={() => setActive(selected ? null : item.id)} className={`w-full rounded-lg bg-surface-1 p-4 text-left shadow-surface-1 transition-opacity ${active && !selected ? 'opacity-35' : 'opacity-100'}`}><span className={`mb-5 block h-1 w-8 rounded-full ${item.tone}`} /><strong className="block text-body">{item.label}</strong><span className="mt-2 block font-mono text-caption text-muted-foreground">chain/{item.id}</span></button>;})}</div></div>)}</div>
@@ -56,7 +56,7 @@ const products = {
   Proof: [
     ['Journal', 'Phase narrative, decisions, and state snapshots.'],
     ['Review', 'Threads attached to files, hunks, lines, or the workspace.'],
-    ['Change Guide', 'A review path grounded in the goal, evidence, and diff.'],
+    ['Review Guide', 'A review path grounded in the goal, evidence, and diff.'],
     ['Artifacts', 'Files and proof produced by the work.'],
   ],
   Operation: [

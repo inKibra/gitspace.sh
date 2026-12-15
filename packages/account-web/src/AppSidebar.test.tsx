@@ -249,7 +249,7 @@ describe('AppSidebar stacks', () => {
     expect(html).not.toContain('#40');
   });
 
-  it('orders the workspaces stacked on the same one furthest phase first (Ship, Review, Code, Plan), then by name', () => {
+  it('orders the workspaces stacked on the same one furthest phase first (Ship, Review, Work, Plan), then by name', () => {
     const workspace = (id: string, name: string, phase: 'plan' | 'code' | 'review' | 'ship') => ({ id, projectId: 'oven', name, branch: `feature/${id}`, closedAt: null, phase });
     // Ids run against the names, so only the names can put Apple pie before Bagels.
     const html = renderStacks({ id: 'oven', name: 'Oven',
@@ -257,7 +257,7 @@ describe('AppSidebar stacks', () => {
       graph: { baseBranch: 'develop', pullRequests: {}, relations: {
         w1: stackedOn('w3'), w2: stackedOn('w3'), w4: stackedOn('w3'), w5: stackedOn('w3'), w6: stackedOn('w2'),
       } } });
-    // Oven core, then Croissants (Review), Apple pie and Bagels (Code; Scones on Bagels), Rye (Plan).
+    // Oven core, then Croissants (Review), Apple pie and Bagels (Work; Scones on Bagels), Rye (Plan).
     expect([...html.matchAll(/data-workspace="([^"]+)"/gu)].map((match) => match[1])).toEqual(['w3', 'w4', 'w5', 'w2', 'w6', 'w1']);
   });
 
@@ -278,7 +278,7 @@ describe('AppSidebar stacks', () => {
   });
 
   it('marks a merged parent before a rewritten base before commits behind, and a legacy member ahead of its parent as a warning', () => {
-    const ahead = 'Ahead of its parent: in Review while bakery-core, which it is stacked on, is in Code';
+    const ahead = 'Ahead of its parent: in Review while bakery-core, which it is stacked on, is in Work';
     const html = renderStacks({ ...stackedProject, graph: { baseBranch: 'develop', pullRequests: {}, relations: {
       'bakery-api': stackedOn('bakery-core', { position: position('bakery-core', 4, { parentMerged: 'merged', baseRewritten: true }) }),
       'bakery-web': stackedOn('bakery-api', { position: position('bakery-api', 3, { baseRewritten: true }) }),

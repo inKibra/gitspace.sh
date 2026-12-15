@@ -326,7 +326,7 @@ describe('where it changed', () => {
   });
 });
 
-describe('Change Guide tab', () => {
+describe('Review Guide tab', () => {
   it('lights a step\'s path on the map, marks its section, and opens that section from the step', async () => {
     await surface();
     const lit = () => [...container.querySelectorAll('[data-path][data-lit="true"]')].map((node) => node.getAttribute('data-path'));
@@ -456,7 +456,7 @@ describe('Change Guide tab', () => {
   });
 });
 
-describe('Change Guide revisions', () => {
+describe('Review Guide revisions', () => {
   const quiet: ChangeGuideSection = { id: 'quiet', title: 'Night brews stay quiet', kind: 'behavior', explanation: 'The fan waits.', why: '', requirementIds: [], exhibits: [] };
   const legacy: ChangeGuideSection = { id: 'legacy', title: 'Legacy start button', kind: 'mechanical', explanation: 'Removed later.', why: '', requirementIds: [], exhibits: [] };
   const [schedule, heat] = sections as [ChangeGuideSection, ChangeGuideSection];
@@ -557,7 +557,7 @@ describe('firstChanges', () => {
   });
 });
 
-describe('shared Change Guide', () => {
+describe('shared Review Guide', () => {
   it('shows the guide, its map and its sections read-only', async () => {
     const shared = { repository: 'example/kettle', title: guide.title, baseRef: 'main', baseCommit: base, headCommit: head, sections, sharedAt: date, intro: guide.intro, map };
     vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.includes('/diff?') ? diffFor(decodeURIComponent(url.split('path=')[1]!)) : shared)));

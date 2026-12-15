@@ -23,7 +23,7 @@ export const CommentIdSchema = z.string().regex(/^cm-[0-9a-f]{12}$/u);
 const Reference = z.string().min(1).max(512);
 
 /** The document a comment is in: a chat turn (`turnId`, the transcript's turn row id), the workspace Goal at a revision,
- * a Change Guide revision, or a drive doc (a Markdown file of a drive) at a version: `path`, the file's drive URL
+ * a Review Guide revision, or a drive doc (a Markdown file of a drive) at a version: `path`, the file's drive URL
  * (`drive://workspace/…`, `drive://base/…`, as the drive lists it), and `hash`, the version's content hash as the drive
  * reports it (`sha256:…`). A conversation's comments go on the turns of its comment window: from the turn of the
  * newest message a person or the project agent sent on (automated inputs open turns inside it); the Goal's, the
@@ -42,7 +42,7 @@ export type OpenDocumentKind = (typeof OPEN_DOCUMENT_KINDS)[number];
 /**
  * Where in its document a comment is. In a chat turn a message is `message:<row id>`, a tool call `tool-call:<row id>`,
  * and a gitspace-ui block `<message row id>#<element id>` (its root element's id), or `<message row id>#@<hash>` for a
- * block whose root has no id. In the Goal and a Change Guide an entity is `requirement:<id>`, `decision:<entry id>`,
+ * block whose root has no id. In the Goal and a Review Guide an entity is `requirement:<id>`, `decision:<entry id>`,
  * `section:<id>` or `exhibit:<section id>:<path>`, and a block in one of its Markdown fields `<entity>#<element id>`. A
  * drive doc is the one entity `drive`: a passage is within `drive`, a block `drive#<element id>`.
  * `item`: a row, step, line or frame of a block (`path` as `rows/2`, `label` as people read it). `text`: a text-quote

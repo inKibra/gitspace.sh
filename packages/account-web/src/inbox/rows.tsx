@@ -92,7 +92,7 @@ function Held({ rowKey, held, now, children }: { rowKey: string; held: HeldActio
   </>;
 }
 
-const PLAN_OPTIONS = [{ id: 'approve', title: 'Approve · moves to Code' }, { id: 'reject', title: 'Reject' }];
+const PLAN_OPTIONS = [{ id: 'approve', title: 'Approve · moves to Work' }, { id: 'reject', title: 'Reject' }];
 
 /** An agent's question or plan, answered in place: the chat's own option rows, an optional note, and Send. The answer
  * and the note go as one message to the asking conversation, after the Undo window (decision 4a). */
@@ -111,7 +111,7 @@ function QuestionRow({ entry, said, about, held, now }: { entry: WorkspaceItem &
     const approved = picked[0] === 'approve';
     const answer: AnswerValue = plan ? { approved, note: written || null } : [{ id: item.key, selectedOptions: picked, customInput: options.length ? null : written }];
     const text = plan || !options.length ? '' : written;
-    const outcome = plan ? approved ? 'Plan approved · moves to Code' : 'Plan rejected' : options.length ? `Answered · ${picked.join(', ')}` : 'Answered';
+    const outcome = plan ? approved ? 'Plan approved · moves to Work' : 'Plan rejected' : options.length ? `Answered · ${picked.join(', ')}` : 'Answered';
     held.hold(entry.key, {
       label: written && options.length ? `${outcome} · “${written}”` : outcome, about,
       run: () => sendAnswer({ projectId: entry.projectId, workspaceId: entry.workspaceId, conversationId: item.conversation.id, questionId: item.key, answer, text }),

@@ -1,4 +1,4 @@
-// One walkthrough section of a Change Guide, a GuideSection block (docs/BLOCK-DOCUMENTS-DESIGN.md §5) anchored
+// One walkthrough section of a Review Guide, a GuideSection block (docs/BLOCK-DOCUMENTS-DESIGN.md §5) anchored
 // `section:<id>`: its summary, explanation, why and callouts at a reading measure; its diagram (the agent's block, else
 // the change map around the areas its files are in); its exhibits, each anchored `exhibit:<section id>:<path>`, at the
 // full width under a reader's guide that stays pinned while the section's code scrolls; its evidence; and, in the

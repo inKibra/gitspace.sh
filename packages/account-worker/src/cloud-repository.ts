@@ -59,7 +59,7 @@ export interface CloudCheckout {
 
 /** Commits a pinned read compares, keyed by `repoId`: base mode compares `base` with `head`, and every other mode reads `head`. */
 export type PinnedCommits = Readonly<Record<string, { base: string; head: string }>>;
-/** A Change Guide's commits: `state` per repository, the legacy fields the first repository's. */
+/** A Review Guide's commits: `state` per repository, the legacy fields the first repository's. */
 type GuideCommits = { headCommit: string; baseCommit: string | null; state?: ChangeGuideState };
 
 function nodeOf(entry: ArtifactsTreeEntry): Node {
@@ -247,7 +247,7 @@ export async function reviewAnchorContextOf(env: Env, userId: string, source: In
 }
 
 /**
- * A Change Guide's commits per repository: the heads it records and its bases, or with `since` that revision's heads.
+ * A Review Guide's commits per repository: the heads it records and its bases, or with `since` that revision's heads.
  * A guide without `state`, or a state without the first repository, gives the first repository its legacy fields. A
  * repository without both commits is not pinned.
  */
@@ -267,7 +267,7 @@ export function guideCommits(source: InspectorCloudContext, guide: GuideCommits,
 }
 
 /**
- * The workspace state a Change Guide put at `workspace.pin` records. The first repository's head, base and base ref are
+ * The workspace state a Review Guide put at `workspace.pin` records. The first repository's head, base and base ref are
  * the guide's own. Every other repository's head is its head at the pin, and its base the merge base of that head and
  * its base branch in the project, found as base mode finds it (`repositoryBase`); a repository without a commit has
  * neither base nor base ref.
@@ -297,7 +297,7 @@ export async function guideState(
   };
 }
 
-/** `withPinnedCloudCheckout` for a Change Guide's commits. A read that fails while a repository's cloud copy lacks one
+/** `withPinnedCloudCheckout` for a Review Guide's commits. A read that fails while a repository's cloud copy lacks one
  * of them (a guide stored before guide puts published their commits) says which, and how to bring it there. */
 export async function withGuideCheckout<T>(env: Env, source: InspectorCloudContext, commits: PinnedCommits, read: (checkout: CloudCheckout) => Promise<T>): Promise<T> {
   try { return await withPinnedCloudCheckout(env, source, commits, read); }

@@ -1,4 +1,4 @@
-// One intro capture of a Change Guide, shown as what it is: an image, a video, a browser capture's poster with Play, a
+// One intro capture of a Review Guide, shown as what it is: an image, a video, a browser capture's poster with Play, a
 // text file's first lines, or a file card. Loading shows while the read is pending; a failed read shows why, with Retry.
 import { guideCaptureKind, type EvidenceReference } from '@gitspace/protocol';
 import { Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardMedia, CardTitle, useShape } from '@gitspace/ui';

@@ -1,4 +1,4 @@
-// A Change Guide as one calm document, the same in the Inspector and on a shared link: the title and who made what;
+// A Review Guide as one calm document, the same in the Inspector and on a shared link: the title and who made what;
 // the introduction and its captures; where the change is; the change map with its steps; then the walkthrough, one
 // section at a time. Its header plays the guide's narrated walkthrough. In the workspace it is also where a person
 // reads, accepts requirements, comments on sections, exhibits and lines, and routes follow-ups; a shared guide shows the

@@ -252,7 +252,7 @@ export function StagedChips({ staging, disabled }: { staging: ComposerStaging; d
   </div>;
 }
 
-/** What a workspace surface (the chat, the Goal, the Change Guide) does with its blocks' actions. */
+/** What a workspace surface (the chat, the Goal, the Review Guide) does with its blocks' actions. */
 export interface WorkspaceBlockActionDeps {
   staging: ComposerStaging | null;
   /** Accepts or reopens a goal requirement at once (`inspector.requirement.setAcceptance`). */
@@ -260,7 +260,7 @@ export interface WorkspaceBlockActionDeps {
   openGuideSection?: (sectionId: string) => void;
 }
 
-/** Opens the Inspector's Change Guide at a section; null where there is no Inspector. */
+/** Opens the Inspector's Review Guide at a section; null where there is no Inspector. */
 export const GuideSectionNavigation = createContext<((sectionId: string) => void) | null>(null);
 /** Accepts or reopens a goal requirement of the open workspace; null where a person cannot. */
 export const RequirementAcceptance = createContext<((requirementId: string, accepted: boolean) => Promise<void>) | null>(null);

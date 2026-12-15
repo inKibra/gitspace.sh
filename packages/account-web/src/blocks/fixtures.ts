@@ -143,7 +143,7 @@ const steps: BlockFixture = {
     elements: {
       card: { type: 'Card', props: { eyebrow: 'plan', title: 'One order, end to end', description: 'Where an order goes after this change.' }, children: ['steps'], slots: { footer: ['open'] } },
       steps: { type: 'Steps', props: { steps: { $state: '/path' }, active: { $bindState: '/step' }, play: true, intervalMs: 1600 }, children: [] },
-      open: { type: 'Button', props: { label: 'Open this step in the Change Guide', variant: 'secondary', disabled: null }, on: { press: { action: 'open_guide_section', params: {
+      open: { type: 'Button', props: { label: 'Open this step in the Review Guide', variant: 'secondary', disabled: null }, on: { press: { action: 'open_guide_section', params: {
         section: { $computed: 'pick', args: { items: { $state: '/path' }, index: { $state: '/step' }, field: 'section' } },
         title: { $computed: 'pick', args: { items: { $state: '/path' }, index: { $state: '/step' }, field: 'sectionTitle' } },
       } } }, children: [] },

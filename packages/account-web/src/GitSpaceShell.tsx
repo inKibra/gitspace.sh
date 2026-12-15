@@ -241,7 +241,7 @@ export interface GitSpaceShellProps {
   onOpenSettings?: (page?: SettingsPageId) => void;
   onNavigateView?: (view: AppView) => void;
   skills?: readonly SkillView[];
-  /** `guideSection`: open the Change Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
+  /** `guideSection`: open the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
   renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | undefined, resource: ResourceRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }) => ReactNode;
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
   /** The project's Chatter button, in the header next to Ask a ghost; its pane drops down under it. */
@@ -1041,7 +1041,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   };
   useLayoutEffect(() => { accountSidebar?.(sidebar); });
   useLayoutEffect(() => () => { accountSidebar?.(null); }, [accountSidebar]);
-  // A section of the Change Guide, or the section of a Guide comment's entity: the Inspector finds the section among the
+  // A section of the Review Guide, or the section of a Guide comment's entity: the Inspector finds the section among the
   // guide's, since a section id may itself contain `:`.
   const openGuideEntity = (entity: string): void => { setGuideSection((current) => ({ spaceId: workspace.id, entity, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   // A comment on the Goal opens the Goal tab: the Inspector follows its initial view when it changes, so it is cleared

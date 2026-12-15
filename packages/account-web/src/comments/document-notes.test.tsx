@@ -78,7 +78,7 @@ describe('typed blocks', () => {
   });
 });
 
-describe('Change Guide walkthrough', () => {
+describe('Review Guide walkthrough', () => {
   it('plays a walkthrough built from the sections\' summaries for a guide written without one', async () => {
     const guide = { title: 'Parse v2', baseRef: 'main', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), sections: [section('reader', 'aaaaaaaaaaaa'), section('writer', 'bbbbbbbbbbbb')] };
     await act(async () => root.render(<GuideDocument guide={guide} kicker="Guide" workspace={null} captures={null} onLoadDiff={() => Promise.withResolvers<never>().promise} />));

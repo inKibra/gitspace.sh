@@ -179,7 +179,7 @@ describe('SpaceContextDO', () => {
     expect(thread).toMatchObject({ id: 'thread-step', anchor: { kind: 'plan-step', stepId: 'store-tokens' }, anchorState: 'current', staleReason: null });
   });
 
-  it('stores a Change Guide\'s walkthrough with its revision and refuses one whose refs name nothing in the guide', async () => {
+  it('stores a Review Guide\'s walkthrough with its revision and refuses one whose refs name nothing in the guide', async () => {
     const section = { id: 'parse', title: 'Parse headers', kind: 'behavior' as const, explanation: 'Reads the version first.', why: '', diagram: '```mermaid\ngraph LR\n  read --> parse\n```', exhibits: [{ path: 'src/parse.ts', blobId: null, note: '', slowRead: false }], requirementIds: [] };
     const draft = { headCommit: head, baseRef: 'main', baseCommit: movedHead, title: 'Parser v2', createdBy: 'narrator-a', sections: [section] };
     const walkthrough = (...refs: string[]) => ({ root: 'tour', elements: { tour: { type: 'Sequence', props: { title: 'Parser v2', frames: refs.map((ref) => ({ content: { ref }, say: `Showing ${ref}.` })) }, children: [] } } });

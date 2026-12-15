@@ -1,4 +1,4 @@
-// The comments a Goal or Change Guide revision or a drive doc shows (docs/BLOCK-DOCUMENTS-DESIGN.md §3–§4). A Goal
+// The comments a Goal or Review Guide revision or a drive doc shows (docs/BLOCK-DOCUMENTS-DESIGN.md §3–§4). A Goal
 // comment stays on the Goal across its revisions; it is outdated when what it is on changed after the revision it was
 // written on (the entity is gone, or the entity's text no longer reads as its quote). A Guide comment shows on its
 // revision, and is carried forward to a later revision when its section's contentHash is unchanged; otherwise it shows

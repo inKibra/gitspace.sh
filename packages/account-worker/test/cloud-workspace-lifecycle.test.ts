@@ -201,7 +201,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     // A workspace source becomes the stack parent, never a waits-on: the new workspace is no further along than it, and
     // its repository holds the commit the child starts from.
     const ahead = await client.workspace.create({ projectId: project.id, name: 'Too far', branch: 'too-far', phase: 'code', sourceKind: 'workspace', sourceRef: workspaceId });
-    expect(ahead).toMatchObject({ status: 'error', error: { data: { message: "Too far can't stack on Cloud feature: Too far is in Code and Cloud feature only in Plan. Move Cloud feature forward first, or move Too far back." } } });
+    expect(ahead).toMatchObject({ status: 'error', error: { data: { message: "Too far can't stack on Cloud feature: Too far is in Work and Cloud feature only in Plan. Move Cloud feature forward first, or move Too far back." } } });
     const stacked = await ready(client.workspace.create({ projectId: project.id, name: 'Stacked', branch: 'stacked', phase: 'plan', sourceKind: 'workspace', sourceRef: 'Cloud feature' }));
     expect(stacked.workspace).toMatchObject({ phase: 'plan', relations: { dependsOn: [], stackedOn: workspaceId } });
     expect(stacked.operation.state).toBe('succeeded');
@@ -749,7 +749,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     const start = await parents();
     // Refunds is behind the members that would move onto it: refused naming them, and nothing moves.
     expect(await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Refunds') })).toMatchObject({ status: 'error', error: { data: {
-      code: 'WORKSPACE_PHASE_RULE', message: "Refunds can't head Billing export's stack: Refunds is in Plan; Invoices and Ledger are in Code. Move Refunds forward first, or pick another member.",
+      code: 'WORKSPACE_PHASE_RULE', message: "Refunds can't head Billing export's stack: Refunds is in Plan; Invoices and Ledger are in Work. Move Refunds forward first, or pick another member.",
     } } });
     // Moves computed from a stack read before it changed are refused.
     expect(await client.workspace.leaveStack({ workspaceId: head, newHeadId: id('Invoices'), expected: [{ workspaceId: id('Invoices'), from: head, to: null }] })).toMatchObject({ status: 'error', error: { data: { code: 'WORKSPACE_REVISION_INVALID', message: "Billing export's stack changed since; nothing was changed" } } });
@@ -1191,18 +1191,18 @@ describe('cloud workspace lifecycle with no machines', () => {
 
     // The person's phase control: a member never passes the workspace it is stacked on, and that one never falls behind it.
     await inRuntime(member, async runtime => {
-      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review' }, true)).rejects.toThrow("Billing UI can't move to Review: it is stacked on Billing export, which is in Code. Move Billing export forward first, or unstack Billing UI.");
+      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review' }, true)).rejects.toThrow("Billing UI can't move to Review: it is stacked on Billing export, which is in Work. Move Billing export forward first, or unstack Billing UI.");
     });
     await inRuntime(parent, async runtime => {
-      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'plan' }, true)).rejects.toThrow("Billing export can't move to Plan: Billing UI is in Code and stacked on it. Move Billing UI back first, or unstack it.");
+      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'plan' }, true)).rejects.toThrow("Billing export can't move to Plan: Billing UI is in Work and stacked on it. Move Billing UI back first, or unstack it.");
       // A move from a phase that is no longer current (an Undo after someone else moved it) changes nothing.
-      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review', expectedPhase: 'plan' }, true)).rejects.toThrow('Billing export is in Code now, not Plan; nothing was changed');
+      await expect(runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review', expectedPhase: 'plan' }, true)).rejects.toThrow('Billing export is in Work now, not Plan; nothing was changed');
       await runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review', expectedPhase: 'code' }, true);
     });
     await inRuntime(member, async runtime => { await runtime.session(undefined, { type: 'setWorkspacePhase', phase: 'review' }, true); });
     expect([await phaseOf(parent), await phaseOf(member)]).toEqual(['review', 'review']);
 
-    // Approving a plan moves it to Code, refused while the workspace it is stacked on is still in Plan.
+    // Approving a plan moves it to Work, refused while the workspace it is stacked on is still in Plan.
     await inRuntime(planned, async runtime => {
       const root = await runtime.harness.root(BACKGROUND_CONTEXT);
       await runtime.harness.commit(async tx => {
@@ -1212,7 +1212,7 @@ describe('cloud workspace lifecycle with no machines', () => {
       }, BACKGROUND_CONTEXT);
       await runtime.snapshot();
       await expect(runtime.answer({ ...RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: planned }), questionId: 'gift-plan', answer: { approved: true, note: 'Print the codes on the receipt.' } }, { deviceId: 'browser', canApprove: true, person: true }))
-        .rejects.toThrow("Gift codes can't move to Code: it is stacked on Gift cards, which is in Plan. Move Gift cards forward first, or unstack Gift codes.");
+        .rejects.toThrow("Gift codes can't move to Work: it is stacked on Gift cards, which is in Plan. Move Gift cards forward first, or unstack Gift codes.");
     });
     expect(await phaseOf(planned)).toBe('plan');
 

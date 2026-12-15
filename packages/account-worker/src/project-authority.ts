@@ -3136,7 +3136,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     if (parsed.expiresAt !== null && Date.parse(parsed.expiresAt) <= Date.now()) throw new Error('Choose an expiry in the future');
     const { state, ...guide } = parsed.guide;
     const json = JSON.stringify({ ...parsed, guide });
-    if (json.length > GUIDE_SHARE_MAX_BYTES) throw new Error('This Change Guide is too large to share');
+    if (json.length > GUIDE_SHARE_MAX_BYTES) throw new Error('This Review Guide is too large to share');
     return this.commit('guide-share', parsed.workspaceId, () => {
       this.ctx.storage.sql.exec('INSERT INTO guide_shares VALUES(?,?,?,?,?)', parsed.token, parsed.workspaceId, parsed.expiresAt, null, json);
       if (state) this.ctx.storage.sql.exec('INSERT INTO guide_share_states(token,state_json) VALUES(?,?)', parsed.token, JSON.stringify(state));

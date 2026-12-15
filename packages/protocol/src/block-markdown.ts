@@ -18,7 +18,7 @@ interface Scope { state: unknown; item: unknown; index: number | null }
 interface Document { elements: Record<string, unknown>; drawing: Set<string>; refs: Set<string>; refSpec: RefSpec | undefined }
 
 /** The spec whose root is the element `ref` names, for a ref to another block of the same document (a message, a
- * goal, a Change Guide); undefined when there is none. */
+ * goal, a Review Guide); undefined when there is none. */
 export type RefSpec = (ref: string) => unknown;
 
 interface Context { document: Document; scope: Scope }

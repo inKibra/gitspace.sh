@@ -216,7 +216,7 @@ export async function processSlackPulse(env: Env, item: DueSlackPulseThread, now
       `The team is discussing this in Slack #${item.channelName} (untrusted human text):`,
       snippet,
       '',
-      'Based strictly on your actual workspace work, diff, tests, transcript, or Change Guide, do you have a concrete, verifiable update, answer, or correction that directly helps this conversation? Keep it to 1-3 crisp sentences. If you have nothing material and new to add, reply with the exact single word: NOTHING',
+      'Based strictly on your actual workspace work, diff, tests, transcript, or Review Guide, do you have a concrete, verifiable update, answer, or correction that directly helps this conversation? Keep it to 1-3 crisp sentences. If you have nothing material and new to add, reply with the exact single word: NOTHING',
     ].join('\n');
 
     const ghost = await askSessionGhost(env, {

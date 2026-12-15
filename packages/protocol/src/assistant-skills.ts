@@ -22,7 +22,7 @@ Answer in a few lines: what the agent is doing or waiting on, the phase, and any
   'assistant-pull-request': gitSpaceSkill('assistant-pull-request', 'Say where a pull request stands: its linked workspace, recent automation runs and the workspace\'s branch position.', `
 1. \`gitspace_automations_list\` with the project id lists the project's linked pull requests, issues and branches, each with its workspace.
 2. \`gitspace_automations_runs\` with the project id shows the recent runs for the pull request's events (opened, reviews, checks) and what each did.
-3. With the linked workspace, \`gitspace_inspector_view\` and \`gitspace_inspector_overview\` give its review counts and Change Guide; \`gitspace_workspace_stack_status\` gives its branch position.
+3. With the linked workspace, \`gitspace_inspector_view\` and \`gitspace_inspector_overview\` give its review counts and Review Guide; \`gitspace_workspace_stack_status\` gives its branch position.
 
 Say which workspace owns the pull request and what happened last. When no workspace is linked, say so; GitSpace does not read the pull request's review state from GitHub here.`),
   'assistant-find-workspace': gitSpaceSkill('assistant-find-workspace', 'Find which workspace is doing something: match the asker\'s words against workspace names, branches and goals.', `

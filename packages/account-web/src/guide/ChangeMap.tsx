@@ -1,4 +1,4 @@
-// The Change Guide's map, in two views. The overview (IsoMap.tsx) draws each package as a plate and each area as a box
+// The Review Guide's map, in two views. The overview (IsoMap.tsx) draws each package as a plate and each area as a box
 // as tall as the lines its files change; the flow view draws packages as columns and areas as boxes in them, each with
 // what it does and the lines its files change. In both, paths between areas are green when the change adds them, red
 // and dashed when it removes them, grey when they stay. The agent names the areas, paths and steps; GitSpace lays them

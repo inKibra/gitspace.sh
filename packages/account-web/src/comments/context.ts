@@ -1,10 +1,10 @@
 // What the comment layer of an open workspace shares (CommentLayer.tsx provides it): the comments on the main
-// conversation, the Goal, the Change Guide and drive docs, staged and sent, the rows that take new ones, and how to
+// conversation, the Goal, the Review Guide and drive docs, staged and sent, the rows that take new ones, and how to
 // stage, edit and remove them.
 import type { CommentAnchor, CommentDocument, CommentTarget } from '@gitspace/protocol-runtime/comments';
 import { createContext } from 'react';
 
-/** A comment on the conversation, the Goal, the Change Guide or a drive doc. `note` is null for a sent comment whose
+/** A comment on the conversation, the Goal, the Review Guide or a drive doc. `note` is null for a sent comment whose
  * message is not loaded. `replies`: the agent's Reply blocks answering it, each with its text when its message is
  * loaded. A workspace note shown in the margin is one too, `state` `note`, `id` its note id and `note` its text; its
  * thread is the note's (notes-context.ts). */
@@ -17,7 +17,7 @@ export interface CommentNote {
 }
 
 /** The part of a document a comment trigger or a selection is in: a chat message or tool call (`row`, its row id, in a
- * turn), or an entity of the Goal, a Change Guide revision or a drive doc (`row`, its ref, such as `requirement:<id>`
+ * turn), or an entity of the Goal, a Review Guide revision or a drive doc (`row`, its ref, such as `requirement:<id>`
  * or `drive`, in `document`). `editable`: it takes new comments. */
 export interface CommentScopeValue { row: string; editable: boolean; document: CommentDocument | null }
 
@@ -34,7 +34,7 @@ export interface CommentLayerValue {
   turnOf(row: string): string | undefined;
   /** Who writes comments here, for the margin's initials. */
   author: string;
-  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Change Guide revision or a drive
+  /** Stages a comment in a scope: on a row of the comment window, or on the Goal, a Review Guide revision or a drive
    * doc; in `note` mode, leaves a note on it. */
   stage(scope: Pick<CommentScopeValue, 'row' | 'document'>, target: CommentTarget, quote: string, note: string): Promise<void>;
   edit(id: string, note: string): Promise<void>;
@@ -45,7 +45,7 @@ export interface CommentLayerValue {
 
 export const CommentLayer = createContext<CommentLayerValue | null>(null);
 
-/** Opens where a comment on the Goal, the Change Guide or a drive doc is (the Inspector's tab, the Guide's section, the
+/** Opens where a comment on the Goal, the Review Guide or a drive doc is (the Inspector's tab, the Guide's section, the
  * drive file); null where there is no Inspector to open. */
 export const DocumentNavigation = createContext<((anchor: CommentAnchor) => void) | null>(null);
 
@@ -54,7 +54,7 @@ export const DocumentNavigation = createContext<((anchor: CommentAnchor) => void
  * old quote. `version`: a drive doc comment's file version, as people read it (a short hash). */
 export interface DocumentNote extends CommentNote { revision: number; outdated: boolean; version?: string }
 
-/** The Goal, the Change Guide or a drive doc drawn as a document: the revision or version new comments go on (null
+/** The Goal, the Review Guide or a drive doc drawn as a document: the revision or version new comments go on (null
  * where it takes none, an older Guide revision), its comments as shown, and how to show the revision an outdated one was
  * written on. */
 export interface DocumentCommentsValue {

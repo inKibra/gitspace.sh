@@ -511,7 +511,7 @@ test('the agent\'s space_phase keeps the phase rule: it never moves past the wor
     try {
       const refused = await invoke('space_phase', { phase: 'review' });
       expect(refused.status).toBe('failed');
-      expect(text(refused)).toContain("Billing UI can't move to Review: it is stacked on Billing export, which is in Code. Move Billing export forward first, or unstack Billing UI.");
+      expect(text(refused)).toContain("Billing UI can't move to Review: it is stacked on Billing export, which is in Work. Move Billing export forward first, or unstack Billing UI.");
       expect((await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT))?.phase).not.toBe('review');
     } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
@@ -533,7 +533,7 @@ async function starterProject(projectId: string) {
   return { identity: RuntimeIdentitySchema.parse({ projectId, workspaceId: 'starter-workspace' }), people };
 }
 
-test('an agent moves the phase as the person who started its turn: a Designer\'s turn may not move into Code, an Engineer\'s may', async () => {
+test('an agent moves the phase as the person who started its turn: a Designer\'s turn may not move into Work, an Engineer\'s may', async () => {
   const { identity, people } = await starterProject('starter-role');
   const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-role:${crypto.randomUUID()}`), async (instance, ctx) => {
@@ -544,7 +544,7 @@ test('an agent moves the phase as the person who started its turn: a Designer\'s
         await recordPrompt(ctx.storage, runtime, { requestId: `turn-${principalId}`, text: 'Build it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, () => run(String(root.id), `turn-${principalId}`));
         const result = await invoke('space_phase', { phase: 'code' });
         expect(result.status, text(result)).toBe(outcome);
-        if (outcome === 'failed') expect(text(result)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Code');
+        if (outcome === 'failed') expect(text(result)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Work');
       }
       await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action === 'phase.move')).toEqual([
         expect.objectContaining({ actor: people.engineer, viaDevice: `device-${people.engineer}`, workspaceId: 'starter-workspace', detail: { workspace: 'Gift cards', from: 'plan', to: 'code', turn: `turn-${people.engineer}` } }),
@@ -739,7 +739,7 @@ test('a turn waiting in the queue does not lend its starter to the running turn\
       await recordPrompt(ctx.storage, runtime, { requestId: 'turn-engineer', text: 'Build it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: 'device-engineer' }, ...identity }, () => inference.admitInference({ conversationId: String(root.id), requestId: 'turn-engineer' }));
       const refused = await invoke('space_phase', { phase: 'code' });
       expect(refused.status, text(refused)).toBe('failed');
-      expect(text(refused)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Code');
+      expect(text(refused)).toBe('This turn moves as the person who started it. Your project role in Starter rule (Designer) can\'t move into Work');
       await run(String(root.id), 'turn-engineer');
       const moved = await invoke('space_phase', { phase: 'code' });
       expect(moved.status, text(moved)).toBe('completed');

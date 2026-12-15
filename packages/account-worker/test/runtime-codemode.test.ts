@@ -266,7 +266,7 @@ test('a script passes a tool up to 1 MiB of arguments but still shows the model 
   });
 });
 
-test('a script edits one section of a Change Guide larger than 64 KiB through space_guide', async () => {
+test('a script edits one section of a Review Guide larger than 64 KiB through space_guide', async () => {
   const identity = RuntimeIdentitySchema.parse({ projectId: 'project-guide', workspaceId: 'workspace-guide' });
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${identity.projectId}`);
   const project = await authority.bootstrap({ id: identity.projectId, name: 'Large guide', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });

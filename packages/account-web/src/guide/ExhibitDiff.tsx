@@ -1,4 +1,4 @@
-// One exhibit of a Change Guide section at the full width: its diff between the guide's base and head, loaded as it
+// One exhibit of a Review Guide section at the full width: its diff between the guide's base and head, loaded as it
 // nears the reader. An exhibit with ranges shows only their lines, each range's note above them; the whole file is a
 // click away. At a glance (the walkthrough), an exhibit without ranges shows its first GLANCE_LINES lines of changes.
 // Compared with an earlier revision, a changed section's exhibit also shows its code since that revision's head. In the
@@ -116,7 +116,7 @@ export function ExhibitDiff({ exhibit, entity = null, onLoadDiff, review, since,
       if (!active) return;
       if (loaded.path !== exhibit.path || loaded.mode !== 'base') throw new Error('The diff response does not match this guide exhibit.');
       setDiff(loaded);
-    }).catch((cause: unknown) => { if (active) setError(rpcErrorMessage(cause, 'Change Guide diff')); });
+    }).catch((cause: unknown) => { if (active) setError(rpcErrorMessage(cause, 'Review Guide diff')); });
     return () => { active = false; };
   }, [requested, exhibit.path, runtimeAvailable, fromSince]);
   const file = diff?.files.find((entry) => entry.path === exhibit.path);

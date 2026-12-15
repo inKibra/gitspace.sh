@@ -1,4 +1,4 @@
-// Where GitSpace draws a Change Guide's map. The agent names areas, their packages and the paths between them, never
+// Where GitSpace draws a Review Guide's map. The agent names areas, their packages and the paths between them, never
 // positions. The map is placed as the code stands after the change (removed paths are drawn, but do not place
 // anything): each package is a column, in the order whose paths pass over the fewest areas and run right to left the
 // least; inside a column, areas stack by how far along the paths they sit. The same map always lays out the same way.

@@ -176,7 +176,7 @@ it('edits the variants in their own group, previews them by section, and saves t
   await click('Edit');
   expect([...document.querySelectorAll('[data-variant-group]')].map((group) => [group.getAttribute('data-variant-group'), [...group.querySelectorAll('label > span')].map((label) => label.textContent)])).toEqual([
     ['Agent kind', ['Project agent only', 'Workspace agents only']],
-    ['Phase', ['Phase: Plan', 'Phase: Code', 'Phase: Review', 'Phase: Ship']],
+    ['Phase', ['Phase: Plan', 'Phase: Work', 'Phase: Review', 'Phase: Ship']],
   ]);
   expect(document.querySelector('[data-variants]')?.hasAttribute('open')).toBe(true);
   await type('Project agent only', 'Triage the board first.');

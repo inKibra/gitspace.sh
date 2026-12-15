@@ -103,7 +103,7 @@ it('Undo takes the answer back: nothing is sent and the question shows again', a
   render(sources([row('crumb', 'loyalty', [plan])]), <InboxRows projectId="crumb" workspaceId="loyalty" onOpen={() => {}} />);
   act(() => button(/^Approve/u).click());
   act(() => button('Send').click());
-  expect(container.textContent).toContain('Plan approved · moves to Code');
+  expect(container.textContent).toContain('Plan approved · moves to Work');
   act(() => button(/^Undo/u).click());
   await act(async () => { vi.advanceTimersByTime(UNDO_MS * 2); });
   expect(rpc.session).not.toHaveBeenCalled();
@@ -461,14 +461,14 @@ it('an approval card shows only to a role that may approve environment requests,
   expect(inboxCount(contributor, null, () => false, NOW)).toBe(0);
 });
 
-it('a proposed plan shows to its holders only when their role may move into Code', () => {
+it('a proposed plan shows to its holders only when their role may move into Work', () => {
   const plan: WaitingItem = { kind: 'plan', key: 'q-plan', since: minutesAgo(5), title: 'Plan: stamps', characters: 12, conversation: main, choices: [] };
   const rows = [{ ...row('crumb', 'mine', [plan]), holders: ['principal-me'] }];
   expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.contributor), null, NOW).map(entry => entry.item.key)).toEqual(['q-plan']);
   expect(workspaceItems(asRole(sources(rows), 'principal-me', DEFAULT_PROJECT_ROLES.designer), null, NOW)).toEqual([]);
 });
 
-it('in a workspace only bots hold, a question shows to the bot’s sponsor at once and to the Leads after 30 minutes, never to a non-member; a plan to any role that may move into Code', () => {
+it('in a workspace only bots hold, a question shows to the bot’s sponsor at once and to the Leads after 30 minutes, never to a non-member; a plan to any role that may move into Work', () => {
   const question = (minutes: number): WaitingItem => ({ kind: 'ask', key: 'q', since: minutesAgo(minutes), title: 'Which tag?', characters: 10, conversation: main, choices: [] });
   const plan: WaitingItem = { kind: 'plan', key: 'q-plan', since: minutesAgo(5), title: 'Plan: release', characters: 13, conversation: main, choices: [] };
   const sponsors = new Map([['bot-release', 'principal-rina']]);

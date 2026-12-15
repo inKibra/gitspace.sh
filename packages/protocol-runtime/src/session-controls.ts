@@ -52,7 +52,7 @@ export const AgentSetupSchema = z.object({ sessionId: z.string(), agents: z.arra
 const simple = ['control', 'agentSetup', 'historyAnchorId', 'usage', 'persist', 'handoff', 'resume', 'continue', 'stop', 'clearQueue', 'reloadSettings', 'instructionsChanged', 'inferenceChanged'] as const;
 /** A decision a person staged in the composer, sent with their prompt: once the prompt is in the conversation, the
  * workspace journal records it as a `decision` entry citing that message. `title`: what was decided (the question, or
- * the choice itself when there is none); `choice`: the option chosen; `sectionId`: the Change Guide section it belongs
+ * the choice itself when there is none); `choice`: the option chosen; `sectionId`: the Review Guide section it belongs
  * to; `payload`: the block's data for the choice. */
 export const RuntimeMessageDecisionSchema = z.object({
   title: z.string().trim().min(1).max(512), choice: z.string().trim().min(1).max(512).optional(),
@@ -145,7 +145,7 @@ export const RuntimeSessionCommandSchema = z.union([
    * through the turns its questions' answers start (`RuntimeRun`). */
   z.object({ type: z.literal('run'), requestId: z.string().min(1).max(512) }),
   /** Comments (comments.ts): stage one on what the agent wrote, change a staged one's note, or take one back; the
-   * lookup's sent comments on some turns and on every revision of the `documents` named (the Goal, the Change Guide,
+   * lookup's sent comments on some turns and on every revision of the `documents` named (the Goal, the Review Guide,
    * drive docs: those of the files `drivePaths` names when it is given), and the replies to them. */
   z.object({ type: z.literal('stageComment'), anchor: CommentAnchorSchema, note: CommentNoteSchema }),
   z.object({ type: z.literal('editComment'), id: CommentIdSchema, note: CommentNoteSchema }),

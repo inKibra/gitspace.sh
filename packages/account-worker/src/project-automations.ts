@@ -223,7 +223,7 @@ const TURN_END: Record<'finished' | 'failed' | 'withdrawn' | 'asked', { state: '
   asked: { state: 'finished', label: 'Stopped to ask a person', outcome: text => `Waiting for you: ${text ?? 'a question'}` },
 };
 
-const MODE_LABEL: Record<AutomationMode, string> = { plan: 'Plan', code: 'Code', review: 'Review', ship: 'Ship' };
+const MODE_LABEL: Record<AutomationMode, string> = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
 const LINK_LABEL: Record<AutomationLinkSource, string> = { person: 'linked by a person', agent: 'linked by an agent', started: 'started for it', branch: 'same branch', closes: 'closed by its pull request' };
 /** A stronger link replaces a weaker one (docs/AUTOMATIONS-DESIGN.md §4). */
 const LINK_STRENGTH: Record<AutomationLinkSource, number> = { person: 3, agent: 3, started: 2, branch: 1, closes: 1 };

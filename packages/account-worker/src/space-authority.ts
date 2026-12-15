@@ -1369,7 +1369,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     let turn = newestNoteTurn(window);
     if (input.anchor !== null) {
       const { document } = input.anchor;
-      if (document.kind !== 'turn') throw new Error('A note goes on what the agent wrote in the chat, not on the Goal, the Change Guide or a drive doc');
+      if (document.kind !== 'turn') throw new Error('A note goes on what the agent wrote in the chat, not on the Goal, the Review Guide or a drive doc');
       if (document.conversationId !== window.conversationId || !window.turns.includes(document.turnId)) throw new Error('Notes go on what the agent wrote since the last message');
       turn = { conversationId: document.conversationId, turnId: document.turnId };
     }
@@ -1575,7 +1575,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const identity = RuntimeIdentitySchema.parse(raw);
     return importRefThroughBaseMachine(await this.getRuntime(identity), identity, ref);
   }
-  /** A Change Guide's base and head commits made readable from this workspace's cloud repository before it is stored,
+  /** A Review Guide's base and head commits made readable from this workspace's cloud repository before it is stored,
    * published through the workspace's own machine where missing (`ensureGuideCommits`). */
   async runtimeEnsureGuideCommits(raw: unknown, commits: { baseCommit: string; headCommit: string }): Promise<void> {
     const identity = RuntimeIdentitySchema.parse(raw);

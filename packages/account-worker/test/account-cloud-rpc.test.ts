@@ -550,7 +550,7 @@ describe('deciding as the person', () => {
   });
 });
 
-describe('Change Guide revisions', () => {
+describe('Review Guide revisions', () => {
   it('lists every revision newest first and reads any one of them, refusing a revision that does not exist', async () => {
     const person = await account();
     const { projectId, spaceId } = await inspectorWorkspace(person.userId);
@@ -579,7 +579,7 @@ describe('Change Guide revisions', () => {
     expect(latest).toMatchObject({ status: 'ok', value: { revision: 2, reviewerStates: [] } });
     expect(latest.value.sections.map((entry: { id: string }) => entry.id)).toEqual(['kept', 'added', 'third']);
 
-    expect(await read('inspector.guide.get', { revision: 7 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/inspector-state', data: { message: 'Change Guide revision 7 does not exist' } } });
+    expect(await read('inspector.guide.get', { revision: 7 })).toMatchObject({ status: 'error', error: { _tag: 'gitspace/inspector-state', data: { message: 'Review Guide revision 7 does not exist' } } });
   });
 
   it('folds the review rows a device wrote before reviews named principals into its principal\'s: one reviewer, keeping their reads and approval until they decide again', async () => {
@@ -1752,7 +1752,7 @@ describe('machine-independent Inspector', () => {
     expect((await states()).crumb).toEqual(['stale', `Anchor HEAD ${crumbHead} no longer matches ${crumbNext}, the HEAD of repository crumb`]);
   });
 
-  it('records every repository\'s head, base and base branch in a Change Guide and diffs each against its own', async () => {
+  it('records every repository\'s head, base and base branch in a Review Guide and diffs each against its own', async () => {
     const { projectId, spaceId, appBase, crumbBase, crumbHead, guide, call } = await trunkWorkspace(true);
     const put = await call('inspector.guide.put', { expectedGeneration: 0, input: { projectId, spaceId, expectedRevision: 0, guide } });
     expect(put).toMatchObject({ status: 'ok', value: { state: { repositories: { origin: { base: appBase, baseRef: 'main' }, crumb: { head: crumbHead, base: crumbBase, baseRef: 'trunk' } } } } });
@@ -2519,7 +2519,7 @@ describe('project actions by project role', () => {
   const refusal = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message } }) });
   const name = (projectId: string) => `Saved inspection ${projectId}`;
 
-  it('lets a Viewer read but not submit or claim, keeps a Designer out of Code, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
+  it('lets a Viewer read but not submit or claim, keeps a Designer out of Work, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [viewer, designer, engineer, lead] = await Promise.all(['viewer', 'designer', 'engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
@@ -2538,7 +2538,7 @@ describe('project actions by project role', () => {
       expect(await call(viewer, path, input), path).toEqual(refusal(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`));
       expect((await call(engineer, path, input)).text, path).not.toContain('PROJECT_ROLE_FORBIDDEN');
     }
-    expect(await call(designer, 'workspace.create', intoCode)).toEqual(refusal(`Your project role in ${name(projectId)} (Designer) can't move into Code`));
+    expect(await call(designer, 'workspace.create', intoCode)).toEqual(refusal(`Your project role in ${name(projectId)} (Designer) can't move into Work`));
     expect((await call(engineer, 'workspace.create', intoCode)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
     expect(await call(engineer, 'project.remote.setCheckInterval', settings)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`));
     expect((await call(lead, 'project.remote.setCheckInterval', settings)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
@@ -2581,7 +2581,7 @@ describe('project actions by project role', () => {
     expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
   });
 
-  it('approves a Change Guide only with a role that may move into Ship', async () => {
+  it('approves a Review Guide only with a role that may move into Ship', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [contributor, engineer] = await Promise.all(['contributor', 'engineer'].map((roleId) => member([[projectId, roleId]])));
@@ -2590,7 +2590,7 @@ describe('project actions by project role', () => {
     expect((await call(engineer, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
   });
 
-  it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Code', async () => {
+  it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Work', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
     const [viewer, designer, engineer] = await Promise.all(['viewer', 'designer', 'engineer'].map((roleId) => member([[projectId, roleId]])));
@@ -2598,7 +2598,7 @@ describe('project actions by project role', () => {
     const session = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSession').mockImplementation(() => Promise.reject(new Error('reached the session')));
     const command = (value: unknown) => ({ projectId, workspaceId: spaceId, command: value });
     const intoCode = command({ type: 'setWorkspacePhase', phase: 'code' });
-    expect((await call(designer, 'runtime.session', intoCode)).text).toContain(`Your project role in ${name(projectId)} (Designer) can't move into Code`);
+    expect((await call(designer, 'runtime.session', intoCode)).text).toContain(`Your project role in ${name(projectId)} (Designer) can't move into Work`);
     expect((await call(engineer, 'runtime.session', intoCode)).text).toContain('reached the session');
     expect((await call(engineer, 'runtime.session', command({ type: 'reloadSettings' }))).text).toContain(`Your project role in ${name(projectId)} (Engineer) can't edit project settings`);
     expect((await call(viewer, 'runtime.session', command({ type: 'prompt', text: 'Go' }))).text).toContain(`Your project role in ${name(projectId)} (Viewer) can't claim workspaces`);

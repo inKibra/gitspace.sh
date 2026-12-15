@@ -295,8 +295,8 @@ export const AutomationTriggerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('manual').describe('Only when a person runs it.') }).strict(),
   /** One or more GitHub events, each with the actions it starts on. */
   z.object({ kind: z.literal('github').describe('On GitHub events of the project\'s repository.'), events: z.array(AutomationEventTriggerSchema).min(1).max(AUTOMATION_GITHUB_EVENTS.length).describe('The events, each with the actions it starts on.') }).strict(),
-  /** A `gitspace:plan`, `gitspace:code`, `gitspace:review` or `gitspace:ship` label added to an issue or pull request. */
-  z.object({ kind: z.literal('label').describe('When a gitspace:plan, gitspace:code, gitspace:review or gitspace:ship label is added to an issue or pull request.') }).strict(),
+  /** A `gitspace:plan`, `gitspace:work` (or `gitspace:code`), `gitspace:review` or `gitspace:ship` label added to an issue or pull request. */
+  z.object({ kind: z.literal('label').describe('When a gitspace:plan, gitspace:work (or gitspace:code), gitspace:review or gitspace:ship label is added to an issue or pull request.') }).strict(),
   /** A repository publishing something: `repository` null watches the project's own repository, or its upstream parent
    * when it is a fork; any other is an `owner/name` the account can read. */
   z.object({ kind: z.literal('watch').describe('When a repository publishes a release, tag or deployment.'), repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, 'A watched repository is owner/name').nullable().describe('owner/name of a repository the team can read; null for the project\'s own, or its upstream when it is a fork.'), on: AutomationWatchOnSchema.describe('What to watch for.'), every: AutomationWatchEverySchema.describe('How often to check.') }).strict(),
@@ -587,7 +587,7 @@ export type AutomationAuthors = InputOf<typeof AutomationAuthorsCodec>;
 /** The workspace phases an automation reaches a workspace in: unique, 1 to 4. */
 export const AutomationPhasesSchema = z.array(z.enum(AUTOMATION_MODES)).min(1).max(AUTOMATION_MODES.length)
   .refine(phases => new Set(phases).size === phases.length, 'Name each phase once')
-  .describe('The workspace phases (plan, code, review, ship) in which it messages or sends to a workspace; absent, every phase. A workspace in another phase skips the run unless a person made an exception for that workspace and phase. Starting a workspace and messaging the project agent are not limited by phase.');
+  .describe('The workspace phases (plan, code, review, ship; code is shown as Work) in which it messages or sends to a workspace; absent, every phase. A workspace in another phase skips the run unless a person made an exception for that workspace and phase. Starting a workspace and messaging the project agent are not limited by phase.');
 
 export const AutomationDraftSchema = z.object({
   name: z.string().max(200).describe('The automation\'s name.'),

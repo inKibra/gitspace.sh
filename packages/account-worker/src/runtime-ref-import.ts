@@ -35,7 +35,7 @@ export async function importRefThroughBaseMachine(runtime: MachineRuntime, ident
   return imported.commit;
 }
 
-/** Makes a Change Guide's base and head commits readable from the workspace's cloud repository, where its diffs are
+/** Makes a Review Guide's base and head commits readable from the workspace's cloud repository, where its diffs are
  * read. Each commit the repository lacks (a workspace copied in from its tip holds no history) is published by the
  * workspace's own ready machine checkout (`publish_commit`), which holds it or fetches it from its origin, and the
  * repository is read again. Without such a machine this fails, naming the commits and the machines that can publish

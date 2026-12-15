@@ -18,7 +18,7 @@ const SHARE_ROUTE = /^\/v1\/shared-guides\/([^/]+)\/([A-Za-z0-9_-]{43})(\/diff|\
 const SHARE_PAGE = /^\/shared-guides\/[^/]+\/[A-Za-z0-9_-]{43}$/u;
 const NO_STORE = { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow, noarchive', 'x-content-type-options': 'nosniff' };
 
-/** One revision of a workspace's Change Guide, shared read-only. `github`: readers sign in and must be able to read the repository. */
+/** One revision of a workspace's Review Guide, shared read-only. `github`: readers sign in and must be able to read the repository. */
 export const guideShareRecordSchema = z.object({
   token: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
   workspaceId: z.string().min(1),
@@ -63,21 +63,21 @@ function guideRepositories(source: InspectorCloudContext, guide: Pick<ChangeGuid
   }
   const names = list.filter(repo => used.has(repo.repoId)).map(repo => {
     const name = githubNameOf(source, repo);
-    if (!name) throw new Error(`Only a Change Guide for GitHub repositories can be shared; repository ${repo.repoId} at ${repo.path} is not on GitHub`);
+    if (!name) throw new Error(`Only a Review Guide for GitHub repositories can be shared; repository ${repo.repoId} at ${repo.path} is not on GitHub`);
     return name;
   });
   return names.filter((name, index) => names.findIndex(other => other.toLowerCase() === name.toLowerCase()) === index);
 }
 
-/** Pins the workspace's current Change Guide, with the base commits its diffs compare against, behind a new link. It
+/** Pins the workspace's current Review Guide, with the base commits its diffs compare against, behind a new link. It
  * covers every repository the guide's content comes from: anyone with the link reads it when all of them are public;
  * otherwise readers sign in with GitHub and must be able to read every one. */
 export async function createGuideShare(env: Env, source: InspectorCloudContext, expiresAt: string | null): Promise<GuideShareView> {
   if (expiresAt !== null && !(Date.parse(expiresAt) > Date.now())) throw new Error('Choose an expiry in the future');
   const guide = await source.context.getChangeGuide(source.identity);
-  if (!guide) throw new Error('This workspace has no Change Guide to share');
+  if (!guide) throw new Error('This workspace has no Review Guide to share');
   const baseCommit = guide.baseCommit;
-  if (baseCommit === null) throw new Error('This Change Guide predates recorded base commits. Regenerate it to share it.');
+  if (baseCommit === null) throw new Error('This Review Guide predates recorded base commits. Regenerate it to share it.');
   const repositories = guideRepositories(source, guide);
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const visibility = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository)));

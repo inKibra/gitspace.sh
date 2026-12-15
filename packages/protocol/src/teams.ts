@@ -64,7 +64,7 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
   ] },
   { title: 'Phase moves', description: 'Per target phase, checked against whoever started the turn.', rows: [
     { action: 'phase.plan', label: 'Move into Plan', phrase: 'move into Plan' },
-    { action: 'phase.code', label: 'Move into Code', phrase: 'move into Code' },
+    { action: 'phase.code', label: 'Move into Work', phrase: 'move into Work' },
     { action: 'phase.review', label: 'Move into Review', phrase: 'move into Review' },
     { action: 'phase.ship', label: 'Move into Ship', phrase: 'move into Ship' },
   ] },
@@ -139,7 +139,7 @@ export const DEFAULT_PROJECT_ROLES: Readonly<Record<DefaultProjectRoleId, Projec
   lead: { id: 'lead', name: 'Lead', description: 'Fixed, with every permission, including managing members and their project roles.', fixed: true, custom: false, allowed: new Set(PROJECT_ALL) },
   engineer: { id: 'engineer', name: 'Engineer', description: 'Builds: every phase move, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.code', 'phase.review', 'phase.ship', 'environment.approve', 'secrets.view', 'secrets.edit', 'chatter.pin', 'chatter.close']) },
-  designer: { id: 'designer', name: 'Designer', description: 'Plans and reviews; may not move into Code or Ship.', fixed: false, custom: false,
+  designer: { id: 'designer', name: 'Designer', description: 'Plans and reviews; may not move into Work or Ship.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.review', 'secrets.view', 'chatter.pin']) },
   contributor: { id: 'contributor', name: 'Contributor', description: 'Claims free workspaces, plans and codes; asks for held ones.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.code']) },
@@ -162,7 +162,7 @@ export function whyAccount(role: AccountRole | null, action: AccountAction, subj
   return ACCOUNT_ROLE_ACTIONS[role].has(action) ? null : `${subject === undefined ? 'Your' : `${subject}’s`} team role (${ROLE_NAMES[role]}) can't ${phraseOf(action)}`;
 }
 
-/** Null when `role` may do `action` in `project`, else "Your project role in Crumb (Designer) can't move into Code".
+/** Null when `role` may do `action` in `project`, else "Your project role in Crumb (Designer) can't move into Work".
  * A null role is not a member; Owners pass Lead. */
 export function whyProject(role: ProjectRole | null, project: string, action: ProjectAction, subject?: string): string | null {
   if (role === null) return subject === undefined ? `You’re not a member of ${project}` : `${subject} isn’t a member of ${project}`;

@@ -63,7 +63,7 @@ export interface RuntimeInspectorContext {
   onSetRelations?: GitSpaceShellProps['onSetWorkspaceRelations'];
   initialView?: 'environment' | 'browser' | 'goal';
   resourceRequest?: ResourceRequest;
-  /** Open the Change Guide at the section of this guide entity (a block or a comment in the chat asked to). */
+  /** Open the Review Guide at the section of this guide entity (a block or a comment in the chat asked to). */
   guideSection?: { entity: string; serial: number };
   /** Open the drive file a comment is on, scrolled to its anchor (a comment in the chat asked to). */
   driveFocus?: { anchor: CommentAnchor; serial: number };

@@ -284,7 +284,7 @@ function SlackChannelFlow({ channel, projects, onChanged, onClose }: { channel: 
     {saved ? <FlowSuccess title={`GitSpace posts to #${saved}`}>Only the kinds picked, for the projects picked.</FlowSuccess> : <>
       {channel ? null : <Field label="Channel" placeholder="#kitchen-dev" value={name} onChange={(value) => { setName(value); change.setError(null); }} onEnter={change.confirm}
         hint="Run /invite @GitSpace in the channel first; GitSpace refuses a channel it is not in." />}
-      <Field label="Description" placeholder="What this channel is for (e.g. PR change guides, deploy announcements)" value={description} onChange={(value) => { setDescription(value); change.setError(null); }}
+      <Field label="Description" placeholder="What this channel is for (e.g. PR review guides, deploy announcements)" value={description} onChange={(value) => { setDescription(value); change.setError(null); }}
         hint="Optional. Agents read this when choosing which channel to post an update to." />
       <span className="text-body font-medium text-foreground">Projects</span>
       {projects.length ? <ChipPicker label="Projects" options={projects.map((project) => ({ id: project.id, label: project.name }))} picked={picked} onChange={setPicked} /> : <Hint>No projects yet.</Hint>}

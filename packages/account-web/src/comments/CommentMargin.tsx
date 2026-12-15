@@ -1,4 +1,4 @@
-// A document's comments in a margin beside its column (the chat's, the Goal's, a Change Guide's), Google Docs style:
+// A document's comments in a margin beside its column (the chat's, the Goal's, a Review Guide's), Google Docs style:
 // each comment is a compact pill at the height of what it is about, comments anchored close together share one stacked
 // marker, and none overlap (a pill is pushed down below the one above, as close to its anchor as it fits). Hovering or
 // clicking a commented passage, item or tool row opens its comment, and hovering a comment lights what it is about. A

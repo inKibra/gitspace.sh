@@ -175,10 +175,10 @@ function AnsweredQuestionsMock(): ReactElement {
   const rows: { key: string; gap: number; node: ReactElement }[] = [];
   const item = (key: string, value: TranscriptItem, gap = 8) => rows.push({ key, gap, node: <TranscriptItemView item={value} active={false} /> });
   item('u1', message('u1', 'user', 'Plan the challenge streaks for ToneTempo.'));
-  item('a1', message('a1', 'assistant', 'Here is the plan. Approve it and I will move this workspace to Code.'), 24);
+  item('a1', message('a1', 'assistant', 'Here is the plan. Approve it and I will move this workspace to Work.'), 24);
   if (mode === 'proposed') {
     rows.push({ key: 'plan', gap: 8, node: plan
-      ? <AnsweredCard title="Plan approval" questions={PLAN} answers={plan.answers} at={plan.at} outcome={approved ? { label: 'Approved · moved to Code', tone: 'green' } : { label: 'Rejected · still in Plan', tone: 'red' }} />
+      ? <AnsweredCard title="Plan approval" questions={PLAN} answers={plan.answers} at={plan.at} outcome={approved ? { label: 'Approved · moved to Work', tone: 'green' } : { label: 'Rejected · still in Plan', tone: 'red' }} />
       : <AskUserQuestions
           questions={[
             { id: 'decision', title: PLAN[0]!.prompt, options: PLAN[0]!.options.map(option => ({ ...option })), allowOther: false, layout: 'stacked' },
@@ -190,9 +190,9 @@ function AnsweredQuestionsMock(): ReactElement {
           })}
           renderTitle={prompt => <div className="max-h-80 overflow-y-auto pr-1"><GitSpaceMarkdown>{prompt}</GitSpaceMarkdown></div>} /> });
     if (plan) item('a2', message('a2', 'assistant', approved
-      ? note ? `Approved, with your additions: ${note} Moving to Code and starting with the streaks table.` : 'Approved. Moving to Code and starting with the streaks table.'
+      ? note ? `Approved, with your additions: ${note} Moving to Work and starting with the streaks table.` : 'Approved. Moving to Work and starting with the streaks table.'
       : note ? `Understood: ${note} I will revise the plan and propose it again.` : 'Rejected. What should change?'), 24);
-  } else item('a2', message('a2', 'assistant', 'Approved. Moving to Code and starting with the streaks table.'), 24);
+  } else item('a2', message('a2', 'assistant', 'Approved. Moving to Work and starting with the streaks table.'), 24);
   if (mode === 'today' || plan) {
     item('u2', message('u2', 'user', 'Build the iOS app next.'));
     item('a3', message('a3', 'assistant', 'Two things before I build it.'));

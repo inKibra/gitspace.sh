@@ -87,7 +87,7 @@ describe('project roles', () => {
   });
 
   it('names the project, level and role when refusing', () => {
-    expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', 'phase.code')).toBe("Your project role in Crumb (Designer) can't move into Code");
+    expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', 'phase.code')).toBe("Your project role in Crumb (Designer) can't move into Work");
     expect(whyProject(DEFAULT_PROJECT_ROLES.contributor, 'Ledger', 'phase.review', 'Deps bot')).toBe("Deps bot’s project role in Ledger (Contributor) can't move into Review");
     expect(whyProject(null, 'Crumb', 'chatter.post')).toBe('You’re not a member of Crumb');
   });

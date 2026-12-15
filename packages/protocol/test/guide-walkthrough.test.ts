@@ -58,7 +58,7 @@ const pruned: GuideParts = {
   ],
 };
 
-describe('Change Guide walkthrough', () => {
+describe('Review Guide walkthrough', () => {
   it('accepts the walkthrough built for a guide written without one', () => {
     const built = builtWalkthrough(guide);
     expect(walkthroughIssues(built, guide)).toEqual([]);
@@ -168,7 +168,7 @@ describe('Change Guide walkthrough', () => {
   });
 });
 
-describe('What a written Change Guide lacks', () => {
+describe('What a written Review Guide lacks', () => {
   it('names each section without a diagram but a decision section without exhibits, and a missing walkthrough, saying what to add', () => {
     const decisions = { id: 'calls', title: 'Calls made', kind: 'decision' as const, explanation: '- Kept v1.', why: '', requirementIds: [], exhibits: [] };
     const gaps = guideVisualGaps({ ...pruned, sections: [...pruned.sections, decisions] });

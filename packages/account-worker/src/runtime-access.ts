@@ -14,7 +14,7 @@ export async function requireWorkspaceAccess(
 }
 
 /** Why a principal with `access` in a project may not do `action` there ("Your project role in Crumb (Designer) can't
- * move into Code"), or null when they may. A principal who is not in the project gets the index's reason. */
+ * move into Work"), or null when they may. A principal who is not in the project gets the index's reason. */
 export function projectRefusal(access: ProjectAccess, action: ProjectAction): string | null {
   if (access.status === 'refused') return access.reason;
   return whyProject({ ...access.role, allowed: new Set(access.role.allowed) }, access.project, action);

@@ -108,9 +108,9 @@ export interface WaitingReader {
 }
 
 /** Whether an open item is addressed to `reader` at `now` (TEAMS-DESIGN §6, §10, Q-H11, Q-H13, Q12, Q-B5): an approval
- * to every reader (its own rows address it by role); a plan only to those whose role may move it to code; any other
+ * to every reader (its own rows address it by role); a plan only to those whose role may move it to Work; any other
  * item to its workspace's holders, and on a free workspace to the roles that may assign holders. In a workspace only
- * bots hold, a plan goes to every member whose role may move it to code, and any other item goes to the bots' sponsors
+ * bots hold, a plan goes to every member whose role may move it to Work, and any other item goes to the bots' sponsors
  * at once and to the project's Leads 30 minutes after it was asked (the bots' MCP sessions have it too). Addressing
  * reads the live holders, so a new holder inherits the open items. */
 export function waitingItemAddressed(reader: WaitingReader, row: Pick<WorkspaceStatusRow, 'holders'>, item: WaitingItem, now: number): boolean {

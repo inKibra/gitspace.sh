@@ -26,13 +26,13 @@ Agents change relations with `space_workspace` method `setRelations`, which take
 
 ## The phase rule
 
-A workspace is never in a later phase than the workspace it is stacked on (Plan, then Code, Review, Ship). GitSpace refuses, and names the workspace in the way:
+A workspace is never in a later phase than the workspace it is stacked on (Plan, then Work, Review, Ship). GitSpace refuses, and names the workspace in the way:
 
-- stacking a workspace on one that is behind it: "X can't stack on Y: X is in Review and Y only in Code. Move Y forward first, or move X back.";
-- moving a member past its parent: "X can't move to Review: it is stacked on Y, which is in Code. Move Y forward first, or unstack X.";
-- moving a parent back behind a member: "Y can't move to Plan: X is in Code and stacked on it. Move X back first, or unstack it."
+- stacking a workspace on one that is behind it: "X can't stack on Y: X is in Review and Y only in Work. Move Y forward first, or move X back.";
+- moving a member past its parent: "X can't move to Review: it is stacked on Y, which is in Work. Move Y forward first, or unstack X.";
+- moving a parent back behind a member: "Y can't move to Plan: X is in Work and stacked on it. Move X back first, or unstack it."
 
-The rule applies to every relation change and every phase move: yours in the sidebar, on the board or in the phase menu, an agent's, plan approval moving a workspace into Code, and MCP clients. Archived workspaces don't count. A workspace in Review stays in Review while it fixes review feedback.
+The rule applies to every relation change and every phase move: yours in the sidebar, on the board or in the phase menu, an agent's, plan approval moving a workspace into Work, and MCP clients. Archived workspaces don't count. A workspace in Review stays in Review while it fixes review feedback.
 
 A stack that already broke the rule before it was enforced stays as it is. Its member shows **ahead of its parent** as a warning; nothing is forced.
 

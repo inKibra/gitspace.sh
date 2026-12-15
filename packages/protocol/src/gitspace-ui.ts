@@ -317,7 +317,7 @@ const components = {
         caption: z.string().max(400),
       })).max(16).nullish().describe('A walk through the flow, played one step at a time'),
     }),
-    description: 'How code or data flows between parts of a system, drawn as the Change Guide draws a change: areas grouped by package, paths between them marked added, removed or unchanged, and optional steps that light the paths in order. Use it for how a request travels, what a change rewires, or an architecture.',
+    description: 'How code or data flows between parts of a system, drawn as the Review Guide draws a change: areas grouped by package, paths between them marked added, removed or unchanged, and optional steps that light the paths in order. Use it for how a request travels, what a change rewires, or an architecture.',
   },
   Roadmap: {
     props: z.strictObject({
@@ -479,7 +479,7 @@ const components = {
   },
   BlockRef: {
     props: z.strictObject({ id: blockRef.describe('The "id" of a block element in this document, or "<document>#<id>"') }),
-    description: 'Draws again the block element whose "id" this is, from the same document (this message, this Change Guide, this goal), with its own state. Use it to show a block again next to a new point, never to copy it.',
+    description: 'Draws again the block element whose "id" this is, from the same document (this message, this Review Guide, this goal), with its own state. Use it to show a block again next to a new point, never to copy it.',
   },
   Image: {
     props: z.strictObject({
@@ -533,7 +533,7 @@ const actions = {
   },
   open_guide_section: {
     params: z.strictObject({ section: z.string(), title: z.string().nullish() }),
-    description: 'Open the Change Guide at a section id.',
+    description: 'Open the Review Guide at a section id.',
   },
   accept_requirement: {
     params: z.strictObject({ id: z.string(), accepted: z.boolean(), label: z.string().nullish(), checkedPath: z.string().nullish().describe('Inside repeat, {"$item": "<field>"} gives the path of the row\'s checked flag') }),
@@ -1706,7 +1706,7 @@ export const UI_BLOCK_EXAMPLES: readonly UiBlockExample[] = [
   },
   {
     title: 'How it flows',
-    when: 'How a request travels, what a change rewires, an architecture: a FlowMap, as the Change Guide draws a change. Areas grouped by package; paths added, removed or kept; steps that walk the flow.',
+    when: 'How a request travels, what a change rewires, an architecture: a FlowMap, as the Review Guide draws a change. Areas grouped by package; paths added, removed or kept; steps that walk the flow.',
     fence: 'gitspace-ui FlowMap id=codemode-output',
     body: spec({
       areas: [
@@ -1994,7 +1994,7 @@ const BRIEF_SHAPES: readonly { component: string; options?: string; props: Recor
 /** Every agent's instruction about blocks, main agents and subagents alike: when to draw, the short form and the props
  * of the most used components. The `gitspace-ui` skill is the reference for the rest. */
 export const UI_BLOCK_BRIEF = [
-  'Blocks: GitSpace draws blocks you write in Markdown, in chat and every Markdown field (goal, journal, Change Guide, plan step). Draw when a picture says it better than prose: a sentence first, then the block; one idea per block. Draw even when the person will paste the result elsewhere: every block has Copy as Markdown.',
+  'Blocks: GitSpace draws blocks you write in Markdown, in chat and every Markdown field (goal, journal, Review Guide, plan step). Draw when a picture says it better than prose: a sentence first, then the block; one idea per block. Draw even when the person will paste the result elsewhere: every block has Copy as Markdown.',
   `When to draw:
 - a flow: Mermaid only for a static one, a few boxes and arrows with nothing to step through. One that moves, or that a change touches, has its own block: FlowMap (how a request or data travels between parts, what a change rewires; steps light the paths in order), StateFlow (state changing as a call travels service to service, played step by step), CallDiff (one request's call stack before and after a change), Sequence (a narrated walkthrough)
 - numbers: Stats (headlines), MetricDelta (before → after), Chart (kind "line" over time)
@@ -2078,7 +2078,7 @@ ${examples}
 - "state": the data the block reads. Seed every path a $state or repeat reads. At most ${MAX_ELEMENTS} elements and ${MAX_SPEC_BYTES / 1024} KiB.
 
 ## Ids, refs and asks
-- "id": used once in its document: one chat message, one Change Guide, one goal. A BlockRef { "id" } or a Sequence frame { "ref": "<id>" } draws that element again, with its own state, so you never copy a block to show it twice. A ref to another document's element is "<document>#<id>".
+- "id": used once in its document: one chat message, one Review Guide, one goal. A BlockRef { "id" } or a Sequence frame { "ref": "<id>" } draws that element again, with its own state, so you never copy a block to show it twice. A ref to another document's element is "<document>#<id>".
 - "ask": { "required": true | false, "prompt"?: "<one line>" } in the full form. A required ask shows in the workspace's questions, and the person answers through the block's own choice (an AskCard option, or a button that stages). An optional ask creates no question. Ask only on blocks in your chat messages.
 
 ## Sequences

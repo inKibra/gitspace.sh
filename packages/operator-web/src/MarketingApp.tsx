@@ -49,7 +49,7 @@ export function MarketingApp() {
           ['01', 'Plan', 'Turn intent into a goal, observable requirements, and a review rubric.'],
           ['02', 'Context', 'Keep decisions, dependencies, setup, and durable notes next to the code.'],
           ['03', 'Implement', 'Run a main agent and focused side agents on the machine that holds the workspace.'],
-          ['04', 'Review', 'Read the diff with its journal, evidence, review threads, and change guide.'],
+          ['04', 'Review', 'Read the diff with its journal, evidence, review threads, and review guide.'],
           ['05', 'Operate', 'Watch services, events, releases, and ownership after the code is written.'],
         ].map(([number, title, description]) => <li key={title} className="bg-surface-1 p-6">
           <span className="font-mono text-caption text-muted-foreground">{number}</span>
@@ -93,7 +93,7 @@ export function MarketingApp() {
         <div className="max-w-3xl">
           <Badge color="gray">Evidence, not vibes</Badge>
           <h2 className="mt-5 text-balance text-[clamp(2.5rem,5vw,4.5rem)] font-semibold leading-[1] tracking-[-0.045em]">A completion claim is not a review.</h2>
-          <p className="mt-5 max-w-2xl text-pretty text-subtitle leading-relaxed text-muted-foreground">The goal defines what must be true. Evidence records what was exercised. The journal preserves decisions, and the change guide turns the final diff into a reviewable story.</p>
+          <p className="mt-5 max-w-2xl text-pretty text-subtitle leading-relaxed text-muted-foreground">The goal defines what must be true. Evidence records what was exercised. The journal preserves decisions, and the review guide turns the final diff into a reviewable story.</p>
         </div>
         <div className="mt-12 grid gap-6 lg:grid-cols-2">
           <Card className="bg-surface-1 shadow-surface-3"><CardContent className="p-6 lg:p-8">
@@ -128,7 +128,7 @@ export function MarketingApp() {
           <Badge color="gray">Shipped is not done</Badge>
           <h2 className="mt-5 text-balance text-[clamp(2.5rem,5vw,4.5rem)] font-semibold leading-[1] tracking-[-0.045em]">The workspace stays useful after the code lands.</h2>
           <p className="mt-5 text-pretty text-subtitle leading-relaxed text-muted-foreground">A merged diff can still leave a failed service, a stale release, or an unanswered review thread. GitSpace keeps those signals attached to the workspace until someone resolves them.</p>
-          <p className="mt-6 text-pretty text-body leading-relaxed text-muted-foreground">Move the workspace through plan, code, review, and ship. Archive it when the work is truly quiet, not when an agent prints “done.”</p>
+          <p className="mt-6 text-pretty text-body leading-relaxed text-muted-foreground">Move the workspace through plan, work, review, and ship. Archive it when the work is truly quiet, not when an agent prints “done.”</p>
         </div>
         <Card className="bg-surface-1 shadow-surface-3"><CardContent className="p-6 lg:p-8">
           <div className="flex items-center justify-between"><span className="text-body font-semibold">release-check</span><Badge color="orange">Needs attention</Badge></div>
@@ -140,7 +140,7 @@ export function MarketingApp() {
               ['Evidence', 'browser run attached'],
             ].map(([label, value]) => <div key={label} className="flex min-h-14 items-center justify-between gap-4"><span className="text-caption text-muted-foreground">{label}</span><span className="text-right font-mono text-caption">{value}</span></div>)}
           </div>
-          <div className="mt-5 flex flex-wrap gap-2"><Badge color="gray">Journal</Badge><Badge color="gray">Change guide</Badge><Badge color="gray">Events</Badge><Badge color="gray">Artifacts</Badge></div>
+          <div className="mt-5 flex flex-wrap gap-2"><Badge color="gray">Journal</Badge><Badge color="gray">Review guide</Badge><Badge color="gray">Events</Badge><Badge color="gray">Artifacts</Badge></div>
         </CardContent></Card>
       </div>
     </section>
@@ -155,7 +155,7 @@ export function MarketingApp() {
         {[
           ['Fleet status', 'because a finished or blocked agent should not disappear inside an old terminal tab.'],
           ['Native questions', 'because a decision should arrive as a clear form, not a prompt buried in streaming output.'],
-          ['Change guides', 'because reviewers need the reason and proof behind a diff, not another generated file list.'],
+          ['Review guides', 'because reviewers need the reason and proof behind a diff, not another generated file list.'],
         ].map(([title, reason]) => <article key={title} className="bg-surface-1 p-6 lg:p-8"><h3 className="text-title font-semibold tracking-tight">{title}</h3><p className="mt-3 text-pretty text-body leading-relaxed text-muted-foreground">{reason}</p></article>)}
       </div>
     </section>

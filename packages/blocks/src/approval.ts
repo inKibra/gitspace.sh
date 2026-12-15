@@ -14,7 +14,7 @@ export const REJECT = 'Reject';
 export function planQuestions(plan: string): AskBlock['questions'] {
   return [
     { id: APPROVAL_DECISION, prompt: plan, written: false, options: [
-      { id: APPROVE, title: APPROVE, description: 'The workspace moves to Code and the agent implements the plan.' },
+      { id: APPROVE, title: APPROVE, description: 'The workspace moves to Work and the agent implements the plan.' },
       { id: REJECT, title: REJECT, description: 'The workspace stays in Plan and the agent revises it.' },
     ] },
     { id: APPROVAL_NOTE, prompt: 'Anything to add?', optional: true },

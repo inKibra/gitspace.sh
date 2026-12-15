@@ -78,7 +78,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   const answer = server.implement(runtimeAnswerContract).handler(observed('runtime.answer', async ({ input, errors }) => {
     try {
       const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'session.prompt');
-      // Approving a proposed plan moves the workspace into Code; approving a lifecycle run is an environment approval.
+      // Approving a proposed plan moves the workspace into Work; approving a lifecycle run is an environment approval.
       return ok(await authority.runtimeAnswer(input, {
         deviceId, principalId, kind: device.kind,
         canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && refusal('phase.code') === null,
@@ -113,7 +113,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       if (answered.type === 'prompt' && answered.attachments && !deviceHasCapability(device, 'rpc.write')) throw new Error('Attaching files writes them to the workspace drive, which requires rpc.write');
       // Loaded here, not at startup: the account worker's startup is near Cloudflare's limit.
       const resolved = answered.type === 'prompt' && answered.attachments ? await (await import('./prompt-attachments.js')).resolvePromptAttachments(env, userId, input, answered) : answered;
-      // A prompt's or a staged answer's approval of a proposed plan moves the workspace into Code.
+      // A prompt's or a staged answer's approval of a proposed plan moves the workspace into Work.
       const approvesPlan = resolved.type === 'prompt' || resolved.type === 'stageAnswer';
       const canApprove = deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && (!approvesPlan || refusal('phase.code') === null);
       const by = { principalId, via: device.kind === 'client' ? device.label : null, deviceId };

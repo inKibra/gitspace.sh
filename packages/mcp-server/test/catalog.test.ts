@@ -64,7 +64,7 @@ describe('shared tool catalog', () => {
     expect(reviewed.filter((path) => !assistantCandidate(path))).toEqual([]);
   });
 
-  test('lists no Change Guide worksheet or Inspector service tool, which the account never served', () => {
+  test('lists no Review Guide worksheet or Inspector service tool, which the account never served', () => {
     const names = buildToolCatalog(fullGrant).map((entry) => entry.name);
     expect(names.filter((name) => /^gitspace_inspector_(guide_(analyze|submit)|services_)/u.test(name))).toEqual([]);
     expect(names).toEqual(expect.arrayContaining(['gitspace_inspector_guide_put', 'gitspace_runtime_services']));

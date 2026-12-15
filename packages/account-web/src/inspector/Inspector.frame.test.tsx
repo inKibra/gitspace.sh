@@ -153,7 +153,7 @@ describe('Inspector open files', () => {
 
 describe('Inspector journal', () => {
   const first = entry({ id: 'retry-old', sequence: 1, kind: 'decision', title: 'Retry three times', body: 'Retries stay bounded.' });
-  const phase = entry({ id: 'phase', sequence: 2, kind: 'phase-start', title: 'Code phase started' });
+  const phase = entry({ id: 'phase', sequence: 2, kind: 'phase-start', title: 'Work phase started' });
   const note = entry({ id: 'note', sequence: 3, kind: 'narrative', title: 'Benchmarked the queue', body: 'Queue latency halved.' });
   const decision = entry({
     id: 'retry-new', sequence: 4, kind: 'decision', title: 'Retry once', body: 'A second retry hid outages.', sectionId: 'section', supersedes: 'retry-old',

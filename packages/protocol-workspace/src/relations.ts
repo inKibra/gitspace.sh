@@ -26,9 +26,9 @@ export type WorkspacePhase = z.infer<typeof WorkspacePhaseSchema>;
 
 /** Phase order for the phase rule: a workspace is never in a later phase than the workspace it is stacked on. */
 export const PHASE_ORDER: Record<WorkspacePhase, number> = { plan: 0, code: 1, review: 2, ship: 3 };
-export const PHASE_LABEL: Record<WorkspacePhase, string> = { plan: 'Plan', code: 'Code', review: 'Review', ship: 'Ship' };
+export const PHASE_LABEL: Record<WorkspacePhase, string> = { plan: 'Plan', code: 'Work', review: 'Review', ship: 'Ship' };
 /** The phase rule's key sentence, as every agent text about stacks states it. */
-export const PHASE_RULE = 'A workspace is never in a later phase than the workspace it is stacked on (Plan < Code < Review < Ship)';
+export const PHASE_RULE = 'A workspace is never in a later phase than the workspace it is stacked on (Plan < Work < Review < Ship)';
 
 export interface StackFinding {
   code: string;
@@ -87,7 +87,7 @@ export function normalizeRelations(selfId: string, input: WorkspaceRelationsInpu
  * never read, which counts as the first phase). */
 export interface StackOrderItem { id: string; stackedOn: string | null; name: string; phase: WorkspacePhase | null }
 
-/** The order of workspaces stacked on the same one: furthest phase first (Ship, Review, Code, Plan), then by name. The
+/** The order of workspaces stacked on the same one: furthest phase first (Ship, Review, Work, Plan), then by name. The
  * first of a head's members in this order is the one archiving the head promotes. */
 export function stackSiblingOrder(left: StackOrderItem, right: StackOrderItem): number {
   return PHASE_ORDER[right.phase ?? 'plan'] - PHASE_ORDER[left.phase ?? 'plan'] || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
@@ -187,7 +187,7 @@ export function leaveStack(items: readonly RestackItem[], headId: string, newHea
 }
 
 /** Why `newHeadId` can't head `headId`'s stack: a member that would move onto it is further along (the phase rule), as
- * "Refunds is in Plan; Invoices and Ledger are in Code". Null when it can, or when it is no open member. */
+ * "Refunds is in Plan; Invoices and Ledger are in Work". Null when it can, or when it is no open member. */
 export function leaveStackRefusal(items: readonly RestackItem[], headId: string, newHeadId: string): string | null {
   const placements = leavePlacements(items, headId, newHeadId);
   const next = placements?.[0]?.item;

@@ -1,4 +1,4 @@
-// A Change Guide's walkthrough (docs/BLOCK-DOCUMENTS-DESIGN.md §6): a gitspace-ui spec whose root is a Sequence, stored
+// A Review Guide's walkthrough (docs/BLOCK-DOCUMENTS-DESIGN.md §6): a gitspace-ui spec whose root is a Sequence, stored
 // with its revision. Besides what any Sequence frame shows, a walkthrough frame shows a part of its guide by ref:
 // `overview` (the guide at a glance: its sections by kind with their files), `section:<id>` (the section's title,
 // summary and diagram; without a diagram, a card of its files and its callouts or why), `diagram:<id>` (the section's
@@ -110,7 +110,7 @@ export function walkthroughIssues(walkthrough: unknown, guide: GuideParts): UiBl
       const target = parseBlockRef(ref);
       if (target !== null && target.document === null && ids.has(target.id)) return;
       resolved.add(path);
-      unresolved.push({ path, message: `no section, diagram, exhibit or block element "${ref}" in this Change Guide; a frame shows overview, section:<id>, diagram:<id>, exhibit:<section id>:<path> or a block id` });
+      unresolved.push({ path, message: `no section, diagram, exhibit or block element "${ref}" in this Review Guide; a frame shows overview, section:<id>, diagram:<id>, exhibit:<section id>:<path> or a block id` });
     });
   }
   return [...validateUiSpec(parsed.data).filter((issue) => !resolved.has(issue.path)), ...unresolved];

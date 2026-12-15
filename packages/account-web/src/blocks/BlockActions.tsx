@@ -38,7 +38,7 @@ export interface BlockActions {
   record_decision?: BlockActionHandler<'record_decision'>;
   /** Send the agent a message, with optional structured data. */
   send_to_agent?: BlockActionHandler<'send_to_agent'>;
-  /** Open the Change Guide at a section. */
+  /** Open the Review Guide at a section. */
   open_guide_section?: BlockActionHandler<'open_guide_section'>;
   /** A sign-off: accept or reopen a goal requirement at once. */
   accept_requirement?: BlockActionHandler<'accept_requirement'>;
