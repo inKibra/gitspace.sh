@@ -512,26 +512,42 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     const outcome = task.outcome?.status;
     return { id: String(task.id), kind: task.kind, conversationId: task.conversationId, parentId: task.owner, background: task.background, state: outcome ? outcome === 'completed' ? 'completed' : outcome === 'aborted' ? 'interrupted' : 'failed' : task.status === 'waiting' || task.status === 'sleeping' ? 'waiting' : task.status === 'running' ? 'running' : 'pending', machineId: attachments.runningMachine(`task:${task.id}`) ?? attachments.runningMachine(`tool:${task.id}`), result: task.result.length <= TASK_RESULT_PREVIEW ? RuntimeJsonSchema.parse(JSON.parse(task.result)) : { truncated: true, taskId: String(task.id), preview: task.result.slice(0, TASK_RESULT_PREVIEW) } };
   }
+  const TERMINAL_TASK_CHUNK = 8;
+  const yieldEventLoop = () => new Promise<void>(resolve => setTimeout(resolve, 0));
   async function refreshTasks(): Promise<void> {
     if (!tasksLoaded) {
       taskViews.clear();
       for (const status of ['pending', 'running', 'waiting', 'sleeping', 'completing'] as const) {
         let taskCursor: Cursor | undefined;
         do {
-          const page = await storage.scanTasks({ status }, 128, taskCursor, BACKGROUND_CONTEXT);
+          const page = await storage.scanTasks({ status }, 32, taskCursor, BACKGROUND_CONTEXT);
           for (const task of page.items) { const summary = taskSummary(task); taskViews.set(summary.id, { status: summary.status, view: taskView(summary) }); noteGeneration(summary); }
           taskCursor = page.next;
+          if (taskCursor) await yieldEventLoop();
         } while (taskCursor);
       }
-      // The newest finished tasks, read past pi's task scan, which decodes whole records: a task's input and its result
-      // past the view's preview stay in storage. Receipt GC follows materialization independently of this window.
-      const terminal = options.storage.sql.exec<{ id: number; conversationId: number; kind: string; background: number; owner: number | null; outcome: string; error: string | null; reason: string | null; result: string | null }>(
-        `SELECT id, record->>'$.conversationId' AS conversationId, record->>'$.kind' AS kind, record->>'$.background' AS background, record->>'$.owner' AS owner, record->>'$.state.outcome.status' AS outcome, record->>'$.state.outcome.error.message' AS error, record->>'$.state.outcome.reason' AS reason, substr(record->'$.state.outcome.result', 1, ${TASK_RESULT_PREVIEW + 1}) AS result FROM tasks WHERE status='terminal' ORDER BY id DESC LIMIT ${TERMINAL_TASK_WINDOW}`).toArray();
-      reads.record(terminal);
-      for (const row of terminal) {
-        const summary: TaskSummary = { id: row.id, kind: row.kind, conversationId: String(row.conversationId), owner: row.owner === null ? null : String(row.owner), background: row.background === 1, status: 'terminal', outcome: { status: row.outcome, error: row.error, reason: row.reason }, result: row.result ?? 'null' };
-        taskViews.set(summary.id, { status: 'terminal', view: taskView(summary) });
-        noteGeneration(summary);
+      // On large sparse paged SQLite DBs (>256 MB), reading 128 scattered terminal task rows in one
+      // synchronous sql.exec() faults hundreds of cold 4 KB pages sequentially from S3 and can trip
+      // the 30 s JS event-loop stall watchdog. First read IDs from the covering `tasks_by_status`
+      // index, then fetch rows in small chunks with event-loop yields between batches so the
+      // watchdog heartbeat keeps ticking while cold pages hydrate.
+      const terminalIds = options.storage.sql.exec<{ id: number }>(
+        `SELECT id FROM tasks WHERE status='terminal' ORDER BY id DESC LIMIT ${TERMINAL_TASK_WINDOW}`,
+      ).toArray().map(row => row.id);
+      for (let offset = 0; offset < terminalIds.length; offset += TERMINAL_TASK_CHUNK) {
+        const chunk = terminalIds.slice(offset, offset + TERMINAL_TASK_CHUNK);
+        const placeholders = chunk.map(() => '?').join(',');
+        const terminal = options.storage.sql.exec<{ id: number; conversationId: number; kind: string; background: number; owner: number | null; outcome: string; error: string | null; reason: string | null; result: string | null }>(
+          `SELECT id, record->>'$.conversationId' AS conversationId, record->>'$.kind' AS kind, record->>'$.background' AS background, record->>'$.owner' AS owner, record->>'$.state.outcome.status' AS outcome, record->>'$.state.outcome.error.message' AS error, record->>'$.state.outcome.reason' AS reason, substr(record->'$.state.outcome.result', 1, ${TASK_RESULT_PREVIEW + 1}) AS result FROM tasks WHERE id IN (${placeholders}) ORDER BY id DESC`,
+          ...chunk,
+        ).toArray();
+        reads.record(terminal);
+        for (const row of terminal) {
+          const summary: TaskSummary = { id: row.id, kind: row.kind, conversationId: String(row.conversationId), owner: row.owner === null ? null : String(row.owner), background: row.background === 1, status: 'terminal', outcome: { status: row.outcome, error: row.error, reason: row.reason }, result: row.result ?? 'null' };
+          taskViews.set(summary.id, { status: 'terminal', view: taskView(summary) });
+          noteGeneration(summary);
+        }
+        if (offset + TERMINAL_TASK_CHUNK < terminalIds.length) await yieldEventLoop();
       }
       tasksLoaded = true;
     }
