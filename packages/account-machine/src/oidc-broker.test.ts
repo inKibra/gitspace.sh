@@ -1,0 +1,73 @@
+import { describe, expect, test } from 'bun:test';
+import { openOidcTokenBroker } from './service-forward.js';
+
+describe('openOidcTokenBroker', () => {
+  test('enforces bearer requestToken, caches 15m ES256 grants, and auto-refreshes within 90s of expiry', async () => {
+    let clock = 1_700_000_000_000;
+    let mintCalls = 0;
+    const broker = await openOidcTokenBroker({
+      now: () => clock,
+      async mint(workspaceId, body) {
+        mintCalls += 1;
+        return {
+          token: `jwt-${mintCalls}-${workspaceId}`,
+          jti: `jti-${mintCalls}`,
+          issuer: 'https://work.infspace.dev',
+          audience: body.audience ?? `gitspace:space-api:${workspaceId}`,
+          subject: `workspace:${workspaceId}:${body.subject ?? 'machine'}`,
+          issuedAt: clock,
+          expiresAt: clock + 15 * 60 * 1000,
+          apiUrl: `https://work.infspace.dev/api/spaces/${workspaceId}/api`,
+          oidcDiscoveryUrl: `https://work.infspace.dev/api/spaces/${workspaceId}/.well-known/openid-configuration`,
+        };
+      },
+    });
+    try {
+      // 1. Missing or wrong token rejected with 401
+      const noAuth = await fetch(`${broker.url}/oidc/token/ws-ccl`, { method: 'POST' });
+      expect(noAuth.status).toBe(401);
+      const wrongAuth = await fetch(`${broker.url}/oidc/token/ws-ccl`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer wrong-token' },
+      });
+      expect(wrongAuth.status).toBe(401);
+
+      // 2. First authorized request mints (cache miss)
+      const r1 = await fetch(`${broker.url}/oidc/token/ws-ccl`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ subject: 'ccl-console' }),
+      });
+      expect(r1.status).toBe(200);
+      expect(r1.headers.get('x-gitspace-oidc-cache')).toBe('miss');
+      expect(await r1.json()).toMatchObject({ token: 'jwt-1-ws-ccl', subject: 'workspace:ws-ccl:ccl-console' });
+      expect(mintCalls).toBe(1);
+
+      // 3. Second request 5 minutes later returns cached token (no extra upstream mint)
+      clock += 5 * 60 * 1000;
+      const r2 = await fetch(`${broker.url}/oidc/token/ws-ccl`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ subject: 'ccl-console' }),
+      });
+      expect(r2.status).toBe(200);
+      expect(r2.headers.get('x-gitspace-oidc-cache')).toBe('hit');
+      expect(await r2.json()).toMatchObject({ token: 'jwt-1-ws-ccl' });
+      expect(mintCalls).toBe(1);
+
+      // 4. At 14m (60s left < 90s refresh margin), broker automatically refreshes upstream
+      clock += 9 * 60 * 1000;
+      const r3 = await fetch(`${broker.url}/oidc/token/ws-ccl`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${broker.requestToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ subject: 'ccl-console' }),
+      });
+      expect(r3.status).toBe(200);
+      expect(r3.headers.get('x-gitspace-oidc-cache')).toBe('miss');
+      expect(await r3.json()).toMatchObject({ token: 'jwt-2-ws-ccl' });
+      expect(mintCalls).toBe(2);
+    } finally {
+      await broker.close();
+    }
+  });
+});

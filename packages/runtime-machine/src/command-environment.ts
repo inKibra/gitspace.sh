@@ -61,15 +61,25 @@ export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision
  * none), and the project (null for a checkout with none) and workspace. */
 export type WorkspaceCommandScope = { roots: CheckoutRoots; revision: EnvironmentRevisionTerminal | null; projectId: string | null; workspaceId: string };
 
-/** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL`, when the machine knows its account origin. */
-export function spaceApiCommandEnvironment(workspaceId: string, controlUrl = process.env.GITSPACE_CONTROL_URL): Record<string, string> {
+/** Space API and OIDC endpoint variables derived from `GITSPACE_CONTROL_URL` (and loopback `GITSPACE_OIDC_BROKER_URL` when active). */
+export function spaceApiCommandEnvironment(
+  workspaceId: string,
+  controlUrl = process.env.GITSPACE_CONTROL_URL,
+  brokerUrl = process.env.GITSPACE_OIDC_BROKER_URL,
+  brokerToken = process.env.GITSPACE_OIDC_REQUEST_TOKEN,
+): Record<string, string> {
   const trimmed = controlUrl?.trim().replace(/\/+$/u, '');
   if (!trimmed) return {};
   const encoded = encodeURIComponent(workspaceId);
+  const cleanBroker = brokerUrl?.trim().replace(/\/+$/u, '');
+  const cleanToken = brokerToken?.trim();
   return {
     GITSPACE_SPACE_API_URL: `${trimmed}/api/spaces/${encoded}/api`,
     GITSPACE_OIDC_DISCOVERY_URL: `${trimmed}/api/spaces/${encoded}/.well-known/openid-configuration`,
-    GITSPACE_OIDC_TOKEN_URL: `${trimmed}/api/spaces/${encoded}/oidc/token`,
+    GITSPACE_OIDC_TOKEN_URL: cleanBroker && cleanToken
+      ? `${cleanBroker}/oidc/token/${encoded}`
+      : `${trimmed}/api/spaces/${encoded}/oidc/token`,
+    ...(cleanBroker && cleanToken ? { GITSPACE_OIDC_REQUEST_TOKEN: cleanToken } : {}),
   };
 }
 
