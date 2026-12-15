@@ -60,6 +60,35 @@ export interface DueCodemodeTimer {
   readonly fireAt: number;
   readonly payload: unknown;
 }
+export type LoopGuardFailureCode =
+  | 'LOOP_DEPTH_EXCEEDED'
+  | 'CIRCUIT_BREAKER_TRIPPED'
+  | 'COOLDOWN_ACTIVE'
+  | 'HOURLY_CAP_EXCEEDED';
+
+export type LoopGuardCheckResult =
+  | { readonly allowed: true; readonly unattendedStreak: number; readonly hourWakes: number }
+  | { readonly allowed: false; readonly code: LoopGuardFailureCode; readonly message: string; readonly retryAfterMs?: number };
+
+export interface LoopGuardOptions {
+  readonly hopDepth: number;
+  readonly now: number;
+  readonly maxHopDepth?: number;
+  readonly cooldownMs?: number;
+  readonly maxPerHour?: number;
+  readonly maxUnattendedStreak?: number;
+}
+
+type LoopGuardRow = {
+  unit_id: string;
+  channel: string;
+  last_wake_at: number;
+  hour_window_start: number;
+  hour_wakes: number;
+  unattended_streak: number;
+  paused_reason: string | null;
+};
+
 
 /**
  * Durable per-(unitId, channel) state, alarm-backed debounce timers, and bounded step receipts.
@@ -95,6 +124,23 @@ export class CodemodeStateStore {
         at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS codemode_receipts_unit ON codemode_receipts(unit_id, at DESC);
+      CREATE TABLE IF NOT EXISTS codemode_loop_guard(
+        unit_id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        last_wake_at INTEGER NOT NULL DEFAULT 0,
+        hour_window_start INTEGER NOT NULL DEFAULT 0,
+        hour_wakes INTEGER NOT NULL DEFAULT 0,
+        unattended_streak INTEGER NOT NULL DEFAULT 0,
+        paused_reason TEXT,
+        PRIMARY KEY (unit_id, channel)
+      );
+      CREATE TABLE IF NOT EXISTS codemode_webhook_dedupe(
+        unit_id TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (unit_id, dedupe_key)
+      );
+      CREATE INDEX IF NOT EXISTS codemode_webhook_dedupe_seen ON codemode_webhook_dedupe(seen_at);
     `);
   }
 
@@ -248,17 +294,21 @@ export class CodemodeStateStore {
     if (channel === '*') {
       const s = this.storage.sql.exec('DELETE FROM codemode_state WHERE unit_id=?', unitId).rowsWritten;
       const t = this.storage.sql.exec('DELETE FROM codemode_timers WHERE unit_id=?', unitId).rowsWritten;
-      return s > 0 || t > 0;
+      const g = this.storage.sql.exec('DELETE FROM codemode_loop_guard WHERE unit_id=?', unitId).rowsWritten;
+      return s > 0 || t > 0 || g > 0;
     }
     const s = this.storage.sql.exec('DELETE FROM codemode_state WHERE unit_id=? AND channel=?', unitId, channel).rowsWritten;
     const t = this.storage.sql.exec('DELETE FROM codemode_timers WHERE unit_id=? AND channel=?', unitId, channel).rowsWritten;
-    return s > 0 || t > 0;
+    const g = this.storage.sql.exec('DELETE FROM codemode_loop_guard WHERE unit_id=? AND channel=?', unitId, channel).rowsWritten;
+    return s > 0 || t > 0 || g > 0;
   }
 
   deleteUnit(unitId: string): void {
     this.storage.sql.exec('DELETE FROM codemode_state WHERE unit_id=?', unitId);
     this.storage.sql.exec('DELETE FROM codemode_timers WHERE unit_id=?', unitId);
     this.storage.sql.exec('DELETE FROM codemode_receipts WHERE unit_id=?', unitId);
+    this.storage.sql.exec('DELETE FROM codemode_loop_guard WHERE unit_id=?', unitId);
+    this.storage.sql.exec('DELETE FROM codemode_webhook_dedupe WHERE unit_id=?', unitId);
   }
 
   recordReceipt(receipt: CodemodeStepReceipt): void {
@@ -283,6 +333,120 @@ export class CodemodeStateStore {
       unitId,
       safeLimit,
     ).toArray().map(row => JSON.parse(row.receipt_json) as CodemodeStepReceipt);
+  }
+
+  /**
+   * Deterministic 4-layer host-side loop guard enforced in DO SQLite (never trusted to prompts):
+   * 1. Causal hop-depth cap (`hopDepth > maxHopDepth`, default 1) stops A -> B -> A ping-pong on bounce 1.
+   * 2. Unattended-wake circuit breaker (default 3 consecutive automated wakes with zero human interaction)
+   *    pauses the channel until a person interacts or resets it.
+   * 3. Per-channel cooldown (default 30s) stops tight trigger storms.
+   * 4. Hard hourly wake cap (default 10 wakes/hr per channel).
+   */
+  checkAndRecordWake(unitId: string, channel: string, opts: LoopGuardOptions): LoopGuardCheckResult {
+    const maxHopDepth = opts.maxHopDepth ?? 1;
+    const cooldownMs = opts.cooldownMs ?? 30_000;
+    const maxPerHour = opts.maxPerHour ?? 10;
+    const maxUnattendedStreak = opts.maxUnattendedStreak ?? 3;
+    const safeChannel = channel.slice(0, CODEMODE_CHANNEL_MAX);
+    const now = opts.now;
+
+    if (opts.hopDepth > maxHopDepth) {
+      return {
+        allowed: false,
+        code: 'LOOP_DEPTH_EXCEEDED',
+        message: `Blocked automated wake: causal hop depth ${opts.hopDepth} exceeds max ${maxHopDepth}`,
+      };
+    }
+
+    const existing = this.storage.sql.exec<LoopGuardRow>(
+      'SELECT * FROM codemode_loop_guard WHERE unit_id=? AND channel=?',
+      unitId,
+      safeChannel,
+    ).toArray()[0];
+
+    if (existing?.paused_reason) {
+      return {
+        allowed: false,
+        code: 'CIRCUIT_BREAKER_TRIPPED',
+        message: `Channel "${safeChannel}" is paused by loop guard (${existing.paused_reason}); a human message or channel reset clears it`,
+      };
+    }
+
+    if (existing && cooldownMs > 0 && now - existing.last_wake_at < cooldownMs) {
+      const retryAfterMs = cooldownMs - (now - existing.last_wake_at);
+      return {
+        allowed: false,
+        code: 'COOLDOWN_ACTIVE',
+        message: `Channel "${safeChannel}" is in ${Math.round(cooldownMs / 1000)}s wake cooldown (${Math.ceil(retryAfterMs / 1000)}s remaining)`,
+        retryAfterMs,
+      };
+    }
+
+    const HOUR_MS = 60 * 60 * 1000;
+    const sameWindow = existing && now - existing.hour_window_start < HOUR_MS;
+    const hourWindowStart = sameWindow ? existing.hour_window_start : now;
+    const prevHourWakes = sameWindow ? existing.hour_wakes : 0;
+    if (prevHourWakes >= maxPerHour) {
+      return {
+        allowed: false,
+        code: 'HOURLY_CAP_EXCEEDED',
+        message: `Channel "${safeChannel}" reached hard cap of ${maxPerHour} automated wakes/hour`,
+        retryAfterMs: HOUR_MS - (now - hourWindowStart),
+      };
+    }
+
+    const prevStreak = existing?.unattended_streak ?? 0;
+    if (prevStreak >= maxUnattendedStreak) {
+      const pausedReason = `${maxUnattendedStreak} consecutive unattended wakes without human interaction`;
+      this.storage.sql.exec(
+        'UPDATE codemode_loop_guard SET paused_reason=? WHERE unit_id=? AND channel=?',
+        pausedReason,
+        unitId,
+        safeChannel,
+      );
+      return {
+        allowed: false,
+        code: 'CIRCUIT_BREAKER_TRIPPED',
+        message: `Loop-guard circuit breaker tripped on "${safeChannel}": ${pausedReason}`,
+      };
+    }
+
+    const nextHourWakes = prevHourWakes + 1;
+    const nextStreak = prevStreak + 1;
+    this.storage.sql.exec(`
+      INSERT INTO codemode_loop_guard(unit_id, channel, last_wake_at, hour_window_start, hour_wakes, unattended_streak, paused_reason)
+      VALUES(?, ?, ?, ?, ?, ?, NULL)
+      ON CONFLICT(unit_id, channel) DO UPDATE SET
+        last_wake_at=excluded.last_wake_at,
+        hour_window_start=excluded.hour_window_start,
+        hour_wakes=excluded.hour_wakes,
+        unattended_streak=excluded.unattended_streak,
+        paused_reason=NULL
+    `, unitId, safeChannel, now, hourWindowStart, nextHourWakes, nextStreak);
+
+    return { allowed: true, unattendedStreak: nextStreak, hourWakes: nextHourWakes };
+  }
+
+  /** Resets the unattended-wake streak & clears any loop-guard pause whenever a human interacts with the workspace. */
+  recordHumanInteraction(unitId: string, channel?: string): void {
+    if (channel) {
+      this.storage.sql.exec('UPDATE codemode_loop_guard SET unattended_streak=0, paused_reason=NULL WHERE unit_id=? AND channel=?', unitId, channel);
+    } else {
+      this.storage.sql.exec('UPDATE codemode_loop_guard SET unattended_streak=0, paused_reason=NULL WHERE unit_id=?', unitId);
+    }
+  }
+
+  /** Records a webhook delivery key over a sliding window (default 5 minutes); returns true if already seen (duplicate). */
+  checkAndRecordWebhookDedupe(unitId: string, dedupeKey: string, now: number, windowMs = 5 * 60 * 1000): boolean {
+    this.storage.sql.exec('DELETE FROM codemode_webhook_dedupe WHERE seen_at < ?', now - windowMs);
+    const inserted = this.storage.sql.exec(
+      'INSERT OR IGNORE INTO codemode_webhook_dedupe(unit_id, dedupe_key, seen_at) VALUES(?, ?, ?)',
+      unitId,
+      dedupeKey.slice(0, 200),
+      now,
+    ).rowsWritten;
+    return inserted === 0;
   }
 }
 

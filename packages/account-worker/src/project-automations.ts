@@ -281,7 +281,7 @@ const errorMessage = (error: unknown) => error instanceof Error ? error.message 
 function checkDraft(draft: AutomationDraftInput): AutomationDraft {
   const name = draft.name.trim();
   if (name.length === 0 || name.length > MAX_NAME) refuse('name', `Name must be 1 to ${MAX_NAME} characters`);
-  let trigger: AutomationTrigger = draft.trigger;
+  let trigger: AutomationTrigger = AutomationTriggerSchema.parse(draft.trigger);
   if (trigger.kind === 'schedule') {
     const cron = trigger.cron.trim().split(/\s+/u).join(' ');
     const parsed = parseAutomationSchedule(cron);
@@ -300,6 +300,14 @@ function checkDraft(draft: AutomationDraftInput): AutomationDraft {
     }
     trigger = { kind: 'github', events };
   }
+  if (trigger.kind === 'webhook') {
+    const secretName = trigger.secretName?.trim() || undefined;
+    if (trigger.auth === 'hmac-sha256' && !secretName) {
+      refuse('trigger.secretName', 'Choose a project secret name for HMAC-SHA256 webhook verification (or switch auth to oidc-or-hmac)');
+    }
+    const signatureHeader = (trigger.signatureHeader || 'x-gitspace-signature-256').trim().toLowerCase();
+    trigger = { kind: 'webhook', auth: trigger.auth, ...(secretName ? { secretName } : {}), signatureHeader };
+  }
   const offered = automationConditionKinds(trigger);
   const conditions = draft.conditions.map((condition): AutomationCondition => {
     if ('mode' in condition && condition.mode === 'none') return { ...condition, values: [] };
@@ -313,7 +321,7 @@ function checkDraft(draft: AutomationDraftInput): AutomationDraft {
   const action = AutomationActionSchema.parse(draft.action);
   const event = trigger.kind === 'github' || trigger.kind === 'label';
   if (action.kind === 'sendToLinked' && !event) refuse('action.kind', 'Sending to the linked workspace needs a GitHub event or label: a schedule, manual run or watched repository has no pull request or issue');
-  if (action.kind === 'startWorkspace' && !event && trigger.kind !== 'watch') refuse('action.kind', 'Starting a workspace needs a GitHub event, a label or a watched repository: a schedule or manual run starts none');
+  if (action.kind === 'startWorkspace' && !event && trigger.kind !== 'watch' && trigger.kind !== 'webhook') refuse('action.kind', 'Starting a workspace needs a GitHub event, a label, a watched repository or a webhook: a schedule or manual run starts none');
   if (action.kind === 'startWorkspace' && action.mode === null && trigger.kind !== 'label') refuse('action.mode', 'Choose the mode the workspace starts in; only a label trigger starts in the label\'s mode');
   if (action.kind === 'codemode') {
     const analysis = analyzeCodemodeScript(action.code, action.allow);
@@ -535,8 +543,8 @@ interface Automation {
 type Firing =
   | { trigger: 'schedule'; scheduledFor: number }
   | { trigger: 'manual'; requestedBy: string }
+  | { trigger: 'webhook'; deliveryId: string; eventName: string; bodyText: string; authKind: string }
   | { trigger: 'event'; event: AutomationEvent; replayedBy: string | null };
-
 /** The workspace an event's subject reaches, and how. */
 interface LinkedTarget { workspaceId: string; name: string; source: AutomationLinkSource; detail: string }
 
@@ -627,7 +635,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           id TEXT PRIMARY KEY,
           automation_id TEXT NOT NULL,
           automation_name TEXT NOT NULL,
-          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer')),
+          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook')),
           kind TEXT NOT NULL CHECK (kind IN ('message', 'start', 'notice')),
           event TEXT,
           subject_json TEXT,
@@ -756,6 +764,52 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     for (const [column, type] of [['batch_key', 'TEXT'], ['events_json', 'TEXT'], ['deliver_at', 'INTEGER'], ['when_busy', 'TEXT'], ['head_sha', 'TEXT'], ['settle_json', 'TEXT']]) {
       if (recorded.length > 0 && !recorded.includes(column)) sql.exec(`ALTER TABLE automation_runs ADD COLUMN ${column} ${type}`);
     }
+    const runTableSql = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_runs'").toArray()[0]?.sql ?? '';
+    if (runTableSql && !runTableSql.includes("'webhook'")) {
+      this.ctx.storage.transactionSync(() => sql.exec(`
+        DROP INDEX IF EXISTS automation_runs_automation;
+        DROP INDEX IF EXISTS automation_runs_state;
+        ALTER TABLE automation_runs RENAME TO automation_runs_pre_webhook;
+        CREATE TABLE automation_runs(
+          id TEXT PRIMARY KEY,
+          automation_id TEXT NOT NULL,
+          automation_name TEXT NOT NULL,
+          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook')),
+          kind TEXT NOT NULL CHECK (kind IN ('message', 'start', 'notice')),
+          event TEXT,
+          subject_json TEXT,
+          event_json TEXT,
+          checks_json TEXT NOT NULL,
+          start_json TEXT,
+          state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'finished', 'skipped', 'failed')),
+          workspace_id TEXT,
+          target_name TEXT NOT NULL,
+          message TEXT NOT NULL,
+          outcome TEXT,
+          timeline_json TEXT NOT NULL,
+          scheduled_for INTEGER NOT NULL,
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          finished_at INTEGER,
+          submitted INTEGER NOT NULL DEFAULT 0,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          retry_at INTEGER,
+          phase TEXT,
+          skip_reason TEXT,
+          batch_key TEXT,
+          events_json TEXT,
+          deliver_at INTEGER,
+          when_busy TEXT,
+          head_sha TEXT,
+          settle_json TEXT
+        );
+        INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, started_at, finished_at, submitted, attempts, retry_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha, settle_json)
+          SELECT id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, started_at, finished_at, submitted, attempts, retry_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha, settle_json FROM automation_runs_pre_webhook;
+        DROP TABLE automation_runs_pre_webhook;
+        CREATE INDEX IF NOT EXISTS automation_runs_automation ON automation_runs(automation_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS automation_runs_state ON automation_runs(state, created_at);
+      `));
+    }
     if (automations.length > 0) {
       for (const row of sql.exec<{ id: string; conditions_json: string }>(`SELECT id, conditions_json FROM automations WHERE conditions_json LIKE '%"kind":"author"%'`).toArray()) {
         sql.exec('UPDATE automations SET conditions_json=? WHERE id=?', JSON.stringify(z.array(z.unknown()).parse(JSON.parse(row.conditions_json)).flatMap(entry => {
@@ -881,7 +935,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const row = this.requiredAutomation(input.automationId);
       if (row.proposal_json !== null) refuse('proposal', 'Approve this automation before it runs');
       const automation = this.automation(row);
-      if (automation.trigger.kind === 'github' || automation.trigger.kind === 'label') refuse('trigger', 'This automation runs on GitHub events: test it with a past event, then choose Run it');
+      if (automation.trigger.kind === 'github' || automation.trigger.kind === 'label' || automation.trigger.kind === 'webhook') refuse('trigger', automation.trigger.kind === 'webhook' ? 'This automation runs on inbound HTTP POST webhooks to its webhook endpoint' : 'This automation runs on GitHub events: test it with a past event, then choose Run it');
       const active = this.activeRun(automation.id);
       if (active) throw new AutomationRefusal({ kind: 'alreadyRunning', automationId: automation.id, runId: active.id });
       const now = Date.now();
@@ -1785,22 +1839,25 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const scheduledFor = firing.trigger === 'schedule' ? firing.scheduledFor : now;
     const first = firing.trigger === 'schedule' ? `Scheduled for ${utcLabel(scheduledFor)}`
       : firing.trigger === 'manual' ? `Started by ${firing.requestedBy}`
-        : firing.replayedBy === null ? 'Delivery received' : `Run it by ${firing.replayedBy} on ${events.length > 1 ? `${events.length} events received from` : 'a delivery received'} ${utcLabel(firing.event.receivedAt)}`;
+        : firing.trigger === 'webhook' ? `Webhook received (${firing.eventName}, ${firing.authKind}, delivery ${firing.deliveryId.slice(0, 16)})`
+          : firing.replayedBy === null ? 'Delivery received' : `Run it by ${firing.replayedBy} on ${events.length > 1 ? `${events.length} events received from` : 'a delivery received'} ${utcLabel(firing.event.receivedAt)}`;
     const today = this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE automation_id=? AND created_at >= ? AND state != 'skipped'", automation.id, utcDay(now));
-    const skippedFor = plan.ended === null && firing.trigger !== 'event' && this.activeRun(automation.id) ? 'Skipped: its previous run is still working'
+    const skippedFor = plan.ended === null && firing.trigger !== 'event' && firing.trigger !== 'webhook' && this.activeRun(automation.id) ? 'Skipped: its previous run is still working'
       : plan.ended === null && today >= this.settings().dailyRunCap ? 'Skipped: daily run cap' : null;
     const ended: RunPlan['ended'] = plan.ended ?? (skippedFor === null ? null : { state: 'skipped', outcome: skippedFor });
     const subject = event?.subjects[0];
     const waiting = batch !== null && subject ? `Waiting for more events on ${automationSubjectName(subject)}: delivered 90 s after the latest, at most 10 minutes after this one` : 'Queued';
     const labels = [first, ...plan.timeline, ended?.outcome ?? waiting];
     const timeline: Timeline = labels.map(label => ({ at: now, label }));
-    const trigger = event === null ? firing.trigger === 'schedule' ? 'schedule' : 'manual' : automation.trigger.kind === 'label' ? 'label' : 'github';
+    const trigger = firing.trigger === 'webhook' ? 'webhook'
+      : event === null ? (firing.trigger === 'schedule' ? 'schedule' : 'manual')
+        : automation.trigger.kind === 'label' ? 'label' : 'github';
     const message = event !== null && ended === null && automation.action.kind !== 'codemode' ? eventMessage(id, automation, events, null) : plan.message;
     const whenBusy = plan.kind !== 'message' ? null : 'when' in automation.action && automation.action.when === 'queue' ? 'followUp' : 'steer';
     this.ctx.storage.sql.exec(`
       INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, finished_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, id, automation.id, automation.name, trigger, plan.kind, event === null ? null : automationEventName(event), subject ? JSON.stringify(subject) : null,
+    `, id, automation.id, automation.name, trigger, plan.kind, firing.trigger === 'webhook' ? firing.eventName : event === null ? null : automationEventName(event), subject ? JSON.stringify(subject) : null,
     event === null ? null : JSON.stringify(event), JSON.stringify(plan.checks), plan.start === null ? null : JSON.stringify(plan.start), ended?.state ?? 'queued',
     plan.ended === null || plan.phase !== null ? plan.workspaceId : null, plan.targetName, message, ended?.outcome ?? null, JSON.stringify(timeline),
     scheduledFor, now, ended === null ? null : now, plan.phase, ended?.skipReason ?? null,
@@ -2496,6 +2553,228 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         return { ...failedPlan(outcome, 'finished'), checks, timeline: [...timeline, outcome], would: outcome, workspaceId: targetId, targetName: targetLabel };
       }
     }
+  }
+
+  /** Reads webhook trigger auth configuration for an enabled, approved webhook automation (null if absent or disabled). */
+  getWebhookConfig(input: { projectId: string; automationId: string }): {
+    id: string;
+    name: string;
+    auth: 'hmac-sha256' | 'oidc-or-hmac';
+    secretName: string | null;
+    signatureHeader: string;
+  } | null {
+    this.ensureProject(input.projectId);
+    const row = this.rows<AutomationRow>('SELECT * FROM automations WHERE id=? AND enabled=1 AND proposal_json IS NULL', input.automationId)[0];
+    if (!row) return null;
+    const automation = this.automation(row);
+    if (automation.trigger.kind !== 'webhook') return null;
+    return {
+      id: automation.id,
+      name: automation.name,
+      auth: automation.trigger.auth,
+      secretName: automation.trigger.secretName ?? null,
+      signatureHeader: automation.trigger.signatureHeader,
+    };
+  }
+
+  /** Delivers an edge-authenticated inbound HTTP webhook into one `trigger: webhook` automation.
+   * Enforces 5-min delivery dedupe, causal hop-depth ≤ 1, 4-layer loop guard on wake actions,
+   * `<untrusted_webhook_data>` framing, and optional synchronous codemode handshake responses (Slack/SharePoint). */
+  async deliverWebhook(inputJson: string): Promise<string> {
+    const input = JSON.parse(inputJson) as {
+      projectId: string;
+      automationId: string;
+      deliveryId: string;
+      eventName: string;
+      authKind: string;
+      hopDepth: number;
+      channel: string;
+      headers: Record<string, string>;
+      query: Record<string, string>;
+      body: unknown;
+      bodyText: string;
+    };
+    const projectId = this.ensureProject(input.projectId);
+    const row = this.rows<AutomationRow>('SELECT * FROM automations WHERE id=? AND enabled=1 AND proposal_json IS NULL', input.automationId)[0];
+    if (!row) return JSON.stringify({ ok: false, status: 404, summary: 'Webhook automation not found or disabled' });
+    const automation = this.automation(row);
+    if (automation.trigger.kind !== 'webhook') return JSON.stringify({ ok: false, status: 404, summary: 'Automation is not a webhook trigger' });
+
+    const now = Date.now();
+    if (this.codemodeState.checkAndRecordWebhookDedupe(automation.id, input.deliveryId, now)) {
+      return JSON.stringify({ ok: true, status: 200, deduplicated: true, summary: 'Duplicate webhook delivery ignored (5 min window)' });
+    }
+
+    const firing: Firing = {
+      trigger: 'webhook',
+      deliveryId: input.deliveryId,
+      eventName: input.eventName,
+      bodyText: input.bodyText,
+      authKind: input.authKind,
+    };
+
+    let plan: RunPlan;
+    let syncStatus = 200;
+    let syncResponse: unknown = undefined;
+
+    if (automation.action.kind === 'codemode') {
+      const actionConfig = automation.action;
+      const priorState = this.codemodeState.getState(automation.id, input.channel);
+      const services = this.buildCodemodeServices(projectId, automation.id, null, null);
+      const result = await executeCodemodeUnit({
+        loader: this.env.CODEMODE_LOADER,
+        manifest: {
+          code: actionConfig.code,
+          allow: actionConfig.allow,
+          maxModelCalls: actionConfig.maxModelCalls,
+          timeoutMs: actionConfig.timeoutMs,
+          ...(actionConfig.explanation ? { explanation: actionConfig.explanation } : {}),
+        },
+        entry: 'onEvent',
+        input: {
+          kind: 'webhook',
+          deliveryId: input.deliveryId,
+          event: input.eventName,
+          auth: input.authKind,
+          channel: input.channel,
+          headers: input.headers,
+          query: input.query,
+          body: input.body,
+        },
+        state: priorState,
+        meta: {
+          projectId,
+          workspaceId: null,
+          unitId: automation.id,
+          channel: input.channel,
+          linked: null,
+          dryRun: false,
+        },
+        services,
+      });
+      const finishedAt = Date.now();
+      if (!result.ok) {
+        const summary = `Failed: ${result.error}`;
+        this.codemodeState.recordReceipt({
+          id: crypto.randomUUID(), unitId: automation.id, channel: input.channel, trigger: `webhook:${input.eventName}`,
+          outcome: 'failed', summary: summary.slice(0, 400), durationMs: result.durationMs,
+          modelCalls: result.modelCalls, stateChanged: false, timerKey: null, actionKind: null,
+          branchNodeId: null, calls: [...result.calls], at: finishedAt,
+        });
+        plan = failedPlan(summary);
+        syncStatus = 500;
+      } else {
+        const parsed = CodemodeAutomationStepResultSchema.safeParse(result.value ?? {});
+        if (!parsed.success) {
+          plan = failedPlan(`Failed: invalid codemode return (${parsed.error.issues[0]?.message ?? 'schema mismatch'})`);
+          syncStatus = 500;
+        } else {
+          const step = parsed.data;
+          syncStatus = step.status ?? 200;
+          syncResponse = step.response;
+          const targetChannel = step.channel ?? input.channel;
+          const directives = [...(step.timer ? [step.timer] : []), ...(step.timers ?? [])];
+          let summary = step.summary ?? step.reason ?? (step.action ? `Webhook codemode returned ${step.action.kind}` : directives.length > 0 ? 'Debounced by codemode timer' : 'Handled webhook');
+          let stateChanged = false;
+          let timerKey: string | null = null;
+          this.ctx.storage.transactionSync(() => {
+            if (step.state !== undefined) stateChanged = this.codemodeState.setState(automation.id, targetChannel, step.state, summary, finishedAt);
+            if (directives.length > 0) timerKey = this.codemodeState.applyTimers(automation.id, targetChannel, directives, finishedAt);
+          });
+          const permError = codemodeActionPermitted(step.action, actionConfig.allow);
+          if (permError !== null) {
+            plan = failedPlan(`Failed: ${permError}`);
+          } else if (!step.action) {
+            const outcome: CodemodeStepReceipt['outcome'] = timerKey ? 'debounced' : syncResponse !== undefined ? 'responded' : 'skipped';
+            this.codemodeState.recordReceipt({
+              id: crypto.randomUUID(), unitId: automation.id, channel: targetChannel, trigger: `webhook:${input.eventName}`,
+              outcome, summary: summary.slice(0, 400), durationMs: result.durationMs,
+              modelCalls: result.modelCalls, stateChanged, timerKey, actionKind: null,
+              branchNodeId: step.branchNodeId ?? null, calls: [...result.calls], at: finishedAt,
+            });
+            plan = failedPlan(summary, 'skipped');
+          } else {
+            const guard = this.codemodeState.checkAndRecordWake(automation.id, targetChannel, {
+              hopDepth: input.hopDepth,
+              now: finishedAt,
+              maxHopDepth: 1,
+              cooldownMs: 30_000,
+              maxPerHour: 20,
+              maxUnattendedStreak: 5,
+            });
+            if (!guard.allowed) {
+              summary = `Loop guard (${guard.code}): ${guard.message}`;
+              this.codemodeState.recordReceipt({
+                id: crypto.randomUUID(), unitId: automation.id, channel: targetChannel, trigger: `webhook:${input.eventName}`,
+                outcome: 'skipped', summary: summary.slice(0, 400), durationMs: result.durationMs,
+                modelCalls: result.modelCalls, stateChanged, timerKey, actionKind: null,
+                branchNodeId: step.branchNodeId ?? null, calls: [...result.calls], at: finishedAt,
+              });
+              plan = failedPlan(summary, 'skipped');
+            } else {
+              const framedAction = 'instruction' in step.action
+                ? { ...step.action, instruction: `[Webhook · ${automation.name} · ${input.eventName} · delivery ${input.deliveryId}]\n<untrusted_webhook_data>\n${step.action.instruction}\n</untrusted_webhook_data>` }
+                : step.action;
+              this.codemodeState.recordReceipt({
+                id: crypto.randomUUID(), unitId: automation.id, channel: targetChannel, trigger: `webhook:${input.eventName}`,
+                outcome: 'acted', summary: summary.slice(0, 400), durationMs: result.durationMs,
+                modelCalls: result.modelCalls, stateChanged, timerKey, actionKind: step.action.kind,
+                branchNodeId: step.branchNodeId ?? null, calls: [...result.calls], at: finishedAt,
+              });
+              plan = await this.planFromCodemodeAction(projectId, automation, framedAction, null, null, false, summary, [], [summary]);
+            }
+          }
+        }
+      }
+    } else {
+      const guard = this.codemodeState.checkAndRecordWake(automation.id, input.channel, {
+        hopDepth: input.hopDepth,
+        now,
+        maxHopDepth: 1,
+        cooldownMs: 30_000,
+        maxPerHour: 20,
+        maxUnattendedStreak: 5,
+      });
+      if (!guard.allowed) {
+        plan = failedPlan(`Loop guard (${guard.code}): ${guard.message}`, 'skipped');
+      } else {
+        const rendered = renderAutomationInstruction(automation.action.instruction, {
+          'automation.name': automation.name,
+          'webhook.delivery_id': input.deliveryId,
+          'webhook.event': input.eventName,
+          'webhook.body': input.bodyText.slice(0, 12_000),
+        });
+        const framed = `[Webhook · ${automation.name} · ${input.eventName} · delivery ${input.deliveryId}]\n<untrusted_webhook_data>\n${rendered}\n</untrusted_webhook_data>`;
+        if (automation.action.kind === 'messageProjectAgent') {
+          plan = { checks: [], ended: null, kind: 'message', workspaceId: projectId, targetName: 'the project agent', message: framed, phase: null, start: null, sendsTo: null, timeline: [], would: 'Would message the project agent' };
+        } else if (automation.action.kind === 'messageWorkspace') {
+          plan = { checks: [], ended: null, kind: 'message', workspaceId: automation.action.workspaceId, targetName: automation.targetName, message: framed, phase: null, start: null, sendsTo: automation.action.workspaceId, timeline: [], would: `Would message ${automation.targetName}` };
+        } else if (automation.action.kind === 'startWorkspace') {
+          const mode = automation.action.mode ?? 'code';
+          const name = `${mode}-wh-${input.deliveryId.toLowerCase().replace(/[^a-z0-9]+/gu, '').slice(0, 12) || 'event'}`;
+          plan = {
+            checks: [], ended: null, kind: 'start', workspaceId: cloudResourceId(name), targetName: name, message: framed, phase: mode, sendsTo: null,
+            start: { name, mode, role: automation.action.role ?? null, subject: { kind: 'branch', number: null, branch: name, title: `Webhook ${input.eventName}`, url: null }, repository: null, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name },
+            timeline: [], would: `Would start ${name}`,
+          };
+        } else {
+          plan = failedPlan('Skipped: unsupported action for webhook trigger', 'skipped');
+        }
+      }
+    }
+
+    const reached = await this.reach(projectId, automation, plan);
+    const runId = this.ctx.storage.transactionSync(() => this.recordRun(automation, firing, reached, Date.now()));
+    await this.changed(projectId);
+    await this.reschedule();
+    return JSON.stringify({
+      ok: syncStatus < 500,
+      status: syncStatus,
+      runId,
+      outcome: reached.ended?.state ?? 'queued',
+      summary: reached.ended?.outcome ?? 'Queued',
+      ...(syncResponse !== undefined ? { response: syncResponse } : {}),
+    });
   }
 }
 

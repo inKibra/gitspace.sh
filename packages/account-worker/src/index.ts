@@ -1264,8 +1264,108 @@ export default {
       const query: Record<string, string> = {};
       url.searchParams.forEach((value, key) => { query[key] = value; });
       const channel = request.headers.get('x-gitspace-channel') ?? url.searchParams.get('channel') ?? 'default';
-      const result = JSON.parse(await space.spaceApiInvoke(undefined, JSON.stringify({ route, method: request.method, channel, query, body, caller }))) as { status: number; headers: Record<string, string>; body: unknown };
+      const safeApiHeaders: Record<string, string> = {};
+      for (const h of ['x-gitspace-hop-depth', 'x-gitspace-delivery', 'x-request-id', 'content-type']) {
+        const v = request.headers.get(h);
+        if (v !== null) safeApiHeaders[h] = v.slice(0, 200);
+      }
+      const result = JSON.parse(await space.spaceApiInvoke(undefined, JSON.stringify({ route, method: request.method, channel, query, headers: safeApiHeaders, body, caller }))) as { status: number; headers: Record<string, string>; body: unknown };
       return Response.json(result.body, { status: result.status, headers: { 'cache-control': 'no-store', ...result.headers } });
+    }
+    const projectWebhookMatch = /^\/api\/projects\/([^/]+)\/webhooks\/([^/]+)$/u.exec(url.pathname);
+    if (projectWebhookMatch) {
+      if (request.method !== 'POST') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Project webhooks require POST');
+      const projectId = decodeURIComponent(projectWebhookMatch[1]!);
+      const automationId = decodeURIComponent(projectWebhookMatch[2]!);
+      const rawBytes = new Uint8Array(await request.arrayBuffer());
+      const WEBHOOK_MAX_BYTES = 256 * 1024;
+      if (rawBytes.byteLength > WEBHOOK_MAX_BYTES) {
+        return jsonError(413, 'WEBHOOK_TOO_LARGE', 'Webhook payload exceeds 256 KiB limit');
+      }
+      const automations = accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${projectId}`);
+      const config = await automations.getWebhookConfig({ projectId, automationId });
+      if (!config) return jsonError(404, 'WEBHOOK_NOT_FOUND', 'Webhook automation not found or disabled');
+
+      // Mandatory edge auth BEFORE entering the isolate: HMAC-SHA256 (verified inside ProjectSecretsDO) or ES256 OIDC JWT.
+      let authKind: string | null = null;
+      const authHeader = request.headers.get('authorization');
+      if (config.auth === 'oidc-or-hmac' && authHeader?.toLowerCase().startsWith('bearer ')) {
+        // Extract workspaceId claim (unverified) only to route to that workspace's SpaceAuthorityDO for full ES256 JWKS verification.
+        try {
+          const parts = authHeader.slice(7).trim().split('.');
+          if (parts.length === 3) {
+            const payloadJson = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(parts[1]!.replace(/-/gu, '+').replace(/_/gu, '/')), c => c.charCodeAt(0)))) as { workspace_id?: string; project_id?: string };
+            if (payloadJson.workspace_id && payloadJson.project_id === projectId) {
+              const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${payloadJson.workspace_id}`);
+              const verified = await space.spaceApiVerifyOidc(undefined, authHeader, url.origin);
+              if (verified && verified.projectId === projectId) {
+                authKind = `oidc:${verified.sub}`;
+              }
+            }
+          }
+        } catch { /* fall through to HMAC or 401 */ }
+      }
+      if (!authKind) {
+        if (!config.secretName) {
+          return jsonError(401, 'WEBHOOK_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or configured HMAC signing secret required');
+        }
+        const sigVal = request.headers.get(config.signatureHeader);
+        const tsVal = request.headers.get('x-gitspace-timestamp') ?? request.headers.get('x-slack-request-timestamp');
+        const check = await accountObject(env.PROJECT_SECRETS, env.ACCOUNT_ID).verifyWebhookHmac({
+          projectId,
+          secretName: config.secretName,
+          payloadBytes: rawBytes,
+          signatureHeader: sigVal,
+          timestampHeader: tsVal,
+        });
+        if (!check.ok) {
+          return jsonError(401, 'WEBHOOK_UNAUTHORIZED', check.reason);
+        }
+        authKind = `hmac-sha256:${config.secretName}`;
+      }
+
+      // Strip auth & signing headers before exposing headers to isolate code.
+      const strippedHeaders = new Set(['authorization', 'cookie', 'set-cookie', config.signatureHeader.toLowerCase(), 'x-gitspace-device']);
+      const safeHeaders: Record<string, string> = {};
+      request.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (!strippedHeaders.has(lower)) safeHeaders[lower] = value.slice(0, 500);
+      });
+      const query: Record<string, string> = {};
+      url.searchParams.forEach((value, key) => { query[key] = value; });
+      const bodyText = new TextDecoder().decode(rawBytes);
+      let body: unknown = null;
+      if (rawBytes.byteLength > 0) {
+        try { body = JSON.parse(bodyText); } catch { body = bodyText; }
+      }
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', rawBytes));
+      const bodyHash = [...digest].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+      const deliveryId = request.headers.get('x-gitspace-delivery')
+        ?? request.headers.get('x-request-id')
+        ?? request.headers.get('x-github-delivery')
+        ?? `sha256:${bodyHash}`;
+      const eventName = request.headers.get('x-gitspace-event')
+        ?? request.headers.get('x-github-event')
+        ?? (typeof body === 'object' && body !== null && 'type' in body && typeof (body as { type?: unknown }).type === 'string' ? (body as { type: string }).type : 'webhook');
+      const rawHop = request.headers.get('x-gitspace-hop-depth');
+      const hopDepth = rawHop !== undefined && rawHop !== null && Number.isFinite(Number(rawHop)) ? Math.max(0, Math.floor(Number(rawHop))) : 0;
+      const channel = request.headers.get('x-gitspace-channel') ?? url.searchParams.get('channel') ?? 'default';
+
+      const res = JSON.parse(await automations.deliverWebhook(JSON.stringify({
+        projectId,
+        automationId,
+        deliveryId,
+        eventName: eventName.slice(0, 80),
+        authKind,
+        hopDepth,
+        channel: channel.slice(0, 120),
+        headers: safeHeaders,
+        query,
+        body,
+        bodyText,
+      }))) as { ok: boolean; status: number; deduplicated?: boolean; runId?: string; outcome?: string; summary?: string; response?: unknown };
+      const payload = res.response !== undefined ? res.response : { ok: res.ok, deduplicated: res.deduplicated ?? false, runId: res.runId ?? null, outcome: res.outcome ?? null, summary: res.summary ?? null };
+      return Response.json(payload, { status: res.status, headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/v1/accounts/bootstrap' || url.pathname === '/v1/accounts/recover') {
       const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'authorization, content-type', 'cache-control': 'private, no-store' };

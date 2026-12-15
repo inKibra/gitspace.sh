@@ -1299,6 +1299,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
   /** Submits `input` as `actor`'s prompt. */
   private async submitPrompt(input: RuntimeSubmitInput, actor: TurnActor) {
+    if (actor.principalId !== SYSTEM_TURN_ACTOR.principalId) {
+      try { this.spaceApiController({ projectId: input.projectId, workspaceId: input.workspaceId }).api.recordHumanInteraction(); } catch { /* ignore when space_api not yet initialized */ }
+    }
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
     await this.emitPrompterNotice(runtime, input, input.requestId, actor);
@@ -2222,6 +2225,28 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const { api, id } = this.spaceApiController(identity);
     const res = await api.handleRequest({ request, services: this.spaceApiServices(id) });
     await this.scheduleAlarm('space-api', api.nextTimerAt());
+    if (res.action) {
+      const callerLabel = request.caller
+        ? (request.caller.kind === 'oidc' ? request.caller.sub : `person:${request.caller.subject}`)
+        : 'anonymous';
+      if (res.action.kind === 'setPhase') {
+        await this.setWorkspacePhase({ projectId: id.projectId, workspaceId: id.workspaceId }, res.action.phase);
+      } else if (res.action.kind === 'messageWorkspace') {
+        const framed = [
+          `[Space API self-wake · route: ${request.method.toUpperCase()} ${request.route} · channel: ${res.channel ?? 'default'} · caller: ${callerLabel}]`,
+          '<untrusted_space_api_event>',
+          res.action.instruction,
+          '</untrusted_space_api_event>',
+        ].join('\n');
+        const parsedId = RuntimeIdentitySchema.parse({ projectId: id.projectId, workspaceId: id.workspaceId });
+        await this.submitPrompt({
+          ...parsedId,
+          requestId: `space-api:${res.receipt.id}`,
+          text: framed,
+          whenBusy: res.action.when === 'steer' ? 'steer' : 'followUp',
+        }, SYSTEM_TURN_ACTOR);
+      }
+    }
     return JSON.stringify(res);
   }
 

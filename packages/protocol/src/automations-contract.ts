@@ -300,6 +300,13 @@ export const AutomationTriggerSchema = z.discriminatedUnion('kind', [
   /** A repository publishing something: `repository` null watches the project's own repository, or its upstream parent
    * when it is a fork; any other is an `owner/name` the account can read. */
   z.object({ kind: z.literal('watch').describe('When a repository publishes a release, tag or deployment.'), repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, 'A watched repository is owner/name').nullable().describe('owner/name of a repository the account can read; null for the project\'s own, or its upstream when it is a fork.'), on: AutomationWatchOnSchema.describe('What to watch for.'), every: AutomationWatchEverySchema.describe('How often to check.') }).strict(),
+  /** An authenticated inbound HTTP POST webhook (mandatory HMAC-SHA256 via a project secret, or ES256 OIDC JWT). */
+  z.object({
+    kind: z.literal('webhook').describe('On authenticated inbound HTTP POST webhooks.'),
+    auth: z.enum(['hmac-sha256', 'oidc-or-hmac']).default('hmac-sha256').describe('Mandatory edge authentication: hmac-sha256 (project secret) or oidc-or-hmac (accepts HMAC or a project-scoped ES256 OIDC JWT).'),
+    secretName: z.string().min(1).max(120).optional().describe('Project secret name in Secrets & values used to verify HMAC-SHA256 signatures (required when auth is hmac-sha256).'),
+    signatureHeader: z.string().min(1).max(80).default('x-gitspace-signature-256').describe('HTTP header carrying the HMAC-SHA256 signature (e.g. x-gitspace-signature-256, x-hub-signature-256, x-slack-signature).'),
+  }).strict(),
 ]).describe('What starts the automation.');
 export type AutomationTrigger = z.infer<typeof AutomationTriggerSchema>;
 export type AutomationTriggerKind = AutomationTrigger['kind'];
@@ -464,6 +471,12 @@ export function automationFields(trigger: AutomationTrigger): readonly Automatio
     case 'manual': return [NAME_FIELD, { path: 'requested_by', label: 'Requested by' }];
     case 'label': return [...EVENT_COMMON_FIELDS, { path: 'label.name', label: 'Label' }];
     case 'watch': return [NAME_FIELD, { path: 'repository.full_name', label: 'Repository' }, ...AUTOMATION_WATCH_FIELDS[trigger.on]];
+    case 'webhook': return [
+      NAME_FIELD,
+      { path: 'webhook.delivery_id', label: 'Delivery ID' },
+      { path: 'webhook.event', label: 'Webhook event' },
+      { path: 'webhook.body', label: 'Webhook payload' },
+    ];
     case 'github': {
       const [first, ...rest] = trigger.events;
       const shared = first ? AUTOMATION_EVENT_FIELDS[first.event].filter(field => rest.every(entry => AUTOMATION_EVENT_FIELDS[entry.event].some(other => other.path === field.path))) : [];
@@ -646,7 +659,7 @@ export const AutomationRunViewCodec = wire.object({
   projectId: wire.string,
   automationId: wire.string,
   automationName: wire.string,
-  trigger: wire.enum(['schedule', 'manual', 'github', 'label', 'timer']),
+  trigger: wire.enum(['schedule', 'manual', 'github', 'label', 'timer', 'webhook']),
   /** The GitHub event and action, `pull_request.opened`; null for a schedule or manual run. */
   event: wire.nullable(wire.string),
   subject: wire.nullable(AutomationSubjectCodec),

@@ -149,11 +149,31 @@ export const CodemodeAutomationStepResultSchema = z.object({
   timer: CodemodeTimerDirectiveSchema.nullish(),
   timers: z.array(CodemodeTimerDirectiveSchema).max(CODEMODE_MAX_TIMERS_PER_STEP).optional(),
   action: CodemodeReturnedActionSchema.nullish(),
+  /** Optional synchronous HTTP response for webhook handshakes (e.g. Slack url_verification, SharePoint validationToken). */
+  status: z.number().int().min(200).max(599).optional(),
+  response: z.unknown().optional(),
   summary: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
   reason: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
   branchNodeId: z.string().min(1).max(64).optional(),
 }).strict();
 export type CodemodeAutomationStepResult = z.infer<typeof CodemodeAutomationStepResultSchema>;
+
+/** Self-scoped declarative action a workspace Space API handler may return when `allow.workspaces` permits it.
+ * Strictly bound to the Space API's own workspace (no cross-workspace targeting, and `setPhase` never allows `ship`). */
+export const SpaceApiSelfActionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('messageWorkspace'),
+    instruction: z.string().min(1).max(16_000),
+    /** Defaults to `queue` so rapid self-wakes coalesce cleanly behind an active turn instead of interrupting. */
+    when: z.enum(['queue', 'steer']).default('queue'),
+  }).strict(),
+  z.object({
+    kind: z.literal('setPhase'),
+    /** Automated self-wake can move among plan / work (`code`) / review; moving to `ship` always requires a person. */
+    phase: z.enum(['plan', 'code', 'review']),
+  }).strict(),
+]);
+export type SpaceApiSelfAction = z.infer<typeof SpaceApiSelfActionSchema>;
 
 /** What a workspace Space API handler (`onRequest` / `onTimer`) returns. */
 export const CodemodeApiStepResultSchema = z.object({
@@ -164,6 +184,8 @@ export const CodemodeApiStepResultSchema = z.object({
   status: z.number().int().min(200).max(599).default(200),
   headers: z.record(z.string(), z.string()).optional(),
   response: z.unknown().optional(),
+  /** Optional loop-guarded self-action (opt-in via `allow.workspaces`, defaults to disabled). */
+  action: SpaceApiSelfActionSchema.nullish(),
   summary: z.string().max(CODEMODE_MAX_SUMMARY_CHARS).optional(),
   branchNodeId: z.string().min(1).max(64).optional(),
 }).strict();
@@ -443,9 +465,12 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
 }
 
 /** Validates whether a returned declarative action is permitted by `allow.workspaces`. */
-export function codemodeActionPermitted(action: CodemodeReturnedAction | null | undefined, allow: CodemodeAllow): string | null {
+export function codemodeActionPermitted(action: CodemodeReturnedAction | SpaceApiSelfAction | null | undefined, allow: CodemodeAllow): string | null {
   if (!action) return null;
   if (action.kind === 'setPhase') {
+    if ((action.phase as string) === 'ship') {
+      return 'Automated setPhase cannot move a workspace into ship; moving to ship requires a person';
+    }
     return allow.workspaces === 'manage-phase-and-wake'
       ? null
       : 'Returning setPhase requires allow.workspaces = "manage-phase-and-wake"';

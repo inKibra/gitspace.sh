@@ -13,17 +13,17 @@ export const MODE_LABEL: Record<AutomationMode, string> = { plan: 'Plan', code: 
 export const MODE_COLOR: Record<AutomationMode, 'indigo' | 'emerald' | 'violet' | 'amber'> = { plan: 'indigo', code: 'emerald', review: 'violet', ship: 'amber' };
 /** The actions a workspace's phase limits: the others start a workspace or message the project agent. */
 export const PHASE_ACTIONS: readonly AutomationAction['kind'][] = ['sendToLinked', 'messageWorkspace'];
-export const TRIGGER_KINDS: readonly AutomationTriggerKind[] = ['github', 'label', 'watch', 'schedule', 'manual'];
-export const TRIGGER_OPTION_LABEL: Record<AutomationTriggerKind, string> = { github: 'GitHub event', label: 'Label added', watch: 'Watch a repository', schedule: 'Schedule', manual: 'Manual only' };
+export const TRIGGER_KINDS: readonly AutomationTriggerKind[] = ['github', 'label', 'watch', 'webhook', 'schedule', 'manual'];
+export const TRIGGER_OPTION_LABEL: Record<AutomationTriggerKind, string> = { github: 'GitHub event', label: 'Label added', watch: 'Watch a repository', webhook: 'Inbound webhook', schedule: 'Schedule', manual: 'Manual only' };
 /** What an instruction's placeholders are checked against, in the editor's refusal. */
-export const TRIGGER_NOUN: Record<AutomationTriggerKind, string> = { github: 'the chosen events', label: 'a label event', watch: 'what is watched', schedule: 'a schedule', manual: 'a manual run' };
-export const OFF_NOTE: Record<AutomationTriggerKind, string> = { github: 'Off: events are not recorded as runs', label: 'Off: events are not recorded as runs', watch: 'Off: its repository is not watched', schedule: 'Off: its schedule starts no runs', manual: 'Off: it starts no runs' };
+export const TRIGGER_NOUN: Record<AutomationTriggerKind, string> = { github: 'the chosen events', label: 'a label event', watch: 'what is watched', webhook: 'an inbound webhook', schedule: 'a schedule', manual: 'a manual run' };
+export const OFF_NOTE: Record<AutomationTriggerKind, string> = { github: 'Off: events are not recorded as runs', label: 'Off: events are not recorded as runs', watch: 'Off: its repository is not watched', webhook: 'Off: inbound webhook requests return 404', schedule: 'Off: its schedule starts no runs', manual: 'Off: it starts no runs' };
 export type ActionKind = AutomationAction['kind'];
 const EVENT_ACTION_KINDS: readonly ActionKind[] = ['startWorkspace', 'sendToLinked', 'messageWorkspace', 'messageProjectAgent', 'codemode'];
 const MESSAGE_ACTION_KINDS: readonly ActionKind[] = ['messageWorkspace', 'messageProjectAgent', 'codemode'];
 /** Sending to the linked workspace needs the pull request, issue or branch an event is about; a watched release, tag
- * or deployment can start a workspace of its own. */
-export const TRIGGER_ACTIONS: Record<AutomationTriggerKind, readonly ActionKind[]> = { github: EVENT_ACTION_KINDS, label: EVENT_ACTION_KINDS, watch: ['startWorkspace', 'messageWorkspace', 'messageProjectAgent', 'codemode'], schedule: MESSAGE_ACTION_KINDS, manual: MESSAGE_ACTION_KINDS };
+ * or deployment (or an authenticated webhook) can start a workspace of its own. */
+export const TRIGGER_ACTIONS: Record<AutomationTriggerKind, readonly ActionKind[]> = { github: EVENT_ACTION_KINDS, label: EVENT_ACTION_KINDS, watch: ['startWorkspace', 'messageWorkspace', 'messageProjectAgent', 'codemode'], webhook: ['codemode', 'startWorkspace', 'messageWorkspace', 'messageProjectAgent'], schedule: MESSAGE_ACTION_KINDS, manual: MESSAGE_ACTION_KINDS };
 export const WATCH_ONS: readonly AutomationWatchOn[] = ['release', 'tag', 'deployment'];
 export const WATCH_EVERY: readonly AutomationWatchEvery[] = ['daily', 'every-6-hours', 'hourly', 'every-15-minutes'];
 export const WATCH_NOUN: Record<AutomationWatchOn, string> = { release: 'releases', tag: 'tags', deployment: 'deployments' };

@@ -770,6 +770,75 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const key = credentialProtocolBase64.decode(config.vault_key);
     return Promise.all(rows.map(async ({ scope, row }) => ({ name: row.name, scope, value: await open(row, key) })));
   }
+  /** Verifies an inbound webhook HMAC-SHA256 signature directly against a project/team secret without ever returning
+   * the plaintext secret across DO boundaries. Supports `sha256=<hex>`, Slack `v0=<hex>` (signing `v0:<ts>:<body>`),
+   * or raw hex, plus an optional ±5 minute timestamp replay window. */
+  async verifyWebhookHmac(input: {
+    projectId: string;
+    secretName: string;
+    payloadBytes: Uint8Array;
+    signatureHeader: string | null;
+    timestampHeader: string | null;
+    now?: number;
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const projectId = validateProjectId(input.projectId);
+    const name = validateSecretName(input.secretName);
+    if (!input.signatureHeader || !input.signatureHeader.trim()) {
+      return { ok: false, reason: 'Missing webhook signature header' };
+    }
+    const config = this.config();
+    if (!config) return { ok: false, reason: 'Project secrets are not configured' };
+    const row = this.secretRow('project', projectId, name) ?? this.accountRow(name);
+    if (!row) return { ok: false, reason: `Webhook signing secret "${name}" not found in project or team secrets` };
+
+    const now = input.now ?? Date.now();
+    const REPLAY_WINDOW_MS = 5 * 60 * 1000;
+    let signedBytes: Uint8Array = input.payloadBytes;
+    const rawSig = input.signatureHeader.trim();
+    let hexSig = rawSig;
+
+    if (input.timestampHeader && input.timestampHeader.trim()) {
+      const tsRaw = Number(input.timestampHeader.trim());
+      if (!Number.isFinite(tsRaw)) return { ok: false, reason: 'Invalid webhook timestamp header' };
+      const tsMs = tsRaw > 1e12 ? tsRaw : tsRaw * 1000;
+      if (Math.abs(now - tsMs) > REPLAY_WINDOW_MS) {
+        return { ok: false, reason: 'Webhook timestamp outside ±5 minute replay window' };
+      }
+      if (rawSig.startsWith('v0=')) {
+        hexSig = rawSig.slice(3);
+        const prefix = new TextEncoder().encode(`v0:${input.timestampHeader.trim()}:`);
+        const combined = new Uint8Array(prefix.byteLength + input.payloadBytes.byteLength);
+        combined.set(prefix, 0);
+        combined.set(input.payloadBytes, prefix.byteLength);
+        signedBytes = combined;
+      } else if (rawSig.startsWith('sha256=')) {
+        hexSig = rawSig.slice(7);
+      }
+    } else if (rawSig.startsWith('sha256=')) {
+      hexSig = rawSig.slice(7);
+    } else if (rawSig.startsWith('v0=')) {
+      hexSig = rawSig.slice(3);
+    }
+
+    if (!/^[0-9a-f]{64}$/iu.test(hexSig)) {
+      return { ok: false, reason: 'Malformed HMAC-SHA256 hex signature' };
+    }
+    const sigBytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) sigBytes[i] = Number.parseInt(hexSig.slice(i * 2, i * 2 + 2), 16);
+
+    const vaultKey = credentialProtocolBase64.decode(config.vault_key);
+    const secretValue = await open(row, vaultKey);
+    const hmacKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secretValue),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    const valid = await crypto.subtle.verify('HMAC', hmacKey, sigBytes, new Uint8Array(signedBytes));
+    return valid ? { ok: true } : { ok: false, reason: 'Invalid HMAC-SHA256 webhook signature' };
+  }
+
 
   /** Asks the sponsor of bot `user` to approve this use of each of its own `sponsor`-delivered secrets among `names`
    * (`SponsorRequests.ask`), once every rule passes: null when each is approved (or none needs it), else the requests
