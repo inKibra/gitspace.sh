@@ -52,7 +52,7 @@ import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
 import { BOT_ACT_PARAM, PROCEDURE_POLICY, accountChangeNeedsStepUp, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
-import { whyManageBot } from '@gitspace/protocol/bots';
+import { botAccountRoleRefusal, whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
@@ -857,6 +857,8 @@ export async function resolveStepUp<T extends { path: string; input: unknown }>(
         const target = people.find((person) => person.principalId === targetId);
         const next = item.path === 'people.remove' ? 'removed' : (stepUp.action.targets[1] as AccountRole | undefined);
         if (!target || !next) continue;
+        // A bot's role never changes (`botAccountRoleRefusal`): the handler refuses it, so no passkey is asked for.
+        if (target.kind === 'bot' && next !== 'removed' && botAccountRoleRefusal(next) !== null) continue;
         if (whyChangeAccountRole({ actor: actor.accountRole, current: target.accountRole, next }) !== null) continue;
         const activeOwners = people.filter((person) => person.kind === 'person' && person.status === 'active' && person.accountRole === 'owner').length;
         if (target.status === 'active' && lastOwnerRefusal({ activeOwners, current: target.accountRole, next }) !== null) continue;
