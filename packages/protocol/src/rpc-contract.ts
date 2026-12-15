@@ -3398,7 +3398,7 @@ export const spaceApiTestContract = gitspaceRpc
   .input(wire.object({ ...spaceApiTarget, draft: SpaceApiDraftCodec, request: SpaceApiDryRunRequestCodec, shadowState: wire.optional(CodemodeJsonCodec) }))
   .output(SpaceApiDryRunResponseCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
-  .mutation();
+  .query();
 
 /** Resets one Space API channel's state and cancels its armed timers. */
 export const spaceApiResetChannelContract = gitspaceRpc
