@@ -231,16 +231,22 @@ type Projection = { rows: Map<string, ProjectedRow>; turns: Map<string, Transcri
  * after `last`. */
 type Window = { entries: EntryRecord[]; first: number; last: number; older: boolean; newer: boolean };
 
-/** A browser-loadable URL for a stored image a transcript row names (`gs-image:…;<mimeType>`); the same for the same
- * image within its validity window, so content read in parts stays one text. */
-export type TranscriptImageUrl = (stored: string) => string;
+/** Browser-loadable URLs for the stored images transcript rows name (`gs-image:…;<mimeType>`), by that name; an image
+ * the workspace does not serve has none. The same for the same image within its validity window, so content read in
+ * parts stays one text. */
+export type TranscriptImageUrl = (stored: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 
-/** `item` with each stored image's URL resolved. */
-function withImageUrls<T>(item: T, imageUrl: TranscriptImageUrl | undefined): T {
-  if (!imageUrl) return item;
-  const text = JSON.stringify(item);
-  if (!text.includes('"gs-image:v1:')) return item;
-  return JSON.parse(text, (key, value: unknown) => key === 'url' && typeof value === 'string' && value.startsWith('gs-image:v1:') ? imageUrl(value) : value);
+/** A stored image as a row's JSON names it. */
+const STORED_IMAGE_URL = /(?<="url":")gs-image:v1:[^"\\]+(?=")/gu;
+
+/** `items` with each stored image's URL resolved, all of them in one request; one without a URL stays as it is named. */
+async function withImageUrls<T>(items: T, imageUrl: TranscriptImageUrl | undefined): Promise<T> {
+  if (!imageUrl) return items;
+  const text = JSON.stringify(items);
+  const stored = new Set(Array.from(text.matchAll(STORED_IMAGE_URL), match => match[0]));
+  if (stored.size === 0) return items;
+  const urls = await imageUrl([...stored]);
+  return JSON.parse(text, (key, value: unknown) => key === 'url' && typeof value === 'string' ? urls.get(value) ?? value : value);
 }
 
 /** The reply the model is writing now in a conversation (pi's live generation message), if any. */
@@ -439,8 +445,10 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
     return scoped(projection, executionId).filter(([, value]) => entryOf(value.ordinal) >= view.first && entryOf(value.ordinal) <= view.last);
   }
 
-  function row(projection: Projection, id: string, value: ProjectedRow): TranscriptRow {
-    return { id, ordinal: value.ordinal, turnId: value.turn, turnStatus: projection.turns.get(value.turn) ?? 'done', contentRevision: value.revision, ...previewTranscriptItem(withImageUrls(value.item, imageUrl)) };
+  /** A projection's rows as a page shows them. */
+  async function shownRows(projection: Projection, list: readonly [string, ProjectedRow][]): Promise<TranscriptRow[]> {
+    const resolved = await withImageUrls(list.map(([id, value]) => ({ id, ...value })), imageUrl);
+    return resolved.map(value => ({ id: value.id, ordinal: value.ordinal, turnId: value.turn, turnStatus: projection.turns.get(value.turn) ?? 'done', contentRevision: value.revision, ...previewTranscriptItem(value.item) }));
   }
 
   /** Adds a window's rows to a page's `rows` by ID; a window `older` than those before it was read after them. A row
@@ -533,7 +541,7 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
             hasBefore = view.older || rowsOf.some(([, value]) => value.ordinal < start);
             for (const [id, value] of rowsOf) if (value.ordinal < start) earlier.add(id);
           }
-          const shown = rowsOf.filter(([id]) => !earlier.has(id)).map(([id, value]) => row(projection, id, value));
+          const shown = await shownRows(projection, rowsOf.filter(([id]) => !earlier.has(id)));
           if (shown.length > 0 && !gather(gathered, shown, false)) repeated++;
           newer = view.newer;
           from = view.last + 1;
@@ -555,7 +563,7 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
         const view = await windowEnding(conversationId, maxEntry, highWater);
         if (!view.entries.length) { older = false; break; }
         const projection = await project(conversationId, view, openers, running);
-        const shown = own(projection, view, request.executionId).filter(([, value]) => before === null || value.ordinal < before).map(([id, value]) => row(projection, id, value));
+        const shown = await shownRows(projection, own(projection, view, request.executionId).filter(([, value]) => before === null || value.ordinal < before));
         if (shown.length > 0 && !gather(gathered, shown, true)) repeated++;
         older = view.older;
         oldest = view.first;
@@ -574,7 +582,7 @@ export function createTranscriptReader(storage: Storage, withdrawn: WithdrawnNot
       const found = await locate(conversationId, request.rowId, request.ordinal, await openersOf(conversationId), false, Number(newest.id));
       if (!found) throw new Error('Transcript row not found');
       const { value } = found;
-      const text = JSON.stringify(withImageUrls(value.item, imageUrl));
+      const text = JSON.stringify(await withImageUrls(value.item, imageUrl));
       if (request.offset > text.length) throw new Error('Transcript content offset is out of range');
       const end = Math.min(text.length, request.offset + TRANSCRIPT_CONTENT_CHARACTERS);
       return { text: text.slice(request.offset, end), offset: request.offset, nextOffset: end < text.length ? end : null, totalCharacters: text.length, contentRevision: value.revision };

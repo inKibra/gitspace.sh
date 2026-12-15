@@ -37,6 +37,12 @@ describe('gitspace-ui specs', () => {
     expect(extractBlocks(prompt).map((block) => [block.kind, block.info].filter(Boolean).join(' '))).toEqual([...replyFences, ...UI_BLOCK_EXAMPLES.map((example) => example.fence)]);
   });
 
+  it('takes a picture from the workspace\'s drive, the project\'s, another workspace\'s or a capture, and from nowhere else', () => {
+    const picture = (src: string) => paths(validateUiSpec({ root: 'shot', elements: { shot: { type: 'Image', props: { src, alt: 'Oven' }, children: [] } }, state: {} }));
+    for (const src of ['drive://workspace/shots/oven.png', 'drive://base/shots/oven.png', 'drive://workspaces/ws-source/shots/oven.png', 'capture:oven-1']) expect(picture(src)).toEqual([]);
+    for (const src of ['drive://workspaces/oven.png', 'drive://workspaces//shots/oven.png', 'drive://elsewhere/shots/oven.png', 'https://crumbco.example/oven.png']) expect(picture(src)).toEqual(['/elements/shot/props/src']);
+  });
+
   it('rejects a FlowMap whose paths or steps name areas or paths it does not have', () => {
     const map = (props: Record<string, unknown>) => validateUiSpec({ root: 'map', elements: { map: { type: 'FlowMap', props, children: [] } }, state: {} });
     const areas = [{ id: 'web', name: 'Web app', group: 'account-web' }, { id: 'worker', name: 'Worker', group: 'account-worker' }];

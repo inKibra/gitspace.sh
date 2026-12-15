@@ -3,8 +3,9 @@
  * request's body and images live in its isolate, never the workspace object's (`docs/INFERENCE-WORKER-DESIGN.md`).
  * `run(attempt)` builds and sends one request with pi-ai and streams pi's events back as newline-delimited JSON;
  * cancelling the stream aborts the request. Images arrive as references: each provider serializes them in place, and
- * the outgoing body streams with each reference replaced by the image, read through `env.READER` (the workspace's own
- * images only). A Claude subscription request's billing attestation is hashed over the expanded body (WASM XXH64).
+ * the outgoing body streams with each reference replaced by the image, read through `env.READER` (the images of the
+ * workspace's project only). A Claude subscription request's billing attestation is hashed over the expanded body
+ * (WASM XXH64).
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import xxhash, { type XXHashAPI } from 'xxhash-wasm';
@@ -14,7 +15,8 @@ import { GITSPACE_GATEWAY_HOST, attemptEventStream, claudeCode, createAttemptRun
 import { parseImageReference } from '@gitspace/protocol-runtime/image-reference';
 
 export interface InferenceWorkerEnv {
-  /** The workspace's image reader: serves only the references of the workspace it was made for. */
+  /** The workspace's image reader: serves the references the workspace it was made for reads, its own and those of
+   * its project's other workspaces. */
   READER: { read: ImageReader };
   /** The workspace's gateway fetch: sends GitSpace models' requests through the account's AI binding. */
   GATEWAY: Fetcher;

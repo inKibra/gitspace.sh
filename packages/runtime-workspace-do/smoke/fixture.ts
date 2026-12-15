@@ -193,6 +193,7 @@ export class RuntimeSmoke extends DurableObject<unknown> {
       // A workspace's report that wakes the main conversation: an event delivered to it, held while it is busy.
       if (url.pathname === '/report') { await runtime.workspaceReport(workspaceTurnReportSchema.parse(await request.json()), 'wake'); return Response.json({ delivered: true }); }
       if (url.pathname === '/enable-definitions') { await this.ctx.storage.put('definitions-enabled', true); return Response.json({ enabled: true }); }
+      if (url.pathname === '/one-time-steps') return Response.json(this.ctx.storage.sql.exec<{ name: string }>('SELECT name FROM runtime_one_time_steps ORDER BY name').toArray().map(row => row.name));
       if (url.pathname === '/draft') return Response.json(await runtime.saveDraft(WorkspaceDraftSaveSchema.parse(await request.json()), request.headers.get('x-fixture-device') ?? 'fixture-browser'));
       if (url.pathname === '/events') {
         const after = url.searchParams.get('after');

@@ -1,9 +1,11 @@
 /**
- * How a workspace's conversation names a stored image: `gs-image:v1:<workspace>:<size>:<width>x<height>:<sha256>`, the
- * bytes being a drive blob in the workspace's scope (`space:<workspace>`) named by their SHA-256. A client that stored
- * an image itself (the browser through an image upload link, a machine through its blob store, a browser session's
- * capture) sends this reference in place of the image's base64; the workspace admits it only once it found the blob, and
- * measures the width and height from its header itself (a client may send 0x0).
+ * How a conversation names a stored image: `gs-image:v1:<workspace>:<size>:<width>x<height>:<sha256>`, the bytes being a
+ * drive blob in the scope of the workspace that stored it (`space:<workspace>`) named by their SHA-256. A client that
+ * stored an image itself (the browser through an image upload link, a machine through its blob store, a browser
+ * session's capture) sends this reference in place of the image's base64; the workspace admits it only when it names
+ * the workspace itself and once it found the blob, and measures the width and height from its header itself (a client
+ * may send 0x0). A conversation copied from another workspace keeps that workspace's references; every workspace of a
+ * project reads the images of the others, and none are copied.
  */
 const REFERENCE = /^gs-image:v1:([A-Za-z0-9._-]{1,128}):(0|[1-9][0-9]{0,11}):(0|[1-9][0-9]{0,5})x(0|[1-9][0-9]{0,5}):([a-f0-9]{64})$/u;
 

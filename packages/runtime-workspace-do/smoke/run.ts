@@ -411,6 +411,8 @@ try {
   assert(children.has(seeded.ids[21]!));
   assert.equal(children.size, seeded.branches.length + 1);
   assert(pages > 1);
+  // Opened over stored entries, the runtime ran each one-time step on them before pi read them.
+  assert.deepEqual(await request('/one-time-steps'), ['link-imported-drives', 'stub-codemode-children']);
   console.log('PASS bounded recall, 620-entry old-history pagination, 205 sibling branches, cold reopen');
   let transcript = (await session({ type: 'transcriptPage', request: { generation: null, before: null, after: null, around: null } }, seeded.conversationId)).transcriptPage!;
   const latestTranscript = transcript;

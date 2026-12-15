@@ -122,8 +122,8 @@ export async function createAccountWorkspaceRuntime(
   // the workspace's first open on.
   const tasksTable = ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").toArray().length > 0;
   const retrying = tasksTable ? ctx.storage.sql.exec<{ conversation_id: number }>("SELECT DISTINCT conversation_id FROM tasks WHERE status != 'terminal' AND background = 0").toArray().map(row => String(row.conversation_id)) : [];
-  const images = await createRuntimeImages(env, identity.workspaceId);
-  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity.workspaceId), requestId => promptActor(ctx.storage, requestId), creditSettles);
+  const images = await createRuntimeImages(env, identity);
+  const inference = await createCloudRuntimeInference(ctx, env, identity, retrying, inferenceWorkerRunner(ctx, env, identity), requestId => promptActor(ctx.storage, requestId), creditSettles);
   // Runtime configuration is a team resource: the account's, whoever a turn or session acts as.
   const configuration = await accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).getRuntime();
   const settings = { ...RUNTIME_SETTING_DEFAULTS, ...parseRuntimeSettings(JSON.parse(configuration.content || '{}')) };
@@ -282,7 +282,7 @@ export async function createAccountWorkspaceRuntime(
     documentMarkdown,
     repositories: () => workspaceRepositories(readWorkspaceMetadata(ctx.storage) ?? {}),
     attachmentRenditions,
-    imageUrl: images.url,
+    imageUrl: images.urls,
     // Every repository's first checkpoint is on the workspace branch, in its own Artifacts repository. A base workspace's
     // other repositories are the project-level copies of them (`projectCode`): each is imported first and starts on its
     // own base branch.

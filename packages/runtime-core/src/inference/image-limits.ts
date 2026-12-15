@@ -156,3 +156,34 @@ export function fitRequestImages(context: Context, limits: ImageLimits): Context
     }),
   };
 }
+
+/**
+ * The request to send, without the stored images whose workspace is gone: a conversation copied from another workspace
+ * names that workspace's images, which become unreadable when it is deleted. Each image of a workspace `reads` refuses
+ * becomes a note; `reads` is asked once per workspace named. An image of a workspace it allows is sent as it is, so a
+ * read of it that fails still fails the request. Stored history is unchanged.
+ */
+export async function omitLostImages(context: Context, reads: (workspaceId: string) => Promise<boolean>): Promise<Context> {
+  const named = new Set<string>();
+  for (const message of context.messages) {
+    if ((message.role !== 'user' && message.role !== 'toolResult') || typeof message.content === 'string') continue;
+    for (const part of message.content) {
+      const workspaceId = part.type === 'image' ? parseImageReference(part.data)?.workspaceId : undefined;
+      if (workspaceId !== undefined) named.add(workspaceId);
+    }
+  }
+  const lost = new Set<string>();
+  await Promise.all([...named].map(async (workspaceId) => { if (!await reads(workspaceId)) lost.add(workspaceId); }));
+  if (lost.size === 0) return context;
+  return {
+    ...context,
+    messages: context.messages.map((message) => {
+      if ((message.role !== 'user' && message.role !== 'toolResult') || typeof message.content === 'string') return message;
+      const content = message.content.map((part): TextContent | ImageContent => {
+        const workspaceId = part.type === 'image' ? parseImageReference(part.data)?.workspaceId : undefined;
+        return workspaceId !== undefined && lost.has(workspaceId) ? { type: 'text', text: '[Image not shown: it is no longer stored, because the workspace that held it was deleted.]' } : part;
+      });
+      return { ...message, content };
+    }),
+  };
+}

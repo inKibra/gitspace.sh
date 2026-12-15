@@ -116,7 +116,7 @@ test('capture() on your Chrome saves a capture of the tab in the workspace drive
       const reference = imageReference({ workspaceId, size: image.byteLength, width: 800, height: 600, sha256: Buffer.from(await crypto.subtle.digest('SHA-256', new Uint8Array(image))).toString('hex') });
       expect(shown).toEqual([{ type: 'text', text: `Capture saved to drive://workspace/${folder}image.jpg` }, { type: 'image', data: reference, mimeType: 'image/jpeg' }]);
       // The workspace admits the reference as it is, and reads the capture's bytes through it.
-      const images = storedImages(env, workspaceId);
+      const images = storedImages(env, { projectId, workspaceId });
       expect(await images.store({ type: 'image', data: reference, mimeType: 'image/jpeg' })).toEqual({ type: 'image', data: reference, mimeType: 'image/jpeg' });
       expect((await images.load({ type: 'image', data: reference, mimeType: 'image/jpeg' })).data).toBe(browserBase64(image));
       expect((await drive.list(folder)).map(entry => entry.path).sort()).toEqual([`${folder}capture.json`, `${folder}image.jpg`, `${folder}thumbnail.jpg`]);

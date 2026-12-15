@@ -22,7 +22,7 @@ flowchart LR
   subgraph IW["Inference worker: loaded per workspace, ships in the tenant release"]
     C["pi-ai providers + Claude Code shaping<br/>(packages/inference-worker)"] --> F["fetch: stream the body out,<br/>references replaced by image data"]
   end
-  F -- "read image by reference" --> R["ImageReader (stateless tenant entrypoint),<br/>props: { workspaceId }"]
+  F -- "read image by reference" --> R["ImageReader (stateless tenant entrypoint),<br/>props: { projectId, workspaceId }"]
   R --> S[("Account storage, account key")]
   C -- "assistant events and response headers, streamed" --> B
 ```
@@ -76,8 +76,12 @@ One model request attempt is one RPC call, `run(attempt)`, on the loaded worker'
 ## Images
 
 - **Reader:** `ImageReader`, a stateless entrypoint of the tenant script, handed to the loaded worker as
-  `ctx.exports.ImageReader({ props: { workspaceId } })` in its `env`. It serves a reference only if the reference names
-  that workspace, from the account's own storage with the account key. The loaded worker cannot change `props`.
+  `ctx.exports.ImageReader({ props: { projectId, workspaceId } })` in its `env`. It serves a reference that names that
+  workspace, its project's base space or another workspace its project has (a conversation copied from another
+  workspace keeps that workspace's references; one lookup of the project's definitions, made before any storage is
+  read), from the account's own storage with the account key; any other reference is refused. The loaded worker cannot
+  change `props`. An attempt leaves the workspace object with a note in place of each image whose workspace is no
+  longer in the project (`omitLostImages`), so a deleted source does not fail the conversation's requests.
 - **Streaming:** the provider serializes the request with references in place; the worker's `fetch` streams the body
   out, replacing each reference as it goes (`expandedRequest`). A Claude subscription request takes two passes: hash
   the expanded body (WASM XXH64), then send it with the attestation written in at its known length. Memory stays at a

@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QuestionCardsContext, type QuestionCards } from '../QuestionCards.js';
+import { ResourceFiles, type ResourceFile } from '../resource-files.js';
 import { UiBlock } from './UiBlock.js';
 
 let container: HTMLDivElement;
@@ -51,4 +52,13 @@ it('shows a capture’s current image in a later message after the capture was r
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><UiBlock key="first" spec={image} /><UiBlock key="second" spec={image} /><UiBlock key="third" spec={image} /></QuestionCardsContext.Provider>));
   await act(async () => {});
   expect([...container.querySelectorAll('img[alt="Home"]')].map((element) => element.getAttribute('src'))).toEqual(['/files/first', '/files/second']);
+});
+
+it('shows a picture of another workspace’s drive, as a message copied from that workspace names it', async () => {
+  const resolve = vi.fn(async (uri: string): Promise<ResourceFile> => ({ url: `/files/${uri.split('/').at(-1)}`, downloadUrl: `/files/${uri.split('/').at(-1)}?download=1`, size: 2048, mediaType: 'image/png', expiresAt: new Date(Date.now() + 7_200_000).toISOString() }));
+  const copied = { root: 'shot', elements: { shot: { type: 'Image', props: { src: 'drive://workspaces/ws-source/shots/oven.png', alt: 'Oven' }, children: [] } }, state: {} };
+  await act(async () => root.render(<ResourceFiles.Provider value={resolve}><UiBlock spec={copied} /></ResourceFiles.Provider>));
+  await act(async () => {});
+  expect(container.querySelector('img[alt="Oven"]')?.getAttribute('src')).toBe('/files/oven.png');
+  expect(resolve.mock.calls.map(([uri]) => uri)).toEqual(['drive://workspaces/ws-source/shots/oven.png']);
 });

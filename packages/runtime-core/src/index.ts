@@ -30,6 +30,8 @@ export {
   exportCloneContext,
   buildSelectedContext,
   importWorkspaceContext,
+  forkSource,
+  linkSourceDrive,
   type ExportedCloneEntry,
   type ExportedWorkspaceContext,
   type DriveTextReader,

@@ -28,6 +28,9 @@ import {
   exportCloneContext,
   findLatestCompletedEntryId,
   importWorkspaceContext,
+  linkSourceDrive,
+  type ExportedCloneEntry,
+  type ExportedWorkspaceContext,
 } from './context-handoff.js';
 import { SessionControlsDoc, createSessionControls, sessionControlsExtension } from './session-controls.js';
 import { createConversationTools } from './conversation-tools.js';
@@ -429,4 +432,94 @@ test('agents spawn with select seeds child conversation with SELECTED_CONTEXT_EN
   expect(selectedText).toContain('ghost_ask({ workspaceId: "ws-parent"');
 
   await harness.close(context);
+});
+
+/** A new workspace's root conversation, with `payload` imported into it on each `load`. */
+async function newWorkspace(payload: ExportedWorkspaceContext) {
+  const storage = new MemoryStorage();
+  const registry = createRegistry();
+  registry.install(sessionControlsExtension);
+  const harness = await Harness.open(storage, { registry, models: createSimpleModels(), settings: { extensions: registry.snapshot().installed(), compaction: { enabled: false } } }, context);
+  const root = await harness.root(context);
+  return {
+    harness,
+    load: () => importWorkspaceContext({ harness, storage, conversationId: root.id, payload, context }),
+    entries: async () => (await storage.scanEntries({ conversationId: root.id, order: 'ascending' }, 64, undefined, context)).items,
+  };
+}
+
+const cloneOf = (entries: ExportedCloneEntry[]): ExportedWorkspaceContext => ({
+  kind: 'clone', sourceWorkspaceId: 'ws-source', sourceWorkspaceName: 'Oven schedule', sourceConversationId: '1', untilEntryId: 9, compactionEntryId: null,
+  system: { sections: { skills: 'Write files to drive://workspace/<path>.' }, tools: [] }, entries, addenda: { told: {}, at: {} }, model: null, truncated: false,
+});
+
+test('an imported clone names the source\'s drive wherever a copied entry named its own, and nothing else in it changes', async () => {
+  const summary = { role: 'user' as const, content: 'Plan: drive://workspace/plan.md. Shared: drive://base/z.md. Sam\'s: drive://workspaces/ws-other/y.md.', timestamp: 1 };
+  const thinking = { type: 'thinking' as const, thinking: 'The plan is drive://workspace/plan.md.', thinkingSignature: 'signed-by-the-provider' };
+  const reply = assistantMsg([
+    thinking,
+    { type: 'text', text: 'See ![oven](drive://workspace/shots/oven.png) and drive://workspace/plan.md.' },
+    { type: 'toolCall', id: 'call-1', name: 'read', arguments: { path: 'drive://workspace/plan.md', options: { also: ['drive://workspace/a.md', 3, null] }, 'drive://workspace/key': true } },
+  ], 'toolUse');
+  const picture = { type: 'image' as const, mimeType: 'image/png', data: `gs-image:v1:ws-source:6:1x1:${'a'.repeat(64)}` };
+  const result = { role: 'toolResult' as const, toolCallId: 'call-1', toolName: 'read', content: [{ type: 'text' as const, text: 'Capture saved to drive://workspace/browser/captures/1/image.jpg' }, picture], details: { url: 'drive://workspace/plan.md' }, isError: false, timestamp: 3 };
+  const plain = { role: 'user' as const, content: 'Bake at 220 for 25 minutes; the workspace drive holds the rest.', timestamp: 4 };
+  const payload = cloneOf([
+    { sourceEntryId: 5, kind: CLONED_COMPACTION_ENTRY, model: [summary] },
+    { sourceEntryId: 6, kind: AssistantEntry.kind, model: [reply] },
+    { sourceEntryId: 7, kind: ToolResultEntry.kind, data: { diagnostics: ['drive://workspace/plan.md'] }, model: [result] },
+    { sourceEntryId: 8, kind: UserEntry.kind, model: [plain] },
+  ]);
+  const target = await newWorkspace(payload);
+  expect(await target.load()).toEqual({ imported: true, entriesWritten: 6 });
+  const [system, first, second, third, fourth] = await target.entries();
+  // The instructions describe the new workspace's own drive.
+  expect(system?.model?.[0]).toMatchObject({ role: 'system', sections: { skills: 'Write files to drive://workspace/<path>.' } });
+  expect(first?.model).toEqual([{ ...summary, content: 'Plan: drive://workspaces/ws-source/plan.md. Shared: drive://base/z.md. Sam\'s: drive://workspaces/ws-other/y.md.' }]);
+  expect(second?.model).toEqual([{ ...reply, content: [
+    thinking,
+    { type: 'text', text: 'See ![oven](drive://workspaces/ws-source/shots/oven.png) and drive://workspaces/ws-source/plan.md.' },
+    { type: 'toolCall', id: 'call-1', name: 'read', arguments: { path: 'drive://workspaces/ws-source/plan.md', options: { also: ['drive://workspaces/ws-source/a.md', 3, null] }, 'drive://workspace/key': true } },
+  ] }]);
+  expect(third?.data).toEqual({ diagnostics: ['drive://workspaces/ws-source/plan.md'] });
+  expect(third?.model).toEqual([{ ...result, content: [{ type: 'text', text: 'Capture saved to drive://workspaces/ws-source/browser/captures/1/image.jpg' }, picture], details: { url: 'drive://workspaces/ws-source/plan.md' } }]);
+  expect(JSON.stringify(fourth?.model)).toBe(JSON.stringify([plain]));
+
+  // Importing again writes nothing; linking a linked entry again, even for another workspace, changes nothing.
+  const before = JSON.stringify(await target.entries());
+  expect(await target.load()).toEqual({ imported: false, entriesWritten: 0 });
+  expect(JSON.stringify(await target.entries())).toBe(before);
+  expect(JSON.stringify(linkSourceDrive({ model: second?.model ?? [] }, 'ws-again').model)).toBe(JSON.stringify(second?.model));
+  await target.harness.close(context);
+});
+
+test('an imported selected context names the source\'s drive, in its documents\' headings and text too', async () => {
+  const text = (drive: string) => `<selected-context source="workspace \\"Oven schedule\\" (ws-source)">\n\n## Selected drive documents\n### ${drive}x.md\nSee drive://workspaces/ws-other/y.md and drive://base/z.md.\n…(truncated; read ${drive}x.md for full file)\n\n</selected-context>`;
+  const target = await newWorkspace({ kind: 'select', sourceWorkspaceId: 'ws-source', sourceWorkspaceName: 'Oven schedule', sourceConversationId: '1', untilEntryId: 4, text: text('drive://workspace/'), entryCount: 0, driveCount: 1 });
+  expect(await target.load()).toEqual({ imported: true, entriesWritten: 1 });
+  const [marker] = await target.entries();
+  expect(marker?.kind).toBe(FORK_CONTEXT_ENTRY);
+  expect(marker?.model?.[0]?.content).toBe(text('drive://workspaces/ws-source/'));
+  expect(await target.load()).toEqual({ imported: false, entriesWritten: 0 });
+  expect((await target.entries()).map(entry => entry.model?.[0]?.content)).toEqual([text('drive://workspaces/ws-source/')]);
+  await target.harness.close(context);
+});
+
+test('entries the source had itself copied keep naming the workspace each was written in', async () => {
+  const said = (content: string) => [{ role: 'user' as const, content, timestamp: 1 }];
+  // ws-source was cloned from ws-second, which was made with a selected context of ws-first.
+  const target = await newWorkspace(cloneOf([
+    { sourceEntryId: 1, kind: FORK_CONTEXT_ENTRY, data: { mode: 'select', sourceWorkspaceId: 'ws-first' }, model: said('Maya\'s notes: drive://workspace/first.md') },
+    { sourceEntryId: 2, kind: UserEntry.kind, model: said('Mina wrote drive://workspace/second.md') },
+    { sourceEntryId: 3, kind: FORK_CONTEXT_ENTRY, data: { mode: 'clone', sourceWorkspaceId: 'ws-second' }, model: said('Cloned from workspace "Second" (ws-second).') },
+    { sourceEntryId: 4, kind: UserEntry.kind, model: said('Sam wrote drive://workspace/third.md') },
+  ]));
+  await target.load();
+  expect((await target.entries()).slice(1, 5).map(entry => entry.model?.[0]?.content)).toEqual([
+    'Maya\'s notes: drive://workspaces/ws-first/first.md',
+    'Mina wrote drive://workspaces/ws-second/second.md',
+    'Cloned from workspace "Second" (ws-second).',
+    'Sam wrote drive://workspaces/ws-source/third.md',
+  ]);
+  await target.harness.close(context);
 });

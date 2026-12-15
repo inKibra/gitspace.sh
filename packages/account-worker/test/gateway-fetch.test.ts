@@ -80,7 +80,7 @@ describe('the gateway fetch', () => {
     };
     const events: AttemptEvent[] = [];
     await runInDurableObject(env.ACCOUNT_STATE.get(env.ACCOUNT_STATE.idFromName('account')), async (_instance, state) => {
-      for await (const event of inferenceWorkerRunner(state, { ...env, CODEMODE_LOADER: loader }, 'ws-1')(attempt)) events.push(event);
+      for await (const event of inferenceWorkerRunner(state, { ...env, CODEMODE_LOADER: loader }, { projectId: 'project-1', workspaceId: 'ws-1' })(attempt)) events.push(event);
     });
     expect(handed).toEqual([['GATEWAY', 'READER']]);
     expect(events).toContainEqual(expect.objectContaining({ type: 'response', status: 400 }));

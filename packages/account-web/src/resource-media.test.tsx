@@ -78,6 +78,20 @@ describe('files in messages', () => {
     expect(resolve.mock.calls.map(([uri]) => uri)).toEqual(['drive://workspace/chart.png', 'drive://workspace/demo.mp4', 'drive://workspace/voice.mp3', 'drive://workspace/data.zip']);
   });
 
+  it('links and shows a file of another workspace’s drive as it does one of the workspace’s own', async () => {
+    opened.length = 0;
+    const resolve = vi.fn(async (uri: string): Promise<ResourceFile> => ({ url: `/files/${uri.split('/').at(-1)}`, downloadUrl: `/files/${uri.split('/').at(-1)}?download=1`, size: 2048, mediaType: 'image/png', expiresAt: new Date(Date.now() + 7_200_000).toISOString() }));
+    const markdown = 'Saved to drive://workspaces/ws-source/report.html.\n\n![Chart](drive://workspaces/ws-source/shots/chart.png)';
+    await act(async () => root.render(<Message markdown={markdown} resolve={resolve} />));
+    await settle();
+    const [link] = [...container.querySelectorAll('a')];
+    expect(link?.textContent).toBe('drive://workspaces/ws-source/report.html');
+    await click(link);
+    expect(opened).toEqual(['drive://workspaces/ws-source/report.html']);
+    expect(container.querySelector('img[alt="Chart"]')?.getAttribute('src')).toBe('/files/chart.png');
+    expect(resolve.mock.calls.map(([uri]) => uri)).toEqual(['drive://workspaces/ws-source/shots/chart.png']);
+  });
+
   it('shows a repository image pinned to a commit beside its current version, or once when unchanged', async () => {
     const commit = 'c'.repeat(40);
     const versions: Record<string, string> = { [`repo://shots/home.png@${commit}`]: 'old', 'repo://shots/home.png': 'new', [`repo://shots/logo.png@${commit}`]: 'same', 'repo://shots/logo.png': 'same' };

@@ -1,3 +1,7 @@
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { Message } from '@earendil-works/pi-ai';
+import { FORK_CONTEXT_ENTRY, forkSource, linkSourceDrive } from '@gitspace/runtime-core';
+
 /** Characters of text a migrated codemode child output keeps, as `CODEMODE_CHILD_OUTPUT_LIMITS` keeps of a new one. */
 export const MIGRATED_CHILD_CHARACTERS = 1000;
 /** Entries one statement rewrites: a Durable Object's SQLite takes at most 100 bound parameters a statement. */
@@ -45,4 +49,44 @@ export function stubCodemodeChildren(sql: SqlStorage): ChildMigration | null {
   }
   sql.exec("INSERT INTO runtime_one_time_steps(name) VALUES('stub-codemode-children')");
   return { rows: rows.length, bytesBefore: rows.reduce((sum, row) => sum + row.bytes, 0), bytesAfter, ms: Math.round(performance.now() - started) };
+}
+
+export type DriveLinkRepair = { imports: number; rows: number; ms: number };
+
+/**
+ * One-time, per object: a workspace made with another's conversation before imports linked drive addresses
+ * (`importWorkspaceContext`) keeps the copied text naming `drive://workspace/`, which here is this workspace's own
+ * drive, where the files are not. The entries an import wrote are those before its `gitspace.fork-context` marker in
+ * the marker's conversation; a `select` import wrote only the marker's own entry. Each of them naming
+ * `drive://workspace/` is linked to the workspace its marker names (`linkSourceDrive`), one record in the isolate at a
+ * time. Markers are taken oldest first: one the source itself was made by was copied with its entries, which are
+ * linked to its workspace before the later marker's range covers them, and a linked entry is not linked again.
+ * Entries after a conversation's last marker are this workspace's own and are not read. Null when it already ran or
+ * there are no entries.
+ */
+export function linkImportedDrives(sql: SqlStorage): DriveLinkRepair | null {
+  sql.exec('CREATE TABLE IF NOT EXISTS runtime_one_time_steps(name TEXT PRIMARY KEY)');
+  if (sql.exec("SELECT 1 FROM runtime_one_time_steps WHERE name='link-imported-drives'").toArray().length) return null;
+  if (!sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").toArray().length) return null;
+  const started = performance.now();
+  const markers = sql.exec<{ id: number; conversation_id: number; record: string }>(
+    "SELECT id, conversation_id, record FROM entries WHERE instr(record, ?) > 0 AND json_extract(record, '$.kind') = ? ORDER BY conversation_id, id",
+    FORK_CONTEXT_ENTRY, FORK_CONTEXT_ENTRY,
+  ).toArray();
+  let rows = 0;
+  for (const marker of markers) {
+    const copied = forkSource(JSON.parse(marker.record));
+    if (!copied) continue;
+    const imported = copied.mode === 'select' ? [marker.id]
+      : sql.exec<{ id: number }>("SELECT id FROM entries WHERE conversation_id = ? AND id < ? AND instr(record, 'drive://workspace/') > 0 ORDER BY id", marker.conversation_id, marker.id).toArray().map(row => row.id);
+    for (const id of imported) {
+      const stored: { kind: string; data?: JsonValue; model?: Message[] } = JSON.parse(sql.exec<{ record: string }>('SELECT record FROM entries WHERE id = ?', id).one().record);
+      const linked = JSON.stringify(linkSourceDrive(stored, copied.workspaceId));
+      if (linked === JSON.stringify(stored)) continue;
+      sql.exec('UPDATE entries SET record = ? WHERE id = ?', linked, id);
+      rows++;
+    }
+  }
+  sql.exec("INSERT INTO runtime_one_time_steps(name) VALUES('link-imported-drives')");
+  return { imports: markers.length, rows, ms: Math.round(performance.now() - started) };
 }

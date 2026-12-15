@@ -100,8 +100,9 @@ const askSchema = z.strictObject({
   prompt: z.string().min(1).max(300).nullish().describe('One line: what you ask'),
 });
 export type UiAsk = z.infer<typeof askSchema>;
-/** Where a picture or clip lives: a drive file or a browser capture. */
-const mediaSource = z.string().regex(/^(?:drive:\/\/(?:workspace|base)\/\S+|capture:[\w-]{1,128})$/u, 'src is a drive file (drive://workspace/… or drive://base/…) or a browser capture (capture:<id>)');
+/** Where a picture or clip lives: a drive file or a browser capture. A file of another workspace's drive
+ * (`drive://workspaces/<id>/…`) is what a message copied from that workspace names. */
+const mediaSource = z.string().regex(/^(?:drive:\/\/(?:workspace|base|workspaces\/[A-Za-z0-9._-]{1,128})\/\S+|capture:[\w-]{1,128})$/u, 'src is a drive file (drive://workspace/…, drive://base/… or drive://workspaces/<workspace id>/…) or a browser capture (capture:<id>)');
 const FRAME_CONTENT_SHAPE = 'content is one element { "type", "props", "children" } as in "elements", or { "ref": "<block id>" }';
 /** The languages a CallDiff highlights. */
 const CODE_LANGUAGES = ['typescript', 'tsx', 'javascript', 'jsx', 'python', 'go', 'rust', 'java', 'kotlin', 'swift', 'ruby', 'sql', 'shell', 'yaml', 'markdown', 'json', 'css', 'html'] as const;

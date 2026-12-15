@@ -10,7 +10,7 @@ import {
 } from '@earendil-works/pi-durable';
 import type { Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { Message, ModelThinkingLevel, SystemMessage, Tool } from '@earendil-works/pi-ai';
+import type { JsonObject, JsonValue as MessageJson, Message, ModelThinkingLevel, SystemMessage, Tool } from '@earendil-works/pi-ai';
 import { utf8ByteLength } from '@earendil-works/chord/output';
 import type { RuntimeContextSelection } from '@gitspace/protocol-runtime';
 import { ContextAddendaDoc } from './addenda.js';
@@ -33,6 +33,8 @@ const SELECT_ITEM_MAX_CHARS = 24_000;
 /** Addendum keys tied to the specific workspace identity/branch; stripped on clone so the new workspace emits its own after the cached prefix. */
 const WORKSPACE_SCOPED_ADDENDA = new Set(['workspace', 'workspace-base', 'stack', 'project-board', 'cwd', 'directory']);
 const EXCLUDED_STOP_REASONS = new Set(['error', 'aborted']);
+/** A workspace's own drive, as its conversation names it. */
+const OWN_DRIVE = 'drive://workspace/';
 
 export type ExportedCloneEntry = {
   sourceEntryId: number;
@@ -477,9 +479,53 @@ export async function buildSelectedContext(options: {
   return { text, untilEntryId, entryCount, driveCount };
 }
 
+/** The workspace a fork-context marker's context was copied from, and how; null for any other entry. */
+export function forkSource(entry: { readonly kind: string; readonly data?: JsonValue }): { mode: 'clone' | 'select'; workspaceId: string } | null {
+  const data = entry.data;
+  if (entry.kind !== FORK_CONTEXT_ENTRY || data === null || typeof data !== 'object' || Array.isArray(data)) return null;
+  const { mode, sourceWorkspaceId } = data;
+  return (mode === 'clone' || mode === 'select') && typeof sourceWorkspaceId === 'string' && sourceWorkspaceId !== '' ? { mode, workspaceId: sourceWorkspaceId } : null;
+}
+
+function linkedObject(value: JsonObject, drive: string): { [key: string]: JsonValue } {
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, linkedJson(item, drive)]));
+}
+
+const isList = (value: MessageJson): value is readonly MessageJson[] => Array.isArray(value);
+
+/** `value` with `drive` in place of `drive://workspace/` in every string it holds; its keys stay as they are. */
+function linkedJson(value: MessageJson, drive: string): JsonValue {
+  if (typeof value === 'string') return value.replaceAll(OWN_DRIVE, drive);
+  if (value === null || typeof value !== 'object') return value;
+  return isList(value) ? value.map(item => linkedJson(item, drive)) : linkedObject(value, drive);
+}
+
+/**
+ * An entry written in `workspaceId`, as a workspace that copied it keeps it: every `drive://workspace/` in what it shows
+ * or sends to a model names `drive://workspaces/<workspaceId>/`, the address any workspace of the project reads that
+ * drive by, since in the copy `drive://workspace/` is the copy's own drive. That is the text of user messages,
+ * replies and tool results, tool call arguments, tool result details and the entry's data. Thinking blocks stay as
+ * they are (a provider signs them and refuses changed ones), as do system messages, which describe the workspace
+ * holding them. An address already naming a workspace or the project (`drive://workspaces/…`, `drive://base/…`) is not
+ * one of these, so linking twice changes nothing more.
+ */
+export function linkSourceDrive<T extends { readonly data?: JsonValue; readonly model?: readonly Message[] }>(entry: T, workspaceId: string): T {
+  const drive = `drive://workspaces/${encodeURIComponent(workspaceId)}/`;
+  const text = <P extends { type: string }>(part: P) => part.type === 'text' && 'text' in part && typeof part.text === 'string' ? { ...part, text: part.text.replaceAll(OWN_DRIVE, drive) } : part;
+  const model = entry.model?.map((message): Message => {
+    if (message.role === 'user') return { ...message, content: typeof message.content === 'string' ? message.content.replaceAll(OWN_DRIVE, drive) : message.content.map(text) };
+    if (message.role === 'toolResult') return { ...message, content: message.content.map(text), ...(message.details === undefined ? {} : { details: linkedJson(message.details, drive) }) };
+    if (message.role === 'assistant') return { ...message, content: message.content.map(block => block.type === 'toolCall' ? { ...block, arguments: linkedObject(block.arguments, drive) } : text(block)) };
+    return message;
+  });
+  return { ...entry, ...(entry.data === undefined ? {} : { data: linkedJson(entry.data, drive) }), ...(model ? { model } : {}) };
+}
+
 /**
  * Seeds a newly created workspace's root conversation with an exported `clone` or `select` context.
  * Idempotent: returns `{ imported: false }` if the conversation already has entries.
+ * The copied text names the drives it was written about (`linkSourceDrive`): the source's, and for entries the source
+ * itself copied from another workspace, that workspace's, which the fork-context marker after them names.
  */
 export async function importWorkspaceContext(options: {
   harness: Harness;
@@ -510,7 +556,15 @@ export async function importWorkspaceContext(options: {
         entriesWritten += 1;
       }
       const remappedEntryIds = new Map<number, number>();
-      for (const entry of payload.entries) {
+      // Newest first, so each entry is linked to the workspace the marker after it names.
+      let writtenIn = payload.sourceWorkspaceId;
+      const linked: ExportedCloneEntry[] = [];
+      for (const entry of payload.entries.toReversed()) {
+        const copied = forkSource(entry);
+        linked.push(linkSourceDrive(entry, copied?.mode === 'select' ? copied.workspaceId : writtenIn));
+        if (copied?.mode === 'clone') writtenIn = copied.workspaceId;
+      }
+      for (const entry of linked.reverse()) {
         const written = await tx.appendEntry(conversationId, {
           kind: entry.kind,
           ...(entry.data !== undefined ? { data: entry.data } : {}),
@@ -571,7 +625,7 @@ export async function importWorkspaceContext(options: {
           entryCount: payload.entryCount,
           driveCount: payload.driveCount,
         },
-        model: [{ role: 'user', content: payload.text, timestamp: now }],
+        model: [{ role: 'user', content: payload.text.replaceAll(OWN_DRIVE, `drive://workspaces/${encodeURIComponent(payload.sourceWorkspaceId)}/`), timestamp: now }],
       });
       entriesWritten += 1;
     }

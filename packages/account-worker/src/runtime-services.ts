@@ -205,7 +205,7 @@ export function phaseAddendum(phase: 'plan' | 'code' | 'review' | 'ship', sectio
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {
   const { ctx, env, identity } = options;
   const baseWorkspaceId: string = identity.projectId;
-  const codemode = createCloudCodemode({ loader: env.CODEMODE_LOADER, storage: ctx.storage, model: options.model, images: ctx.exports.ImageReader({ props: { workspaceId: identity.workspaceId } }) });
+  const codemode = createCloudCodemode({ loader: env.CODEMODE_LOADER, storage: ctx.storage, model: options.model, images: ctx.exports.ImageReader({ props: { projectId: identity.projectId, workspaceId: identity.workspaceId } }) });
   // A stub per call: one that saw an error, such as the project object resetting for a release, stays broken.
   const authority = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${identity.projectId}`);
   const source = () => readInspectorContext(env, env.ACCOUNT_ID, identity.workspaceId, identity.projectId);

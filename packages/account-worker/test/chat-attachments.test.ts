@@ -69,7 +69,7 @@ it('makes an oversized PNG one stored WebP within 2000 px and 4.5 MB, and an ima
     const files = new Map<string, Uint8Array<ArrayBuffer>>();
     const binding = images();
     const renditions = createChatAttachmentRenditions(state.storage, {
-      read: async attachment => files.get(attachment.hash)!, images: binding, stored: storedImages(env, workspaceId),
+      read: async attachment => files.get(attachment.hash)!, images: binding, stored: storedImages(env, { projectId: 'attachments-project', workspaceId }),
       documentMarkdown: async () => null, transcribe: async () => { throw new Error('No recording here'); },
     });
     const large = png(6000, 4000, 12 * 1024 * 1024), small = png(800, 600, 40_000);
@@ -83,7 +83,7 @@ it('makes an oversized PNG one stored WebP within 2000 px and 4.5 MB, and an ima
     expect(reference).toMatchObject({ workspaceId, width: 2000, height: 1333 });
     expect(Math.ceil(reference!.size / 3) * 4).toBeLessThanOrEqual(4.5 * 1024 * 1024);
     // The stored rendition is the one image the request reads.
-    expect((await storedImages(env, workspaceId).load(resized!)).data.length).toBe(Math.ceil(reference!.size / 3) * 4);
+    expect((await storedImages(env, { projectId: 'attachments-project', workspaceId }).load(resized!)).data.length).toBe(Math.ceil(reference!.size / 3) * 4);
     expect(binding.transforms).toEqual([{ width: 2000, height: 2000, fit: 'scale-down' }]);
     expect(parseImageReference(image(made.get(icon.hash))?.data ?? '')).toMatchObject({ width: 800, height: 600, size: small.byteLength });
   });
@@ -97,7 +97,7 @@ it('makes a PDF its Markdown and a recording its transcript once per content, ho
     const read = vi.fn(async (attachment: ChatAttachment) => files.get(attachment.hash)!);
     const documentMarkdown = vi.fn(async (_name: string, _bytes: Uint8Array<ArrayBuffer>, type?: string) => type === 'application/pdf' ? '# report.pdf\nRevenue was 42 million.' : null);
     const transcribe = vi.fn(async () => 'Ship it on Friday.');
-    const renditions = createChatAttachmentRenditions(state.storage, { read, images: images(), stored: storedImages(env, 'unused'), documentMarkdown, transcribe });
+    const renditions = createChatAttachmentRenditions(state.storage, { read, images: images(), stored: storedImages(env, { projectId: 'unused', workspaceId: 'unused' }), documentMarkdown, transcribe });
     const text = (rendition: AttachmentRendition | undefined) => rendition?.kind === 'text' ? { form: rendition.form, text: rendition.read(rendition.characters) } : null;
     const first = await renditions([report, memo], new AbortController().signal);
     expect(text(first.get(report.hash))).toEqual({ form: 'markdown', text: '# report.pdf\nRevenue was 42 million.' });

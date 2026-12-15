@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Context, ImageContent, Message } from '@earendil-works/pi-ai';
-import { fitRequestImages, imageLimits, type ImageLimits } from './image-limits.js';
+import { fitRequestImages, imageLimits, omitLostImages, type ImageLimits } from './image-limits.js';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
 
 /** A PNG that declares `width`x`height` in its IHDR; nothing after the header is needed to read its size. */
@@ -98,4 +98,30 @@ it('holds at most 16 images in a request beside any number of stored ones', () =
   // The oldest 8 held images go; the 12 newer held and all 20 stored are sent.
   expect(fitted.filter(part => part === 'image')).toHaveLength(32);
   expect(fitted.slice(0, 2)).toEqual(['capture held 0', '[Image not shown: older images were left out to keep this request within its image limits. Capture it again if you need it.]']);
+});
+
+it('sends a note in place of each stored image whose workspace is gone, asking once per workspace named, and every other part as it was', async () => {
+  const of = (workspaceId: string, id: string): ImageContent => ({ type: 'image', mimeType: 'image/png', data: imageReference({ workspaceId, size: 10, width: 1, height: 1, sha256: id.padStart(64, '0') }) });
+  const inline = png(10, 10);
+  const kept = of('kept', '2');
+  const context: Context = { messages: [
+    { role: 'user', content: [{ type: 'text', text: 'look' }, of('gone', '1'), kept, inline], timestamp: 1 },
+    screenshot(of('gone', '3'), 'oven'),
+    // Text that reads like a reference is not an image.
+    { role: 'user', content: of('gone', '4').data, timestamp: 2 },
+  ] };
+  const asked: string[] = [];
+  const sentAs = await omitLostImages(context, async (workspaceId) => { asked.push(workspaceId); return workspaceId !== 'gone'; });
+  expect(asked.sort()).toEqual(['gone', 'kept']);
+  const [first, second, third] = sentAs.messages;
+  if (first?.role !== 'user' || typeof first.content === 'string' || second?.role !== 'toolResult') throw new Error('The messages changed their kind');
+  expect(first.content.map(part => part.type)).toEqual(['text', 'text', 'image', 'image']);
+  expect(first.content[1]).not.toEqual(expect.objectContaining({ text: expect.stringContaining('gs-image:') }));
+  expect(first.content[2]).toBe(kept);
+  expect(first.content[3]).toBe(inline);
+  expect(second.content.map(part => part.type)).toEqual(['text', 'text']);
+  expect(third).toBe(context.messages[2]);
+  // The stored conversation is not touched, and a request naming no gone workspace is sent as it is.
+  expect(sent(context)).toEqual(['capture oven', 'image']);
+  expect(await omitLostImages(context, async () => true)).toBe(context);
 });

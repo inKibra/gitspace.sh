@@ -304,21 +304,29 @@ test('workspace turn reports show as compact rows, never as the user\'s messages
   });
 });
 
-test('stored images show by the URL the workspace resolves, in rows and in full content; inline images stay as they are', async () => {
+test('stored images show by the URL the workspace resolves, in rows and in full content; inline images and ones it gives no URL for stay as they are', async () => {
   await fixture(async (_harness, storage, root) => {
     const stored = `gs-image:v1:ws-1:6:1x1:${'a'.repeat(64)}`;
+    const gone = `gs-image:v1:ws-gone:6:1x1:${'b'.repeat(64)}`;
     await root.commit(async tx => {
-      await input(tx, root, [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', mimeType: 'image/png', data: stored }, { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' }], timestamp: 1 }]);
+      await input(tx, root, [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', mimeType: 'image/png', data: stored }, { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' }, { type: 'image', mimeType: 'image/png', data: gone }], timestamp: 1 }]);
       await tx.appendEntry(root.id, { kind: 'pi.assistant', model: [assistant([{ type: 'toolCall', id: 'shot', name: 'read', arguments: { path: 'shot.png' } }], 2)] });
       await tx.appendEntry(root.id, { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'shot', toolName: 'read', content: [{ type: 'image', mimeType: 'image/webp', data: stored }], isError: false, timestamp: 3 }] });
     }, context);
-    const reader = createTranscriptReader(storage, none, undefined, value => `/images/${encodeURIComponent(value)}`);
+    const asked: string[][] = [];
+    const reader = createTranscriptReader(storage, none, undefined, async (names) => {
+      asked.push([...names].sort());
+      return new Map(names.filter(name => !name.includes(':ws-gone:')).map(name => [name, `/images/${encodeURIComponent(name)}`]));
+    });
     const page = await reader.page(root.id, { generation: null, before: null, after: null, around: null });
     const rows = JSON.stringify(page.rows);
     expect(rows).toContain(`"url":"/images/${encodeURIComponent(`${stored};image/png`)}"`);
     expect(rows).toContain(`"url":"/images/${encodeURIComponent(`${stored};image/webp`)}"`);
     expect(rows).toContain('"data":"aW1hZ2U="');
     expect(rows).not.toContain(`"url":"${stored}`);
+    expect(rows).toContain(`"url":"${gone};image/png"`);
+    // The page's images are resolved together, each named once.
+    expect(asked).toEqual([[`${stored};image/png`, `${stored};image/webp`, `${gone};image/png`].sort()]);
     const tool = page.rows.find(row => row.item.type === 'tool-call');
     if (!tool) throw new Error('Tool row missing');
     const content = await reader.content(root.id, { generation: page.generation, rowId: tool.id, offset: 0 });

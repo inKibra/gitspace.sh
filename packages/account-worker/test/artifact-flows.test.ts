@@ -270,7 +270,7 @@ describe('user artifact flows', () => {
     // The project image now has a copy in the workspace's scope, which the workspace admits and measures.
     const stored = await env.DATA.head(tenantObjectKey(env.ACCOUNT_ID, artifactObjectKey(env.ACCOUNT_ID, `space:${workspaceId}`, `sha256:${digest(logo)}`)));
     expect(stored?.size).toBe(logo.length);
-    expect(await storedImages(env, workspaceId).store({ type: 'image', mimeType: 'image/png', data: `gs-image:v1:${workspaceId}:${logo.length}:0x0:${digest(logo)}` }))
+    expect(await storedImages(env, { projectId, workspaceId }).store({ type: 'image', mimeType: 'image/png', data: `gs-image:v1:${workspaceId}:${logo.length}:0x0:${digest(logo)}` }))
       .toEqual({ type: 'image', mimeType: 'image/png', data: `gs-image:v1:${workspaceId}:${logo.length}:9x4:${digest(logo)}` });
   });
 
