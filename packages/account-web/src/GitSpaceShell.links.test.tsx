@@ -75,3 +75,42 @@ it('a link naming the Environment panel opens the Inspector on it', async () => 
   expect(renderInspector).toHaveBeenCalled();
   expect(renderInspector.mock.calls.at(-1)?.[1]).toBe('environment');
 });
+
+it('a link naming a transcript entry (?entry=<ordinal>) jumps the transcript directly to that message', async () => {
+  const transcript: TranscriptHistory = {
+    generation: 'generation', loading: false, initialLoading: false, error: null, saved: false, navigation: null, hasBefore: true, hasAfter: false, total: 3,
+    rows: [
+      { id: 'row-1', ordinal: 1024, turnId: 'turn-1', turnStatus: 'done', truncated: false, contentBytes: 10, item: { id: 'message-1', type: 'message', role: 'user', text: 'First prompt' } },
+      { id: 'row-2', ordinal: 2048, turnId: 'turn-2', turnStatus: 'done', truncated: false, contentBytes: 10, item: { id: 'message-2', type: 'message', role: 'user', text: 'Second prompt' } },
+    ],
+    refresh: vi.fn(), loadOlder: vi.fn(), loadNewer: vi.fn(), jumpToLatest: vi.fn(), jumpToRow: vi.fn(), jumpToOrdinal: vi.fn(), setViewport: vi.fn(),
+    content: vi.fn(async () => ({ text: '{}', offset: 0, nextOffset: null, totalCharacters: 2 })),
+    executionPage: vi.fn(async () => ({ generation: 'generation', revision: 0, rows: [], hasBefore: false, hasAfter: false, total: 0 })),
+  };
+  await open('/?project=project&workspace=workspace&entry=2048', [], { transcript });
+  expect(transcript.jumpToOrdinal).toHaveBeenCalledTimes(1);
+  expect(transcript.jumpToOrdinal).toHaveBeenCalledWith(2048);
+});
+
+it('clicking Copy link to message copies a shareable ?project&workspace&entry=<ordinal> URL', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const transcript: TranscriptHistory = {
+    generation: 'generation', loading: false, initialLoading: false, error: null, saved: false, navigation: null, hasBefore: false, hasAfter: false, total: 1,
+    rows: [
+      { id: 'row-1', ordinal: 4096, turnId: 'turn-4', turnStatus: 'done', truncated: false, contentBytes: 10, item: { id: 'message-4', type: 'message', role: 'user', text: 'Share this point in time' } },
+    ],
+    refresh: vi.fn(), loadOlder: vi.fn(), loadNewer: vi.fn(), jumpToLatest: vi.fn(), jumpToRow: vi.fn(), jumpToOrdinal: vi.fn(), setViewport: vi.fn(),
+    content: vi.fn(async () => ({ text: '{}', offset: 0, nextOffset: null, totalCharacters: 2 })),
+    executionPage: vi.fn(async () => ({ generation: 'generation', revision: 0, rows: [], hasBefore: false, hasAfter: false, total: 0 })),
+  };
+  await open('/?project=project&workspace=workspace', [], { transcript });
+  const copyBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Copy link to message"]');
+  expect(copyBtn).not.toBeNull();
+  await act(async () => copyBtn!.click());
+  expect(writeText).toHaveBeenCalledTimes(1);
+  const copied = (writeText.mock.calls as unknown as string[][])[0]![0]!;
+  expect(copied).toContain('entry=4096');
+  expect(copied).toContain(`project=${encodeURIComponent(verticalSliceFixture.workspace.projectId)}`);
+  expect(copied).toContain(`workspace=${encodeURIComponent(verticalSliceFixture.workspace.id)}`);
+});
