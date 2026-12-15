@@ -242,7 +242,7 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
         catch { detail = typeof answered.error === 'object' && answered.error !== null ? JSON.stringify(answered.error) : String(answered.error); }
       }
       failure = detail;
-      refused = /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(code) || /not allowed|permission|forbidden|only a |does not belong to this account|not a member|not visible/iu.test(detail);
+      refused = /FORBIDDEN|DENIED|UNAUTHORIZED/iu.test(code) || /not allowed|permission|forbidden|only a |does not belong to this team|not a member|not visible/iu.test(detail);
     } else {
       const ref = workspaceRef(answered.value);
       link = workspaceLink(env.ACCOUNT_URL, answered.value);
