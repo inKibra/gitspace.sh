@@ -254,7 +254,7 @@ describe('block actions', () => {
     await render(<BlockActionsProvider actions={{ stage: () => undefined }}><GitSpaceMarkdown>{fence('gitspace-ui', JSON.stringify(fixture('steps').spec))}</GitSpaceMarkdown></BlockActionsProvider>);
     await waitFor(() => container.textContent?.includes('Open this step in the Change Guide') ?? false);
     await click('Open this step in the Change Guide');
-    await waitFor(() => container.textContent?.includes('Opening the Change Guide is not available here.') ?? false);
+    await waitFor(() => container.textContent?.includes('Opening the Review Guide is not available here.') ?? false);
   });
 
   it('shows a handler\'s failure under the block', async () => {

@@ -28,7 +28,7 @@ const MAX_OUTPUT_BYTES = 65_536;
 const MAX_ARGUMENT_BYTES = 256 * 1024;
 const MAX_CAPABILITY_CALLS = 64;
 const KEPT_RECEIPTS_PER_UNIT = 50;
-
+const MAX_IDLE_CHANNELS_PER_UNIT = 30;
 type StateRow = {
   unit_id: string;
   channel: string;
@@ -125,6 +125,15 @@ export class CodemodeStateStore {
       INSERT INTO codemode_state(unit_id, channel, state_json, summary, updated_at) VALUES(?, ?, ?, ?, ?)
       ON CONFLICT(unit_id, channel) DO UPDATE SET state_json=excluded.state_json, summary=COALESCE(excluded.summary, codemode_state.summary), updated_at=excluded.updated_at
     `, unitId, safeChannel, encoded, clippedSummary, now);
+    // Prune oldest timer-less channels once a unit exceeds MAX_IDLE_CHANNELS_PER_UNIT (prevents ephemeral channel sprawl).
+    this.storage.sql.exec(`
+      DELETE FROM codemode_state
+      WHERE unit_id=?
+        AND NOT EXISTS (SELECT 1 FROM codemode_timers t WHERE t.unit_id=codemode_state.unit_id AND t.channel=codemode_state.channel)
+        AND channel NOT IN (
+          SELECT channel FROM codemode_state WHERE unit_id=? ORDER BY updated_at DESC LIMIT ?
+        )
+    `, unitId, unitId, MAX_IDLE_CHANNELS_PER_UNIT);
     return changed;
   }
 
@@ -236,6 +245,11 @@ export class CodemodeStateStore {
   }
 
   resetChannel(unitId: string, channel: string): boolean {
+    if (channel === '*') {
+      const s = this.storage.sql.exec('DELETE FROM codemode_state WHERE unit_id=?', unitId).rowsWritten;
+      const t = this.storage.sql.exec('DELETE FROM codemode_timers WHERE unit_id=?', unitId).rowsWritten;
+      return s > 0 || t > 0;
+    }
     const s = this.storage.sql.exec('DELETE FROM codemode_state WHERE unit_id=? AND channel=?', unitId, channel).rowsWritten;
     const t = this.storage.sql.exec('DELETE FROM codemode_timers WHERE unit_id=? AND channel=?', unitId, channel).rowsWritten;
     return s > 0 || t > 0;

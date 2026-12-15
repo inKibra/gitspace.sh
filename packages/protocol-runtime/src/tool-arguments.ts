@@ -323,7 +323,7 @@ export const RuntimeDecideArgumentsSchema = z.object({
   state: RuntimeJsonSchema.describe('What the questions are about: text or JSON.'),
   questions: z.record(z.string(), RuntimeDecisionQuestionSchema).refine(value => Object.keys(value).length > 0, 'At least one question is required').describe('The questions, by id.'),
 }).strict();
-export const RuntimeSpacePhaseArgumentsSchema = RuntimeDispatchSelectionSchema.extend({ phase: z.enum(['plan', 'code', 'review', 'ship']).describe('The workspace\'s new phase.') });
+export const RuntimeSpacePhaseArgumentsSchema = RuntimeDispatchSelectionSchema.extend({ phase: z.enum(['plan', 'work', 'code', 'review', 'ship']).describe('The workspace\'s new phase ("work" is canonical; "code" is an accepted alias).') });
 const machinePath = path.describe('Path on the machine: relative to the checkout, or absolute under /tmp.');
 export const RuntimeSpaceArtifactsArgumentsSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('list').describe('List the workspace\'s artifacts.'), workspaceId: path.optional().describe('List instead that workspace\'s drive in this project, read-only, as drive://workspaces/<workspaceId>/… URLs.') }),

@@ -25,7 +25,7 @@ export function SharedGuide() {
           : { kind: 'error', message: await readError(response) };
       if (!active) return;
       setLoaded(next);
-      if (next.kind === 'ready') document.title = `${next.guide.title} · Change Guide`;
+      if (next.kind === 'ready') document.title = `${next.guide.title} · Review Guide`;
     })().catch((cause: unknown) => { if (active) setLoaded({ kind: 'error', message: cause instanceof Error ? cause.message : String(cause) }); });
     return () => { active = false; };
   }, [api]);
@@ -34,14 +34,14 @@ export function SharedGuide() {
     if (!response.ok) throw new Error(await readError(response));
     return repositoryDiffViewSchema.parse(await response.json());
   };
-  if (loaded.kind === 'loading') return <div className="flex min-h-dvh items-center justify-center"><ThinkingIndicator aria-label="Loading Change Guide" /></div>;
-  if (loaded.kind === 'error') return <div className="mx-auto max-w-xl p-8"><EmptyState title="Change Guide unavailable" description={loaded.message} /></div>;
+  if (loaded.kind === 'loading') return <div className="flex min-h-dvh items-center justify-center"><ThinkingIndicator aria-label="Loading Review Guide" /></div>;
+  if (loaded.kind === 'error') return <div className="mx-auto max-w-xl p-8"><EmptyState title="Review Guide unavailable" description={loaded.message} /></div>;
   if (loaded.kind === 'denied') {
     const { denied } = loaded;
     const all = new Intl.ListFormat('en', { type: 'conjunction' }).format(denied.repositories);
     const several = denied.repositories.length > 1;
     return <div className="mx-auto max-w-xl p-8"><EmptyState
-      title={denied.denied === 'sign-in' ? 'Sign in with GitHub to read this Change Guide' : 'No access to this Change Guide'}
+      title={denied.denied === 'sign-in' ? 'Sign in with GitHub to read this Review Guide' : 'No access to this Review Guide'}
       description={denied.denied === 'sign-in'
         ? several
           ? `It describes changes to the repositories ${all}, not all of them public. Anyone who can read every one of them on GitHub can read the guide.`
@@ -53,6 +53,6 @@ export function SharedGuide() {
   const { guide } = loaded;
   return <div className="mx-auto flex min-h-dvh max-w-5xl flex-col">
     <GuideDocument guide={guide} workspace={null} captures={null} onLoadDiff={loadDiff}
-      kicker={`Change Guide · ${(guide.repositories ?? [guide.repository]).join(', ')} · shared ${new Date(guide.sharedAt).toLocaleDateString()}`} />
+      kicker={`Review Guide · ${(guide.repositories ?? [guide.repository]).join(', ')} · shared ${new Date(guide.sharedAt).toLocaleDateString()}`} />
   </div>;
 }

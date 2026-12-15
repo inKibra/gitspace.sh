@@ -170,6 +170,7 @@ export function CodemodeInspector({
   const shape = useShape();
   const [codeTab, setCodeTab] = useState<'script' | 'diff'>(previousCode && previousCode !== code ? 'diff' : 'script');
   const [expandedChannel, setExpandedChannel] = useState<string | null>(channels[0]?.channel ?? null);
+  const [expandedReceipt, setExpandedReceipt] = useState<string | null>(null);
   const analysis = useMemo(() => analyzeCodemodeScript(code, allow), [code, allow]);
   const graph = useMemo(
     () => (explanation?.nodes.length ? layoutFlowGraph(explanation.nodes, explanation.edges) : null),
@@ -310,7 +311,10 @@ export function CodemodeInspector({
     {channels.length > 0 ? <section className={`${shape.container} flex flex-col gap-2 border border-border bg-surface-1 p-3`}>
       <div className="flex items-center justify-between gap-2">
         <strong className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">Live state by channel</strong>
-        <span className="text-caption text-muted-foreground tabular-nums">{channels.length} {channels.length === 1 ? 'channel' : 'channels'}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-caption text-muted-foreground tabular-nums">{channels.length} {channels.length === 1 ? 'channel' : 'channels'}</span>
+          {channels.length > 1 && onResetChannel ? <Button variant="ghost" size="compact" type="button" disabled={busy} onClick={() => onResetChannel('*')}>Clear all</Button> : null}
+        </div>
       </div>
       <ul className="flex flex-col divide-y divide-border rounded border border-border bg-surface-2">
         {channels.map(ch => {
@@ -348,19 +352,41 @@ export function CodemodeInspector({
         <span className="text-caption text-muted-foreground tabular-nums">{receipts.length} shown</span>
       </div>
       <ul className="flex flex-col divide-y divide-border rounded border border-border bg-surface-2">
-        {receipts.slice(0, 10).map(receipt => <li key={receipt.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-caption">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge size="compact" color={receipt.outcome === 'failed' ? 'red' : receipt.outcome === 'acted' || receipt.outcome === 'responded' ? 'green' : receipt.outcome === 'debounced' ? 'amber' : 'gray'}>{receipt.outcome}</Badge>
-            <span className="font-mono text-foreground">{receipt.channel}</span>
-            <span className="text-muted-foreground">{receipt.trigger}</span>
-            <span className="min-w-0 truncate text-foreground">{receipt.summary}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
-            {receipt.modelCalls > 0 ? <span>{receipt.modelCalls} llm</span> : null}
-            <span>{Math.round(receipt.durationMs)}ms</span>
-            <span>{formatRelativeTime(new Date(receipt.at), now)}</span>
-          </div>
-        </li>)}
+        {receipts.slice(0, 15).map(receipt => {
+          const open = expandedReceipt === receipt.id;
+          const hasCalls = receipt.calls.length > 0;
+          const Chevron = open ? ChevronDown : ChevronRight;
+          return <li key={receipt.id} className="flex flex-col gap-1.5 px-3 py-2 text-caption">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={!hasCalls}
+                onClick={() => hasCalls && setExpandedReceipt(open ? null : receipt.id)}
+                className="flex min-w-0 flex-wrap items-center gap-1.5 text-left disabled:cursor-default enabled:hover:opacity-80"
+              >
+                {hasCalls ? <Chevron width={12} height={12} strokeWidth={1.75} className="shrink-0 text-muted-foreground" /> : null}
+                <Badge size="compact" color={receipt.outcome === 'failed' ? 'red' : receipt.outcome === 'acted' || receipt.outcome === 'responded' ? 'green' : receipt.outcome === 'debounced' ? 'amber' : 'gray'}>{receipt.outcome}</Badge>
+                <span className="font-mono text-foreground">{receipt.channel}</span>
+                <span className="text-muted-foreground">{receipt.trigger}</span>
+                <span className="min-w-0 truncate text-foreground">{receipt.summary}</span>
+              </button>
+              <div className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
+                {receipt.modelCalls > 0 ? <span>{receipt.modelCalls} llm</span> : null}
+                <span>{Math.round(receipt.durationMs)}ms</span>
+                <span>{formatRelativeTime(new Date(receipt.at), now)}</span>
+              </div>
+            </div>
+            {open && hasCalls ? <ul className="ml-4 flex flex-col gap-1 rounded bg-surface-1 p-2 font-mono text-[11px]">
+              {receipt.calls.map((call, idx) => <li key={idx} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-foreground">
+                  <span className={call.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}>{call.ok ? '✓' : '✕'}</span>{' '}
+                  {call.capability}{call.detail ? <span className="text-muted-foreground"> · {call.detail}</span> : null}
+                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">{Math.round(call.durationMs)}ms</span>
+              </li>)}
+            </ul> : null}
+          </li>;
+        })}
       </ul>
     </section> : null}
   </div>;

@@ -28,7 +28,7 @@ export function ThreadPanel({ thread, onClose }: { thread: ReviewThreadView; onC
     </header>
     {thread.anchorState === 'stale' ? <p className="flex flex-wrap items-center gap-2 px-3 pb-2 text-caption text-muted-foreground"><Badge variant="dot" color="amber">Stale anchor</Badge>{thread.staleReason ?? 'The repository identity changed after this thread was created.'}</p> : null}
     <ScrollArea className="min-h-0 flex-1"><div className="flex flex-col gap-3 px-3 pb-3"><Messages thread={thread} /></div></ScrollArea>
-    <p className="border-t border-border px-3 py-2 text-caption text-muted-foreground">Review threads are retired. Comment on the change in the Change Guide; your comments go to the agent with your next message.</p>
+    <p className="border-t border-border px-3 py-2 text-caption text-muted-foreground">Review threads are retired. Comment on the work in the Review Guide; your comments go to the agent with your next message.</p>
   </Elevated>;
 }
 

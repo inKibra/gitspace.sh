@@ -46,7 +46,7 @@ interface AskExchange {
 
 const PHASE_BADGE: Record<string, string> = {
   plan: 'Plan',
-  code: 'Code',
+  code: 'Work',
   review: 'Review',
   ship: 'Ship',
 };

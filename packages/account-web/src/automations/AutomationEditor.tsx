@@ -402,7 +402,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Timeout (ms)
-              <input type="number" min={1000} max={30000} step={1000} value={codemodeTimeoutMs} onChange={e => setCodemodeTimeoutMs(Math.max(1000, Math.min(30000, Number(e.target.value) || 15000)))} className="w-20 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
+              <input type="number" min={1000} max={120000} step={1000} value={codemodeTimeoutMs} onChange={e => setCodemodeTimeoutMs(Math.max(1000, Math.min(120000, Number(e.target.value) || 15000)))} className="w-24 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>
           </div>
           <Field label="Codemode reducer script (export async function onEvent(event, state, ctx))">

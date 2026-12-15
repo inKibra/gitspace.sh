@@ -179,16 +179,16 @@ it('draws each stack whole under its head\'s group, counts every workspace in th
   expect(inset('bakery-api')).toBe('30px');
   expect(container.querySelector('[data-workspace="bakery-api"]')?.textContent).toContain('on bakery-core');
   await press('Group by', 'Phase');
-  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Code2', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
   await press('Filter workspaces', 'Needs you');
   // The stack stays whole while bakery-api matches; its head is faded and not counted.
-  expect(listed()).toEqual(['Review1', 'bakery-docs', 'Code1', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Review1', 'bakery-docs', 'Work1', 'bakery-core', 'bakery-api']);
   expect(container.querySelector('[data-workspace="bakery-core"] button')?.className).toContain('opacity-40');
 
   await act(() => root.unmount());
   root = createRoot(container);
   await render();
-  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Code2', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
 });
 
 /** A bakery: Billing UI (Review) on Billing export (Ship), Billing emails (Code) on Billing UI; Gift cards (Plan) on
