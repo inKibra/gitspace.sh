@@ -52,6 +52,7 @@ import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { AskBlockView } from './chat/AskCards.js';
 import { TurnTranscript } from './chat/TurnTranscript.js';
 import { VirtualTranscript } from './VirtualTranscript.js';
+import { TranscriptTurnTimeline } from './TranscriptTurnTimeline.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
 import { WorkspaceTerminals, type WorkspaceTerminalsProps } from './WorkspaceTerminals.js';
 import { WorkspacePicker, type WorkspacePickerItem } from './WorkspacePicker.js';
@@ -550,8 +551,10 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
     if (element.scrollTop !== start) onTranscriptScroll();
     else if (following.current) element.scrollTop = element.scrollHeight;
   }, [onTranscriptScroll]);
+  const [scrollAreaRoot, setScrollAreaRoot] = useState<HTMLDivElement | null>(null);
   // Touch detection replaces the viewport after mount; bind to the actual node, not the workspace.
   const bindTranscriptViewport = useCallback((root: HTMLDivElement | null) => {
+    setScrollAreaRoot(root);
     viewport.current?.removeEventListener('scroll', onTranscriptScroll);
     const element = root?.querySelector<HTMLDivElement>('[data-slot=scroll-area-viewport]') ?? null;
     viewport.current = virtualTranscript ? null : element;
@@ -572,6 +575,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
           ? <VirtualTranscript history={transcript} transport={transport} tail={<OutgoingMessages outbox={outbox} />} />
           : <TurnTranscript turns={turns} transport={transport} tail={<OutgoingMessages outbox={outbox} />} payer={sessionControls?.value.payer ? <PayerLine payer={sessionControls.value.payer} providers={providers} /> : null} />}
     </ScrollArea>
+    {!access ? <TranscriptTurnTimeline transcript={transcript} turns={turns} viewportContainer={scrollAreaRoot} /> : null}
     <div ref={composerOverlay} data-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center px-6 pb-4">
       <div className="w-full max-w-xl">
         {standaloneAsk && pendingAsk && sessionControls
@@ -1133,6 +1137,18 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     setLinkedQuestion(null);
     transcript.jumpToOrdinal(row.ordinal);
   }, [linkedQuestion, pendingAskId, questionCards, transcript, transcriptReady]);
+  // A shared deep link to a specific message (`?entry=<ordinal>`) jumps the transcript to that point in time and flashes it.
+  const entryParam = linked?.get('entry') ?? null;
+  const handledEntry = useRef<string | null>(null);
+  useEffect(() => {
+    if (!entryParam || !transcript || !transcriptReady) return;
+    const key = `${workspace.id}:${entryParam}`;
+    if (handledEntry.current === key) return;
+    const parsed = Number(entryParam);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return;
+    handledEntry.current = key;
+    transcript.jumpToOrdinal(parsed);
+  }, [entryParam, workspace.id, transcript, transcriptReady]);
   const openResource = (request: ResourceRequest): void => {
     const parsed = parseResourceUri(request.uri);
     if (parsed?.kind === 'workspace') {
