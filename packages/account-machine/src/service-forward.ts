@@ -58,6 +58,111 @@ export async function openServiceForward(options: { hostname: string; fetch(requ
   } });
   return { url: `http://127.0.0.1:${server.port}`, headers: { [FORWARD_TOKEN_HEADER]: token }, async close() { for (const upstream of upstreams) upstream.close(); await server.stop(true); } };
 }
+export interface OidcTokenBroker {
+  readonly url: string;
+  readonly requestToken: string;
+  close(): Promise<void>;
+}
+
+interface CachedOidcGrant {
+  readonly token: string;
+  readonly jti: string;
+  readonly issuer: string;
+  readonly audience: string;
+  readonly subject: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly apiUrl: string;
+  readonly oidcDiscoveryUrl: string;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * Machine-local loopback OIDC token broker (`http://127.0.0.1:<port>/oidc/token/<workspaceId>`).
+ * Workspace apps & services call this with `Authorization: Bearer $GITSPACE_OIDC_REQUEST_TOKEN`
+ * to obtain auto-refreshed short-lived (15m) ES256 OIDC JWTs without handling machine signing keys.
+ */
+export async function openOidcTokenBroker(options: {
+  mint(workspaceId: string, body: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] }): Promise<CachedOidcGrant>;
+  now?: () => number;
+}): Promise<OidcTokenBroker> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const requestToken = `gsoidc_${[...bytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  const now = options.now ?? (() => Date.now());
+  const cache = new Map<string, CachedOidcGrant>();
+  const REFRESH_MARGIN_MS = 90_000;
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const auth = request.headers.get('authorization') ?? '';
+      const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+      if (!bearer || !constantTimeEqual(bearer, requestToken)) {
+        return Response.json({ error: 'OIDC_BROKER_UNAUTHORIZED', message: 'Valid GITSPACE_OIDC_REQUEST_TOKEN bearer header required' }, { status: 401, headers: { 'cache-control': 'no-store' } });
+      }
+      if (request.method !== 'POST' && request.method !== 'GET') {
+        return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { 'cache-control': 'no-store' } });
+      }
+      const url = new URL(request.url);
+      const match = /^\/oidc\/token(?:\/([^/]+))?$/u.exec(url.pathname);
+      if (!match) return Response.json({ error: 'NOT_FOUND' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+
+      let parsedBody: { workspaceId?: string; subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[]; forceRefresh?: boolean } = {};
+      if (request.method === 'POST') {
+        const text = await request.text();
+        if (text.trim().length > 0) {
+          try { parsedBody = JSON.parse(text) as typeof parsedBody; } catch {
+            return Response.json({ error: 'INVALID_JSON' }, { status: 400, headers: { 'cache-control': 'no-store' } });
+          }
+        }
+      }
+      const workspaceId = (match[1] ? decodeURIComponent(match[1]) : parsedBody.workspaceId ?? url.searchParams.get('workspaceId') ?? '').trim();
+      if (!workspaceId) {
+        return Response.json({ error: 'MISSING_WORKSPACE_ID', message: 'workspaceId path parameter or body field required' }, { status: 400, headers: { 'cache-control': 'no-store' } });
+      }
+      const subject = parsedBody.subject ?? url.searchParams.get('subject') ?? undefined;
+      const audience = parsedBody.audience ?? url.searchParams.get('audience') ?? undefined;
+      const ttlSeconds = parsedBody.ttlSeconds;
+      const scopes = parsedBody.scopes;
+      const forceRefresh = parsedBody.forceRefresh === true || url.searchParams.get('forceRefresh') === '1';
+      const cacheKey = JSON.stringify([workspaceId, subject ?? '', audience ?? '', scopes ?? []]);
+
+      const cached = !forceRefresh ? cache.get(cacheKey) : undefined;
+      if (cached && cached.expiresAt - now() > REFRESH_MARGIN_MS) {
+        return Response.json(cached, { status: 200, headers: { 'cache-control': 'no-store', 'x-gitspace-oidc-cache': 'hit' } });
+      }
+      try {
+        const minted = await options.mint(workspaceId, {
+          ...(subject ? { subject } : {}),
+          ...(audience ? { audience } : {}),
+          ...(ttlSeconds ? { ttlSeconds } : {}),
+          ...(scopes ? { scopes } : {}),
+        });
+        cache.set(cacheKey, minted);
+        return Response.json(minted, { status: 200, headers: { 'cache-control': 'no-store', 'x-gitspace-oidc-cache': 'miss' } });
+      } catch (error) {
+        return Response.json({ error: 'OIDC_MINT_FAILED', message: error instanceof Error ? error.message : String(error) }, { status: 502, headers: { 'cache-control': 'no-store' } });
+      }
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    requestToken,
+    async close() {
+      cache.clear();
+      await server.stop(true);
+    },
+  };
+}
+
 
 export function createServiceAccessClient(input: Omit<SignedCloudRequestOptions, 'fetcher'>) {
   const options = cloudControlOptions(input);
@@ -100,6 +205,24 @@ export function createServiceAccessClient(input: Omit<SignedCloudRequestOptions,
         if (!(socket instanceof WebSocket)) throw new Error('Bun WebSocket construction failed');
         return socket;
       } });
+    },
+    async oidcBroker(): Promise<OidcTokenBroker> {
+      return openOidcTokenBroker({
+        async mint(workspaceId, body) {
+          const path = `/api/spaces/${encodeURIComponent(workspaceId)}/oidc/token`;
+          const response = await authenticated(path, new Request(new URL(path, options.baseUrl), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }));
+          if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`OIDC mint rejected (${response.status}): ${detail.slice(0, 200)}`);
+          }
+          const envelope = await response.json() as { status: 'ok'; value: CachedOidcGrant };
+          return envelope.value;
+        },
+      });
     },
   };
 }

@@ -100,6 +100,9 @@ export async function startMachineRuntime() {
     clock: createServerClock(),
   };
   const serviceAccess = createServiceAccessClient(controlOptions);
+  const oidcBroker = await serviceAccess.oidcBroker();
+  process.env.GITSPACE_OIDC_BROKER_URL = oidcBroker.url;
+  process.env.GITSPACE_OIDC_REQUEST_TOKEN = oidcBroker.requestToken;
   const authority = new CloudSpaceCheckpointAuthority(controlOptions);
   const checkpointBlobs = new CloudDataCheckpointBlobStore(controlOptions);
   const cloudRuntime = new CloudRuntimeClient(controlOptions);
@@ -477,6 +480,7 @@ export async function startMachineRuntime() {
     await projectCopies.stop();
     await serviceManager.dispose();
     await executorRuntime?.close();
+    await oidcBroker.close();
     await github.close();
     await http.stop();
   };
