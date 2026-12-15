@@ -5,10 +5,11 @@ import { streamCursorSchema, streamEventSchema, type StreamEvent } from '@gitspa
 
 export const StreamCursorCodec = wire.serializable((value): value is number => streamCursorSchema.safeParse(value).success, { id: 'gitspace/stream-cursor/v1', jsonSchema: streamCursorSchema });
 
+/** The contract id names the event codec's schema; a getter, so declaring a stream builds no schema string. */
 export function streamCodec<T>(value: WireCodec<T>) {
   const schema = streamEventSchema(withJsonSchema(z.custom<T>((candidate) => value.decode(candidate).ok), () => codecJsonSchema(value)));
   return wire.serializable(
     (candidate): candidate is StreamEvent<T> => schema.safeParse(candidate).success,
-    { id: `gitspace/stream/v1:${value.schema}`, jsonSchema: schema },
+    { get id() { return `gitspace/stream/v1:${value.schema}`; }, jsonSchema: schema },
   );
 }

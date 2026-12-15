@@ -26,6 +26,7 @@
     "build:gitspace": "bun run --cwd packages/cli build",
     "check:arch": "bunx --bun depcruise packages/*/src --config .dependency-cruiser.cjs --output-type err",
     "check:product-boundary": "bun scripts/check-product-boundary.ts",
+    "check:worker-startup": "bun scripts/check-worker-startup.ts",
     "typecheck:coverage": "bun scripts/check-typecheck-coverage.ts"
   },
   "keywords": [
