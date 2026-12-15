@@ -1032,7 +1032,7 @@ function GitSpaceProduct() {
     } catch (cause) { setSettingsError(rpcErrorMessage(cause, 'Resume cloud sign-in')); }
     return () => { loginStream.current?.abort(); };
   }, [activeProfile?.id]);
-  const signInProvider = async (providerId: string): Promise<void> => {
+  const signInProvider = async (providerId: string, accountId: string | null): Promise<void> => {
     if (!activeProfile) throw new Error('An active inference profile is required to connect providers.');
     if (loginFlow?.profileId === profileId && !loginFlow.done) {
       const cancelled = await cancelProviderLogin.mutateAsync({ profileId: loginFlow.profileId, flowId: loginFlow.flowId });
@@ -1041,12 +1041,13 @@ function GitSpaceProduct() {
     }
     loginStream.current?.abort();
     setSettingsError(null);
-    const started = await startProviderLogin.mutateAsync({ profileId, providerId });
+    const named = accountId === null ? {} : { accountId };
+    const started = await startProviderLogin.mutateAsync({ profileId, providerId, ...named });
     if (started.status === 'error') {
       setSettingsError(rpcErrorMessage(started.error, 'Start provider sign-in'));
       throw started.error;
     }
-    const flow = { flowId: started.value.flowId, profileId, providerId };
+    const flow = { flowId: started.value.flowId, profileId, providerId, ...named };
     if (providerScope.current === flow.profileId) connectProviderLogin(flow);
     try { saveProviderLogin(flow); }
     catch (cause) { setSettingsError(`Sign-in started, but this browser could not save its recovery identity. Keep this page open or cancel and retry with browser storage enabled. ${rpcErrorMessage(cause, 'Save sign-in recovery')}`); }

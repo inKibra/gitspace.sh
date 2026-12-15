@@ -12,7 +12,7 @@ import { PORTABLE_MANIFEST_FILE } from '@gitspace/protocol/machine-release';
 import { MachineDiscardRequired, machineDiscardConfirmationSchema, type MachineDiscardConfirmation, type MachineDiscardScope } from '@gitspace/protocol/machine-discard';
 import { GITSPACE_SOURCE_PROJECT_ROLE, hostedServiceRouteSchema, hostedServiceUrlKind } from '@gitspace/protocol/project-authority';
 import { FiledIssueListInputSchema, FiledIssueResolveInputSchema } from '@gitspace/protocol-runtime/workspace-controls';
-import { beginLogin, respondLogin, pollLogin, publicLogin, loginStateSchema, workerOAuthProviderSchema, gitspaceOAuthProviderSchema, type LoginState, type UpstreamOAuthProvider } from '@gitspace/provider-auth';
+import { beginLogin, respondLogin, pollLogin, publicLogin, loginStateSchema, storedOAuthCredentialSchema, workerOAuthProviderSchema, gitspaceOAuthProviderSchema, type LoginState, type UpstreamOAuthProvider } from '@gitspace/provider-auth';
 import { isUpstreamOAuthProvider, tokenEmail, loopbackCallback, refreshUpstreamCredential, storedUpstreamCredential, upstreamLoginEvent, upstreamOAuth, upstreamPromptText, upstreamRequestAuth } from './upstream-oauth.js';
 import { collectUsage, ProviderUsageError, providerUsageReportSchema, usageObservation, type UsageObservation } from '@gitspace/provider-auth';
 import { describeCloudProviders, listCloudModels, listCloudModelsOfType, publishedProviderSource, withListedModels, createDurableModelsStore, noAmbientAuth } from '@gitspace/runtime-core/inference';
@@ -692,12 +692,33 @@ async function openVaultText(sealedValue: string, vaultKey: Uint8Array, context:
   return new TextDecoder().decode(plaintext);
 }
 
-/** `settled` resolves once the login's code has returned, so its loopback listener is closed. */
-type UpstreamLogin = { provider: UpstreamOAuthProvider; abort: AbortController; answer: { promptId: string; resolve(value: string): void } | null; settled: Promise<void> };
+/** `settled` resolves once the login's code has returned, so its loopback listener is closed, and the flow has ended.
+ * `confirm` is set while the flow asks whether to store a credential of another account than the row it named; the
+ * credential waits in the flow's task. */
+type UpstreamLogin = { provider: UpstreamOAuthProvider; abort: AbortController; answer: { promptId: string; resolve(value: string): void } | null; confirm: { promptId: string; resolve(confirmed: boolean): void } | null; settled: Promise<void> };
 type CloudLoginRow = {
   flow_id: string; profile_id: string; provider: string; revision: number; sealed_state: string;
   events_json: string; status: 'pending' | 'busy' | 'done'; expires_at: number;
 };
+/** A credential a "Sign in again" produced for another account than the row it named, kept until the person answers:
+ * `signedInAs` labels the account it signs in, `account` the named row. */
+const heldSignInSchema = z.object({ credential: storedOAuthCredentialSchema, signedInAs: z.string(), account: z.string() });
+type HeldSignIn = z.infer<typeof heldSignInSchema>;
+/** What a stepped login seals beside the provider's state: the account row a "Sign in again" named, and the credential
+ * held while the person is asked. A flow sealed with neither is a sign-in that named no row. */
+const signInAgainStateSchema = z.object({ namedAccount: z.string().optional(), held: heldSignInSchema.optional() });
+/** What a finished "Sign in again" does with its credential: `store` it as any sign-in's (it is the named account's, or
+ * the provider named no one), `ask` first (it is another account's; `connected`: that account has a row already), or
+ * end refused (`gone`: the named row is no longer an OAuth account of this profile and provider). */
+type SignInAgainOutcome = { kind: 'store' } | { kind: 'ask'; held: HeldSignIn; connected: boolean } | { kind: 'gone' };
+const ACCOUNT_NOT_CONNECTED = 'That account is no longer connected. Use Add account to sign in.';
+
+/** The answer to a login's `confirm` event: store the held credential, or drop it. */
+function loginConfirmed(value: string): boolean {
+  if (value === 'confirm') return true;
+  if (value === 'cancel') return false;
+  throw new Error('Answer confirm or cancel');
+}
 
 interface ServiceTokenKeyRow extends Record<string, SqlStorageValue> {
   kid: string;
@@ -4343,7 +4364,39 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
-  private async startUpstreamLogin(profileId: string, provider: UpstreamOAuthProvider): Promise<{ flowId: string }> {
+  /** The OAuth account a "Sign in again" names by its `providers.list` id: its signed-in identity and its label. Null
+   * when the profile has no such OAuth account of that provider. */
+  private async namedLoginAccount(profileId: string, provider: string, accountId: string): Promise<{ identity: string | null; label: string } | null> {
+    const config = this.config();
+    if (!config) throw new Error('Vault is not configured');
+    const rowId = Number(accountId);
+    if (!Number.isSafeInteger(rowId) || rowId <= 0) return null;
+    const row = this.ctx.storage.sql.exec<ProfileCredentialRow>('SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at FROM inference_credentials WHERE profile_id = ? AND provider = ? AND rowid = ?', profileId, provider, rowId).toArray()[0];
+    if (!row) return null;
+    const credential = await openVaultCredential(row, credentialProtocolBase64.decode(config.vault_key));
+    if (credential.type === 'api_key') return null;
+    return { identity: credentialIdentity(credential), label: accountLabel(String(row.row_id), credentialAccount(credential)) };
+  }
+
+  private async signInAgainOutcome(profileId: string, accountId: string, credential: StoredOAuthCredential): Promise<SignInAgainOutcome> {
+    const named = await this.namedLoginAccount(profileId, credential.provider, accountId);
+    if (!named) return { kind: 'gone' };
+    const signedIn = credentialAccount(credential);
+    if (signedIn.identity === null || signedIn.identity === named.identity) return { kind: 'store' };
+    const { matches } = await this.accountsMatching(profileId, credential);
+    return { kind: 'ask', held: { credential, signedInAs: signedIn.email ?? signedIn.identity, account: named.label }, connected: matches.length > 0 };
+  }
+
+  /** Stores a held credential the person confirmed, as any sign-in's, and gives the flow's last event: what was stored,
+   * and that the named row was not signed in. */
+  private async storeHeldSignIn(profileId: string, held: HeldSignIn): Promise<ProviderLoginEvent> {
+    const stored = await this.uploadCredential(profileId, { provider: held.credential.provider, credential: { ...held.credential, type: 'oauth' } });
+    const provider = (await this.cloudProviders(profileId)).find(candidate => candidate.id === held.credential.provider);
+    if (!provider) return { type: 'done', ok: false, error: 'Authorized provider is unavailable' };
+    return { type: 'done', ok: true, provider, message: `${stored === 'refreshed' ? `Refreshed ${held.signedInAs}` : `Added ${held.signedInAs} as a new account`}. ${held.account} was not signed in again.` };
+  }
+
+  private async startUpstreamLogin(profileId: string, provider: UpstreamOAuthProvider, accountId: string | undefined): Promise<{ flowId: string }> {
     // Pi's ChatGPT login listens on a fixed loopback port in this isolate until it returns, so a sign-in left unfinished
     // (a closed dialog, a reloaded tab) made every later one fail with "Port 1455 is in use". A new sign-in ends them first.
     const unfinished = [...this.upstreamLogins.values()].filter(login => login.provider === provider);
@@ -4356,7 +4409,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     // Nothing secret persists for these flows: their state lives in this object's memory.
     this.ctx.storage.sql.exec("INSERT INTO cloud_provider_logins VALUES (?, ?, ?, 0, '', '[]', 'pending', ?)", flowId, profileId, provider, Date.now() + 15 * 60_000);
     const settled = Promise.withResolvers<void>();
-    const running: UpstreamLogin = { provider, abort: new AbortController(), answer: null, settled: settled.promise };
+    const running: UpstreamLogin = { provider, abort: new AbortController(), answer: null, confirm: null, settled: settled.promise };
     this.upstreamLogins.set(flowId, running);
     const append = (event: ProviderLoginEvent) => {
       this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND status != 'done'", JSON.stringify(event), flowId);
@@ -4383,11 +4436,29 @@ export class CredentialVaultDO extends BudgetedDurableObject {
             return promise;
           },
         }, { getDeviceId: () => deviceId });
-        await this.ctx.blockConcurrencyWhile(async () => {
-          if (this.loginRow(profileId, flowId).status === 'done') return;
-          await this.uploadCredential(profileId, { provider, credential: { ...storedUpstreamCredential(provider, credential), type: 'oauth' } });
+        const stored = storedUpstreamCredential(provider, credential);
+        const asked = await this.ctx.blockConcurrencyWhile(async () => {
+          if (this.loginRow(profileId, flowId).status === 'done') return null;
+          const outcome = accountId === undefined ? null : await this.signInAgainOutcome(profileId, accountId, stored);
+          if (outcome?.kind === 'ask') return outcome;
+          if (outcome?.kind === 'gone') { finish({ type: 'done', ok: false, error: ACCOUNT_NOT_CONNECTED }); return null; }
+          await this.uploadCredential(profileId, { provider, credential: { ...stored, type: 'oauth' } });
           const view = (await this.cloudProviders(profileId)).find(candidate => candidate.id === provider);
           finish(view ? { type: 'done', ok: true, provider: view } : { type: 'done', ok: false, error: 'Authorized provider is unavailable' });
+          return null;
+        });
+        if (!asked) return;
+        // The held credential lives only in this task: an abort (Cancel, expiry, a newer sign-in) or a restart drops it.
+        const answer = Promise.withResolvers<boolean>();
+        running.abort.signal.throwIfAborted();
+        running.abort.signal.addEventListener('abort', () => answer.reject(new Error('Login prompt was cancelled')), { once: true });
+        const revision = this.ctx.storage.sql.exec<{ revision: number }>("UPDATE cloud_provider_logins SET revision = revision + 1 WHERE flow_id = ? RETURNING revision", flowId).one().revision;
+        const promptId = `${flowId}:${revision}`;
+        running.confirm = { promptId, resolve: answer.resolve };
+        append({ type: 'confirm', promptId, signedInAs: asked.held.signedInAs, account: asked.held.account, connected: asked.connected });
+        if (!await answer.promise) { finish({ type: 'done', ok: false, error: 'Login cancelled' }); return; }
+        await this.ctx.blockConcurrencyWhile(async () => {
+          if (this.loginRow(profileId, flowId).status !== 'done') finish(await this.storeHeldSignIn(profileId, asked.held));
         });
       } catch (error) {
         const reason = running.abort.signal.reason instanceof Error ? running.abort.signal.reason.message : null;
@@ -4402,19 +4473,20 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { flowId };
   }
 
-  async cloudLoginStart(input: { profileId: string; providerId: string }): Promise<{ flowId: string }> {
+  async cloudLoginStart(input: { profileId: string; providerId: string; accountId?: string }): Promise<{ flowId: string }> {
     await this.ensureInference();
     this.assertProfileAccess(input.profileId);
     const descriptor = describeCloudProviders(this.credentialProfile(input.profileId).settings).find(provider => provider.id === input.providerId);
     if (!descriptor?.supportsOAuth) throw new Error('This provider is unavailable for OAuth sign-in');
-    if (isUpstreamOAuthProvider(input.providerId)) return this.startUpstreamLogin(input.profileId, input.providerId);
+    if (input.accountId !== undefined && !await this.namedLoginAccount(input.profileId, descriptor.credentialProvider, input.accountId)) throw new Error(ACCOUNT_NOT_CONNECTED);
+    if (isUpstreamOAuthProvider(input.providerId)) return this.startUpstreamLogin(input.profileId, input.providerId, input.accountId);
     const provider = gitspaceOAuthProviderSchema.parse(input.providerId);
     const transition = await beginLogin({ provider });
     this.assertProfileAccess(input.profileId);
     const flowId = crypto.randomUUID();
     const config = this.config();
     if (!config) throw new Error('Vault is not configured');
-    const sealed = await sealVaultText(JSON.stringify(transition.state), credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', input.profileId, flowId, 0]));
+    const sealed = await sealVaultText(JSON.stringify({ ...transition.state, ...(input.accountId === undefined ? {} : { namedAccount: input.accountId }) }), credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', input.profileId, flowId, 0]));
     const events = await this.loginEventsForState(input.profileId, flowId, 0, transition.state);
     this.ensureCloudLoginStorage();
     this.assertProfileAccess(input.profileId);
@@ -4441,6 +4513,16 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       if (row.expires_at <= Date.now()) { running.abort.abort(new Error('Login expired; start again')); return; }
       if (!response) return;
+      if (running.confirm) {
+        if (running.confirm.promptId !== response.promptId) throw new Error('Login prompt is no longer current');
+        const confirmed = loginConfirmed(response.value);
+        const { resolve } = running.confirm;
+        running.confirm = null;
+        resolve(confirmed);
+        // The flow's task stores or drops the credential and ends the flow before the answer returns.
+        await running.settled;
+        return;
+      }
       if (!running.answer || running.answer.promptId !== response.promptId) throw new Error('Login prompt is no longer current');
       const { resolve } = running.answer;
       running.answer = null;
@@ -4455,13 +4537,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return;
     }
     if (row.expires_at <= Date.now()) {
-      this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET status = 'done', events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ?", JSON.stringify({ type: 'done', ok: false, error: 'Login expired; start again' }), row.flow_id, row.revision);
+      this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET status = 'done', sealed_state = '', events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ?", JSON.stringify({ type: 'done', ok: false, error: 'Login expired; start again' }), row.flow_id, row.revision);
       return;
     }
     const config = this.config();
     if (!config) throw new Error('Vault is not configured');
-    const state = loginStateSchema.parse(JSON.parse(await openVaultText(row.sealed_state, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, row.revision]))));
+    const vaultKey = credentialProtocolBase64.decode(config.vault_key);
+    const opened: unknown = JSON.parse(await openVaultText(row.sealed_state, vaultKey, JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, row.revision])));
+    const state = loginStateSchema.parse(opened);
+    const { namedAccount, held } = signInAgainStateSchema.parse(opened);
     if (response && response.promptId !== `${row.flow_id}:${row.revision}`) throw new Error('Login prompt is no longer current');
+    if (held) {
+      if (!response) return;
+      const confirmed = loginConfirmed(response.value);
+      await this.ctx.blockConcurrencyWhile(async () => {
+        const current = this.loginRow(row.profile_id, row.flow_id);
+        if (current.status !== 'pending' || current.revision !== row.revision) return;
+        const event: ProviderLoginEvent = confirmed ? await this.storeHeldSignIn(row.profile_id, held) : { type: 'done', ok: false, error: 'Login cancelled' };
+        this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET status = 'done', revision = revision + 1, sealed_state = '', events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ? AND status = 'pending'", JSON.stringify(event), row.flow_id, row.revision);
+      });
+      return;
+    }
     if (!response && (state.kind === 'code' || state.kind === 'complete' || state.kind === 'cancelled')) return;
     if (!response && 'nextPollAt' in state && Date.parse(state.nextPollAt) > Date.now()) return;
     const claimed = this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET status = 'busy', events_json = CASE WHEN ? THEN json_insert(events_json, '$[#]', json(?)) ELSE events_json END WHERE flow_id = ? AND revision = ? AND status = 'pending'", response ? 1 : 0, JSON.stringify({ type: 'progress', message: 'Authorization response received' }), row.flow_id, row.revision).rowsWritten;
@@ -4474,12 +4570,22 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       await this.ctx.blockConcurrencyWhile(async () => {
         const current = this.loginRow(row.profile_id, row.flow_id);
         if (current.status !== 'busy' || current.revision !== row.revision) return;
-        if (transition.kind === 'complete') await this.uploadCredential(row.profile_id, { provider: transition.credential.provider, credential: { ...transition.credential, type: 'oauth' } });
+        const outcome = transition.kind === 'complete' && namedAccount !== undefined ? await this.signInAgainOutcome(row.profile_id, namedAccount, transition.credential) : null;
+        if (outcome?.kind === 'gone') {
+          this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET status = 'done', sealed_state = '', events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ? AND status = 'busy'", JSON.stringify({ type: 'done', ok: false, error: ACCOUNT_NOT_CONNECTED }), row.flow_id, row.revision);
+          return;
+        }
+        const asked = outcome?.kind === 'ask' ? outcome : null;
+        if (transition.kind === 'complete' && !asked) await this.uploadCredential(row.profile_id, { provider: transition.credential.provider, credential: { ...transition.credential, type: 'oauth' } });
         const revision = row.revision + 1;
-        const sealed = await sealVaultText(JSON.stringify(transition.state), credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, revision]));
-        const events = await this.loginEventsForState(row.profile_id, row.flow_id, revision, transition.state);
+        // A held credential is sealed with the state, never written to the events; the flow waits for the answer until it expires.
+        const sealed = await sealVaultText(JSON.stringify({ ...transition.state, ...(namedAccount === undefined ? {} : { namedAccount }), ...(asked ? { held: asked.held } : {}) }), vaultKey, JSON.stringify(['provider-login/v1', row.profile_id, row.flow_id, revision]));
+        const events: ProviderLoginEvent[] = asked
+          ? [{ type: 'confirm', promptId: `${row.flow_id}:${revision}`, signedInAs: asked.held.signedInAs, account: asked.held.account, connected: asked.connected }]
+          : await this.loginEventsForState(row.profile_id, row.flow_id, revision, transition.state);
         this.assertProfileAccess(row.profile_id);
-        this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET revision = ?, sealed_state = ?, status = ?, events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ? AND status = 'busy'", revision, sealed, transition.kind === 'complete' ? 'done' : 'pending', JSON.stringify(events), row.flow_id, row.revision);
+        this.ctx.storage.sql.exec("UPDATE cloud_provider_logins SET revision = ?, sealed_state = ?, status = ?, events_json = json_insert(events_json, '$[#]', json(?)) WHERE flow_id = ? AND revision = ? AND status = 'busy'", revision, sealed, transition.kind === 'complete' && !asked ? 'done' : 'pending', JSON.stringify(events), row.flow_id, row.revision);
+        if (asked) await this.alarmBy(Date.parse(transition.state.expiresAt));
       });
       if (transition.kind !== 'complete') await this.scheduleLoginState(transition.state);
     } catch {
@@ -4595,20 +4701,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
-  private async uploadCredential(profileId: string, input: unknown): Promise<void> {
+  /** Stores a credential as an account of its provider: over the active account it matches (`refreshed`), else as a new
+   * one (`added`). */
+  private async uploadCredential(profileId: string, input: unknown): Promise<'refreshed' | 'added'> {
       this.credentialProfile(profileId);
       const parsed = credentialUploadSchema.parse(input);
       const credential = storedVaultCredentialSchema.parse({ ...parsed.credential, provider: parsed.provider });
-      const config = this.config();
-      if (!config) throw new Error('Vault is not configured');
-      const rows = this.ctx.storage.sql.exec<ProfileCredentialRow>(
-        "SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at FROM inference_credentials WHERE profile_id = ? AND provider = ? AND state = 'active' ORDER BY rowid", profileId, parsed.provider,
-      ).toArray();
-      const existing = await Promise.all(rows.map(async (row) => ({ row, credential: await openVaultCredential(row, credentialProtocolBase64.decode(config.vault_key)) })));
-      const identity = credentialIdentity(credential);
-      const matches = existing.filter(({ credential: current }) => credential.type === 'api_key'
-        ? current.type === 'api_key'
-        : current.type !== 'api_key' && (identity !== null ? credentialIdentity(current) === identity : current.refresh === credential.refresh));
+      const { existing, matches } = await this.accountsMatching(profileId, credential);
       const target = matches[0]?.row;
       // Retain row ids on an identity upsert, but never reuse a disabled row: a delayed
       // logout from another client must not disable a subsequently uploaded key.
@@ -4618,6 +4717,24 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           this.disableCredentialRow(profileId, row.row_id);
         }
       }
+      return target ? 'refreshed' : 'added';
+  }
+
+  /** A profile's active accounts of a credential's provider (`existing`), and those storing the credential replaces
+   * (`matches`): the same signed-in identity, the same refresh token when the provider names none, or for an API key the
+   * API key. */
+  private async accountsMatching(profileId: string, credential: StoredVaultCredential) {
+      const config = this.config();
+      if (!config) throw new Error('Vault is not configured');
+      const rows = this.ctx.storage.sql.exec<ProfileCredentialRow>(
+        "SELECT rowid AS row_id, id, provider, sealed_json, revision, expires_at, state, updated_at FROM inference_credentials WHERE profile_id = ? AND provider = ? AND state = 'active' ORDER BY rowid", profileId, credential.provider,
+      ).toArray();
+      const existing = await Promise.all(rows.map(async (row) => ({ row, credential: await openVaultCredential(row, credentialProtocolBase64.decode(config.vault_key)) })));
+      const identity = credentialIdentity(credential);
+      const matches = existing.filter(({ credential: current }) => credential.type === 'api_key'
+        ? current.type === 'api_key'
+        : current.type !== 'api_key' && (identity !== null ? credentialIdentity(current) === identity : current.refresh === credential.refresh));
+      return { existing, matches };
   }
 
 

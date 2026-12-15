@@ -2082,11 +2082,16 @@ export const ProviderViewCodec = wire.object({
   credits: wire.optional(wire.object({ offered: wire.boolean, reason: wire.nullable(wire.string) })),
 });
 export type ProviderView = InputOf<typeof ProviderViewCodec>;
+/** `confirm`: a sign-in that named an account row (`accountId` of the start) ended as another account, and nothing is
+ * stored until `respond` answers its `promptId` with `confirm` or `cancel`. `signedInAs` and `account` are the labels
+ * of the account that signed in and of the named row; `connected` is whether the one that signed in already has a row,
+ * which `confirm` then refreshes instead of adding one. `message` on a finished sign-in says what such a `confirm` stored. */
 export const ProviderLoginEventCodec = wire.union([
   wire.object({ type: wire.literal('auth'), url: wire.string, launchUrl: wire.nullable(wire.string), instructions: wire.nullable(wire.string) }),
   wire.object({ type: wire.literal('progress'), message: wire.string }),
   wire.object({ type: wire.literal('prompt'), promptId: wire.string, message: wire.string, placeholder: wire.nullable(wire.string) }),
-  wire.object({ type: wire.literal('done'), ok: wire.literal(true), provider: ProviderViewCodec }),
+  wire.object({ type: wire.literal('confirm'), promptId: wire.string, signedInAs: wire.string, account: wire.string, connected: wire.boolean }),
+  wire.object({ type: wire.literal('done'), ok: wire.literal(true), provider: ProviderViewCodec, message: wire.optional(wire.string) }),
   wire.object({ type: wire.literal('done'), ok: wire.literal(false), error: wire.string }),
 ]);
 export type ProviderLoginEvent = InputOf<typeof ProviderLoginEventCodec>;
@@ -2128,9 +2133,11 @@ export const listProvidersContract = gitspaceRpc
   .output(wire.object({ providers: wire.array(ProviderViewCodec) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
+/** `accountId` (a `ProviderAccount.id`) names the account row being signed in again: a sign-in that ends as another
+ * account then asks before storing anything (the `confirm` login event). */
 export const startProviderLoginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ profileId: wire.string, providerId: wire.string }))
+  .input(wire.object({ profileId: wire.string, providerId: wire.string, accountId: wire.optional(wire.string) }))
   .output(wire.object({ flowId: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2221,7 +2228,7 @@ export const listPersonalProvidersContract = gitspaceRpc
   .query();
 export const startPersonalProviderLoginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ providerId: wire.string }))
+  .input(wire.object({ providerId: wire.string, accountId: wire.optional(wire.string) }))
   .output(wire.object({ flowId: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();

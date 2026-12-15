@@ -91,14 +91,15 @@ export function MyInferenceSettings({ client = rpcClient, bot = false, onRead }:
     {...(usageState.status === 'error' ? { usageError: usageState.error } : {})}
     onShow={() => { if (usageState.status === 'idle') void readUsage(false); }}
     onRefreshUsage={async () => { await refresh(); await readUsage(true); }}
-    onSignIn={async (providerId) => {
+    onSignIn={async (providerId, accountId) => {
       if (flow && !flow.done) {
         const cancelled = await client.personal.providers.login.cancel({ flowId: flow.flowId });
         if (cancelled.status === 'error') throw cancelled.error;
       }
-      const started = await client.personal.providers.login.start({ providerId });
+      const named = accountId === null ? {} : { accountId };
+      const started = await client.personal.providers.login.start({ providerId, ...named });
       if (started.status === 'error') throw started.error;
-      const own = { flowId: started.value.flowId, profileId: OWN, providerId };
+      const own = { flowId: started.value.flowId, profileId: OWN, providerId, ...named };
       follow(own);
       saveProviderLogin(own);
     }}

@@ -2293,6 +2293,11 @@ describe('the account policy by account role', () => {
 
     expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
     expect(parse((await call(member, 'personal.providers.login.start', { providerId: 'anthropic' })).text)).toMatchObject({ status: 'ok', value: { flowId: expect.any(String) } });
+    // A sign-in naming an account row ("Sign in again") is refused when the row is not a connected sign-in of that provider.
+    const gone = { status: 'error', error: { data: { message: 'That account is no longer connected. Use Add account to sign in.' } } };
+    expect(parse((await call(owner, 'providers.login.start', { profileId: 'default', providerId: 'anthropic', accountId: '999' })).text)).toMatchObject(gone);
+    const ownKey = openai((await call(member, 'personal.providers.list')).text).accounts[0]!.id;
+    expect(parse((await call(member, 'personal.providers.login.start', { providerId: 'anthropic', accountId: ownKey })).text)).toMatchObject(gone);
   });
 
   it('turns on GitSpace credits for an Owner or Admin only while the platform offers them, never under My inference, and reads the credits view through the platform', async () => {

@@ -38,7 +38,8 @@ import { formatRelativeTime } from './relative-time.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
 export type ProvidersUsageStatus = 'idle' | 'loading' | 'ready' | 'error';
-export interface ProviderLoginFlow { flowId: string; profileId: string; providerId: string; events: readonly ProviderLoginEvent[]; connectionError?: string }
+/** `accountId`: the account row a "Sign in again" named; Retry names it again. */
+export interface ProviderLoginFlow { flowId: string; profileId: string; providerId: string; accountId?: string; events: readonly ProviderLoginEvent[]; connectionError?: string }
 export interface ProviderLoginProps {
   flow: ProviderLoginFlow | null;
   respond(promptId: string, value: string): Promise<void>;
@@ -57,7 +58,8 @@ export interface ProvidersSectionProps {
   /** The section became visible; the host starts the lazy usage query. */
   onShow(): void;
   onRefreshUsage(): Promise<void>;
-  onSignIn(providerId: string): Promise<void>;
+  /** `accountId`: the account row being signed in again; null connects or adds an account. */
+  onSignIn(providerId: string, accountId: string | null): Promise<void>;
   onDisableAccount(providerId: string, credentialId: string): Promise<void>;
   onEnableAccount(providerId: string, credentialId: string): Promise<void>;
   onRemoveAccount(providerId: string, credentialId: string): Promise<void>;
@@ -205,7 +207,7 @@ function AccountRow({ provider, account, report, failure, usageStatus, now, acti
   const state = accountState(account, now, active);
   const actions = [
     { label: account.disabled ? 'Turn on' : 'Turn off', run: onToggle },
-    ...account.type === 'api_key' ? [{ label: 'Replace key', run: onReplaceKey }] : onSignInAgain ? [{ label: 'Sign in again', run: onSignInAgain }] : [],
+    ...account.type === 'api_key' ? [{ label: 'Replace key', run: onReplaceKey }] : onSignInAgain ? [{ label: account.label ? `Sign in again as ${account.label}` : 'Sign in again', run: onSignInAgain }] : [],
     { label: 'Remove…', run: onRemove },
   ];
   const busy = pending !== null && pending.endsWith(`:${provider.id}:${account.id}`);
@@ -329,6 +331,35 @@ function LoginPromptForm({ prompt, onRespond }: { prompt: Extract<ProviderLoginE
   </form>;
 }
 
+/** A sign-in that named an account row ended as another account: nothing is stored until the person answers. */
+function LoginConfirmView({ confirm, providerName, login, connection }: { confirm: Extract<ProviderLoginEvent, { type: 'confirm' }>; providerName: string; login: ProviderLoginProps; connection: ReactNode }) {
+  const [answering, setAnswering] = useState<'confirm' | 'cancel' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const answer = async (value: 'confirm' | 'cancel'): Promise<void> => {
+    setAnswering(value);
+    setError(null);
+    try {
+      await login.respond(confirm.promptId, value);
+      // A cancelled sign-in has nothing left to show; a confirmed one shows what was stored once its last event arrives.
+      if (value === 'cancel') await login.cancel();
+    } catch (cause) {
+      setError(errorMessage(cause));
+      setAnswering(null);
+    }
+  };
+  return <>
+    <DialogHeader><DialogTitle>You signed in as {confirm.signedInAs}</DialogTitle><DialogDescription>This row is {confirm.account}, which stays signed out. To sign it in, sign in to {providerName} as {confirm.account} first, then use Sign in again.</DialogDescription></DialogHeader>
+    {error || connection ? <div className="flex flex-col gap-4">
+      {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
+      {connection}
+    </div> : null}
+    <DialogFooter>
+      <Button variant="secondary" type="button" disabled={answering !== null} loading={answering === 'cancel'} onClick={() => void answer('cancel')}>Cancel</Button>
+      <Button variant="primary" type="button" disabled={answering !== null} loading={answering === 'confirm'} onClick={() => void answer('confirm')}>{confirm.connected ? `Refresh ${confirm.signedInAs}` : `Add ${confirm.signedInAs} as a new account`}</Button>
+    </DialogFooter>
+  </>;
+}
+
 /** The sign-in flow's header, body, and footer — the Dialog frame is separate so the states render (and test) without a portal. */
 export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: ProviderLoginFlow; providerName: string; login: ProviderLoginProps; onRetry(): void }) {
   const [answered, setAnswered] = useState<readonly string[]>([]);
@@ -337,16 +368,19 @@ export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: P
   const latestStep = flow.events.findLast((event) => event.type === 'prompt' || event.type === 'progress');
   const prompt = !done && latestStep?.type === 'prompt' && !answered.includes(latestStep.promptId) ? latestStep : undefined;
   const progress = flow.events.filter((event) => event.type === 'progress');
+  const confirm = done ? undefined : flow.events.findLast((event) => event.type === 'confirm');
+  const connection = flow.connectionError ? <p role="alert" className="text-caption text-destructive">{flow.connectionError}{login.reconnect ? <Button variant="ghost" onClick={login.reconnect}>Reconnect sign-in</Button> : null}</p> : null;
   const deviceAuthorization = flow.providerId === 'openai-codex-device';
   const close = (): void => void login.cancel();
   let status: ReactNode = null;
   if (done?.type === 'done') {
     status = done.ok
-      ? <p className="text-caption text-foreground">Signed in to {done.provider.name}{done.provider.accounts.length ? ` as ${done.provider.accounts.map((account) => account.email ?? account.label).join(', ')}` : ''}.</p>
+      ? <p className="text-caption text-foreground">{done.message ?? `Signed in to ${done.provider.name}${done.provider.accounts.length ? ` as ${done.provider.accounts.map((account) => account.email ?? account.label).join(', ')}` : ''}.`}</p>
       : <p role="alert" className="text-caption text-destructive">{done.error}</p>;
   } else if (!auth && !prompt && progress.length === 0) {
     status = <span className="flex items-center gap-2 text-caption text-muted-foreground"><ThinkingIndicator aria-label="Starting sign-in" />Starting sign-in…</span>;
   }
+  if (confirm?.type === 'confirm') return <LoginConfirmView confirm={confirm} providerName={providerName} login={login} connection={connection} />;
   return <>
     <DialogHeader><DialogTitle>Sign in to {providerName}</DialogTitle><DialogDescription>Approve access on the provider’s site. Cloud sign-in continues if this browser closes. Return to this page to resume any remaining code-entry step or view the result. Cancel explicitly stops sign-in.</DialogDescription></DialogHeader>
     <div className="flex flex-col gap-4">
@@ -360,7 +394,7 @@ export function SignInFlowView({ flow, providerName, login, onRetry }: { flow: P
       {progress.length ? <ul className="flex flex-col gap-1 text-caption text-muted-foreground">{progress.map((event, index) => event.type === 'progress' ? <li key={`${index}:${event.message}`}>{event.message}</li> : null)}</ul> : null}
       {prompt?.type === 'prompt' ? <LoginPromptForm key={prompt.promptId} prompt={prompt} onRespond={async (promptId, value) => { await login.respond(promptId, value); setAnswered((current) => [...current, promptId]); }} /> : null}
       {status}
-      {flow.connectionError ? <p role="alert" className="text-caption text-destructive">{flow.connectionError}{login.reconnect ? <Button variant="ghost" onClick={login.reconnect}>Reconnect sign-in</Button> : null}</p> : null}
+      {connection}
     </div>
     <DialogFooter>
       {done?.type === 'done'
@@ -424,7 +458,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
     : usage ? reportTime === null ? usage.errors.length ? 'Usage unavailable' : null
       : `${usage.errors.length ? 'Partial usage' : 'Usage'} as of ${new Date(reportTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : null;
-  const signIn = (providerId: string): void => void run(`login:${providerId}`, () => onSignIn(providerId));
+  const signIn = (providerId: string, accountId: string | null): void => void run(`login:${providerId}`, () => onSignIn(providerId, accountId));
   return <section className="flex flex-col gap-8" aria-label="Model providers">
     {/* Above the lists, so a refused action shows where it was asked, not below every provider. */}
     {actionError ? <p role="alert" className="text-caption text-destructive">{actionError}</p> : null}
@@ -452,7 +486,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
             <Card size="compact" index={index} className="flex-wrap" data-provider={provider.id}>
               <CardMedia icon={monogram(provider.name)} />
               <CardHeader><CardTitle>{provider.name}</CardTitle><CardDescription>{summary}</CardDescription></CardHeader>
-              <CardFooter><AddAccount provider={provider} signInMethods={signInMethods} connected pending={pending} onSignIn={signIn} onAddKey={() => setApiKeyFor(provider)} /></CardFooter>
+              <CardFooter><AddAccount provider={provider} signInMethods={signInMethods} connected pending={pending} onSignIn={(providerId) => signIn(providerId, null)} onAddKey={() => setApiKeyFor(provider)} /></CardFooter>
               {provider.accounts.length
                 // Lines up with the header text: media tile (32px) + gap (10px).
                 ? <ul aria-label={`${provider.name} accounts`} className="flex basis-full flex-col pb-1 pl-[42px] pr-3">
@@ -467,7 +501,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
                       now={now}
                       pending={pending}
                       onToggle={() => void run(`${account.disabled ? 'enable' : 'disable'}:${provider.id}:${account.id}`, () => (account.disabled ? onEnableAccount : onDisableAccount)(provider.id, account.id))}
-                      onSignInAgain={signInMethods[0] ? () => signIn(signInMethods[0]!.id) : null}
+                      onSignInAgain={signInMethods[0] ? () => signIn(signInMethods[0]!.id, account.id) : null}
                       onReplaceKey={() => setApiKeyFor(provider)}
                       onRemove={() => {
                         if (!window.confirm(`Remove ${account.label} from ${provider.name}? This cannot be undone. Signing in again creates a new account.`)) return;
@@ -490,7 +524,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
             {others.map(({ provider, signInMethods }, index) => <Card key={provider.credentialProvider} size="compact" index={index} data-provider={provider.id}>
               <CardMedia icon={monogram(provider.name)} />
               <CardHeader><CardTitle>{provider.name}</CardTitle><CardDescription>{signInMethods.length ? provider.supportsApiKey ? 'Subscription sign-in or API key' : 'Subscription sign-in' : 'API key'}</CardDescription></CardHeader>
-              <CardFooter><AddAccount provider={provider} signInMethods={signInMethods} connected={false} pending={pending} onSignIn={signIn} onAddKey={() => setApiKeyFor(provider)} /></CardFooter>
+              <CardFooter><AddAccount provider={provider} signInMethods={signInMethods} connected={false} pending={pending} onSignIn={(providerId) => signIn(providerId, null)} onAddKey={() => setApiKeyFor(provider)} /></CardFooter>
             </Card>)}
           </CardGroup>
         </div>
@@ -498,7 +532,7 @@ export function ProvidersSection({ providers, loading = false, error, usage, usa
     <p className="text-caption text-muted-foreground">{copy.note}</p>
     <ApiKeyDialog provider={apiKeyFor} vault={copy.vault} onOpenChange={(open) => { if (!open) setApiKeyFor(null); }} onSubmit={onSetApiKey} />
     <Dialog open={login.flow !== null} onOpenChange={(open) => { if (!open) void login.cancel(); }}>
-      {login.flow ? <DialogContent><SignInFlowView key={login.flow.flowId} flow={login.flow} providerName={loginProvider?.name ?? login.flow.providerId} login={login} onRetry={() => { const providerId = login.flow?.providerId; if (providerId) signIn(providerId); }} /></DialogContent> : null}
+      {login.flow ? <DialogContent><SignInFlowView key={login.flow.flowId} flow={login.flow} providerName={loginProvider?.name ?? login.flow.providerId} login={login} onRetry={() => { if (login.flow) signIn(login.flow.providerId, login.flow.accountId ?? null); }} /></DialogContent> : null}
     </Dialog>
   </section>;
 }

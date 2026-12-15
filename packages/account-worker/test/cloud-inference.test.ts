@@ -391,6 +391,213 @@ describe('Cloud inference credential authority', () => {
     expect(await state()).toMatchObject({ signIn: null, row: { outReason: null } });
   });
 
+  describe('Sign in again on an account row', () => {
+    /** A vault whose Anthropic copy-code sign-in ends as whoever `signIn` names, holding Maya's account, which Anthropic
+     * refuses to refresh: a row that needs Sign in again. `codex` adds a signed-in account of another provider. */
+    async function refusedMaya(codex = false) {
+      const vault = env.CREDENTIALS.getByName(await seedVault(codex ? [{ id: 'codex', provider: 'openai-codex', access: 'codex-access', accountId: 'codex-account' }] : []));
+      const next = { who: 'maya', access: 'maya-access-1' };
+      network.use(
+        http.post('https://platform.claude.com/v1/oauth/token', () => HttpResponse.json({
+          access_token: next.access, refresh_token: `refresh-of-${next.access}`, expires_in: 3600,
+          account: { uuid: next.who, email_address: `${next.who}@crumbco.example` }, organization: { uuid: 'crumbco' },
+        })),
+        http.post('https://api.anthropic.com/v1/oauth/token', () => HttpResponse.json({ error: 'invalid_grant', error_description: 'Refresh token revoked' }, { status: 400 })),
+      );
+      /** Signs in as `who`, naming `accountId`'s row when given: the flow and its events once the code is pasted.
+       * `meanwhile` runs between the start and the code. */
+      const signIn = async (who: string, access: string, accountId?: string, meanwhile?: () => Promise<void>) => {
+        next.who = who;
+        next.access = access;
+        const { flowId } = await vault.cloudLoginStart({ profileId: 'default', providerId: 'anthropic', ...(accountId === undefined ? {} : { accountId }) });
+        const pending = await vault.cloudLoginEvents({ profileId: 'default', flowId });
+        const auth = pending.events.find(event => event.type === 'auth');
+        const prompt = pending.events.find(event => event.type === 'prompt');
+        if (!auth || !prompt) throw new Error('Login must expose consent and code entry');
+        await meanwhile?.();
+        await vault.cloudLoginRespond({ profileId: 'default', flowId, promptId: prompt.promptId, value: `code#${new URL(auth.url).searchParams.get('state')}` });
+        const after = await vault.cloudLoginEvents({ profileId: 'default', flowId });
+        const confirm = after.events.find(event => event.type === 'confirm');
+        return { flowId, events: after.events, done: after.done, confirm: confirm?.type === 'confirm' ? confirm : null };
+      };
+      const answer = async (flowId: string, promptId: string, value: string) => {
+        await vault.cloudLoginRespond({ profileId: 'default', flowId, promptId, value });
+        return vault.cloudLoginEvents({ profileId: 'default', flowId });
+      };
+      const accounts = async () => (await vault.cloudCredentialAccounts('default', 'anthropic')).map(({ id, identity, revision, signIn: refusal }) => ({ id, identity, revision, refused: refusal !== undefined }));
+      const credential = async (credentialId: string) => (await vault.cloudResolveCredential({ profileId: 'default', credentialId })).credential;
+      const stored = (flowId: string) => runInDurableObject(vault, (_instance, state) => state.storage.sql.exec<{ events_json: string; sealed_state: string; status: string }>('SELECT events_json, sealed_state, status FROM cloud_provider_logins WHERE flow_id = ?', flowId).one());
+      await signIn('maya', 'maya-access-1');
+      const maya = (await accounts())[0]!.id;
+      await runInDurableObject(vault, instance => expect(instance.cloudResolveCredential({ profileId: 'default', credentialId: maya, forceRefresh: true })).rejects.toThrow());
+      return { vault, signIn, answer, accounts, credential, stored, maya };
+    }
+
+    it('replaces the named row and ends its refusal when that account signs in', async () => {
+      const { signIn, accounts, maya } = await refusedMaya();
+      const [before] = await accounts();
+      expect(before).toEqual({ id: maya, identity: 'email:maya@crumbco.example|org:crumbco', revision: 1, refused: true });
+      const again = await signIn('maya', 'maya-access-2', maya);
+      expect(again.confirm).toBeNull();
+      expect(again.events.at(-1)).toMatchObject({ type: 'done', ok: true });
+      expect(again.events.at(-1)).not.toHaveProperty('message');
+      expect(await accounts()).toEqual([{ ...before, revision: 2, refused: false }]);
+    });
+
+    it('stores nothing and asks when another account signed in, then adds that account on confirm and leaves the named row refused', async () => {
+      const { signIn, answer, accounts, credential, stored, maya } = await refusedMaya();
+      const before = await accounts();
+      const asked = await signIn('mina', 'mina-access-1', maya);
+      if (!asked.confirm) throw new Error(`The sign-in must ask, got ${JSON.stringify(asked.events)}`);
+      expect(asked.confirm).toEqual({ type: 'confirm', promptId: asked.confirm.promptId, signedInAs: 'mina@crumbco.example', account: 'maya@crumbco.example', connected: false });
+      expect(asked.done).toBe(false);
+      expect(asked.events.some(event => event.type === 'done')).toBe(false);
+      expect(await accounts()).toEqual(before);
+      // The held credential is sealed with the flow's state: neither its events nor any stored column show it.
+      const waiting = await stored(asked.flowId);
+      expect(waiting.status).toBe('pending');
+      expect(waiting.sealed_state).not.toBe('');
+      expect(JSON.stringify([waiting, asked.events])).not.toContain('mina-access-1');
+
+      const done = await answer(asked.flowId, asked.confirm.promptId, 'confirm');
+      expect(done.done).toBe(true);
+      expect(done.events.at(-1)).toMatchObject({ type: 'done', ok: true, message: 'Added mina@crumbco.example as a new account. maya@crumbco.example was not signed in again.' });
+      const after = await accounts();
+      expect(after).toEqual([...before, { id: expect.any(String), identity: 'email:mina@crumbco.example|org:crumbco', revision: 1, refused: false }]);
+      expect(await credential(after[1]!.id)).toMatchObject({ access: 'mina-access-1' });
+      const finished = await stored(asked.flowId);
+      expect(finished).toMatchObject({ status: 'done', sealed_state: '' });
+      expect(JSON.stringify([finished, done.events])).not.toContain('mina-access-1');
+    });
+
+    it('says the account that signed in is already connected, and refreshes its row on confirm', async () => {
+      const { signIn, answer, accounts, credential, maya } = await refusedMaya();
+      await signIn('mina', 'mina-access-1');
+      const before = await accounts();
+      const mina = before[1]!;
+      expect(before.map(account => account.identity)).toEqual(['email:maya@crumbco.example|org:crumbco', 'email:mina@crumbco.example|org:crumbco']);
+      const asked = await signIn('mina', 'mina-access-2', maya);
+      if (!asked.confirm) throw new Error(`The sign-in must ask, got ${JSON.stringify(asked.events)}`);
+      expect(asked.confirm).toMatchObject({ signedInAs: 'mina@crumbco.example', account: 'maya@crumbco.example', connected: true });
+      expect(await accounts()).toEqual(before);
+      expect(await credential(mina.id)).toMatchObject({ access: 'mina-access-1' });
+
+      const done = await answer(asked.flowId, asked.confirm.promptId, 'confirm');
+      expect(done.events.at(-1)).toMatchObject({ type: 'done', ok: true, message: 'Refreshed mina@crumbco.example. maya@crumbco.example was not signed in again.' });
+      expect(await accounts()).toEqual([before[0], { ...mina, revision: mina.revision + 1 }]);
+      expect(await credential(mina.id)).toMatchObject({ access: 'mina-access-2' });
+    });
+
+    it('drops the held credential when the person cancels, and when the flow expires unanswered', async () => {
+      const { vault, signIn, answer, accounts, stored, maya } = await refusedMaya();
+      const before = await accounts();
+      const asked = await signIn('mina', 'mina-access-1', maya);
+      if (!asked.confirm) throw new Error(`The sign-in must ask, got ${JSON.stringify(asked.events)}`);
+      const { promptId } = asked.confirm;
+      await runInDurableObject(vault, instance => expect(instance.cloudLoginRespond({ profileId: 'default', flowId: asked.flowId, promptId, value: 'yes' })).rejects.toThrow('Answer confirm or cancel'));
+      const cancelled = await answer(asked.flowId, promptId, 'cancel');
+      expect(cancelled.done).toBe(true);
+      expect(cancelled.events.at(-1)).toEqual({ type: 'done', ok: false, error: 'Login cancelled' });
+      expect(await stored(asked.flowId)).toMatchObject({ status: 'done', sealed_state: '' });
+      expect(await accounts()).toEqual(before);
+
+      const unanswered = await signIn('mina', 'mina-access-2', maya);
+      expect(unanswered.confirm).not.toBeNull();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000);
+      try {
+        const expired = await vault.cloudLoginEvents({ profileId: 'default', flowId: unanswered.flowId });
+        expect(expired.events.at(-1)).toEqual({ type: 'done', ok: false, error: 'Login expired; start again' });
+        expect(await stored(unanswered.flowId)).toMatchObject({ status: 'done', sealed_state: '' });
+      } finally { clock.mockRestore(); }
+      expect(await accounts()).toEqual(before);
+    });
+
+    it('refuses a row that is not a connected sign-in of that profile and provider, and asks nothing of a sign-in that names no row', async () => {
+      const { vault, signIn, accounts, maya } = await refusedMaya(true);
+      const refused = (profileId: string, accountId: string) => runInDurableObject(vault, instance => expect(instance.cloudLoginStart({ profileId, providerId: 'anthropic', accountId })).rejects.toThrow('That account is no longer connected. Use Add account to sign in.'));
+      const elsewhere = (await vault.cloudCredentialAccounts('default', 'openai-codex'))[0]!.id;
+      for (const accountId of ['999', 'not-a-row', elsewhere]) await refused('default', accountId);
+      // Maya's row is the profile's, not one of a person's own accounts.
+      await refused(personalCredentialsId('p-maya'), maya);
+
+      const before = await accounts();
+      const plain = await signIn('sam', 'sam-access-1');
+      expect(plain.confirm).toBeNull();
+      expect(plain.events.at(-1)).toMatchObject({ type: 'done', ok: true });
+      expect(await accounts()).toEqual([...before, { id: expect.any(String), identity: 'email:sam@crumbco.example|org:crumbco', revision: 1, refused: false }]);
+
+      // The named row removed while its sign-in is open: the flow ends refused and stores nothing.
+      const removed = await signIn('maya', 'maya-access-2', maya, () => vault.removeProviderAccount('default', 'anthropic', maya));
+      expect(removed.events.at(-1)).toEqual({ type: 'done', ok: false, error: 'That account is no longer connected. Use Add account to sign in.' });
+      expect((await accounts()).map(account => account.identity)).toEqual(['email:sam@crumbco.example|org:crumbco']);
+
+      // An API key's row is no sign-in.
+      await vault.putBrowserApiKey('default', 'anthropic', 'sk-crumbco-anthropic');
+      const key = (await vault.cloudProviders('default')).find(provider => provider.id === 'anthropic')!.accounts.find(account => account.type === 'api_key')!.id;
+      await refused('default', key);
+    });
+
+    it('asks the same of a ChatGPT sign-in, whose held credential stays in memory', async () => {
+      const vault = env.CREDENTIALS.getByName(await seedVault([]));
+      let who = 'maya';
+      network.use(http.post('https://auth.openai.com/api/accounts/oauth/token', async ({ request }) => HttpResponse.json({
+        access_token: `header.${btoa(JSON.stringify({ sub: 'user' }))}.signature`, refresh_token: `secret-of-${new URLSearchParams(await request.text()).get('code')}`, expires_in: 3600,
+        id_token: `header.${btoa(JSON.stringify({ email: `${who}@crumbco.example` }))}.signature`, scope: 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct',
+      })));
+      const until = async (flowId: string, type: 'prompt' | 'confirm') => {
+        let page = await vault.cloudLoginEvents({ profileId: 'default', flowId });
+        for (let attempt = 0; attempt < 20 && !page.done && !page.events.some(event => event.type === type); attempt += 1) page = await vault.cloudLoginEvents({ profileId: 'default', flowId });
+        return page;
+      };
+      const signIn = async (name: string, code: string, accountId?: string) => {
+        who = name;
+        const { flowId } = await vault.cloudLoginStart({ profileId: 'default', providerId: 'openai', ...(accountId === undefined ? {} : { accountId }) });
+        const pending = await until(flowId, 'prompt');
+        const auth = pending.events.find(event => event.type === 'auth');
+        const prompt = pending.events.find(event => event.type === 'prompt');
+        if (!auth || !prompt) throw new Error(`ChatGPT sign-in must reach its prompt, got ${JSON.stringify(pending.events)}`);
+        await vault.cloudLoginRespond({ profileId: 'default', flowId, promptId: prompt.promptId, value: `http://127.0.0.1:1455/auth/callback?code=${code}&state=${new URL(auth.url).searchParams.get('state')}&client_id=issued-${code}` });
+        const after = await until(flowId, 'confirm');
+        const confirm = after.events.find(event => event.type === 'confirm');
+        return { flowId, events: after.events, done: after.done, confirm: confirm?.type === 'confirm' ? confirm : null };
+      };
+      const answer = async (flowId: string, promptId: string, value: string) => {
+        await vault.cloudLoginRespond({ profileId: 'default', flowId, promptId, value });
+        return vault.cloudLoginEvents({ profileId: 'default', flowId });
+      };
+      const accounts = async () => (await vault.cloudCredentialAccounts('default', 'openai')).map(({ id, identity, revision }) => ({ id, identity, revision }));
+      await signIn('maya', 'maya-code-1');
+      const before = await accounts();
+      const maya = before[0]!;
+      expect(before).toEqual([{ id: maya.id, identity: 'email:maya@crumbco.example', revision: 1 }]);
+
+      const asked = await signIn('mina', 'mina-code-1', maya.id);
+      if (!asked.confirm) throw new Error(`The sign-in must ask, got ${JSON.stringify(asked.events)}`);
+      expect(asked.confirm).toMatchObject({ signedInAs: 'mina@crumbco.example', account: 'maya@crumbco.example', connected: false });
+      expect(asked.done).toBe(false);
+      expect(await accounts()).toEqual(before);
+      const waiting = await runInDurableObject(vault, (_instance, state) => state.storage.sql.exec<{ events_json: string; sealed_state: string }>('SELECT events_json, sealed_state FROM cloud_provider_logins WHERE flow_id = ?', asked.flowId).one());
+      expect(waiting.sealed_state).toBe('');
+      expect(waiting.events_json).not.toContain('secret-of-');
+      const cancelled = await answer(asked.flowId, asked.confirm.promptId, 'cancel');
+      expect(cancelled.done).toBe(true);
+      expect(cancelled.events.at(-1)).toEqual({ type: 'done', ok: false, error: 'Login cancelled' });
+      expect(await accounts()).toEqual(before);
+
+      const again = await signIn('mina', 'mina-code-2', maya.id);
+      if (!again.confirm) throw new Error(`The sign-in must ask, got ${JSON.stringify(again.events)}`);
+      const added = await answer(again.flowId, again.confirm.promptId, 'confirm');
+      expect(added.done).toBe(true);
+      expect(added.events.at(-1)).toMatchObject({ type: 'done', ok: true, message: 'Added mina@crumbco.example as a new account. maya@crumbco.example was not signed in again.' });
+      expect(await accounts()).toEqual([maya, { id: expect.any(String), identity: 'email:mina@crumbco.example', revision: 1 }]);
+
+      const same = await signIn('maya', 'maya-code-2', maya.id);
+      expect(same.confirm).toBeNull();
+      expect(same.events.at(-1)).toMatchObject({ type: 'done', ok: true });
+      expect((await accounts())[0]).toEqual({ ...maya, revision: 2 });
+    });
+  });
+
   it('keeps a person\'s own subscription under their principal, out of every profile query', async () => {
     const vault = env.CREDENTIALS.getByName(await seedVault([]));
     const own = personalCredentialsId('p-rina');

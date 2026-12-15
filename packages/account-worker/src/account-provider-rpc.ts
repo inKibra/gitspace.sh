@@ -193,7 +193,7 @@ export function personalProviderCloudProcedures(env: Env, userId: string, princi
   });
   const start = server.implement(startPersonalProviderLoginContract).handler(async ({ input, errors }) => {
     if (bot) return err(errors.OperationFailed({ operation: 'start your provider login', message: BOT_SUBSCRIPTION_REFUSAL }));
-    try { return ok(await vault.cloudLoginStart({ profileId, providerId: input.providerId })); }
+    try { return ok(await vault.cloudLoginStart({ profileId, providerId: input.providerId, ...(input.accountId === undefined ? {} : { accountId: input.accountId }) })); }
     catch (error) { return err(errors.OperationFailed({ operation: 'start your provider login', message: message(error) })); }
   });
   const respond = server.implement(respondPersonalProviderLoginContract).handler(async ({ input, errors }) => {

@@ -99,7 +99,7 @@ function AccountRow({ provider: owner, value, usage }: { provider: ProviderView;
         <DropdownTrigger render={<Button variant="ghost" size="icon-compact" type="button" aria-label={`Actions for ${value.label}`}><DotsHorizontal width={16} height={16} strokeWidth={1.5} /></Button>} />
         <DropdownContent align="end">
           <MenuItem index={0} label={value.disabled ? 'Turn on' : 'Turn off'} onSelect={() => undefined} />
-          {value.type === 'oauth' ? <MenuItem index={1} label="Sign in again" onSelect={() => undefined} /> : <MenuItem index={1} label="Replace key" onSelect={() => undefined} />}
+          {value.type === 'oauth' ? <MenuItem index={1} label={`Sign in again as ${value.label}`} onSelect={() => undefined} /> : <MenuItem index={1} label="Replace key" onSelect={() => undefined} />}
           <MenuItem index={2} label="Remove…" onSelect={() => undefined} />
         </DropdownContent>
       </DropdownMenu>

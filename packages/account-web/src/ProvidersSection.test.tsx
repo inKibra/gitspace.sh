@@ -193,6 +193,26 @@ describe('ProvidersSection', () => {
     expect(onRemoveAccount).toHaveBeenCalledExactlyOnceWith('openai-codex', 'cred-1');
   });
 
+  it('names the row in Sign in again and starts the sign-in for that account, while Add account names none', async () => {
+    const onSignIn = vi.fn(async (): Promise<void> => undefined);
+    const unnamed = account({ id: 'cred-9', label: '' });
+    await render({ providers: [{ ...anthropic, accounts: [max, unnamed, key] }], onSignIn });
+    const choose = async (accountLabel: string, action: string) => {
+      await act(async () => { container.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${accountLabel}"]`)!.click(); });
+      // A menu item renders its label twice: a width sizer and the visible text.
+      const item = [...document.querySelectorAll('[role="menuitem"]')].find((element) => element.textContent === `${action}${action}`);
+      if (!(item instanceof HTMLElement)) throw new Error(`No menu item ${action}`);
+      await act(async () => { item.click(); });
+    };
+    await choose('dev@example.com', 'Sign in again as dev@example.com');
+    expect(onSignIn).toHaveBeenLastCalledWith('anthropic', 'cred-1');
+    await choose('', 'Sign in again');
+    expect(onSignIn).toHaveBeenLastCalledWith('anthropic', 'cred-9');
+    await act(async () => Array.from(card('anthropic').querySelectorAll('button')).find((button) => button.textContent === 'Add account')!.click());
+    expect(onSignIn).toHaveBeenLastCalledWith('anthropic', null);
+    expect(onSignIn).toHaveBeenCalledTimes(3);
+  });
+
   it('shows the list failure instead of cards and the usage error in the header', () => {
     const html = renderToStaticMarkup(<ProvidersSection {...props({ error: 'machine offline', usageStatus: 'error', usageError: 'usage timed out' })} />);
     expect(html).toContain('Providers are unavailable');
@@ -332,5 +352,59 @@ describe('SignInFlowView', () => {
     expect(failedHtml).toContain('state mismatch');
     expect(failedHtml).toContain('Retry');
     expect(failedHtml).not.toContain('Open sign-in page');
+  });
+
+  it('asks before storing when another account signed in: who signed in, the row that stays signed out, and what confirming does', () => {
+    const asks = (connected: boolean): string => renderFlow(flow([
+      { type: 'auth', url: 'https://claude.ai/oauth/authorize?state=abc', launchUrl: null, instructions: null },
+      { type: 'progress', message: 'Authorization response received' },
+      { type: 'confirm', promptId: 'flow-1:2', signedInAs: 'mina@crumbco.example', account: 'maya@crumbco.example', connected },
+    ]));
+    const added = asks(false);
+    expect(added).toContain('You signed in as mina@crumbco.example');
+    expect(added).toContain('This row is maya@crumbco.example, which stays signed out. To sign it in, sign in to Anthropic as maya@crumbco.example first, then use Sign in again.');
+    expect(added).toContain('Add mina@crumbco.example as a new account');
+    expect(added).not.toContain('Refresh mina@crumbco.example');
+    expect(added).toContain('Cancel');
+    expect(added).not.toContain('Open sign-in page');
+    const refreshed = asks(true);
+    expect(refreshed).toContain('You signed in as mina@crumbco.example');
+    expect(refreshed).toContain('Refresh mina@crumbco.example');
+    expect(refreshed).not.toContain('as a new account');
+  });
+
+  it('says what a confirmed sign-in stored', () => {
+    const html = renderFlow(flow([{ type: 'done', ok: true, provider: anthropic, message: 'Refreshed mina@crumbco.example. maya@crumbco.example was not signed in again.' }]));
+    expect(html).toContain('Refreshed mina@crumbco.example. maya@crumbco.example was not signed in again.');
+    expect(html).not.toContain('Signed in to Anthropic as');
+  });
+
+  const press = async (label: string): Promise<void> => {
+    const button = [...document.querySelectorAll('button')].find((element) => element.textContent === label);
+    if (!button) throw new Error(`No button ${label}`);
+    await act(async () => { button.click(); });
+  };
+
+  it('answers confirm from the primary button, and cancel from Cancel, which then closes the dialog', async () => {
+    const respond = vi.fn(async (): Promise<void> => undefined);
+    const cancel = vi.fn(async (): Promise<void> => undefined);
+    const asking = (flowId: string): ProviderLoginFlow => ({ flowId, profileId: 'default', providerId: 'anthropic', accountId: 'cred-1', events: [{ type: 'confirm', promptId: `${flowId}:2`, signedInAs: 'mina@crumbco.example', account: 'dev@example.com', connected: true }] });
+    await render({ login: { flow: asking('flow-1'), respond, cancel } });
+    await press('Refresh mina@crumbco.example');
+    expect(respond).toHaveBeenCalledExactlyOnceWith('flow-1:2', 'confirm');
+    expect(cancel).not.toHaveBeenCalled();
+    await render({ login: { flow: asking('flow-2'), respond, cancel } });
+    await press('Cancel');
+    expect(respond).toHaveBeenLastCalledWith('flow-2:2', 'cancel');
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed Sign in again for the same account row', async () => {
+    const onSignIn = vi.fn(async (): Promise<void> => undefined);
+    const failed: ProviderLoginFlow = { flowId: 'flow-1', profileId: 'default', providerId: 'anthropic', accountId: 'cred-1', events: [{ type: 'done', ok: false, error: 'Login expired; start again' }] };
+    await render({ onSignIn, login: { flow: failed, respond: rejects, cancel: rejects } });
+    await press('Retry');
+    expect(onSignIn).toHaveBeenCalledExactlyOnceWith('anthropic', 'cred-1');
   });
 });
