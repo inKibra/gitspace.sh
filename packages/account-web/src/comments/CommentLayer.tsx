@@ -36,13 +36,13 @@ export function inCommentWindow(turnId: string, windowStart: string | null): boo
   return windowStart !== null && Number(turnId.slice(turnId.lastIndexOf(':') + 1)) >= Number(windowStart.slice(windowStart.lastIndexOf(':') + 1));
 }
 
-/** The rows that take new comments: the agent's stored messages and its tool calls in the turns of the comment window
- * (`inCommentWindow`). */
+/** The rows that take new comments: the agent's stored messages, its proposed plans (drawn as messages) and its tool
+ * calls in the turns of the comment window (`inCommentWindow`). */
 export function openRows(rows: readonly TranscriptRow[], windowStart: string | null): Set<string> {
   const open = new Set<string>();
   for (const { turnId, item } of rows) {
     if (!inCommentWindow(turnId, windowStart)) continue;
-    if ((item.type === 'message' && item.role === 'assistant' && !item.pending) || item.type === 'tool-call') open.add(item.id);
+    if ((item.type === 'message' && item.role === 'assistant' && !item.pending) || (item.type === 'ask' && item.kind === 'plan') || item.type === 'tool-call') open.add(item.id);
   }
   return open;
 }

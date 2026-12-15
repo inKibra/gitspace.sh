@@ -39,6 +39,16 @@ describe('comments go on what the agent wrote since the last message', () => {
     const streaming = row(notice, { id: 'c:pending', type: 'message', role: 'assistant', text: 'Reads st', pending: true }, 7169);
     expect(openRows([...older, ...since, streaming], last).has('c:pending')).toBe(false);
   });
+
+  it('takes a proposed plan, which is drawn as a message, and no other question card', () => {
+    const plan = row(last, { id: 'b:plan', type: 'ask', kind: 'plan', toolCallId: 'plan', status: 'pending', questions: [{ id: 'decision', prompt: '## Cache reads\n\nKeep reads at the edge.' }] }, 5121);
+    const question = row(last, { id: 'b:ask', type: 'ask', toolCallId: 'ask', status: 'pending', questions: [{ id: 'cache', prompt: 'Which cache?' }] }, 5122);
+    const earlierPlan = row(earlier, { id: 'a:plan', type: 'ask', kind: 'plan', toolCallId: 'old-plan', status: 'answered', questions: [{ id: 'decision', prompt: '## Cache writes' }] }, 2049);
+    const open = openRows([...older, earlierPlan, ...since, plan, question], last);
+    expect(open.has('b:plan')).toBe(true);
+    expect(open.has('b:ask')).toBe(false);
+    expect(open.has('a:plan')).toBe(false);
+  });
 });
 
 describe('the chat after a notice', () => {

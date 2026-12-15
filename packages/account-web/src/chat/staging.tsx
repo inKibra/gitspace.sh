@@ -8,7 +8,8 @@
 // staged, and the send carries them for the workspace to add to the message; it answers the questions as it takes it.
 // So are the workspace notes a holder included (notes.tsx): each chip holds the holder's edit of its note, which the
 // workspace keeps as they type, and the send carries the notes and those texts for the account to add as "Note from
-// <writer>" lines.
+// <writer>" lines. A proposed plan is not staged: its Approve plan answers at once, with the composer's draft as the
+// approval's note (`draft`).
 import { Button } from '@gitspace/ui';
 import { answerShown, answersMessage, commentExcerpt, commentsMessage, notesMessage, type IncludedNote, type SentAnswer, type SentComment, type StagedAnswer } from '@gitspace/protocol-runtime/comments';
 import { RuntimeMessageDecisionSchema, type RuntimeMessageDecision } from '@gitspace/protocol-runtime/session-controls';
@@ -51,6 +52,9 @@ export interface ShownAnswer { prompt: string; sent: SentAnswer }
  * the message's line (`notesMessage`). */
 export interface ShownNote extends IncludedNote { writer: string; quote: string | null }
 
+/** The composer's draft as a card that sends it reads it: its text, and how the composer empties. */
+export interface ComposerDraft { text: string; clear(): void }
+
 export interface ComposerStaging {
   chips: readonly StagedChip[];
   stage(chip: StagedChip, block?: StagedBlock): void;
@@ -68,6 +72,9 @@ export interface ComposerStaging {
    * included notes; once it went, the chips leave the composer and their blocks show them sent. A failed send keeps the
    * chips. */
   deliver(text: string, send: (message: string, decisions: RuntimeMessageDecision[], comments: readonly SentComment[], answers: readonly ShownAnswer[], notes: readonly ShownNote[]) => Promise<void>): Promise<void>;
+  /** The draft of the workspace's composer, which the composer keeps current while it is mounted (null with none). A
+   * proposed plan's Approve plan reads it when pressed: its text is the approval's note. */
+  draft: { current: ComposerDraft | null };
 }
 
 const SENT: Record<StagedChip['kind'], string> = { decision: 'Decided', answer: 'Answered', review: 'Review batch', message: 'Message', comment: 'Comment', question: 'Answer', note: 'Note' };
@@ -126,6 +133,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
   const [staged, setStaged] = useState<readonly Staged[]>([]);
   const current = useRef(staged);
   current.current = staged;
+  const draft = useRef<ComposerDraft | null>(null);
   // The workspace's staged comments, as the send names them.
   const layer = useContext(CommentLayer);
   const comments = useMemo(() => (layer?.notes ?? []).flatMap((note): SentComment[] => note.state === 'staged' && note.note !== null ? [{ id: note.id, anchor: note.anchor, note: note.note }] : []), [layer?.notes]);
@@ -207,7 +215,7 @@ export function ComposerStagingProvider({ children, answers = NO_ANSWERS }: { ch
       ...(setIncludedText ? { edit: { text: note.text, set: (text: string) => setIncludedText(note.noteId, text) } } : {}),
     })),
   ], [staged, shown, comments, notes, setIncludedText]);
-  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, stageAnswer, message, deliver }), [chips, stage, unstage, answers, stageAnswer, message, deliver]);
+  const value = useMemo<ComposerStaging>(() => ({ chips, stage, unstage, answers, stageAnswer, message, deliver, draft }), [chips, stage, unstage, answers, stageAnswer, message, deliver]);
   return <ComposerStagingContext.Provider value={value}>{children}</ComposerStagingContext.Provider>;
 }
 

@@ -15,7 +15,7 @@ Start with the **Goal**. Record the outcome, constraints, and observable require
 
 Agents keep two more typed records with the Goal: a **Workflow**, the workspace's execution contract, and a **Rubric**, how the result will be judged. Agents read the latest Goal, Workflow and Rubric before each provider request.
 
-In Plan, the agent proposes a plan with `propose_plan`: a Markdown summary and its steps, each with the files it touches and the requirements it advances. The **Plan approval** card shows them in the chat. Approving it moves the workspace into Code and loads the agent's todo list from the steps; each step is marked done as the agent completes it. Rejecting it sends your note back. A new proposal revises the plan, and steps with the same ID keep their progress.
+In Plan, the agent proposes a plan with `propose_plan`: a Markdown summary and its steps, each with the files it touches and the requirements it advances. The plan shows in the chat as the agent's message, with its steps under it and an approval bar. **Approve plan** moves the workspace into Code and loads the agent's todo list from the steps; each step is marked done as the agent completes it. Text in the message box when you press it goes with the approval as your note. To ask for changes, comment on the plan's lines or write a message, and send it without approving: the plan stays unapproved and the agent revises it. A new proposal revises the plan, and steps with the same ID keep their progress.
 
 ## Build with context
 

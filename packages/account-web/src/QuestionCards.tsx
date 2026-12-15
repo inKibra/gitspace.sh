@@ -1,5 +1,5 @@
 import { createContext, type ReactNode } from 'react';
-import type { RuntimeAnswerInput, RuntimeQuestion, RuntimeQuestionClosed, RuntimeTakeoverQuestion } from '@gitspace/protocol-runtime';
+import { questionState, type RuntimeAnswerInput, type RuntimeQuestion, type RuntimeQuestionClosed, type RuntimeTakeoverQuestion } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 
 /** What a transcript needs to show the question cards agents post (ask and propose_plan cards, ask_takeover,
@@ -28,3 +28,9 @@ export const CLOSED_REASON: Readonly<Record<RuntimeQuestionClosed['reason'], str
   expired: 'Expired',
   replied: 'You replied in chat',
 };
+
+/** The proposed plan conversation `conversationId` waits on the person to approve: its open approval that gates no
+ * tool. */
+export function waitingPlan(questions: readonly RuntimeQuestion[], conversationId: string): RuntimeQuestion | undefined {
+  return questions.find((question) => question.conversationId === conversationId && question.kind === 'approval' && question.tool === undefined && questionState(question) === 'open');
+}

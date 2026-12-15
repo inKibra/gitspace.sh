@@ -1,11 +1,14 @@
 import { APPROVAL_DECISION, APPROVAL_NOTE, APPROVE, REJECT, askAnswererName, type AskAnswerer, type AskBlock, type ToolCallBlock } from '@gitspace/blocks';
 import type { PendingAskAnswer } from '@gitspace/protocol';
 import { askAnswerParts, questionState, RuntimeApprovalAnswerSchema, type RuntimeApprovalAnswer, type RuntimeQuestion } from '@gitspace/protocol-runtime';
-import { AskUserQuestions, Badge, Button, badgeColors, useShape, type AskUserAnswer } from '@gitspace/ui';
+import { AskUserQuestions, Badge, Button, ChatMessage, badgeColors, useShape, type AskUserAnswer } from '@gitspace/ui';
 import { Check, Lock01, MessageQuestionCircle } from '@untitledui/icons';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { answerShown } from '@gitspace/protocol-runtime/comments';
-import { useComposerStaging } from './staging.js';
+import { AgentMessageActions, useComposerStaging } from './staging.js';
+import { ItemTime } from './time.js';
+import { MessageBlockDocument } from '../blocks/BlockDocument.js';
+import { CommentMessage } from '../comments/CommentLayer.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { LifecycleApprovalCard } from '../LifecycleApprovalCard.js';
@@ -25,23 +28,33 @@ function ChosenMark() {
 }
 
 /** What the card asks and of whom, above it: an open one waits for the person; one the project agent or a stack's head
- * answered says which (and for whom); any other says how it ended. */
+ * answered says which (and for whom); any other says how it ended. A plan has this line only while it waits, in its
+ * approval bar, and the line says so itself. */
 function AskOrigin({ item, waiting, answeredBy, ended }: { item: AskBlock; waiting: boolean; answeredBy: AskAnswerer | undefined; ended: string }) {
   return <p className="flex min-w-0 flex-wrap items-center gap-2 text-caption text-muted-foreground" data-ask-origin>
     <span className="flex size-5 items-center justify-center rounded-full" style={{ color: badgeColors.orange, background: `color-mix(in oklab, ${badgeColors.orange} 14%, transparent)` }}><MessageQuestionCircle width={12} height={12} strokeWidth={1.75} aria-hidden /></span>
-    <span className="text-foreground">{item.kind === 'plan' ? 'Plan approval' : item.questions.length > 1 ? 'Questions' : 'Question'}</span>
+    <span className="text-foreground">{item.kind === 'plan' ? 'Plan waiting for your approval' : item.questions.length > 1 ? 'Questions' : 'Question'}</span>
     <span>asked by the workspace agent</span>
-    {waiting ? <Badge size="compact" variant="dot" color="orange">Waiting for you</Badge> : answeredBy ? <span title={answeredBy.at}>· Answered by {askAnswererName(answeredBy)}{answeredBy.for ? ` for ${answeredBy.for}` : ''}</span> : <span>· {ended}</span>}
+    {item.kind === 'plan' ? null : waiting ? <Badge size="compact" variant="dot" color="orange">Waiting for you</Badge> : answeredBy ? <span title={answeredBy.at}>· Answered by {askAnswererName(answeredBy)}{answeredBy.for ? ` for ${answeredBy.for}` : ''}</span> : <span>· {ended}</span>}
   </p>;
 }
 
-/** A plan's prompt: its leading Markdown heading is the card's title, at the display size; the rest is the plan. */
-function PlanPrompt({ prompt }: { prompt: string }) {
+/**
+ * A proposed plan (`prompt`, Markdown) as the agent's message, at the conversation's width and its whole length: its
+ * leading Markdown heading is its title, at the display size, and the rest draws as a message's text does, so its
+ * blocks act on the workspace and it takes comments while its row is in the comment window. The steps it proposes
+ * follow.
+ */
+function PlanMessage({ item, prompt }: { item: AskBlock; prompt: string }) {
   const heading = /^\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)/u.exec(prompt);
-  return <>
-    {heading ? <h2 className="mb-2 text-display font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">{heading[1]}</h2> : null}
-    <GitSpaceMarkdown>{heading ? prompt.slice(heading[0].length) : prompt}</GitSpaceMarkdown>
-  </>;
+  const text = heading ? prompt.slice(heading[0].length) : prompt;
+  return <ChatMessage from="assistant" data-plan-message>
+    <AgentMessageActions><MessageBlockDocument messageId={item.id} text={text} pending={false}><CommentMessage row={item.id}>
+      {heading ? <h2 className="mb-2 text-display font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">{heading[1]}</h2> : null}
+      <GitSpaceMarkdown>{text}</GitSpaceMarkdown>
+    </CommentMessage></MessageBlockDocument></AgentMessageActions>
+    {item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}
+  </ChatMessage>;
 }
 
 /** The steps a plan proposes, numbered, each with where it works; a step's detail opens on request. */
@@ -66,17 +79,15 @@ function ProposedSteps({ steps }: { steps: NonNullable<AskBlock['steps']> }) {
 
 /**
  * An answered or closed ask, kept in the conversation as the question card it was, read only: every question, the
- * options picked marked and (once answered) the rest struck through, written answers in the written row. A plan's card
- * shows its decision. `ended` says how it ended: answered, or why it closed.
+ * options picked marked and (once answered) the rest struck through, written answers in the written row. `ended` says
+ * how it ended: answered, or why it closed.
  */
 function AnsweredAsk({ item, ended, answered }: { item: AskBlock; ended: string; answered: boolean }) {
   const shape = useShape();
-  const title = item.kind === 'plan' ? 'Plan approval' : item.questions.length > 1 ? 'Questions' : 'Question';
-  const decision = item.kind === 'plan' ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.answer : undefined;
+  const title = item.questions.length > 1 ? 'Questions' : 'Question';
   return <section aria-label={`${title}, ${ended}`} className={`relative w-full max-w-[520px] overflow-hidden border border-border bg-card ${shape.container}`}>
-    <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3.5 text-[12px] text-muted-foreground sm:px-5 sm:pt-4">
+    <div className="flex items-center gap-2 px-4 pb-2 pt-3.5 text-[12px] text-muted-foreground sm:px-5 sm:pt-4">
       <span className="inline-flex items-center gap-1.5"><Lock01 width={12} height={12} strokeWidth={1.5} />{title} · {ended}</span>
-      {decision === APPROVE ? <Badge variant="dot" size="compact" color="green">Approved</Badge> : decision === REJECT ? <Badge variant="dot" size="compact" color="red">Rejected</Badge> : null}
     </div>
     <div className="flex flex-col gap-4 px-4 pb-3 sm:px-5">
       {item.questions.map((question, index) => {
@@ -86,8 +97,7 @@ function AnsweredAsk({ item, ended, answered }: { item: AskBlock; ended: string;
         if (question.optional && !given.length) return null;
         return <div key={question.id} className="flex flex-col gap-2">
           {item.questions.length > 1 ? <span className="text-[12px] text-muted-foreground">Question {index + 1} of {item.questions.length}</span> : null}
-          <div className="max-h-64 w-full overflow-y-auto text-[14px] leading-relaxed text-foreground">{item.kind === 'plan' && question.id === APPROVAL_DECISION ? <PlanPrompt prompt={question.prompt} /> : <GitSpaceMarkdown>{question.prompt}</GitSpaceMarkdown>}</div>
-          {item.kind === 'plan' && question.id === APPROVAL_DECISION && item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}
+          <div className="max-h-64 w-full overflow-y-auto text-[14px] leading-relaxed text-foreground"><GitSpaceMarkdown>{question.prompt}</GitSpaceMarkdown></div>
           <ul className="-mx-3 flex flex-col">
             {options.map((option, optionIndex) => {
               const chosen = given.includes(option.id);
@@ -127,14 +137,8 @@ function storedAnswers(item: AskBlock, question: RuntimeQuestion): AskBlock['que
   });
 }
 
-/** A staged answer as the card's picks: an approval's decision and note, or an ask's chosen options and written text,
- * question by question. */
+/** A staged answer as the card's picks: an ask's chosen options and written text, question by question. */
 function stagedPicks(item: AskBlock, answer: unknown): Record<string, AskUserAnswer> {
-  const approval = RuntimeApprovalAnswerSchema.safeParse(answer);
-  if (approval.success) return {
-    [APPROVAL_DECISION]: { questionId: APPROVAL_DECISION, selectedIds: [approval.data.approved ? APPROVE : REJECT] },
-    ...(approval.data.note ? { [APPROVAL_NOTE]: { questionId: APPROVAL_NOTE, selectedIds: [], otherText: approval.data.note } } : {}),
-  };
   const parts = askAnswerParts(answer);
   return Object.fromEntries(item.questions.flatMap((question, index) => {
     const part = parts[index];
@@ -143,15 +147,14 @@ function stagedPicks(item: AskBlock, answer: unknown): Record<string, AskUserAns
 }
 
 /**
- * An ask or propose_plan card. One that posted a workspace question (`questionId`) shows that question's state: open,
- * the interactive card with Dismiss, where a pick stages the answer for the person's next message (a plan as
- * `{ approved, note }`, an ask as its parts), which answers it; the card stays whole with the staged picks marked, and
- * a new pick replaces them. A tool's approval (a machine-attach request, the project agent's batch) is a permission
- * prompt, answered at once. Answered, read only with its stored answer; closed, read only with why. A question not in
- * the snapshot yet was just posted and shows open. A card without one settled by its call's result. `plainPrompt`: the
- * prompts are plain text, shown with their line breaks.
+ * An ask card. One that posted a workspace question (`questionId`) shows that question's state: open, the interactive
+ * card with Dismiss, where a pick stages the answer for the person's next message, which answers it; the card stays
+ * whole with the staged picks marked, and a new pick replaces them. A tool's approval (a machine-attach request, the
+ * project agent's batch) is a permission prompt, answered at once. Answered, read only with its stored answer; closed,
+ * read only with why. A question not in the snapshot yet was just posted and shows open. A card without one settled by
+ * its call's result. `plainPrompt`: the prompts are plain text, shown with their line breaks.
  */
-export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer']; plainPrompt?: boolean } & ItemInteractionProps) {
+function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer']; plainPrompt?: boolean } & ItemInteractionProps) {
   const cards = useContext(QuestionCardsContext);
   const staging = useComposerStaging();
   const [local, setLocal] = useState<TranscriptItemState>({});
@@ -179,7 +182,6 @@ export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onSta
     return <div className="flex min-w-0 flex-col gap-1.5"><AskOrigin item={item} waiting={false} answeredBy={question.answeredBy} ended={ended} /><AnsweredAsk item={stored === 'answered' ? { ...item, questions: storedAnswers(item, question) } : item} ended={ended} answered={stored === 'answered'} /></div>;
   }
   if (questionId === undefined && item.status !== 'pending') return <div className="flex min-w-0 flex-col gap-1.5"><AskOrigin item={item} waiting={false} answeredBy={item.answeredBy} ended={item.status} /><AnsweredAsk item={item} ended={item.status} answered={item.status === 'answered'} /></div>;
-  const approval = (question?.kind ?? (item.kind === 'plan' ? 'approval' : 'ask')) === 'approval';
   const permission = question?.kind === 'approval' && question.tool !== undefined;
   const staged = questionId === undefined || permission ? undefined : staging?.answers.find((entry) => entry.questionId === questionId);
   const approvalReply = (answers: PendingAskAnswer[]): RuntimeApprovalAnswer => {
@@ -190,7 +192,7 @@ export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onSta
   const answer = questionId === undefined || !cards ? onAnswer
     : permission ? async (answers: PendingAskAnswer[]) => { await cards.answer(questionId, approvalReply(answers)); }
     : staging ? async (answers: PendingAskAnswer[]) => {
-      await staging.stageAnswer(questionId, approval ? approvalReply(answers) : answers.map((entry) => ({ id: entry.id, selectedOptions: [...entry.selectedOptions], customInput: entry.customInput })));
+      await staging.stageAnswer(questionId, answers.map((entry) => ({ id: entry.id, selectedOptions: [...entry.selectedOptions], customInput: entry.customInput })));
       update({ submitting: false });
     }
     : undefined;
@@ -212,7 +214,6 @@ export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onSta
       update({ submitting: false, error: rpcErrorMessage(failure, 'Dismiss') });
     });
   };
-  const decisionPrompt = item.kind === 'plan' ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.prompt : undefined;
   // The picks shown: the ones being made, else the staged answer's, else what the card was asked with.
   const picks = interaction.answers ?? (staged ? stagedPicks(item, staged.answer) : Object.fromEntries(item.questions.flatMap((question) => question.answer === undefined ? [] : [[question.id, { questionId: question.id, selectedIds: Array.isArray(question.answer) ? question.answer : [question.answer] }]])));
   return <div className={`flex min-w-0 flex-col gap-1.5 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
@@ -224,13 +225,123 @@ export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onSta
       currentIndex={interaction.questionIndex}
       onCurrentIndexChange={(questionIndex) => update({ questionIndex })}
       onComplete={answer ? complete : undefined}
-      renderTitle={(prompt) => <div className="max-h-80 overflow-y-auto">{plainPrompt ? <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{prompt}</p> : prompt === decisionPrompt ? <><PlanPrompt prompt={prompt} />{item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}</> : <GitSpaceMarkdown>{prompt}</GitSpaceMarkdown>}</div>}
+      renderTitle={(prompt) => <div className="max-h-80 overflow-y-auto">{plainPrompt ? <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{prompt}</p> : <GitSpaceMarkdown>{prompt}</GitSpaceMarkdown>}</div>}
     />
     {staged ? <span className="flex flex-wrap items-center gap-2 px-1 text-caption"><span className="text-foreground [overflow-wrap:anywhere]">{answerShown(staged.answer)}</span><Badge size="compact" variant="dot" color="amber">staged · in your message</Badge></span> : null}
     {questionId !== undefined && cards && !permission ? <span className="px-1 text-caption text-muted-foreground">Your answer goes with your next message.</span> : null}
     {questionId !== undefined && cards ? <div className="flex justify-end"><Button variant="ghost" size="sm" disabled={submitting} onClick={dismiss}>Dismiss</Button></div> : null}
     {error ? <p role="alert" className="mt-2 text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
   </div>;
+}
+
+/** What a decided plan's line says: the decision, or how its question closed; who answered, when it was not the
+ * person; when; and the note that went with the decision. */
+interface PlanOutcome { headline: string; color: 'green' | 'red' | 'gray'; detail: string | null; by: AskAnswerer | undefined; at: string | undefined; note: string | null }
+
+/**
+ * How a plan was decided, or null while it waits. One that posted a workspace question follows it: its `{ approved,
+ * note }` answer, or why it closed (a reply in chat leaves it unapproved for the agent to revise); a question not in
+ * the snapshot yet was just posted and waits. One without a question (a call that held its answer) was settled by its
+ * call's result, which left the decision and the note on the card's two questions (`planQuestions`).
+ */
+function planOutcome(item: AskBlock, question: RuntimeQuestion | undefined): PlanOutcome | null {
+  const verdict = (approved: boolean | undefined): Pick<PlanOutcome, 'headline' | 'color'> => approved === undefined ? { headline: 'Answered', color: 'gray' } : approved ? { headline: 'Approved', color: 'green' } : { headline: 'Not approved', color: 'red' };
+  if (question) {
+    if (question.answer === null) {
+      if (!question.closed) return null;
+      const { reason, at } = question.closed;
+      return reason === 'replied' ? { ...verdict(false), detail: CLOSED_REASON.replied, by: undefined, at, note: null } : { headline: CLOSED_REASON[reason], color: 'gray', detail: null, by: undefined, at, note: null };
+    }
+    const approval = RuntimeApprovalAnswerSchema.safeParse(question.answer);
+    return { ...verdict(approval.success ? approval.data.approved : undefined), detail: null, by: question.answeredBy, at: question.answeredAt ?? question.answeredBy?.at, note: approval.success ? approval.data.note : null };
+  }
+  if (item.questionId !== undefined || item.status === 'pending') return null;
+  if (item.status === 'dismissed') return { headline: CLOSED_REASON.dismissed, color: 'gray', detail: null, by: undefined, at: undefined, note: null };
+  const given = (id: string): string | undefined => {
+    const answer = item.questions.find((entry) => entry.id === id)?.answer;
+    return Array.isArray(answer) ? answer[0] : answer;
+  };
+  const decision = given(APPROVAL_DECISION);
+  return { ...verdict(decision === APPROVE ? true : decision === REJECT ? false : undefined), detail: null, by: item.answeredBy, at: item.answeredBy?.at, note: given(APPROVAL_NOTE) ?? null };
+}
+
+/**
+ * A proposed plan (`propose_plan`): the plan as the agent's message (`PlanMessage`), then one line under it. While the
+ * plan waits, the line is its approval bar: Approve plan answers `{ approved: true, note }` at once, the note being the
+ * composer's draft when it has text, which then empties; Dismiss closes the question unanswered. Nothing is staged. A
+ * message sent instead of approving closes the question as replied: nothing is approved, and the agent revises from the
+ * message. Once decided, the line says how (`planOutcome`) and quotes the note. Without a workspace question (a
+ * transcript with no question cards) the approval goes through `onAnswer` as the decision question's first option,
+ * Approve, and the note.
+ */
+function PlanView({ item, onAnswer, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer'] } & ItemInteractionProps) {
+  const cards = useContext(QuestionCardsContext);
+  const staging = useComposerStaging();
+  const shape = useShape();
+  const [local, setLocal] = useState<TranscriptItemState>({});
+  const { submitting = false, error = null } = state ?? local;
+  const update = (patch: Partial<TranscriptItemState>): void => {
+    if (onStateChange) onStateChange(patch);
+    else setLocal((previous) => ({ ...previous, ...patch }));
+  };
+  const { questionId } = item;
+  // The question of the card that carries the plan: `planQuestions`' decision, the first.
+  const decision = item.questions.find((entry) => entry.id === APPROVAL_DECISION) ?? item.questions[0];
+  const message = <PlanMessage item={item} prompt={decision?.prompt ?? ''} />;
+  const outcome = planOutcome(item, questionId === undefined ? undefined : cards?.questions.find((entry) => entry.id === questionId));
+  if (outcome) return <div className="flex min-w-0 flex-col gap-2" data-plan="decided">
+    {message}
+    <div className="flex min-w-0 flex-col gap-1 text-caption text-muted-foreground" data-plan-outcome>
+      <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+        <Badge variant="dot" size="compact" color={outcome.color}>{outcome.headline}{outcome.by ? ` by ${askAnswererName(outcome.by)}${outcome.by.for ? ` for ${outcome.by.for}` : ''}` : ''}</Badge>
+        {outcome.detail ? <span>· {outcome.detail}</span> : null}
+        {outcome.at ? <><span aria-hidden>·</span><ItemTime at={outcome.at} /></> : null}
+      </p>
+      {outcome.note ? <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2 text-body text-foreground [overflow-wrap:anywhere]">{outcome.note}</blockquote> : null}
+    </div>
+  </div>;
+  const send = questionId !== undefined && cards ? async (note: string | null): Promise<void> => {
+    const reply: RuntimeApprovalAnswer = { approved: true, note };
+    await cards.answer(questionId, reply);
+  } : onAnswer && decision ? (note: string | null): Promise<void> => onAnswer(item.questions.map((entry) => ({ id: entry.id, selectedOptions: entry === decision ? [entry.options?.[0]?.id ?? APPROVE] : [], customInput: entry.id === APPROVAL_NOTE ? note : null }))) : undefined;
+  const approve = (): void => {
+    if (!send || submitting) return;
+    const note = staging?.draft.current?.text.trim() || null;
+    update({ submitting: true, error: null });
+    void send(note).then(() => {
+      // The draft that went as the note empties; text typed since stays.
+      const draft = staging?.draft.current;
+      if (draft && note !== null && draft.text.trim() === note) draft.clear();
+    }, (failure) => {
+      update({ submitting: false, error: rpcErrorMessage(failure, 'Approve plan') });
+    });
+  };
+  const dismiss = (): void => {
+    if (questionId === undefined || !cards || submitting) return;
+    update({ submitting: true, error: null });
+    void cards.request({ type: 'dismissQuestion', id: questionId }).catch((failure) => {
+      update({ submitting: false, error: rpcErrorMessage(failure, 'Dismiss') });
+    });
+  };
+  return <div className="flex min-w-0 flex-col gap-2" data-plan="waiting">
+    {message}
+    <div role="group" aria-label="Plan approval" aria-busy={submitting || undefined} className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border border-border bg-card px-3 py-2 ${shape.container} ${submitting ? 'pointer-events-none opacity-60' : ''}`}>
+      <AskOrigin item={item} waiting answeredBy={undefined} ended="pending" />
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        {questionId !== undefined && cards ? <Button variant="ghost" size="sm" disabled={submitting} onClick={dismiss}>Dismiss</Button> : null}
+        {send ? <Button variant="primary" size="sm" disabled={submitting} onClick={approve}>Approve plan</Button> : null}
+      </span>
+    </div>
+    {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}
+  </div>;
+}
+
+/** An agent's question in the conversation: a proposed plan as its message and approval bar (`PlanView`), any other as
+ * its question card (`AskCard`). */
+export function AskBlockView({ item, onAnswer, plainPrompt, state, onStateChange }: { item: AskBlock; onAnswer?: TurnTranscriptProps['onAnswer']; plainPrompt?: boolean } & ItemInteractionProps) {
+  return item.kind === 'plan'
+    ? <PlanView item={item} onAnswer={onAnswer} state={state} onStateChange={onStateChange} />
+    : <AskCard item={item} onAnswer={onAnswer} plainPrompt={plainPrompt} state={state} onStateChange={onStateChange} />;
 }
 
 /** An ask_takeover call shows as its card while the workspace has the card's question; otherwise (a refusal, another

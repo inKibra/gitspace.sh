@@ -8,7 +8,7 @@ import { answersMessage, commentsMessage, notesMessage, type SentComment } from 
 import type { RuntimeMessageDecision, RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { Button, Dropdown, DropdownContent, DropdownMenu, DropdownTrigger, InputMessage, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, ThinkingStep, ThinkingSteps, ThinkingStepsContent, ThinkingStepsHeader, badgeColors, useIcons, useShape, type IconName, type QueuedMessage } from '@gitspace/ui';
 import { Attachment01, CpuChip01, DotsHorizontal, XClose, Zap } from '@untitledui/icons';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { connectedTabText, TabChip } from './connected-tab.js';
 import { CaptureChip } from './capture-chip.js';
 import { glyph } from './glyph.js';
@@ -22,6 +22,7 @@ import type { WorkspaceDraftBinding } from './workspace-draft.js';
 import { uploadArtifactFile, uploadRejection, type ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { previewShare } from './share/share-client.js';
 import { StagedChips, useComposerStaging, type ShownAnswer, type ShownNote } from './chat/staging.js';
+import { QuestionCardsContext, waitingPlan } from './QuestionCards.js';
 import { OutgoingMessages, useOutbox, type Outbox, type OutgoingMessage, type SentMessage } from './chat/outbox.js';
 import { DictationControl } from './chat/dictation.js';
 import { Toasts, useToasts } from './toasts.js';
@@ -179,6 +180,17 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   // The tabs the last message connected, for the line confirming they joined.
   const [joined, setJoined] = useState<readonly RuntimeBrowserConnectedTab[]>([]);
   const staging = useComposerStaging();
+  // While the conversation's proposed plan waits, the draft is what the person adds to it: Approve plan takes its text
+  // as the approval's note and empties it; sent as a message instead, it closes the plan unapproved for the agent to
+  // revise.
+  const cards = useContext(QuestionCardsContext);
+  const planWaits = cards !== null && controls !== undefined && waitingPlan(cards.questions, controls.value.sessionId) !== undefined;
+  const draft = staging?.draft;
+  useEffect(() => {
+    if (!draft) return;
+    draft.current = { text: message, clear: () => setMessage('') };
+    return () => { draft.current = null; };
+  }, [draft, message, setMessage]);
   useEffect(() => {
     if (!sharing) return;
     const links = shareLinksIn(message);
@@ -435,7 +447,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
       value={message}
       onValueChange={setMessage}
       onSend={(text, files, meta) => { if (meta?.queuedId) return; submit(text, files); }}
-      placeholder={recovering ? 'Recovering agent…' : staging?.chips.length ? 'Say why, or add context; your choices go with it…' : `Ask the ${workspace.kind === 'project' ? 'project' : 'workspace'} agent…`}
+      placeholder={recovering ? 'Recovering agent…' : planWaits ? 'Comments or changes…' : staging?.chips.length ? 'Say why, or add context; your choices go with it…' : `Ask the ${workspace.kind === 'project' ? 'project' : 'workspace'} agent…`}
       sendable={!!staging?.chips.length}
       disabled={!onSend || recovering || inferenceUnavailable}
       busy={pending || sending}
