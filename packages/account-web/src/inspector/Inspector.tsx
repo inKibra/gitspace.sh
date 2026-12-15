@@ -1,6 +1,7 @@
 import type { ExecutionBlock } from '@gitspace/blocks';
 import type { RuntimeSideAgentBlock } from '../runtime-shell-adapter.js';
-import { Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
+import { scriptApprovalUrl } from '../routes.js';
+import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, ThinkingIndicator } from '@gitspace/ui';
 import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { AlertCircle, Archive, ArrowLeft, Expand06, File02, FileCode02, Globe01, Minimize02, Tool02, XClose } from '@untitledui/icons';
@@ -124,6 +125,8 @@ export interface InspectorProps {
   onStartService?(serviceName: string): Promise<void>;
   onStopService?(serviceName: string): Promise<void>;
   onOpenServiceTerminal?(terminalName: string): void;
+  /** The approved-script versions this workspace's agents submitted that still wait for approval. */
+  waitingScripts?: readonly { scriptId: string; n: number; name: string }[];
 }
 
 const runtimeViews: Partial<Record<InspectorPermanentView, true>> = { overview: true, browser: true, agents: true, subagents: true, files: true, services: true, usage: true };
@@ -163,6 +166,23 @@ function collectEvidence(overview: InspectorOverview, entries: readonly JournalE
     seen.add(id);
     return true;
   });
+}
+
+/** The scripts waiting for approval, as one line above the tabs. Review shows the first one's approval card: the one
+ * under its submit call when the conversation has it on screen, else its approval page. */
+function WaitingScripts({ scripts }: { scripts: NonNullable<InspectorProps['waitingScripts']> }) {
+  const [first] = scripts;
+  if (!first) return null;
+  const review = (): void => {
+    const card = document.querySelector(`[data-script-card="${CSS.escape(first.scriptId)}"][data-script-version="${first.n}"]`);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    else window.location.assign(scriptApprovalUrl(first.scriptId, first.n));
+  };
+  return <div role="status" data-waiting-scripts={scripts.length} className="mx-2 mt-2 flex shrink-0 items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-caption text-foreground">
+    <Badge variant="dot" size="compact" color="amber">{scripts.length === 1 ? '1 script' : `${scripts.length} scripts`} waiting for approval</Badge>
+    <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{scripts.map((script) => `${script.name} v${script.n}`).join(', ')}</span>
+    <Button variant="ghost" size="compact" type="button" onClick={review}>Review</Button>
+  </div>;
 }
 export function Inspector(props: InspectorProps) {
   const runtimeAvailable = props.runtimeAvailable ?? true;
@@ -520,6 +540,7 @@ export function Inspector(props: InspectorProps) {
   });
   return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div className={`flex h-full min-h-0 flex-col ${full ? 'bg-background' : 'bg-surface-2'}`} aria-label="Workspace Inspector" data-inspector-layout={full ? 'full' : 'side'}>
     {!runtimeAvailable ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
+    {props.waitingScripts?.length ? <WaitingScripts scripts={props.waitingScripts} /> : null}
     <div ref={tabStrip} className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-2">
       <TabsSubtle idPrefix="inspectorTabs" size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = permanentTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
         {permanentTabs.map((tab, index) => !runtimeAvailable && runtimeViews[tab.id]

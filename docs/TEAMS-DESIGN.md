@@ -488,8 +488,12 @@ projects you see, **Edit**, **Promote** and **Revoke**.
   person started can't, nor can a subagent. A version holds a bash body (≤ 64 KiB) and a manifest: secrets by name,
   typed inputs (an enum of ≤ 32 values or a whole-value pattern with a matching example; a pattern that accepts shell
   metacharacters is refused as free text), prompts, network destinations and a machine profile. The body may read only
-  what it declares and hold no credential. A pending version is replaced by a resubmit. The agent hears each decision
-  once, added to its conversation's next model request; nothing wakes an idle agent for it.
+  what it declares and hold no credential. A pending version is replaced by a resubmit. The submit answers with who
+  can approve and the link to the version's approval page, which the agent gives the person. While the version waits,
+  its approval card shows under the submit call in the conversation, the workspace shows as waiting on a person, and
+  the Inspector says how many scripts wait. An approval, a decline or a request for changes reaches the agent as its
+  conversation's next input, starting a turn when it is idle; each decision, a later revocation too, is also added
+  once to its conversation's next model request with who decided and why.
 - **What an approval covers:** the version hash, over the body and the whole manifest, so changing a secret, input,
   prompt, destination or profile makes a new version (Q-V1). The content hash `sha256("script\n"+body)` is what the
   card shows and what the machine checks before running. Files the body calls are the agent's code, by decision; the

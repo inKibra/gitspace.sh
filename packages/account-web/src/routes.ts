@@ -1,3 +1,4 @@
+import { SCRIPT_APPROVAL_PAGE, scriptApprovalPage } from '@gitspace/protocol/approved-scripts';
 import { SLACK_LINK_PARAM } from '@gitspace/protocol/slack';
 import { z } from 'zod';
 
@@ -248,17 +249,15 @@ export function environmentRevisionFromUrl(url: URL): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-const SCRIPT_APPROVAL_PATH = /^\/approve\/([A-Za-z0-9_-]{1,64})\/([1-9]\d{0,8})\/?$/u;
-
-/** The approval page of version `n` of an approved script, `/approve/<scriptId>/<n>`: its card, standalone, for links
- * and MCP elicitation (approvals map §4c). */
+/** The approval page of version `n` of an approved script, `/approve/<scriptId>/<n>` (`scriptApprovalPage`), on this
+ * site. */
 export function scriptApprovalUrl(scriptId: string, n: number, url: URL = new URL(window.location.href)): URL {
-  return new URL(`/approve/${encodeURIComponent(scriptId)}/${n}`, url.origin);
+  return new URL(scriptApprovalPage(url.origin, scriptId, n));
 }
 
 /** The script version the approval page at `pathname` shows; null when it isn't one. */
 export function scriptApprovalFromPath(pathname: string): { scriptId: string; n: number } | null {
-  const match = SCRIPT_APPROVAL_PATH.exec(pathname);
+  const match = SCRIPT_APPROVAL_PAGE.exec(pathname);
   return match?.[1] === undefined || match[2] === undefined ? null : { scriptId: match[1], n: Number(match[2]) };
 }
 

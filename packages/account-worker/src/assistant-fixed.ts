@@ -19,7 +19,7 @@ export const MARKDOWN_FORMAT: AnswerFormat = { text: (value) => value, bold: (va
 
 const ITEM_LABEL: Readonly<Record<WaitingItem['kind'], string>> = {
   ask: 'question', plan: 'plan to review', approval: 'approval', 'lifecycle-approval': 'scripts to approve', takeover: 'takeover',
-  'secure-input': 'value to enter', 'mcp-elicitation': 'MCP request', failed: 'failed', 'setup-failed': 'setup failed', conflict: 'conflict',
+  'secure-input': 'value to enter', 'mcp-elicitation': 'MCP request', script: 'script to approve', failed: 'failed', 'setup-failed': 'setup failed', conflict: 'conflict',
 };
 /** What a workspace's status color says its agents are doing (`WorkspaceStatusSummarySchema`). */
 const STATE_LABEL: Readonly<Record<WorkspaceStatusColor, string>> = {

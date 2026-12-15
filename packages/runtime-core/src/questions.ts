@@ -2,7 +2,7 @@ import { AssistantEntry, type ConversationId, type Cursor, type EntryRecord, typ
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { z } from 'zod';
-import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionState, type RuntimeQuestionClosed } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSecureInputAnswerSchema, RuntimeTakeoverQuestionSchema, TAKEOVER_ANSWERS, askAnswerParts, questionState, scriptQuestionId, type RuntimeQuestionClosed, type RuntimeScriptApprovalQuestion } from '@gitspace/protocol-runtime';
 import type { SentAnswer } from '@gitspace/protocol-runtime/comments';
 import { PendingAskAnswerSchema } from '@gitspace/protocol-runtime/session-controls';
 import { askAnswererName, openerAt, piMessageRowId, type AskAnswerer } from '@gitspace/blocks';
@@ -243,13 +243,30 @@ export async function closeRepliedQuestions(tx: Tx, conversationId: Conversation
   const at = new Date().toISOString();
   const closed: string[] = [];
   for (const question of (await tx.doc(QuestionsDoc)).items) {
-    if (question.conversationId !== String(conversationId) || answered.includes(question.id) || questionState(question) !== 'open' || question.takeover?.holder === 'you') continue;
+    // A take-over card whose tab the person holds ends by their handback; an approved script's version is decided on
+    // its approval card, whatever is said in the chat.
+    if (question.conversationId !== String(conversationId) || answered.includes(question.id) || questionState(question) !== 'open' || question.takeover?.holder === 'you' || question.kind === 'script-approval') continue;
     question.closed = { reason: 'replied', at };
     closed.push(question.id);
   }
   if (latest !== undefined) asks.replied = { ...asks.replied, [String(conversationId)]: Number(latest) };
   await dropStagedAnswers(tx, closed);
   await dropMcpElicitations(tx, closed);
+}
+
+/** Records that version `script.n` of approved script `script.scriptId`, which conversation `conversationId`
+ * submitted, waits for approval (`scriptQuestionId`). A version resubmitted while pending keeps its open question; one
+ * whose question had closed, or was another conversation's, waits under a new one. */
+export async function postScriptApproval(tx: Tx, conversationId: string, script: RuntimeScriptApprovalQuestion): Promise<void> {
+  const doc = await tx.doc(QuestionsDoc);
+  const id = scriptQuestionId(script.scriptId, script.n);
+  const existing = doc.items.find(item => item.id === id);
+  if (existing && existing.conversationId === conversationId && questionState(existing) === 'open') {
+    existing.script = script;
+    return;
+  }
+  if (existing) doc.items.splice(doc.items.indexOf(existing), 1);
+  doc.items.push({ id, conversationId, kind: 'script-approval', prompt: `${script.name} v${script.n} is waiting for approval to run by name.`, choices: [], answer: null, askedAt: new Date().toISOString(), script });
 }
 
 /** A question that closed or was answered takes no staged answer: one staged for it leaves the staged answers. */

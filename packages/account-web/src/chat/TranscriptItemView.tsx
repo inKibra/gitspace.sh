@@ -19,6 +19,8 @@ import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, PERMISSION
 import { Execution, SideAgents } from './ExecutionCard.js';
 import { MessageAttachments, MessageFiles, RichContent, userMessageMarkdown } from './RichContent.js';
 import { ToolCall } from './ToolCall.js';
+import { ScriptSubmitCall } from './ScriptSubmitCall.js';
+import { scriptSubmission } from './script-submission.js';
 import { AgentMessageActions } from './staging.js';
 import type { TurnTranscriptProps } from './TurnTranscript.js';
 import { fullTime, ItemTime } from './time.js';
@@ -118,13 +120,15 @@ export function TranscriptItemView({ item, active, onAnswer, state, onStateChang
     case 'thinking':
       return <ThinkingBlock active={active} text={item.text} state={state} onStateChange={onStateChange} />;
     case 'tool-call':
-      // A custom message the runtime recorded as a call keeps its own block, as does an agent's question to a ghost; any
-      // other single call is a group of one, followed by the cards of the requests an MCP server paused it for.
+      // A custom message the runtime recorded as a call keeps its own block, as does an agent's question to a ghost and a
+      // script submission (its approval card follows it); any other single call is a group of one, followed by the cards
+      // of the requests an MCP server paused it for.
       return item.id.includes(':custom:') ? <ToolCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ghost_ask' ? <GhostAskCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_takeover' ? <AskTakeoverCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'ask_secure_input' ? <AskSecureInputCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'fill_secret' ? <FillSecretCall block={item} state={state} onStateChange={onStateChange} />
+        : scriptSubmission(item) ? <ScriptSubmitCall block={item} state={state} onStateChange={onStateChange} />
         : item.tool === 'environment' ? <EnvironmentCall block={item} state={state} onStateChange={onStateChange} />
         : <McpElicitationCall block={item} state={state} onStateChange={onStateChange} />;
     case 'execution':

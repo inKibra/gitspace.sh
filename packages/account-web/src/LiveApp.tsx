@@ -83,6 +83,7 @@ import { InboxProvider, useRefreshProviderConnected } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
 import type { GitHubAppManifestForm, GitHubAppOwner } from '@gitspace/protocol/github';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
+import { waitingScripts } from './chat/script-submission.js';
 import { useRuntimeInspectorState } from './useRuntimeInspectorState.js';
 import { RuntimeServices } from './RuntimeServices.js';
 import { BROWSER_REFRESH_MS, browserActivity, RuntimeBrowserTab, useVisibleInterval, useWorkspaceBrowsers } from './RuntimeBrowserTab.js';
@@ -265,6 +266,7 @@ export function LiveInspector({
   return <>{overviewRead.refreshing ? <p role="status" className="sr-only">Refreshing Inspector…</p> : null}<Inspector
     overview={overviewValue}
     runtimeAvailable={runtimeAvailable}
+    waitingScripts={waitingScripts(runtimeContext.snapshot.questions)}
     initialView={initialView}
     resourceRequest={resourceRequest}
     guideSection={runtimeContext.guideSection}

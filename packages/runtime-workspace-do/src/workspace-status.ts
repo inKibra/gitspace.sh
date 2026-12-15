@@ -18,7 +18,7 @@ export type AgentActivity = 'approval' | 'question' | 'working' | 'failed' | 'id
  * open question waits on a person: an answered or closed one holds nothing. */
 export function agentActivity(live: LiveAgents): Map<string, AgentActivity> {
   const open = live.questions.filter(question => questionState(question) === 'open');
-  const approvals = new Set(open.flatMap(question => question.kind === 'approval' || question.kind === 'lifecycle-approval' ? [question.conversationId] : []));
+  const approvals = new Set(open.flatMap(question => question.kind === 'approval' || question.kind === 'lifecycle-approval' || question.kind === 'script-approval' ? [question.conversationId] : []));
   const questions = new Set(open.map(question => question.conversationId));
   const working = new Set(live.tasks.flatMap(task => task.background ? [] : [task.conversationId]));
   return new Map(live.conversations.map(conversation => [conversation.id,
@@ -86,6 +86,8 @@ function questionItem(question: RuntimeQuestion, agents: ReadonlyMap<string, str
       return { kind: 'lifecycle-approval', ...base, phase: question.lifecycle?.phase ?? '', more: Math.max(0, scripts.length - 4),
         scripts: scripts.slice(0, 4).map(script => ({ hash: script.hash, label: script.label.slice(0, 80), fileName: script.fileName?.slice(-160) ?? null, phase: script.phase })) };
     }
+    // A question posted without its script (none is) still names one, by the question's id.
+    case 'script-approval': return { kind: 'script', ...base, scriptId: question.script?.scriptId ?? question.id, n: question.script?.n ?? 1, name: (question.script?.name ?? '').slice(0, 80) };
     case 'takeover': return { kind: 'takeover', ...base };
     case 'secure-input': return { kind: 'secure-input', ...base };
     case 'mcp-elicitation': return { kind: 'mcp-elicitation', ...base };

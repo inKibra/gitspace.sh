@@ -52,8 +52,8 @@ import { fetchInternalService, isHostedServiceHostname } from './service-access.
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
 import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
-import { scriptDeciderIn, syncScriptAttention } from './account-scripts-rpc.js';
-import { scopeOfView, scopePhrase, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
+import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
+import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
 import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
@@ -67,7 +67,7 @@ import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion, type Addendum } from '@gitspace/runtime-core';
+import { PROJECT_INSTRUCTIONS_SECTION, REPOSITORY_INSTRUCTIONS_SECTION, QuestionsDoc, WorkspaceDoc, postQuestion, postScriptApproval, type Addendum } from '@gitspace/runtime-core';
 import { INSTRUCTION_SLOT_LABEL, revisionDiff } from '@gitspace/protocol/environment-revisions';
 import { proposeProjectAnswers } from './project-answers.js';
 import { askSponsor, secretUserAmong, sponsorOf } from './secret-delivery.js';
@@ -967,6 +967,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const projectName = project?.name ?? identity.projectId;
     const via = `agent in ${workspace?.name ?? projectName}`;
     const workspaceId = identity.workspaceId === baseWorkspaceId ? null : identity.workspaceId;
+    // A version still pending is replaced in place (`ScriptLibrary.submit`), whoever submitted it.
+    const scopeId = args.scope === 'team' ? '' : args.scope === 'project' ? identity.projectId : actor.principalId;
+    const earlier = (await acrossRelease(() => library.scriptList({ projects: [identity.projectId], principals: [actor.principalId] })))
+      .find(listed => listed.name === args.name && listed.scope === args.scope && listed.scopeId === scopeId);
+    const replaced = earlier?.versions[0]?.state === 'pending' ? earlier.versions[0] : null;
     const submitted = await acrossRelease(() => library.submitScript({
       name: args.name, description: args.description, scope: args.scope, submittedBy: actor.principalId, submittedVia: via, projectId: identity.projectId, projectName, workspaceId,
       conversationId: input.conversationId,
@@ -974,6 +979,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }));
     if (submitted.state === 'approved') return { ...submitted, message: `${args.name} is already approved as v${submitted.n}` };
     await ctx.storage.put(scriptSubmitterKey(input.conversationId), true);
+    // The version waits under a question of this conversation, so the workspace shows it waiting on a person until
+    // the version is decided. Another workspace whose pending version this one replaced stops waiting on it.
+    await options.runtime().harness.commit(tx => postScriptApproval(tx, input.conversationId, { scriptId: submitted.scriptId, n: submitted.n, name: args.name }), BACKGROUND_CONTEXT);
+    if (earlier && replaced && replaced.n === submitted.n && (replaced.projectId !== identity.projectId || replaced.workspaceId !== workspaceId)) {
+      await tellScriptSubmitter(env, env.ACCOUNT_ID, earlier, replaced, 'replaced', `${args.name} v${replaced.n} was replaced by a newer submission (${via}), which waits for approval there.`);
+    }
     const script = await acrossRelease(() => library.script(submitted.scriptId));
     if (script === null) throw new Error('The submitted script is gone');
     await syncScriptAttention(env, env.ACCOUNT_ID, script, actor.principalId, 'replaced');
@@ -985,7 +996,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const place = { projectId: identity.projectId, workspaceId };
     const candidates = await Promise.all(people.filter(person => person.kind === 'person' && person.status === 'active').map(person => scriptDeciderIn(env, env.ACCOUNT_ID, people, person.principalId, place)));
     const approvers = await acrossRelease(() => library.scriptApprovers({ scriptId: script.id, n: submitted.n, scope: args.scope, projectName, candidates, people: names }));
-    return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId) };
+    return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId), approvalUrl: scriptApprovalPage(env.ACCOUNT_URL, script.id, submitted.n) };
   }
   /** Whose secrets a turn no person started runs approved scripts with: the enabler of the automation whose watched turn
    * is running here (Q-V16); null when none is, or nobody enabled it. */

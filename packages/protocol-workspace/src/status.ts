@@ -50,15 +50,17 @@ export type WaitingScript = z.infer<typeof WaitingScriptSchema>;
  * One open item of a workspace, as its report carries it. `key`: the question's id, or the problem's stable key.
  * `ask`: an agent's question; `plan`: a proposed plan; `approval`: a permission prompt (a machine attach, the project
  * agent's batch); `lifecycle-approval`: an `environment` run waiting on scripts (up to 4 named, `more` the rest);
- * `takeover`, `secure-input`, `mcp-elicitation`: cards answered in the workspace; `failed`: the main conversation's
- * last model request failed (`title` is the error); `setup-failed`: a machine's setup step failed, with its run and
- * the error's last line; `conflict`: conflicted paths in the cloud working copy.
+ * `script`: version `n` of an approved script a `script submit` call left waiting for approval; `takeover`,
+ * `secure-input`, `mcp-elicitation`: cards answered in the workspace; `failed`: the main conversation's last model
+ * request failed (`title` is the error); `setup-failed`: a machine's setup step failed, with its run and the error's
+ * last line; `conflict`: conflicted paths in the cloud working copy.
  */
 export const WaitingItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('ask'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('plan'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('approval'), ...waitingBase, conversation: WaitingConversationSchema, choices: WaitingChoicesSchema }),
   z.object({ kind: z.literal('lifecycle-approval'), ...waitingBase, conversation: WaitingConversationSchema, phase: z.string().max(40), scripts: z.array(WaitingScriptSchema).max(4), more: count }),
+  z.object({ kind: z.literal('script'), ...waitingBase, conversation: WaitingConversationSchema, scriptId: z.string().min(1).max(512), n: z.number().int().positive(), name: z.string().max(80) }),
   z.object({ kind: z.literal('takeover'), ...waitingBase, conversation: WaitingConversationSchema }),
   z.object({ kind: z.literal('secure-input'), ...waitingBase, conversation: WaitingConversationSchema }),
   z.object({ kind: z.literal('mcp-elicitation'), ...waitingBase, conversation: WaitingConversationSchema }),
@@ -81,7 +83,7 @@ export type WorkspaceQuestionHead = { kind: 'ask' | 'approval'; prompt: string; 
 export function mainQuestion(waiting: WorkspaceWaiting): WorkspaceQuestionHead | null {
   for (const item of waiting.items) {
     if (!('conversation' in item) || item.conversation.agent !== null || item.kind === 'failed') continue;
-    const approval = item.kind === 'plan' || item.kind === 'approval' || item.kind === 'lifecycle-approval';
+    const approval = item.kind === 'plan' || item.kind === 'approval' || item.kind === 'lifecycle-approval' || item.kind === 'script';
     return { kind: approval ? 'approval' : 'ask', prompt: item.title, characters: item.characters };
   }
   return null;

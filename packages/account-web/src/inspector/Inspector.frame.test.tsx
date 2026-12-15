@@ -223,3 +223,45 @@ describe('Inspector guide captures', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe('Loading the capture…');
   });
 });
+
+describe('Inspector scripts waiting for approval', () => {
+  const waitingLine = () => container.querySelector('[data-waiting-scripts]');
+
+  it('shows no line while no script waits, and names the versions that do', async () => {
+    await render();
+    expect(waitingLine()).toBeNull();
+    props.waitingScripts = [{ scriptId: 'script-7', n: 2, name: 'read-run-log' }];
+    await render();
+    expect(waitingLine()?.textContent).toContain('1 script waiting for approval');
+    expect(waitingLine()?.textContent).toContain('read-run-log v2');
+    props.waitingScripts = [{ scriptId: 'script-7', n: 2, name: 'read-run-log' }, { scriptId: 'script-9', n: 1, name: 'seed-db' }];
+    await render();
+    expect(waitingLine()?.textContent).toContain('2 scripts waiting for approval');
+    expect(waitingLine()?.textContent).toContain('read-run-log v2, seed-db v1');
+  });
+
+  it('Review scrolls the conversation to the first script\'s approval card, or opens its approval page when the card is not on screen', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign, href: 'https://crumbco.gitspace.test/?project=crumb', origin: 'https://crumbco.gitspace.test' });
+    props.waitingScripts = [{ scriptId: 'script-7', n: 2, name: 'read-run-log' }];
+    await render();
+    // Another version's card is not the one waiting.
+    const other = document.createElement('section');
+    other.setAttribute('data-script-card', 'script-7'); other.setAttribute('data-script-version', '1');
+    const card = document.createElement('section');
+    card.setAttribute('data-script-card', 'script-7'); card.setAttribute('data-script-version', '2');
+    const scrolled = vi.fn();
+    card.scrollIntoView = scrolled;
+    other.scrollIntoView = () => { throw new Error('Scrolled to another version'); };
+    document.body.append(other, card);
+    try {
+      await click('Review');
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      expect(assign).not.toHaveBeenCalled();
+      card.remove();
+      await click('Review');
+      expect(assign).toHaveBeenCalledTimes(1);
+      expect(String(assign.mock.calls[0]?.[0])).toBe('https://crumbco.gitspace.test/approve/script-7/2');
+    } finally { other.remove(); card.remove(); }
+  });
+});

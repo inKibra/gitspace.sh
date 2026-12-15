@@ -82,6 +82,20 @@ test('a workspace with two open questions and an approval reports all three, wit
   ] });
 });
 
+test('a script waiting for approval turns the workspace orange and is one open item naming its version, until it is decided', () => {
+  const question = { id: 'script:script-7@2', conversationId: 'main', kind: 'script-approval' as const, prompt: 'read-run-log v2 is waiting for approval to run by name.', choices: [], answer: null, askedAt: '2026-12-01T10:00:00.000Z',
+    script: { scriptId: 'script-7', n: 2, name: 'read-run-log' } };
+  const waiting = summarize({ conversations: [main], tasks: [], questions: [question] });
+  expect(waiting.summary.primaryColor).toBe('orange');
+  expect(waiting.statuses).toEqual({ main: 'waiting' });
+  expect(workspaceWaiting({ rootId: 'main', agents: new Map(), questions: [question], failure: null, machines: [], attachments: [], conflicts: [] })).toEqual({ more: 0, items: [
+    { kind: 'script', key: 'script:script-7@2', since: '2026-12-01T10:00:00.000Z', title: 'read-run-log v2 is waiting for approval to run by name.', characters: 55, conversation: { id: 'main', agent: null }, scriptId: 'script-7', n: 2, name: 'read-run-log' },
+  ] });
+  const decided = { ...question, answer: 'approved' };
+  expect(summarize({ conversations: [main], tasks: [], questions: [decided] }).summary.primaryColor).toBe('blue');
+  expect(workspaceWaiting({ rootId: 'main', agents: new Map(), questions: [decided], failure: null, machines: [], attachments: [], conflicts: [] }).items).toEqual([]);
+});
+
 test('a failed setup step reports its last log line, and past twenty items the rest are counted', () => {
   const machine = { machineId: 'desk', attachmentId: 'a', generation: 1, online: true, ready: false, sync: { lastSyncAt: null, unsent: null, unapplied: false, problem: null, conflicts: [] },
     setup: [{ phase: 'workspace/materialize' as const, state: 'failed' as const, runId: 'run-7', error: 'fetching certificate\nerror: certificate expired\n' }] };

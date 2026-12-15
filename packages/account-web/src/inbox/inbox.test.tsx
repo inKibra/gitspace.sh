@@ -394,6 +394,23 @@ it('shows an approved-script request in its project’s scope, naming the scope 
   assign.mockRestore();
 });
 
+it('counts a script waiting in a workspace once, as its approver’s row, and marks that workspace for them; its holder who can’t approve it gets no row', () => {
+  const waiting: WaitingItem = { kind: 'script', key: 'script:script-1@2', since: minutesAgo(5), title: 'seed-staging-db v2 is waiting for approval to run by name.', characters: 57, conversation: main, scriptId: 'script-1', n: 2, name: 'seed-staging-db' };
+  const approval = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
+    script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: false, refusal: null } };
+  const held = { ...row('crumb', 'slot-holds', [waiting]), holders: ['p-maya'] };
+  // The approver: one row (the approval's), and the workspace is among those that need them.
+  const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], notices: [] } });
+  expect(inboxCount(approver, new Set(['crumb']), () => false, NOW)).toBe(1);
+  expect([...needsYou(approver, () => false, NOW)]).toEqual(['slot-holds']);
+  // Its holder, who can't approve it: the workspace's open item is no row of theirs.
+  const holder = sources([held], { viewer: 'p-maya' });
+  expect(inboxCount(holder, new Set(['crumb']), () => false, NOW)).toBe(0);
+  expect([...needsYou(holder, () => false, NOW)]).toEqual([]);
+  // Before the viewer is known it is still no row.
+  expect(workspaceItems(sources([held]), null, NOW)).toEqual([]);
+});
+
 it('lists a notice without counting it, and Got it clears it after Undo runs out', async () => {
   const notice = { id: 7, at: minutesAgo(30), actor: 'Maya', kind: 'handle.taken-over' as const, workspace: { workspaceId: 'slot-holds', name: 'Slot holds', projectId: 'crumb' } };
   const value = sources([], { needsYou: { items: [], notices: [notice] } });

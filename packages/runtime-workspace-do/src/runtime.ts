@@ -7,7 +7,7 @@ import { appendNotice, CacheNoticesDoc } from './notices.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { diffRevisions, type Op } from '@earendil-works/chord/delta';
 import { createRuntimeHarness, createConversationTools, AgentDefinitionContextDoc, BlockAsksDoc, BlockCorrectionsDoc, BlockFixEntry, CommentLookupDoc, MediaPinsDoc, StagedCommentsDoc, SubagentRunQueueDoc, commentWindow, correctedReply, type SubagentMetadata, ProcessExitsDoc, QuestionsDoc, WorkspaceDoc, answerMcpElicitation, answerPlan, closeRepliedQuestions, expireMcpElicitations, expireSecureInputs, mcpElicitationResult, questionRefusal, recordMachineReconnection, recordProcessExit, replyQuestion, secureInputOpen, settleSecureInput, exportCloneContext, buildSelectedContext, importWorkspaceContext, type DriveTextReader, type ExportedWorkspaceContext, type PlanDecision, type QuestionClosure, type ToolServices, type RuntimeHarnessOptions } from '@gitspace/runtime-core';
-import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
+import { RuntimeApprovalAnswerSchema, RuntimeJsonSchema, RuntimeLifecycleApprovalAnswerSchema, RuntimeSnapshotSchema, RuntimeWatchEventSchema, RuntimeToolResultSchema, WORKSPACE_TOOL_RESULTS_MAX_BYTES, questionState, receiptDigest, scriptQuestionId, type RuntimeMcpElicitationForm, type RuntimeToolResult, type RuntimeSnapshot, type RuntimeWatchEvent, type RuntimeSubmitInput, type RuntimeCancelInput, type RuntimeAnswerInput, type RuntimeGitCheckpoint, type RuntimeWorkspaceStatus, type WorkspaceContextHandoff } from '@gitspace/protocol-runtime';
 import type { CommentsDocument } from '@gitspace/protocol-runtime/comments';
 import { DurableObjectSqliteDatabase } from './sqlite.js';
 import { AttachmentStore, isAttachmentOnline, isAttachmentReady, type AttachmentServices } from './attachments.js';
@@ -56,7 +56,7 @@ export type RuntimeAccepted = { accepted: true; cursor: number; conversationId?:
 export type ProjectQuestion = { id: string; conversation: string; kind: ProjectQuestionKind; prompt: string; choices: string[]; answerable: boolean; why: string | null; form?: RuntimeMcpElicitationForm };
 /** What became of one answer the project agent delivered: the question took it, or it was no longer open (`reason`). */
 export type ProjectAnswerOutcome = { delivered: true } | { delivered: false; reason: string };
-type ProjectQuestionKind = 'ask' | 'plan-approval' | 'tool-approval' | 'lifecycle-approval' | 'takeover' | 'secure-input' | 'mcp-elicitation';
+type ProjectQuestionKind = 'ask' | 'plan-approval' | 'tool-approval' | 'lifecycle-approval' | 'takeover' | 'secure-input' | 'mcp-elicitation' | 'script-approval';
 const PERSON_DECIDES: Record<Exclude<ProjectQuestionKind, 'ask'>, string> = {
   'plan-approval': 'A person approves this: approving or rejecting a plan is their decision.',
   'tool-approval': 'A person approves this: the agent asked a person to allow a tool action.',
@@ -64,8 +64,9 @@ const PERSON_DECIDES: Record<Exclude<ProjectQuestionKind, 'ask'>, string> = {
   takeover: 'A person answers this: it asks them to take over a browser tab.',
   'secure-input': 'A person answers this: it asks for a secret only a person types, on GitSpace\'s secure-input page.',
   'mcp-elicitation': 'A person answers this: the MCP server sends them to a page, or its form looks like it asks for a secret.',
+  'script-approval': 'A person approves this: a script runs by name only once someone its scope lets approve it has, with their passkey.',
 };
-function projectQuestionKind(question: { kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation'; tool?: unknown }): ProjectQuestionKind {
+function projectQuestionKind(question: { kind: 'ask' | 'approval' | 'takeover' | 'lifecycle-approval' | 'secure-input' | 'mcp-elicitation' | 'script-approval'; tool?: unknown }): ProjectQuestionKind {
   if (question.kind === 'approval') return question.tool === undefined ? 'plan-approval' : 'tool-approval';
   return question.kind;
 }
@@ -133,6 +134,10 @@ export type WorkspaceRuntime = {
    * answered. A question no longer open is not delivered (a retry of this same answer is); approvals, take-over requests
    * and answers that do not fit are refused. */
   projectAnswer(input: { questionId: string; answers: readonly PendingAskAnswer[]; for: string; by: AskAnswerSource }): Promise<ProjectAnswerOutcome>;
+  /** Version `n` of approved script `scriptId`, which a conversation here submitted, was decided (`outcome`): its open
+   * question closes and that conversation hears `text` as its next input, starting a turn when it is idle. A version
+   * with no open question here changes nothing. */
+  scriptDecided(input: { scriptId: string; n: number; outcome: string; text: string }): Promise<void>;
   /** You took a tab the agent was using, or handed one back (docs/APERTURE-DESIGN.md §7.2), or asked for a capture's
    * steps to be replayed (§11); a person commented on a page or replied in a comment thread (§9): an event for the
    * main conversation, which starts a turn when it is idle (after the current one when it is busy). */
@@ -889,6 +894,13 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       publish(); await line;
       return { delivered: true };
     },
+    async scriptDecided(input) {
+      const questionId = scriptQuestionId(input.scriptId, input.n);
+      const asked = (await harness.snapshot(QuestionsDoc, BACKGROUND_CONTEXT))?.items.find(item => item.id === questionId);
+      if (!asked || questionState(asked) !== 'open') return;
+      await runtime.lifecycle.closeQuestion(questionId, async () => ({ closure: { answer: input.outcome, text: input.text }, value: undefined }));
+      publish(); await line;
+    },
     noticeWhenReady(input) {
       options.storage.sql.exec('INSERT OR IGNORE INTO runtime_attach_notices(attachment_id,generation,conversation_id,label) VALUES(?,?,?,?)', input.attachmentId, input.generation, input.conversationId, input.label);
     },
@@ -975,6 +987,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       const decision = await runtime.lifecycle.closeQuestion(input.questionId, async (question, tx, conversationId): Promise<{ closure: QuestionClosure; value: PlanDecision | null }> => {
         if (question.kind === 'takeover') throw new Error('A take-over request is answered on its card: Not now, or Take over and then Resume agent');
         if (question.kind === 'secure-input') throw new Error('A secure-input request is answered on its secure-input page, or declined on its card');
+        if (question.kind === 'script-approval') throw new Error('A script is approved, declined or sent back on its approval card');
         if (question.kind === 'mcp-elicitation') throw new Error('An MCP server\'s request is answered on its card (answerAsk), or by the project agent');
         if (question.kind === 'approval' && !actor.canApprove) throw new Error('Human approval capability required');
         // The account approves the card's scripts as the person before it records their answer here.

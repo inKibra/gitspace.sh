@@ -280,6 +280,18 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return (await this.getRuntime(RuntimeIdentitySchema.parse(raw))).projectAnswer(input);
   }
 
+  /** A version of an approved script that a conversation of this workspace submitted stopped waiting
+   * (`WorkspaceRuntime.scriptDecided`). The caller's decision does not wait for this workspace to open: a workspace
+   * that cannot take it is logged, and its conversation reads the decision with its next request. */
+  async runtimeScriptDecided(raw: unknown, input: { scriptId: string; n: number; outcome: string; text: string }): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    // A workspace whose runtime never opened here has no conversation that submitted anything.
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return;
+    this.ctx.waitUntil(this.getRuntime(identity).then(runtime => runtime.scriptDecided(input)).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'script_decision_untold', workspaceId: identity.workspaceId, scriptId: input.scriptId, n: input.n, message: error instanceof Error ? error.message : String(error) }));
+    }));
+  }
+
   /** A workspace's report of a turn this workspace started there: the project base workspace, or a stack's head. Only
    * the workspace the watch recorded as the instruction's sender (`project-watch.ts`) is sent one. */
   async runtimeWorkspaceReport(raw: unknown, report: WorkspaceTurnReport, onDone: 'quiet' | 'wake'): Promise<void> {

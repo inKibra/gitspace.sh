@@ -11,6 +11,13 @@ export const SCRIPT_BODY_MAX_BYTES = 64 * 1024;
 export const SCRIPT_INPUT_VALUE_MAX = 256;
 export const SCRIPT_ENUM_MAX_VALUES = 32;
 export const SCRIPT_PATTERN_MAX = 256;
+/** The path of a script version's approval page on an account's site, `/approve/<scriptId>/<n>`. */
+export const SCRIPT_APPROVAL_PAGE = /^\/approve\/([A-Za-z0-9_-]{1,64})\/([1-9]\d{0,8})\/?$/u;
+/** The approval page of version `n` of script `scriptId` on the account at `accountUrl`: its card, standalone, for
+ * links and MCP elicitation (approvals map §4c). */
+export function scriptApprovalPage(accountUrl: string, scriptId: string, n: number): string {
+  return new URL(`/approve/${encodeURIComponent(scriptId)}/${n}`, accountUrl).href;
+}
 
 const VARIABLE = /^[A-Z][A-Z0-9_]*$/u;
 const variableName = z.string().regex(VARIABLE, 'must be UPPER_SNAKE_CASE: a capital letter, then capital letters, digits and underscores').max(128);

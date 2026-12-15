@@ -16,6 +16,7 @@ import { isJsonValue, type JsonValue } from './staging.js';
 import type { ItemInteractionProps, TranscriptItemState } from './TranscriptItemView.js';
 import { fullTime } from './time.js';
 import { CallComment, useCallCommentCount } from '../comments/CommentLayer.js';
+import { scriptSubmission } from './script-submission.js';
 
 const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, apply_patch: true };
 /** A `write` call's diff shows at most this many of its lines. */
@@ -42,10 +43,10 @@ export interface GroupCall {
 
 export type ToolRun<T> = { tools: false; entry: T } | { tools: true; entries: T[] };
 
-/** Custom messages the runtime records as calls, the legacy `todo` call, `ghost_ask` calls (their question and answer
+/** Custom messages the runtime recorded as calls, the legacy `todo` call, `ghost_ask` calls (their question and answer
  * show as a card), calls whose takeover, secure-input or lifecycle approval card shows in their place, fill_secret
- * calls that filled (a "Filled … · value not shown" row), and calls an MCP server paused for input (their cards follow
- * them) stay rows of their own. */
+ * calls that filled (a "Filled … · value not shown" row), `script submit` calls (their approval card follows them), and
+ * calls an MCP server paused for input (their cards follow them) stay rows of their own. */
 function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
   if (item.type !== 'tool-call' || item.tool === 'todo' || item.tool === 'ghost_ask' || item.id.includes(':custom:')) return false;
   if (cards?.questions.some((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation?.callId === item.toolCallId)) return false;
@@ -53,6 +54,7 @@ function groupable(item: TranscriptItem, cards: QuestionCards | null): boolean {
   if (item.tool === 'ask_secure_input') return !cards?.questions.some((question) => question.kind === 'secure-input' && question.secureInput?.callId === item.toolCallId);
   if (item.tool === 'environment') return !cards?.questions.some((question) => question.kind === 'lifecycle-approval' && question.lifecycle?.callId === item.toolCallId);
   if (item.tool === 'fill_secret') return !RuntimeSecretFilledSchema.safeParse(item.details).success;
+  if (scriptSubmission(item)) return false;
   return true;
 }
 

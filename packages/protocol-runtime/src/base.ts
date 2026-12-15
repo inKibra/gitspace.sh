@@ -74,7 +74,8 @@ export const RuntimeTaskSchema = z.object({ id: z.string(), kind: z.string(), co
 /** A machine-attach approval names the machine it attaches, and the project agent's batch of answers names
  * `space_workspace`; a `takeover` question is an ask_takeover card; a `lifecycle-approval` question is the card an
  * agent's `environment` run posts; a `secure-input` question is an ask_secure_input request (`secureInput`); an
- * `mcp-elicitation` question is a request for input from a person's MCP server (`mcpElicitation`). */
+ * `mcp-elicitation` question is a request for input from a person's MCP server (`mcpElicitation`); a
+ * `script-approval` question is an approved-script version a `script submit` call left waiting (`script`). */
 export const RuntimeQuestionToolSchema = z.object({ name: z.string(), args: RuntimeJsonSchema });
 export type RuntimeQuestionTool = z.infer<typeof RuntimeQuestionToolSchema>;
 /** Why a question closed without an answer: the person dismissed it, a person stopped or reset its conversation, it
@@ -82,10 +83,19 @@ export type RuntimeQuestionTool = z.infer<typeof RuntimeQuestionToolSchema>;
  * answering it (`replied`). A closed question cannot be answered. */
 export const RuntimeQuestionClosedSchema = z.object({ reason: z.enum(['dismissed', 'stopped', 'expired', 'replied']), at: z.iso.datetime() });
 export type RuntimeQuestionClosed = z.infer<typeof RuntimeQuestionClosedSchema>;
+/** The approved-script version a `script-approval` question waits on. It is decided on the version's approval card by
+ * someone its scope lets approve, never by an answer in the chat. */
+export const RuntimeScriptApprovalQuestionSchema = z.object({ scriptId: z.string().min(1), n: z.number().int().positive(), name: z.string() });
+export type RuntimeScriptApprovalQuestion = z.infer<typeof RuntimeScriptApprovalQuestionSchema>;
+/** The id of the question version `n` of script `scriptId` waits under: one per version, so a version resubmitted
+ * while pending keeps its question. */
+export function scriptQuestionId(scriptId: string, n: number): string {
+  return `script:${scriptId}@${n}`;
+}
 /** A question for the person. Asking it ends the asking agent's turn; its answer, or its dismissal, is that
  * conversation's next input. `askedAt` is absent on questions asked before it was recorded; `answeredAt` on ones
  * answered before it was. `answeredBy`: the project agent or the workspace's stack head answered in the person's place. */
-export const RuntimeQuestionSchema = z.object({ id: z.string(), conversationId: z.string(), kind: z.enum(['ask', 'approval', 'takeover', 'lifecycle-approval', 'secure-input', 'mcp-elicitation']), prompt: z.string(), choices: z.array(z.string()), answer: RuntimeJsonSchema.nullable(), askedAt: z.iso.datetime().optional(), answeredAt: z.iso.datetime().optional(), answeredBy: askAnswererSchema.optional(), closed: RuntimeQuestionClosedSchema.optional(), tool: RuntimeQuestionToolSchema.optional(), takeover: RuntimeTakeoverQuestionSchema.optional(), lifecycle: RuntimeLifecycleApprovalQuestionSchema.optional(), secureInput: RuntimeSecureInputQuestionSchema.optional(), mcpElicitation: RuntimeMcpElicitationQuestionSchema.optional() });
+export const RuntimeQuestionSchema = z.object({ id: z.string(), conversationId: z.string(), kind: z.enum(['ask', 'approval', 'takeover', 'lifecycle-approval', 'secure-input', 'mcp-elicitation', 'script-approval']), prompt: z.string(), choices: z.array(z.string()), answer: RuntimeJsonSchema.nullable(), askedAt: z.iso.datetime().optional(), answeredAt: z.iso.datetime().optional(), answeredBy: askAnswererSchema.optional(), closed: RuntimeQuestionClosedSchema.optional(), tool: RuntimeQuestionToolSchema.optional(), takeover: RuntimeTakeoverQuestionSchema.optional(), lifecycle: RuntimeLifecycleApprovalQuestionSchema.optional(), secureInput: RuntimeSecureInputQuestionSchema.optional(), mcpElicitation: RuntimeMcpElicitationQuestionSchema.optional(), script: RuntimeScriptApprovalQuestionSchema.optional() });
 export type RuntimeQuestion = z.infer<typeof RuntimeQuestionSchema>;
 /** `open` until answered or closed; only an open question waits on a person, and only an open one takes an answer. */
 export function questionState(question: Pick<RuntimeQuestion, 'answer' | 'closed'>): 'open' | 'answered' | 'closed' {

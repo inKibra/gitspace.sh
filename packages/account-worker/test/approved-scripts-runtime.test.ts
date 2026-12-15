@@ -6,13 +6,13 @@ import { createModels, createAssistantMessageEventStream, type AssistantMessage 
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { Result } from 'better-result';
 import { credentialProtocolBase64, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
-import { RuntimeGitCheckpointSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { questionState, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, scriptQuestionId } from '@gitspace/protocol-runtime';
 import type { SecretRule } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { WorkspaceDoc } from '@gitspace/runtime-core';
 import { parse, stringify } from 'devalue';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createRuntimeServices } from '../src/runtime-services.js';
 import { inferenceKey } from '../src/acting-person.js';
@@ -90,7 +90,7 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
     return events;
   };
   models.setProvider({ id: 'fixture', name: 'Fixture', auth: { apiKey: { name: 'Fixture', resolve: async () => ({ auth: { apiKey: 'fixture' } }) } }, getModels: () => [{ id: 'fixture', name: 'Fixture', provider: 'fixture', api: 'fixture', baseUrl: 'https://fixture.invalid', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reasoning: false, contextWindow: 200000, maxTokens: 1024 }], stream, streamSimple: stream });
-  runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity: runtimeIdentity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: unsupported, bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
+  runtime = await createWorkspaceRuntime({ ...services, onReport: error => { reports.push(error); }, storage: ctx.storage, identity: runtimeIdentity, code, initialCheckpoint: async () => checkpoint, models, model: { provider: 'fixture', modelId: 'fixture' }, lfs: { has: unsupported, get: unsupported, put: unsupported }, retainLfs: async () => {}, retainedRules: { loadRules: async () => [] }, editTool: () => 'edit', admitInference: async () => ({ provider: 'fixture', modelId: 'fixture' }), bindInferenceConversation: async () => undefined, refuseRequest: () => {}, session: { catalog: async () => ({ models: [], roles: [] }), reload: unsupported }, attachments: { seal: async value => value, open: async value => value, dispatch: unsupported }, waitUntil: value => ctx.waitUntil(value), schedule: async () => {} });
   await runtime.harness.commit(async tx => { (await tx.doc(WorkspaceDoc)).phase = 'code'; }, BACKGROUND_CONTEXT);
   const root = await runtime.harness.root(BACKGROUND_CONTEXT);
   const conversationId = String(root.id);
@@ -112,7 +112,9 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
       return result.content.map(item => item.type === 'text' ? item.text : '').join('');
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   };
-  return { runtime, conversationId, turn, script };
+  /** Resolves once the main conversation has no turn running. */
+  const idle = () => root.waitForIdle(withAbortSignal(AbortSignal.timeout(10000), BACKGROUND_CONTEXT));
+  return { runtime, conversationId, turn, script, requests, idle };
 }
 /** How many times `text` is in a request (JSON-escaped, as sent). */
 const count = (request: string, text: string) => request.split(JSON.stringify(text).slice(1, -1)).length - 1;
@@ -141,6 +143,73 @@ describe('the script tool', () => {
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }, 30_000);
+
+  it('waits under a question of the submitting conversation and links its approval page; deciding it closes the question and starts a turn that hears it, once', async () => {
+    const engineer = await caller();
+    const place = await project([[engineer, 'engineer']]);
+    await secret(place.projectId, 'DATABASE_URL', ['engineer'], ['admin']);
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`scripts:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, script, conversationId, requests, idle } = await fixture(instance, ctx, place);
+      try {
+        const submitted = z.object({ scriptId: z.string(), n: z.number(), approvalUrl: z.string() }).parse(JSON.parse(await script(engineer.principalId, submission)));
+        expect(submitted.approvalUrl).toBe(new URL(`/approve/${submitted.scriptId}/1`, env.ACCOUNT_URL).href);
+        const questionId = scriptQuestionId(submitted.scriptId, 1);
+        const open = async () => (await runtime.snapshot()).questions.filter(question => questionState(question) === 'open').map(question => [question.id, question.kind, question.conversationId, question.script]);
+        const waiting = [[questionId, 'script-approval', conversationId, { scriptId: submitted.scriptId, n: 1, name: 'seed-staging-db' }]];
+        expect(await open()).toEqual(waiting);
+        // The project agent reads it as a person's to decide.
+        expect(await runtime.projectQuestions()).toMatchObject([{ id: questionId, kind: 'script-approval', answerable: false, why: expect.stringContaining('A person approves this') }]);
+        // The pending version is replaced in place: it still waits under the one question.
+        await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -f seed-v2.sql' });
+        expect(await open()).toEqual(waiting);
+        // An answer through the questions is refused: the version is decided on its card.
+        await expect(runtime.answer({ ...RuntimeIdentitySchema.parse(place), questionId, answer: { approved: true, note: '' } }, { deviceId: 'device', canApprove: true, person: true }))
+          .rejects.toThrow('A script is approved, declined or sent back on its approval card');
+        expect(await open()).toEqual(waiting);
+
+        const before = requests.length;
+        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.' });
+        await idle();
+        expect(await open()).toEqual([]);
+        expect(requests.length).toBe(before + 1);
+        expect(count(requests.at(-1) ?? '', 'seed-staging-db v1 was approved.')).toBe(1);
+        // A decision told again finds no open question: no second turn.
+        await runtime.scriptDecided({ scriptId: submitted.scriptId, n: 1, outcome: 'approved', text: 'seed-staging-db v1 was approved.' });
+        await idle();
+        expect(requests.length).toBe(before + 1);
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }, 30_000);
+
+  it('an approval reaches the workspace whose conversation submitted the version: its question closes and a turn hears it, with who approved', async () => {
+    const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
+    const place = await project([[engineer, 'engineer']]);
+    await secret(place.projectId, 'DATABASE_URL', ['engineer'], ['admin']);
+    // The workspace's own object, with the fixture's runtime as the one it has open.
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${place.workspaceId}`), async (instance, ctx) => {
+      const { runtime, script, requests, idle } = await fixture(instance, ctx, place);
+      await ctx.storage.put('runtime.identity', RuntimeIdentitySchema.parse(place));
+      Reflect.set(instance, 'runtime', Promise.resolve(runtime));
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await script(engineer.principalId, submission)));
+        const open = async () => (await runtime.snapshot()).questions.filter(question => questionState(question) === 'open').map(question => question.id);
+        expect(await open()).toEqual([scriptQuestionId(scriptId, 1)]);
+        const before = requests.length;
+        const versionHash = (await secrets().script(scriptId))?.versions[0]?.versionHash ?? '';
+        const approve = { scriptId, n: 1, versionHash, scope: 'project', revokeOld: true, projectId: place.projectId };
+        const stepUp = procedureStepUp('scripts.approve', approve);
+        if (!stepUp) throw new Error('scripts.approve takes a step-up');
+        await call(owner, 'scripts.approve', approve, await recoveryProof(owner, stepUp.action));
+        // The approval answers before the workspace is told.
+        await vi.waitFor(async () => { expect(await open()).toEqual([]); }, { timeout: 10_000 });
+        await vi.waitFor(() => { expect(requests.length).toBe(before + 1); }, { timeout: 10_000 });
+        await idle();
+        const heard = requests.at(-1) ?? '';
+        expect(count(heard, 'seed-staging-db v1 was approved.')).toBe(1);
+        expect(count(heard, `seed-staging-db v1 was approved for ${place.name} by `)).toBe(1);
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }, 60_000);
 
   it('refuses an invalid declaration with the script model’s sentence and saves nothing', async () => {
     const engineer = await caller();
@@ -319,5 +388,18 @@ describe('Needs you for a script', () => {
     expect(await rowsOf(owner, scriptId)).toHaveLength(1);
     await call(owner, 'scripts.decline', { scriptId, n: 1, scope: 'project', projectId: place.projectId, reason: 'Use the fixtures instead' });
     expect(await rowsOf(owner, scriptId)).toEqual([]);
+  }, 30_000);
+
+  it('names the versions whose rows closed, each once', async () => {
+    const engineer = await caller();
+    const place = await project([[engineer, 'engineer']]);
+    await secret(place.projectId, 'DATABASE_URL', ['engineer'], ['admin']);
+    const scriptId = await requested(place, 'project', engineer.principalId);
+    const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+    const resolve = (pending: number[]) => vault.resolveScriptApprovals({ scriptId, pending, by: env.ACCOUNT_ID, resolution: 'declined' });
+    // A version still pending keeps its row.
+    expect(await resolve([1])).toEqual([]);
+    expect(await resolve([])).toEqual([1]);
+    expect(await resolve([])).toEqual([]);
   }, 30_000);
 });

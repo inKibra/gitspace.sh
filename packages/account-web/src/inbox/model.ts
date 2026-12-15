@@ -114,9 +114,10 @@ export function roleAllows(sources: InboxSources, projectId: string, action: Pro
   return !role || role.allowed.includes(action);
 }
 
-/** Whether an open item is addressed to the viewer (`waitingItemAddressed`); before the viewer is known, every item is. */
+/** Whether an open item is addressed to the viewer (`waitingItemAddressed`); before the viewer is known, every item is
+ * but a script's version, whose row is always its approver's Needs-you row (`accountItems`). */
 function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem, now: number): boolean {
-  if (sources.viewer === null) return true;
+  if (sources.viewer === null) return item.kind !== 'script';
   const role = sources.directory?.projects.find(project => project.id === row.projectId)?.viewerRole;
   return waitingItemAddressed({ principalId: sources.viewer, role, sponsors: sources.sponsors }, row, item, now);
 }
@@ -256,7 +257,10 @@ export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: s
   return items + approvals + account;
 }
 
-/** The workspaces with a counted row: Needs you lists these. */
+/** The workspaces with a counted row: Needs you lists these. A script waiting for the viewer's approval counts for the
+ * workspace whose agent submitted it. */
 export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
-  return new Set(workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId));
+  const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId);
+  const scripts = accountItems(sources, null, now).flatMap(item => item.kind === 'script' && item.item.script.workspaceId !== null && !cleared(item.key) ? [item.item.script.workspaceId] : []);
+  return new Set([...waiting, ...scripts]);
 }

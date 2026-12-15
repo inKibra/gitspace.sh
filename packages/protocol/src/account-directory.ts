@@ -116,6 +116,8 @@ export interface WaitingReader {
 export function waitingItemAddressed(reader: WaitingReader, row: Pick<WorkspaceStatusRow, 'holders'>, item: WaitingItem, now: number): boolean {
   const allows = (action: ProjectAction) => !reader.role || reader.role.allowed.includes(action);
   if (item.kind === 'lifecycle-approval') return true;
+  // A script's version is addressed by its own Needs-you row, raised for whoever could approve it.
+  if (item.kind === 'script') return false;
   if (item.kind === 'plan' && !allows('phase.code')) return false;
   if (!row.holders) return allows('workspace.assign');
   if (row.holders.includes(reader.principalId)) return true;

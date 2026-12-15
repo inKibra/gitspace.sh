@@ -6,11 +6,12 @@ import { MemoryStorage, type Storage } from '@earendil-works/pi-durable';
 import { openNodeJsonlStorage } from '@earendil-works/pi-durable/storage/jsonl/node';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createAssistantMessageEventStream, createModels, type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai';
-import { RuntimeIdentitySchema, RuntimeQuestionSchema, questionState } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, RuntimeQuestionSchema, questionState, scriptQuestionId } from '@gitspace/protocol-runtime';
 import { createRuntimeHarness } from './harness.js';
 import { PlanDoc, QuestionsDoc, StagedCommentsDoc, WorkspaceDoc, type Question } from './documents.js';
 import { createSessionControls } from './session-controls.js';
 import { createAutomationRequests } from './automation-requests.js';
+import { postScriptApproval } from './questions.js';
 
 const model: Model<Api> = { id: 'questions', name: 'Questions', provider: 'test', api: 'test', baseUrl: 'https://invalid.test', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100_000, maxTokens: 1000 };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -285,6 +286,39 @@ test('a question from the removed ask tool, open in a stored workspace, is still
     expect(next).toContain('Answer: assets');
     await f.root.waitForIdle(context);
     expect(await f.states()).toMatchObject({ 'question:7': ['answered', null] });
+  } finally { await f.harness.close(context); }
+});
+
+test('a script waiting for approval stays open when the person writes in the chat; a resubmission keeps its question, and one whose question closed or was another conversation\'s waits under a new one', async () => {
+  const f = await open(new MemoryStorage(), [{ type: 'text', text: 'Submitted for approval.' }]);
+  try {
+    const id = String(f.root.id);
+    const script = { scriptId: 'script-7', n: 1, name: 'read-run-log' };
+    const question = scriptQuestionId(script.scriptId, script.n);
+    await f.harness.commit(tx => postScriptApproval(tx, id, script), context);
+    const [posted] = await f.questions();
+    expect(posted).toMatchObject({ id: question, conversationId: id, kind: 'script-approval', script, answer: null });
+
+    // The person writes in the chat: the version is decided on its card, so its question still waits.
+    await f.controls.execute(id, { type: 'prompt', text: 'What does it read?' }, false, 'browser');
+    await f.received(1);
+    await f.root.waitForIdle(context);
+    expect(await f.states()).toEqual({ [question]: ['open', null] });
+
+    // Resubmitted while pending: the same question, asked when it first was.
+    await f.harness.commit(tx => postScriptApproval(tx, id, script), context);
+    expect(await f.questions()).toEqual([posted]);
+
+    // Its question closed (the conversation was stopped): a resubmission waits again.
+    await f.harness.commit(async tx => {
+      for (const item of (await tx.doc(QuestionsDoc)).items) item.closed = { reason: 'stopped', at: '2026-12-01T10:00:00.000Z' };
+    }, context);
+    await f.harness.commit(tx => postScriptApproval(tx, id, script), context);
+    expect(await f.states()).toEqual({ [question]: ['open', null] });
+
+    // Another conversation resubmits the pending version: the question is that conversation's now.
+    await f.harness.commit(tx => postScriptApproval(tx, 'other', script), context);
+    expect((await f.questions()).map(item => [item.id, item.conversationId, questionState(item)])).toEqual([[question, 'other', 'open']]);
   } finally { await f.harness.close(context); }
 });
 

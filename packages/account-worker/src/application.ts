@@ -2091,14 +2091,17 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
   }
 
-  /** Resolves the open rows of script `scriptId`'s versions not in `pending`, as `by`; how many closed. */
-  resolveScriptApprovals(input: { scriptId: string; pending: readonly number[]; by: string; resolution: string }): number {
-    const open = this.ctx.storage.sql.exec<{ subject_key: string }>("SELECT subject_key FROM attention WHERE kind = 'script' AND resolved_at IS NULL AND substr(subject_key, 1, ?) = ?", `script:${input.scriptId}@`.length, `script:${input.scriptId}@`).toArray()
-      .filter((row) => !input.pending.some((n) => row.subject_key === `script:${input.scriptId}@${n}`));
-    let resolved = 0;
-    for (const row of open) resolved += this.ctx.storage.sql.exec('UPDATE attention SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE subject_key = ? AND resolved_at IS NULL', Date.now(), input.by, input.resolution, row.subject_key).rowsWritten;
-    if (resolved > 0) this.needsYouChanged();
-    return resolved;
+  /** Resolves the open rows of script `scriptId`'s versions not in `pending`, as `by`; the versions whose rows closed. */
+  resolveScriptApprovals(input: { scriptId: string; pending: readonly number[]; by: string; resolution: string }): number[] {
+    const prefix = `script:${input.scriptId}@`;
+    const open = this.ctx.storage.sql.exec<{ subject_key: string }>("SELECT subject_key FROM attention WHERE kind = 'script' AND resolved_at IS NULL AND substr(subject_key, 1, ?) = ?", prefix.length, prefix).toArray()
+      .filter((row) => !input.pending.some((n) => row.subject_key === `${prefix}${n}`));
+    const closed: number[] = [];
+    for (const row of open) {
+      if (this.ctx.storage.sql.exec('UPDATE attention SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE subject_key = ? AND resolved_at IS NULL', Date.now(), input.by, input.resolution, row.subject_key).rowsWritten > 0) closed.push(Number(row.subject_key.slice(prefix.length)));
+    }
+    if (closed.length > 0) this.needsYouChanged();
+    return closed;
   }
 
   /** Opens the row of machine profile proposal `proposal.proposalId`, for the Owners and Admins. */

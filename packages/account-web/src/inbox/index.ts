@@ -26,7 +26,7 @@ export function useNeedsYou(): ReadonlySet<string> {
 }
 
 const SUMMARY_KIND: Record<WaitingItem['kind'], 'question' | 'plan' | 'problem' | 'approval'> = {
-  ask: 'question', plan: 'plan', approval: 'approval', 'lifecycle-approval': 'approval', takeover: 'question', 'secure-input': 'question', 'mcp-elicitation': 'question',
+  ask: 'question', plan: 'plan', approval: 'approval', 'lifecycle-approval': 'approval', script: 'approval', takeover: 'question', 'secure-input': 'question', 'mcp-elicitation': 'question',
   failed: 'problem', 'setup-failed': 'problem', conflict: 'problem',
 };
 

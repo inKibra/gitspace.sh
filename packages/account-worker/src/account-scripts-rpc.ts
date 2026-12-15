@@ -5,7 +5,7 @@
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptScopeKind } from '@gitspace/protocol/approved-scripts';
+import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptScopeKind, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
 import type { AuditDetail, DirectAuditAction } from '@gitspace/protocol/audit';
 import {
   approveScriptContract, declineScriptContract, editScriptContract, forwardScriptContract, getApprovedScriptContract, listApprovedScriptsContract,
@@ -38,12 +38,36 @@ export async function scriptDeciderIn(env: Env, userId: string, people: readonly
   return { user, sponsors, decider: { principalId, kind: user.actor.kind, accountRole: user.actor.accountRole, projectActions: access?.status === 'member' ? access.role.allowed : null, personalFor } };
 }
 
+/** What a conversation hears of its submitted version once that version is no longer pending. */
+const DECIDED: Readonly<Record<Exclude<ScriptVersionView['state'], 'pending'>, string>> = {
+  approved: 'was approved', declined: 'was declined', changes: 'was sent back with changes asked', revoked: 'was revoked',
+};
+
+/** Tells the workspace whose conversation submitted `version` of `script` that the version stopped waiting
+ * (`outcome`): its question there closes and the conversation hears `text` as its next input
+ * (`WorkspaceRuntime.scriptDecided`). A version no conversation submitted has no one to tell. A workspace that is gone
+ * or refuses is logged: the decision stands, and the conversation reads it with its next request. */
+export async function tellScriptSubmitter(env: Env, userId: string, script: Pick<ApprovedScriptView, 'id'>, version: Pick<ScriptVersionView, 'n' | 'projectId' | 'workspaceId' | 'conversationId'>, outcome: string, text: string): Promise<void> {
+  if (version.conversationId === null) return;
+  // The project agent's conversations are its base workspace's, whose id is the project's.
+  const workspaceId = version.workspaceId ?? version.projectId;
+  try {
+    await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).runtimeScriptDecided({ projectId: version.projectId, workspaceId }, { scriptId: script.id, n: version.n, outcome, text });
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'script_decision_untold', scriptId: script.id, n: version.n, workspaceId, message: message(error) }));
+  }
+}
+
 /** Brings `script`'s Needs-you rows in line with its versions, as `by`: each pending version's row is raised (again,
- * with whom it was forwarded to), and the rows of every other version resolve with `resolution`. */
+ * with whom it was forwarded to), and the rows of every other version resolve with `resolution`. A version whose row
+ * resolved is no longer pending: the conversation that submitted it is told (`tellScriptSubmitter`). */
 export async function syncScriptAttention(env: Env, userId: string, script: ApprovedScriptView, by: string, resolution: string): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const pending = script.versions.filter((version) => version.state === 'pending');
-  await vault.resolveScriptApprovals({ scriptId: script.id, pending: pending.map((version) => version.n), by, resolution });
+  const closed = await vault.resolveScriptApprovals({ scriptId: script.id, pending: pending.map((version) => version.n), by, resolution });
+  for (const version of script.versions) {
+    if (version.state !== 'pending' && closed.includes(version.n)) await tellScriptSubmitter(env, userId, script, version, version.state, `${script.name} v${version.n} ${DECIDED[version.state]}.`);
+  }
   for (const version of pending) {
     await vault.raiseScriptApproval({
       projectId: version.projectId,
