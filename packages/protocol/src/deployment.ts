@@ -32,6 +32,8 @@ export type ReleaseArtifact = z.infer<typeof releaseArtifactSchema>;
 const workerModuleNameSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/u);
 const WORKER_MODULE_MAX_BYTES = 32 * 1024 * 1024;
 const WORKER_GRAPH_MAX_BYTES = 48 * 1024 * 1024;
+/** A split build emits one module for each dynamic-import target and each set of modules they share. */
+const WORKER_MANIFEST_MAX_MODULES = 256;
 
 /** A Worker release's inventory: each module is its own object (`workerModuleKey`), pinned here by size and digest. */
 export const WORKER_MANIFEST_FILE = 'worker.manifest.json';
@@ -43,7 +45,7 @@ export const workerManifestSchema = z.object({
     type: z.enum(['esm', 'wasm']),
     size: z.number().int().nonnegative().max(WORKER_MODULE_MAX_BYTES),
     sha256: z.string().regex(/^[a-f0-9]{64}$/u),
-  }).strict()).min(1).max(64),
+  }).strict()).min(1).max(WORKER_MANIFEST_MAX_MODULES),
 }).strict().superRefine((manifest, context) => {
   const names = new Set<string>();
   for (const module of manifest.modules) {

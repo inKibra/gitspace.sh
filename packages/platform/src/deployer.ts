@@ -185,8 +185,10 @@ function missingObject(key: string): { status: 'error'; error: DeployFailure } {
 /** Reads a release object: from the tenant's data bucket through its own Worker, or from RELEASES. */
 type ObjectReader = (key: string) => Promise<ReadableStream<Uint8Array> | null>;
 
-/** A manifest is a few hundred bytes per module; anything longer is not one. */
-const WORKER_MANIFEST_MAX_BYTES = 64 * 1024;
+/** The longest manifest `workerManifestSchema` accepts is 71,369 bytes: 256 modules of 277 bytes each (a 160-character
+ * name, `wasm`, an 8-digit size, a 64-digit digest), 255 commas, and 202 bytes around them with a 160-character main
+ * module. Anything longer than this is not a manifest. */
+const WORKER_MANIFEST_MAX_BYTES = 128 * 1024;
 const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
 const MODULE_CONTENT_TYPES: Record<WorkerModule['type'], string> = { esm: 'application/javascript+module', wasm: 'application/wasm' };
 

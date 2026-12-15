@@ -449,6 +449,29 @@ describe('POST /__platform/tenants/:tenant/deploy', () => {
     expect(state.active?.sha).toBe('abc123');
   });
 
+  it('deploys a release of 256 modules with the longest names, whose manifest is over 64 KiB', async () => {
+    const tenant = 'many-modules';
+    const token = await mintToken(tenant);
+    const manifestKey = `users/${await accountId(tenant)}/releases/wide/worker.manifest.json`;
+    const modules: WorkerModule[] = [
+      ...releaseModules('wide'),
+      ...Array.from({ length: 254 }, (_, index): WorkerModule => ({
+        name: `chunk-${String(index).padStart(3, '0')}-${'x'.repeat(146)}.mjs`, type: 'esm', content: new TextEncoder().encode(`export const index = ${index};`),
+      })),
+    ];
+    for (const module of modules) tenantObjects(tenant).set(workerModuleKey(manifestKey, module.name), module.content);
+    const manifest = JSON.stringify(createWorkerManifest('worker.mjs', modules));
+    expect(manifest.length).toBeGreaterThan(64 * 1024);
+    tenantObjects(tenant).set(manifestKey, manifest);
+
+    const response = await tenantPost(tenant, 'deploy', token, { sha: 'wide', manifestKey, manifestHash: await sha256(manifest), metadata: metadata(['v1']) });
+    expect(await response.json()).toMatchObject({ sha: 'wide', healthy: true });
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.parts.map(part => part.name)).toEqual(modules.map(module => module.name));
+    expect(await (await env.RELEASES.get(`tenants/${tenant}/wide/worker.manifest.json`))?.text()).toBe(manifest);
+    expect(await env.RELEASES.head(`tenants/${tenant}/wide/worker/${modules[255]?.name}`)).not.toBeNull();
+  });
+
   it('sends every migration without old_tag on a tenant that was never migrated', async () => {
     const token = await mintToken('charlie');
     await deploy('charlie', token, 'first', ['v1', 'v2']);
