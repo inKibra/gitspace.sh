@@ -1019,10 +1019,9 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
       return replicaEvents(snapshot, after, replica.events);
     },
     async wake() {
-      // Indexing runs beside recovery: a failing recovery step must not keep code_search or history_search from being built.
-      const indexing = Promise.all([codeSearch.drive(), historySearch.drive()]);
-      // Tasks keep the object in memory only through their own pending I/O and timers; an alarm is re-armed only while
-      // marked work or a machine command is still running (a step outliving those 15 minutes).
+      // Recovery finishes before background indexing drives so heavy paged-SQLite indexing/GC work
+      // cannot stall conversation recovery on wake; running indexing in finally preserves the
+      // guarantee that a failing recovery step never prevents code_search / history_search from building.
       try {
         await flushCloudRetention();
         await finishPublications();
@@ -1043,7 +1042,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         if (options.statusOwed?.()) { publish(); await line; }
         if (marks.active() || attachments.dispatching() || agents.green > 0 || options.statusOwed?.()) heartbeat();
       }
-      finally { await indexing; }
+      finally { await Promise.all([codeSearch.drive(), historySearch.drive()]); }
     },
     publish,
   };
