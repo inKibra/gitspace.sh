@@ -77,7 +77,7 @@ type IndexedBlob = { id: number; state: number; chunks: { firstLine: number; con
 const PENDING = 0, TEXT = 1, BINARY = 2, TOO_LARGE = 3, UNREADABLE = 4, GENERATED = 5;
 /** FTS rowid = blob id × CHUNKS_PER_BLOB + chunk ordinal. */
 const CHUNKS_PER_BLOB = 4096;
-const GARBAGE_ROWS = 256, SCOPE_PAGE = 256;
+const GARBAGE_ROWS = 8, SCOPE_PAGE = 256;
 /** A blob whose read fails this often is skipped (reported as unreadable) instead of blocking the build. */
 const BLOB_ATTEMPTS = 3;
 /** A failed build attempt waits this long, doubling per consecutive failure up to `RETRY_MAX_MS`. After `RETRY_ATTEMPTS`
@@ -236,8 +236,9 @@ export class CodeSearchIndex {
     const sql = this.options.storage.sql;
     for (;;) {
       const started = Date.now();
-      // Only build steps read the repository; marking them alone keeps idle drives free of writes.
-      if (this.state().target_tree !== null) sql.exec('UPDATE code_search_state SET running_since=? WHERE repo=? AND running_since IS NULL', this.now(), this.options.repoKey);
+      // Mark build and GC steps so a reset mid-step backs off instead of repeating the same work on every wake.
+      const st = this.state();
+      if (st.target_tree !== null || this.hasGarbage(st.generation)) sql.exec('UPDATE code_search_state SET running_since=? WHERE repo=? AND running_since IS NULL', this.now(), this.options.repoKey);
       let step: CodeSearchStep | null;
       try { step = await this.step(); }
       catch (error) { await this.failed(error, Date.now() - started); return; }
@@ -266,7 +267,7 @@ export class CodeSearchIndex {
   /** One bounded unit of work; repository reads start within `stepBudgetMs` of its start. */
   async step(): Promise<CodeSearchStep | null> {
     const deadline = Date.now() + this.limits.stepBudgetMs;
-    const collected = this.collectGarbage();
+    const collected = this.collectGarbage(deadline);
     if (collected) return { phase: 'collect', items: collected };
     const state = this.state();
     if (state.target_tree === null) {
@@ -511,23 +512,33 @@ export class CodeSearchIndex {
     } finally { mark?.end(); }
   }
 
+  private hasGarbage(generation: number): boolean {
+    return this.options.storage.sql.exec('SELECT 1 FROM code_search_file WHERE until IS NOT NULL AND until<=? LIMIT 1', generation).toArray().length > 0;
+  }
+
   /** Rows no generation can see any more, and the blobs they were the last reference to. Returns the rows collected. */
-  private collectGarbage(): number {
+  private collectGarbage(deadline: number): number {
     const { storage } = this.options;
     const rows = storage.sql.exec<{ path: string; since: number }>('SELECT path, since FROM code_search_file WHERE until IS NOT NULL AND until<=? LIMIT ?', this.state().generation, GARBAGE_ROWS).toArray();
     if (!rows.length) return 0;
-    storage.transactionSync(() => {
+    const mark = this.options.mark?.('code search gc', `collecting up to ${rows.length} retired index rows`);
+    let collected = 0;
+    try {
       for (const row of rows) {
-        const removed = storage.sql.exec<{ blob_id: number }>('DELETE FROM code_search_file WHERE path=? AND since=? RETURNING blob_id', row.path, row.since).toArray()[0];
-        if (!removed) continue;
-        const blob = storage.sql.exec<{ refs: number; chunks: number }>('UPDATE code_search_blob SET refs=refs-1 WHERE id=? RETURNING refs, chunks', removed.blob_id).one();
-        if (blob.refs > 0) continue;
-        for (let ordinal = 0; ordinal < blob.chunks; ordinal++) storage.sql.exec('DELETE FROM code_search_fts WHERE rowid=?', removed.blob_id * CHUNKS_PER_BLOB + ordinal);
-        storage.sql.exec('DELETE FROM code_search_chunk WHERE blob_id=?', removed.blob_id);
-        storage.sql.exec('DELETE FROM code_search_blob WHERE id=?', removed.blob_id);
+        storage.transactionSync(() => {
+          const removed = storage.sql.exec<{ blob_id: number }>('DELETE FROM code_search_file WHERE path=? AND since=? RETURNING blob_id', row.path, row.since).toArray()[0];
+          if (!removed) return;
+          const blob = storage.sql.exec<{ refs: number; chunks: number }>('UPDATE code_search_blob SET refs=refs-1 WHERE id=? RETURNING refs, chunks', removed.blob_id).one();
+          if (blob.refs > 0) return;
+          for (let ordinal = 0; ordinal < blob.chunks; ordinal++) storage.sql.exec('DELETE FROM code_search_fts WHERE rowid=?', removed.blob_id * CHUNKS_PER_BLOB + ordinal);
+          storage.sql.exec('DELETE FROM code_search_chunk WHERE blob_id=?', removed.blob_id);
+          storage.sql.exec('DELETE FROM code_search_blob WHERE id=?', removed.blob_id);
+        });
+        collected++;
+        if (Date.now() >= deadline) break;
       }
-    });
-    return rows.length;
+    } finally { mark?.end(); }
+    return collected;
   }
 
   /** Candidate chunks by blob, or null when there are too many to beat a path-ordered scan. */
