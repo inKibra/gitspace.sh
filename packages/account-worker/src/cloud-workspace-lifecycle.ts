@@ -410,6 +410,19 @@ async function runWorkspaceCreation({ env, userId, authority, operation, request
     const sourceCheckpoints = Object.fromEntries(sources.flatMap(source => source.checkpoint ? [[source.repo.repoId, source.checkpoint]] : []));
     const targetSpace = accountObject(env.SPACE_AUTHORITY, `${userId}:${workspace.id}`);
     await targetSpace.seedWorkspace(workspace, project, sourceCheckpoints);
+    // Workspaces created from a GitHub PR automatically attach that PR so CI status, board chips, and webhooks track it.
+    if (workspace.sourceKind === 'pull-request' && /^[1-9][0-9]*$/u.test(workspace.sourceRef)) {
+      const prNumber = Number(workspace.sourceRef);
+      await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`).link({
+        projectId: project.id,
+        subject: { kind: 'pullRequest', number: prNumber },
+        workspaceId: workspace.id,
+        source: 'agent',
+        detail: `Created from PR #${prNumber}`,
+      }).catch((error: unknown) => {
+        console.warn(JSON.stringify({ event: 'workspace_create_pr_link_failed', projectId: project.id, workspaceId: workspace.id, prNumber, message: error instanceof Error ? error.message : String(error) }));
+      });
+    }
     const rawContext = request && typeof request === 'object' ? (request as Record<string, unknown>).context : undefined;
     if (rawContext !== undefined) {
       const parsedContext = WorkspaceContextHandoffSchema.safeParse(rawContext);

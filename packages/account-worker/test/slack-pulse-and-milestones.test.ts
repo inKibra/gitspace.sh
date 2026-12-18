@@ -198,4 +198,22 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
     const secondOutcome = await processSlackPulse(env, dueAgain[0]!);
     expect(secondOutcome).toEqual({ chatterPosted: false, slackPosted: false, skippedReason: 'no_new_human_messages' });
   }, 15_000);
+
+  it('prunes polluted multi-PR thread subscriptions (>= 3 PRs on one thread) during migrateSlackTables', async () => {
+    const { migrateSlackTables } = await import('../src/slack-app.js');
+    await runInDurableObject(vault(), (_instance, state) => {
+      const now = Date.now();
+      const exp = now + 72 * 60 * 60_000;
+      // Remove migration sentinel so we can verify the cleanup pass directly.
+      state.storage.sql.exec("DELETE FROM slack_thread_notices WHERE dedup_key = 'migration:prune-polluted-pr-subs-v1'");
+      // Polluted thread with 4 PRs from channel history + clean single-PR thread.
+      for (const pr of [877, 935, 936, 943]) {
+        state.storage.sql.exec('INSERT OR REPLACE INTO slack_thread_subscriptions(channel_id, thread_ts, project_id, workspace_id, pr_number, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)', 'C0REV', '100.1', 'proj-1', '', pr, now, exp);
+      }
+      state.storage.sql.exec('INSERT OR REPLACE INTO slack_thread_subscriptions(channel_id, thread_ts, project_id, workspace_id, pr_number, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)', 'C0REV', '200.2', 'proj-1', '', 940, now, exp);
+      migrateSlackTables(state.storage.sql);
+      const remaining = state.storage.sql.exec<{ thread_ts: string; pr_number: number }>("SELECT thread_ts, pr_number FROM slack_thread_subscriptions WHERE channel_id = 'C0REV' ORDER BY thread_ts, pr_number").toArray();
+      expect(remaining).toEqual([{ thread_ts: '200.2', pr_number: 940 }]);
+    });
+  });
 });

@@ -128,6 +128,23 @@ export function migrateSlackTables(sql: SqlStorage): void {
   if (!columns.includes('assistant_model')) sql.exec('ALTER TABLE slack_app ADD COLUMN assistant_model TEXT');
   const channelColumns = sql.exec<{ name: string }>('PRAGMA table_info(slack_channels)').toArray().map((column) => column.name);
   if (!channelColumns.includes('description')) sql.exec("ALTER TABLE slack_channels ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+  // One-time cleanup: prune PR thread subscriptions polluted by earlier whole-channel history scraping
+  // (any single thread subscribed to >= 3 distinct PR numbers).
+  const pruned = sql.exec<{ dedup_key: string }>("SELECT dedup_key FROM slack_thread_notices WHERE dedup_key = 'migration:prune-polluted-pr-subs-v1'").toArray();
+  if (pruned.length === 0) {
+    sql.exec(`
+      DELETE FROM slack_thread_subscriptions
+      WHERE pr_number > 0
+        AND (channel_id, thread_ts) IN (
+          SELECT channel_id, thread_ts
+          FROM slack_thread_subscriptions
+          WHERE pr_number > 0
+          GROUP BY channel_id, thread_ts
+          HAVING COUNT(DISTINCT pr_number) >= 3
+        )
+    `);
+    sql.exec("INSERT OR IGNORE INTO slack_thread_notices(dedup_key, at) VALUES ('migration:prune-polluted-pr-subs-v1', ?)", Date.now());
+  }
 }
 
 /** `actionKey`: the key Do it buttons are signed with (`actionValue`), minted on first use; absent in older rows. */

@@ -378,25 +378,26 @@ describe('@GitSpace answers (K2)', () => {
     expect(await replayed.text()).toBe('Slack delivery is more than 5 minutes old');
     // The same mention sent now is answered.
     expect((await mention('U0SAM', 'what is waiting on me?')).status).toBe(200);
-    await vi.waitFor(() => expect(seen.replies).toHaveLength(1));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
   });
 
-  it('tells a Slack user it cannot match to link privately first, and posts a short note in the thread', async () => {
+  it('DMs a Slack user it cannot match with a connect link first, and posts a short note in the thread', async () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1' })).status).toBe(200);
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
-    const [reply] = seen.replies;
-    expect(reply).toMatchObject({ channel: 'C0KITCHEN', user: 'U0SAM' });
-    expect(reply?.text).toContain('GitSpace doesn\'t know who you are: no one on this team has the email sam@elsewhere.example.');
-    expect(reply?.text).toContain(`or use GitSpace at <${env.ACCOUNT_URL}|`);
-    expect(linkToken(reply?.text ?? '')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
-    expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', text: 'I sent <@U0SAM> a private link to connect their Slack account to GitSpace so I can answer.' });
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
+    const dm = seen.posts.find((post) => post.channel === 'U0SAM');
+    const channelPost = seen.posts.find((post) => post.channel === 'C0KITCHEN');
+    expect(dm).toBeDefined();
+    expect(dm?.text).toContain('GitSpace doesn\'t know who you are: no one on this team has the email sam@elsewhere.example.');
+    expect(dm?.text).toContain(`or use GitSpace at <${env.ACCOUNT_URL}|`);
+    expect(linkToken(dm?.text ?? '')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(channelPost).toMatchObject({ channel: 'C0KITCHEN', text: 'I DM\'d <@U0SAM> a link to connect their Slack account to GitSpace so I can answer.' });
     // Slack's retry of the same event is acknowledged and not answered again.
     expect((await mention('U0SAM', 'what is waiting on me?', { ts: '200.1', retry: true })).status).toBe(200);
     expect((await mention('U0SAM', 'still there?')).status).toBe(200);
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
-    expect(seen.replies).toHaveLength(2);
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(4));
+    expect(seen.posts.filter((post) => post.channel === 'U0SAM')).toHaveLength(2);
   });
 
   it('answers Maya, matched by her confirmed email, with her projects only', async () => {
@@ -420,8 +421,9 @@ describe('@GitSpace answers (K2)', () => {
     expect(seen.posts[1]?.text).toBe('I sent what is waiting on you privately above (DM me anytime for private conversations).');
     // An email Slack has not confirmed matches no one.
     await mention('U0MAYA2', 'what is waiting on me?');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(3));
-    expect(seen.replies[1]?.text).toContain('Slack shares no confirmed email of yours');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(4));
+    const maya2Dm = seen.posts.find((post) => post.channel === 'U0MAYA2');
+    expect(maya2Dm?.text).toContain('Slack shares no confirmed email of yours');
   });
 
   it('links a Slack user only when the person confirms, once, within 10 minutes, and the link answers with their view', async () => {
@@ -429,14 +431,15 @@ describe('@GitSpace answers (K2)', () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
-    const token = linkToken(seen.replies[0]?.text ?? '');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
+    const dms = () => seen.posts.filter((post) => post.channel === 'U0SAM');
+    const token = linkToken(dms()[0]?.text ?? '');
     // Opening the link shows who it names and links nothing.
     expect(await vault().slackLinkOffer(token)).toMatchObject({ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' });
     expect(await vault().slackLinks(maya)).toEqual({ links: [] });
     await mention('U0SAM', 'hello again');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
-    expect(seen.replies[1]?.text).toContain('GitSpace doesn\'t know who you are');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(4));
+    expect(dms()[1]?.text).toContain('GitSpace doesn\'t know who you are');
 
     expect((await vault().confirmSlackLink(maya, token)).links).toMatchObject([{ slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co' }]);
     await runInDurableObject(vault(), async (instance) => {
@@ -447,8 +450,8 @@ describe('@GitSpace answers (K2)', () => {
 
     const bodies = await teamModel('overview');
     await mention('U0SAM', 'how is everything going?');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.posts[2]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Work, working)');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(5), { timeout: 10_000 });
+    expect(seen.posts[4]?.text).toBe('Your projects:\n• *Crumb*: slot-holds (Work, working)');
     expect(bodies.join('\n')).not.toContain('Ledger');
   });
 
@@ -457,8 +460,9 @@ describe('@GitSpace answers (K2)', () => {
     const seen = slackApi(200, { U0SAM: STRANGER });
     await install();
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(1));
-    const stale = linkToken(seen.replies[0]?.text ?? '');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
+    const dms = () => seen.posts.filter((post) => post.channel === 'U0SAM');
+    const stale = linkToken(dms()[0]?.text ?? '');
     await runInDurableObject(vault(), async (instance, state) => {
       state.storage.sql.exec('UPDATE slack_link_offers SET expires_at = ? WHERE token = ?', Date.now() - 1, stale);
       expect(() => instance.slackLinkOffer(stale)).toThrow('expired or was already used');
@@ -467,8 +471,8 @@ describe('@GitSpace answers (K2)', () => {
     expect(await vault().slackLinks(maya)).toEqual({ links: [] });
 
     await mention('U0SAM', 'hello');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(2));
-    await vault().confirmSlackLink(maya, linkToken(seen.replies[1]?.text ?? ''));
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(4));
+    await vault().confirmSlackLink(maya, linkToken(dms()[1]?.text ?? ''));
     // Someone else cannot take the linked Slack user from Maya with a link of their own.
     const other = `p-theo-${crypto.randomUUID()}`;
     await runInDurableObject(vault(), (instance, state) => {
@@ -479,8 +483,8 @@ describe('@GitSpace answers (K2)', () => {
 
     expect(await vault().unlinkSlack(maya, 'U0SAM')).toEqual({ links: [] });
     await mention('U0SAM', 'what is waiting on me?');
-    await vi.waitFor(() => expect(seen.posts).toHaveLength(3));
-    expect(seen.replies[2]?.text).toContain('GitSpace doesn\'t know who you are');
+    await vi.waitFor(() => expect(seen.posts).toHaveLength(6));
+    expect(dms()[2]?.text).toContain('GitSpace doesn\'t know who you are');
     const audit = await runInDurableObject(vault(), (_instance, state) => state.storage.sql.exec<{ kind: string }>("SELECT kind FROM account_audit WHERE kind LIKE 'slack.%' ORDER BY rowid").toArray());
     expect(audit.map((row) => row.kind)).toEqual(['slack.link', 'slack.unlink']);
   });

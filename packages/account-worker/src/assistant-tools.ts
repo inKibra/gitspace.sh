@@ -182,6 +182,39 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     { name: 'find_changes', description: 'Search the GitSpace tools that change something, which you may suggest with suggest_change and never call, by words, or name one exactly. Returns each match\'s name, description and inputSchema; past the result limit, later matches come without their schema: search again for one by its exact name.', parameters: runtimeToolParameters(FindToolsSchema) },
     { name: 'suggest_change', description: 'Suggest a change for the asker to make themselves: a GitSpace tool found with find_changes, and its arguments, each read with call_tool rather than guessed. It is checked and kept for the asker, and never made by you. Never put a secret value in a suggestion.', parameters: runtimeToolParameters(SuggestChangeSchema) },
   ];
+  /** Builds a compact pruned schema when an exact-name match's full JSON Schema exceeds ASSISTANT_RESULT_BYTES (e.g. the 131 KiB gitspace_runtime_session union). */
+  function compactSchemaSummary(entry: CatalogEntry): Record<string, unknown> {
+    const schema = entry.tool.inputSchema as { type?: string; properties?: Record<string, unknown>; required?: string[] } | undefined;
+    const props = schema?.properties ?? {};
+    const compactProps: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(props)) {
+      const serialized = JSON.stringify(value);
+      if (serialized.length <= 1_500) {
+        compactProps[key] = value;
+      } else if (value && typeof value === 'object') {
+        const variants = (value as { anyOf?: unknown[]; oneOf?: unknown[] }).anyOf ?? (value as { oneOf?: unknown[] }).oneOf;
+        if (Array.isArray(variants)) {
+          const variantTypes = variants
+            .map((v) => (v && typeof v === 'object' && 'properties' in v ? ((v as { properties?: Record<string, { const?: unknown }> }).properties?.type?.const ?? null) : null))
+            .filter((t): t is string => typeof t === 'string');
+          const promptVariant = variants.find((v) => v && typeof v === 'object' && 'properties' in v && (v as { properties?: Record<string, { const?: unknown }> }).properties?.type?.const === 'prompt');
+          compactProps[key] = {
+            description: `Discriminated union (${variants.length} variants; full schema omitted for size).`,
+            ...(variantTypes.length > 0 ? { variantTypes } : {}),
+            ...(promptVariant ? { promptVariant } : {}),
+          };
+        } else {
+          compactProps[key] = { description: `Complex object (${serialized.length} bytes; omitted for size).` };
+        }
+      }
+    }
+    return {
+      type: schema?.type ?? 'object',
+      ...(schema?.required ? { required: schema.required } : {}),
+      properties: compactProps,
+      ...(entry.name === 'gitspace_runtime_session' ? { note: 'For sending a prompt to an existing workspace, prefer gitspace_runtime_submit (projectId, workspaceId, requestId, text) which has a compact schema.' } : {}),
+    };
+  }
   /** `tool`'s search of `entries`: an exact name, else the best matches of its words, each with its inputSchema while
    * the result stays under ASSISTANT_RESULT_BYTES. */
   async function search(tool: 'find_tools' | 'find_changes', entries: ReadonlyMap<string, CatalogEntry>, raw: unknown): Promise<AssistantToolResult> {
@@ -194,7 +227,13 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     for (const entry of ranked) {
       const whole = JSON.stringify({ name: entry.name, description: entry.tool.description, inputSchema: entry.tool.inputSchema });
       bytes += whole.length;
-      found.push(bytes <= ASSISTANT_RESULT_BYTES - 512 ? JSON.parse(whole) : { name: entry.name, description: entry.tool.description });
+      if (bytes <= ASSISTANT_RESULT_BYTES - 512) {
+        found.push(JSON.parse(whole));
+      } else if (exact !== undefined) {
+        found.push({ name: entry.name, description: entry.tool.description, inputSchema: compactSchemaSummary(entry) });
+      } else {
+        found.push({ name: entry.name, description: entry.tool.description });
+      }
     }
     return record(tool, { query }, 'ok', JSON.stringify(found));
   }

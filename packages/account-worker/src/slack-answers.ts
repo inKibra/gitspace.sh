@@ -132,7 +132,13 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
     }
     // Layer A: subscribe this channel thread to any workspace / PR discussed so milestones follow up here automatically.
     if (!direct) {
-      const prNumbers = extractPrNumbers(`${message.text}\n${conversation === null ? '' : conversation.messages.map((m) => m.text).join('\n')}`);
+      // On a top-level channel mention (threadTs === null), `conversation` is recent whole-channel history
+      // (other people's PR posts). Only scrape PR numbers from `message.text` so unrelated PRs never subscribe
+      // to this new thread; inside an existing thread, `conversation` is that thread's own replies.
+      const prSource = message.threadTs === null
+        ? message.text
+        : `${message.text}\n${conversation === null ? '' : conversation.messages.map((m) => m.text).join('\n')}`;
+      const prNumbers = extractPrNumbers(prSource);
       const subjectProjectId = reply.subject?.kind === 'project' ? reply.subject.id : channelProjects.length === 1 ? channelProjects[0] ?? null : null;
       const workspaceIds = reply.subject?.kind === 'workspace' ? [reply.subject.id] : [];
       if (subjectProjectId && (workspaceIds.length > 0 || prNumbers.length > 0)) {
@@ -142,8 +148,14 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
   } else if (direct) {
     text = unknownAsker(env, asker.email, asker.linkUrl);
   } else {
-    privateText = unknownAsker(env, asker.email, asker.linkUrl);
-    text = `I sent <@${user}> a private link to connect their Slack account to GitSpace so I can answer.`;
+    const dmText = unknownAsker(env, asker.email, asker.linkUrl);
+    const dmSent = await vault.slackNotify(user, dmText).then(() => true, () => false);
+    if (dmSent) {
+      text = `I DM'd <@${user}> a link to connect their Slack account to GitSpace so I can answer.`;
+    } else {
+      privateText = dmText;
+      text = `I sent <@${user}> a private link in this thread to connect their Slack account to GitSpace so I can answer.`;
+    }
   }
   if (direct) {
     await vault.slackSay({ channel: message.channel, threadTs: message.threadTs, text, blocks });
