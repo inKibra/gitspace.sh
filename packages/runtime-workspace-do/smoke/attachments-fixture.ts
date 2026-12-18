@@ -25,6 +25,34 @@ export class AttachmentsProof extends DurableObject {
     assert.deepEqual(store.list().map(item => item.cache?.setup.map(step => step.state)), [['running']]);
     store.detach({ ...attachment });
     assert.equal(this.ctx.storage.sql.exec('SELECT run_id FROM runtime_setup_runs').toArray().length, 0);
+
+    // Concurrent requestCache calls racing across a slow `seal()` RPC must never insert duplicate live rows for
+    // the same machineId or duplicate generations across different machines (specs/machine-attachment.qnt).
+    let sealCalls = 0;
+    const sealGate = Promise.withResolvers<void>();
+    const slowServices = {
+      seal: async (secret: string) => {
+        sealCalls++;
+        if (sealCalls === 1) await sealGate.promise;
+        return secret;
+      },
+      open: async (secret: string) => secret,
+      dispatch: async (): Promise<Response> => { throw new Error('No machine transport in fixture'); },
+    };
+    const concurrentStore = new AttachmentStore(this.ctx.storage, slowServices);
+    const sameMachineCalls = Promise.all([
+      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
+      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
+      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
+    ]);
+    const otherMachineCall = concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-other', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true);
+    sealGate.resolve();
+    const [sameResults, otherResult] = await Promise.all([sameMachineCalls, otherMachineCall]);
+    const uniqueSameIds = new Set(sameResults.map(r => r.attachment.attachmentId));
+    assert.equal(uniqueSameIds.size, 1, 'Concurrent attach for the same machineId must converge to one attachmentId');
+    const liveRace = concurrentStore.list().filter(item => item.machineId === 'm-race' && item.state !== 'detached');
+    assert.equal(liveRace.length, 1, 'At most one live attachment row per machineId');
+    assert.notEqual(sameResults[0]!.attachment.generation, otherResult.attachment.generation, 'Concurrent attaches on distinct machines must get strictly monotonic generations');
     return Response.json({ passed: true });
   }
 }

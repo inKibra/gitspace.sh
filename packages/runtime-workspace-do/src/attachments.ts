@@ -53,6 +53,13 @@ export class AttachmentStore {
   private cached: { revision: number; records: RuntimeAttachment[] } | undefined;
   /** Commands running now, by attempt id. A restart interrupts them, so memory is the whole record. */
   private readonly running = new Map<string, RuntimeAttachment['machineId']>();
+  /** Serializes attachment admissions so concurrent callers never race across `await seal()` to insert duplicate live rows or duplicate generations (specs/machine-attachment.qnt). */
+  private attachQueue: Promise<void> = Promise.resolve();
+  private serializeAttach<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.attachQueue.then(operation);
+    this.attachQueue = result.then(() => {}, () => {});
+    return result;
+  }
   constructor(private readonly storage: DurableObjectStorage, private readonly services: AttachmentServices) {
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_attachments(id TEXT PRIMARY KEY, record TEXT NOT NULL, secret TEXT NOT NULL)');
     // Runner and delegate attachments, leases, receipts and materialized results no longer exist. Retiring them scans
@@ -100,7 +107,10 @@ export class AttachmentStore {
     return { attachment, executionSecret: await this.services.open(row.secret, attachment) };
   }
   /** Attaching an already attached machine returns its current attachment. `online` is the machine's relay presence now. */
-  async attach(input: RuntimeAttachInput, online: boolean) {
+  attach(input: RuntimeAttachInput, online: boolean) {
+    return this.serializeAttach(() => this.attachSerialized(input, online));
+  }
+  private async attachSerialized(input: RuntimeAttachInput, online: boolean) {
     const live = this.list().find(item => item.machineId === input.machineId && item.state !== 'detached');
     if (live) return this.grant(live);
     if (this.list().some(item => item.machineId === input.machineId && item.generation >= input.generation)) throw new Error('Attachment generation is stale');
@@ -108,13 +118,23 @@ export class AttachmentStore {
     const attachment = RuntimeAttachmentSchema.parse({ ...input, attachmentId: crypto.randomUUID(), state: 'attaching', updatedAt: now, online, cache: { state: 'setup', platform: null, lastSyncAt: null, setup: [], unsent: null, syncProblem: null } });
     const executionSecret = encode(crypto.getRandomValues(new Uint8Array(32)));
     const ciphertext = await this.services.seal(executionSecret, attachment);
-    this.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', attachment.attachmentId, JSON.stringify(attachment), ciphertext);
+    // Re-check atomically after the async seal RPC so no interleaved caller can insert a duplicate live row for this machine.
+    const existing = this.storage.transactionSync(() => {
+      const winner = this.list().find(item => item.machineId === input.machineId && item.state !== 'detached');
+      if (winner) return winner;
+      if (this.list().some(item => item.machineId === input.machineId && item.generation >= input.generation)) throw new Error('Attachment generation is stale');
+      this.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', attachment.attachmentId, JSON.stringify(attachment), ciphertext);
+      return null;
+    });
+    if (existing) return this.grant(existing);
     return { attachment, executionSecret };
   }
-  async requestCache(input: Omit<RuntimeAttachInput, 'generation'>, online: boolean) {
-    const generation = Math.max(-1, ...this.list().map(attachment => attachment.generation)) + 1;
-    const { attachment } = await this.attach({ ...input, generation }, online);
-    return { attachment };
+  requestCache(input: Omit<RuntimeAttachInput, 'generation'>, online: boolean) {
+    return this.serializeAttach(async () => {
+      const generation = Math.max(-1, ...this.list().map(attachment => attachment.generation)) + 1;
+      const { attachment } = await this.attachSerialized({ ...input, generation }, online);
+      return { attachment };
+    });
   }
   async assignments(machineId: RuntimeAttachment['machineId'], capabilities?: readonly string[]) {
     const assignments = [];
