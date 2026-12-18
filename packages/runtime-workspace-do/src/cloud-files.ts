@@ -124,7 +124,7 @@ export class CloudFileStore {
   }
   /** `repositories` reads the workspace's list of repositories; without it the workspace is its one repository at `.`.
    * `initialCheckpoint` is a repository's first checkpoint, null while it has none to start from. */
-  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: (repo: WorkspaceRepository) => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
+  constructor(private readonly storage: DurableObjectStorage, private readonly attachments: Pick<AttachmentStore, 'list'>, private readonly code: Pick<ArtifactsCodeStore, 'readFile' | 'writeSnapshot' | 'mergeSnapshot' | 'listSnapshotPaths' | 'changedSnapshotPaths'> & Partial<Pick<ArtifactsCodeStore, 'readCommit'>>, private readonly workspaceId: string, private readonly publish: (source?: string) => void, private readonly lfs: GitLfsStore, private readonly retainLfs: (checkpoint: Checkpoint, publicationId?: string) => Promise<void>, private readonly initialCheckpoint?: (repo: WorkspaceRepository) => Promise<Checkpoint | null>, private readonly documentMarkdown?: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<string | null>, readonly repositories: () => readonly WorkspaceRepository[] = () => workspaceRepositories({})) {
     storage.sql.exec('DROP TABLE IF EXISTS runtime_cloud_writer');
     storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_cloud_files(id TEXT PRIMARY KEY, input TEXT NOT NULL, pending TEXT, result TEXT)');
     storage.sql.exec('CREATE INDEX IF NOT EXISTS runtime_cloud_files_pending ON runtime_cloud_files(id) WHERE pending IS NOT NULL');
@@ -312,7 +312,99 @@ export class CloudFileStore {
     this.machineRunning.set(id, publication);
     return publication;
   }
-  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void): Promise<Checkpoint> {
+  /** Parses `Snapshot conflict: checkpoint ref has advanced (<ref> is at <old>; this write starts from <prev> and publishes <commit>)`. */
+  private parseAdvancedCheckpointConflict(message: string): { ref: string; old: string; previous: string; commit: string } | null {
+    const match = /Snapshot conflict: checkpoint ref has advanced \(([^;]+) is at ([0-9a-f]{40}); this write starts from ([0-9a-f]{40}) and publishes ([0-9a-f]{40})\)/u.exec(message);
+    return match ? { ref: match[1]!, old: match[2]!, previous: match[3]!, commit: match[4]! } : null;
+  }
+  /** Heals a two-store split-brain where a prior DO publication advanced `checkpointRef` in Artifacts to `advancedOid`
+   * and then threw before committing `runtime_code_snapshot` in DO SQLite (specs/checkpoint-publication.qnt).
+   * Rule 1: drain any other pending cloud/machine publication for this repository first (deterministic replay hits
+   * `old === commit` idempotency).
+   * Rule 2: if no pending row matched, verify via `readCommit` that `advancedOid` is a GitSpace-authored checkpoint
+   * commit (`checkpoint@gitspace.invalid`) whose first-parent chain reaches `expectedPrevious.worktreeCommit`, then
+   * adopt it into DO SQLite; refuse foreign/disjoint refs so unrelated history is never clobbered. */
+  private async reconcileAdvancedRef(repo: WorkspaceRepository, key: string, expectedPrevious: Checkpoint, advancedOid: string, skip?: { kind: 'cloud' | 'machine'; id: string }): Promise<Checkpoint | null> {
+    // Rule 1a: drain pending cloud writes for this repository.
+    for (const row of this.storage.sql.exec<{ id: string; pending: string }>('SELECT id,pending FROM runtime_cloud_files WHERE pending IS NOT NULL').toArray()) {
+      if (skip?.kind === 'cloud' && skip.id === row.id) continue;
+      const pending = PendingSchema.parse(JSON.parse(row.pending));
+      if ((pending.repoId ?? '') !== key) continue;
+      try { await this.finish(pending, () => {}, false); } catch { /* leave for its own retry if uncertain */ }
+      const now = this.checkpointOf(repo);
+      if (now && now.worktreeCommit === advancedOid) return now;
+    }
+    // Rule 1b: drain pending machine publications for this repository.
+    for (const row of this.storage.sql.exec<{ id: string; pending: string }>('SELECT id,pending FROM runtime_machine_publications WHERE pending IS NOT NULL').toArray()) {
+      if (skip?.kind === 'machine' && skip.id === row.id) continue;
+      const pending = MachinePendingSchema.parse(JSON.parse(row.pending));
+      if ((pending.repoId ?? '') !== key) continue;
+      const cur = this.checkpointOf(repo);
+      const stale = (pending.current ? checkpointIdentity(pending.current) : null) !== (cur ? checkpointIdentity(cur) : null);
+      if (stale) {
+        this.storage.sql.exec('DELETE FROM runtime_machine_publications WHERE id=? AND pending IS NOT NULL', row.id);
+        await this.storage.sync();
+        continue;
+      }
+      try {
+        await this.finishMachine(row.id, pending);
+      } catch (error) {
+        if (error instanceof MachinePublicationRejected) {
+          this.storage.sql.exec('DELETE FROM runtime_machine_publications WHERE id=? AND pending IS NOT NULL', row.id);
+          await this.storage.sync();
+        }
+      }
+      const now = this.checkpointOf(repo);
+      if (now && now.worktreeCommit === advancedOid) return now;
+    }
+    // Rule 2: orphan-ref adoption when no pending row settled `advancedOid`.
+    if (!this.code.readCommit) return null;
+    const repository = artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId);
+    const chain: Array<NonNullable<Awaited<ReturnType<ArtifactsCodeStore['readCommit']>>>> = [];
+    let cursor: string | undefined = advancedOid;
+    let reachesPrevious = false;
+    for (let depth = 0; depth < 8 && cursor; depth++) {
+      const meta = await this.code.readCommit(repository, cursor);
+      if (!meta || meta.committer.email !== 'checkpoint@gitspace.invalid') return null;
+      chain.push(meta);
+      const firstParent = meta.parents[0];
+      if (firstParent === expectedPrevious.worktreeCommit) { reachesPrevious = true; break; }
+      cursor = firstParent;
+    }
+    if (!reachesPrevious || !chain.length) return null;
+    const tip = chain[0]!;
+    const trackedWorktreeCommit = tip.parents[1] ?? expectedPrevious.trackedWorktreeCommit;
+    let indexCommit = expectedPrevious.indexCommit;
+    let indexTree = expectedPrevious.indexTree;
+    if (tip.parents[2]) {
+      const indexMeta = await this.code.readCommit(repository, tip.parents[2]);
+      if (indexMeta) { indexCommit = indexMeta.hash; indexTree = indexMeta.treeHash; }
+    }
+    const adopted = RuntimeGitCheckpointSchema.parse({
+      ...expectedPrevious,
+      worktreeCommit: tip.hash,
+      worktreeTree: tip.treeHash,
+      trackedWorktreeCommit,
+      indexCommit,
+      indexTree,
+    });
+    const stored = this.storage.transactionSync(() => {
+      const latest = this.checkpointOf(repo);
+      if (!latest || latest.worktreeCommit !== expectedPrevious.worktreeCommit) return latest;
+      this.recordCommit(adopted, expectedPrevious.worktreeCommit, key);
+      this.store(repo, adopted);
+      if (!key) this.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(adopted));
+      return adopted;
+    });
+    await this.storage.sync();
+    if (stored?.worktreeCommit === advancedOid) {
+      console.log(JSON.stringify({ event: 'checkpoint_split_brain_adopted', workspaceId: this.workspaceId, repo: key || repo.repoId, from: expectedPrevious.worktreeCommit, adopted: advancedOid, hops: chain.length }));
+      this.publish();
+      return stored;
+    }
+    return null;
+  }
+  private async publishMachine(id: string, identity: string, checkpoint: Checkpoint, previous: string | null, machineId: string, key: string, authorize?: () => void, allowReconcile = true): Promise<Checkpoint> {
     const saved = this.storage.sql.exec<{ input: string; pending: string | null; checkpoint: string | null }>('SELECT input,pending,checkpoint FROM runtime_machine_publications WHERE id=?', id).toArray()[0];
     if (saved && saved.input !== identity) throw new Error('Machine snapshot publication identity changed');
     if (saved?.checkpoint) { await this.flushRetention(); return RuntimeGitCheckpointSchema.parse(JSON.parse(saved.checkpoint)); }
@@ -340,8 +432,22 @@ export class CloudFileStore {
         this.storage.sql.exec('INSERT OR REPLACE INTO runtime_machine_publications(id,input,pending,recorded_at) VALUES(?,?,?,?)', id, identity, JSON.stringify(pending), Date.now());
       });
     }
-    try { await this.storage.sync(); return await this.finishMachine(id, pending); }
-    catch (error) { throw error instanceof CloudPublicationUncertain ? error : new CloudPublicationUncertain({ attemptId: `machine:${id}`, message: error instanceof Error ? error.message : String(error) }); }
+    try {
+      await this.storage.sync();
+      return await this.finishMachine(id, pending);
+    } catch (error) {
+      if (allowReconcile && current && error instanceof MachinePublicationRejected) {
+        const conflict = this.parseAdvancedCheckpointConflict(error.message);
+        if (conflict && conflict.previous === current.worktreeCommit && conflict.old !== current.worktreeCommit) {
+          const reconciled = await this.reconcileAdvancedRef(repo, key, current, conflict.old, { kind: 'machine', id });
+          if (reconciled && reconciled.worktreeCommit !== current.worktreeCommit) {
+            // Re-plan once against the reconciled checkpoint (preserving original `base` for 3-way merge).
+            return await this.publishMachine(id, identity, checkpoint, previous, machineId, key, undefined, false);
+          }
+        }
+      }
+      throw error instanceof CloudPublicationUncertain ? error : new CloudPublicationUncertain({ attemptId: `machine:${id}`, message: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /** Before a machine's attachment is released, settle every publication it admitted: one in flight finishes, one left
@@ -428,10 +534,10 @@ export class CloudFileStore {
     if (row && row.input !== canonicalJson(input)) throw new Error('Cloud attempt identity was reused');
     return row;
   }
-  private async run(input: Invocation, mark: (phase: string) => void, signal?: AbortSignal): Promise<RuntimeToolResult> {
+  private async run(input: Invocation, mark: (phase: string) => void, signal?: AbortSignal, allowReconcile = true): Promise<RuntimeToolResult> {
     const saved = this.assertIdentity(input);
     if (saved?.result) { await this.flushRetention(); return RuntimeToolResultSchema.parse(JSON.parse(saved.result)); }
-    if (saved?.pending) return this.finish(PendingSchema.parse(JSON.parse(saved.pending)), mark);
+    if (saved?.pending) return this.finish(PendingSchema.parse(JSON.parse(saved.pending)), mark, allowReconcile, signal);
     const result = (status: 'completed' | 'failed', text: string): RuntimeToolResult => {
       const content: RuntimeToolResult['content'] = [{ type: 'text', text }];
       return status === 'failed'
@@ -476,7 +582,7 @@ export class CloudFileStore {
         pending = { input, previous: checkpoint, mutations: [], conflicts: checkpoint.conflicts.filter(conflict => conflict !== 'HEAD'), ...(key ? { repoId: key } : {}) };
         this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=? WHERE id=?', JSON.stringify(pending), input.attemptId);
         await this.storage.sync();
-        return this.finish(pending, mark);
+        return this.finish(pending, mark, allowReconcile, signal);
       }
       if (input.tool === 'apply_patch') {
         const args = ApplyPatchArgumentsSchema.parse(input.args);
@@ -586,10 +692,10 @@ export class CloudFileStore {
       });
       return failed;
     }
-    return this.finish(pending, mark);
+    return this.finish(pending, mark, allowReconcile, signal);
   }
   /** Publishes a planned write into the repository `pending.repoId` names. */
-  private async finish(pending: z.infer<typeof PendingSchema>, mark: (phase: string) => void): Promise<RuntimeToolResult> {
+  private async finish(pending: z.infer<typeof PendingSchema>, mark: (phase: string) => void, allowReconcile = true, signal?: AbortSignal): Promise<RuntimeToolResult> {
     const { input, previous } = pending;
     const key = pending.repoId ?? '';
     const repo = this.repositoryOf(key || undefined);
@@ -600,6 +706,18 @@ export class CloudFileStore {
     const written = await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`) });
     if (written.isErr()) {
       if (written.error.certainty === 'unknown') throw new CloudPublicationUncertain({ attemptId: input.attemptId, message: written.error.message });
+      if (allowReconcile) {
+        const conflict = this.parseAdvancedCheckpointConflict(written.error.message);
+        if (conflict && conflict.previous === previous.worktreeCommit && conflict.old !== previous.worktreeCommit) {
+          const reconciled = await this.reconcileAdvancedRef(repo, key, previous, conflict.old, { kind: 'cloud', id: input.attemptId });
+          if (reconciled && reconciled.worktreeCommit !== previous.worktreeCommit) {
+            // Re-plan this cloud edit once against the reconciled checkpoint so adopted edits are preserved.
+            this.storage.sql.exec('UPDATE runtime_cloud_files SET pending=NULL WHERE id=?', input.attemptId);
+            await this.storage.sync();
+            return this.run(input, mark, signal, false);
+          }
+        }
+      }
       const failed: RuntimeToolResult = { requestId: input.requestId, attemptId: input.attemptId, status: 'failed', content: [{ type: 'text', text: written.error.message }], error: { code: 'HOST_OPERATION_FAILED', message: written.error.message } };
       this.complete(input, failed);
       await this.storage.sync();

@@ -405,6 +405,114 @@ export class CloudFilesProof extends DurableObject {
     const unsupportedPattern = await invoke('write', { path: 'a.bin', content: 'must not bypass LFS policy' });
     assert.equal(unsupportedPattern.status, 'failed');
     assert.match(JSON.stringify(unsupportedPattern.content), /Unsupported HEAD attribute.*machine/u);
+
+    // Split-brain reconciliation (specs/checkpoint-publication.qnt):
+    // Rule 1: an earlier machine publication moved the Artifacts ref to `orphanPending` and failed before DO commit;
+    // a subsequent newer machine publication hits `Snapshot conflict: checkpoint ref has advanced`, drains the
+    // pending publication, and merges cleanly on top of `orphanPending` instead of wedging forever.
+    const beforeSplit = await store.snapshot(); assert(beforeSplit);
+    let simulatedRef = beforeSplit.worktreeCommit;
+    const orphanPending = { ...beforeSplit, headCommit: checkpoint.headCommit, worktreeCommit: 'b1'.repeat(20), worktreeTree: 'b2'.repeat(20) };
+    const newerMachine = { ...beforeSplit, headCommit: checkpoint.headCommit, worktreeCommit: 'b3'.repeat(20), worktreeTree: 'b4'.repeat(20) };
+    const mergedAfterDrain = { ...newerMachine, worktreeCommit: 'b5'.repeat(20), worktreeTree: 'b6'.repeat(20) };
+    const orphanNoPending = { ...mergedAfterDrain, worktreeCommit: 'c1'.repeat(20), worktreeTree: 'c2'.repeat(20) };
+    const foreignCommit = 'f9'.repeat(20);
+    const splitCommits = new Map<string, { hash: string; treeHash: string; parents: string[]; message: string; author: { name: string; email: string }; committer: { name: string; email: string }; authoredAt: number; committedAt: number }>([
+      [orphanNoPending.worktreeCommit, {
+        hash: orphanNoPending.worktreeCommit,
+        treeHash: orphanNoPending.worktreeTree,
+        parents: [mergedAfterDrain.worktreeCommit, mergedAfterDrain.trackedWorktreeCommit, mergedAfterDrain.indexCommit],
+        message: 'GitSpace cloud worktree snapshot\n',
+        author: { name: 'GitSpace Agent', email: 'agent@gitspace.invalid' },
+        committer: { name: 'GitSpace Checkpoint', email: 'checkpoint@gitspace.invalid' },
+        authoredAt: 10,
+        committedAt: 10,
+      }],
+      [mergedAfterDrain.indexCommit, {
+        hash: mergedAfterDrain.indexCommit,
+        treeHash: mergedAfterDrain.indexTree,
+        parents: [],
+        message: 'index\n',
+        author: { name: 'GitSpace Checkpoint', email: 'checkpoint@gitspace.invalid' },
+        committer: { name: 'GitSpace Checkpoint', email: 'checkpoint@gitspace.invalid' },
+        authoredAt: 9,
+        committedAt: 9,
+      }],
+      [foreignCommit, {
+        hash: foreignCommit,
+        treeHash: 'f8'.repeat(20),
+        parents: [],
+        message: 'foreign force push\n',
+        author: { name: 'External', email: 'foreign@example.invalid' },
+        committer: { name: 'External', email: 'foreign@example.invalid' },
+        authoredAt: 11,
+        committedAt: 11,
+      }],
+    ]);
+    let failOnceAfterRefAdvance = true;
+    const observedSplitPrevious: string[] = [];
+    const splitCode = {
+      ...code,
+      readCommit: async (_repository: string, oid: string) => splitCommits.get(oid) ?? null,
+      mergeSnapshot: async (input: { machine: typeof checkpoint; base: typeof checkpoint; previous: typeof checkpoint }) => {
+        observedSplitPrevious.push(input.previous.worktreeCommit);
+        if (input.machine.worktreeCommit === orphanPending.worktreeCommit) {
+          if (simulatedRef === orphanPending.worktreeCommit) return Result.ok(orphanPending);
+          simulatedRef = orphanPending.worktreeCommit;
+          if (failOnceAfterRefAdvance) {
+            failOnceAfterRefAdvance = false;
+            return Result.err(new ArtifactsSnapshotError({ operation: 'writeSnapshot', message: 'storage used by invocation null while invocation 1 holds a transaction', certainty: 'unknown' }));
+          }
+          return Result.ok(orphanPending);
+        }
+        if (simulatedRef !== input.previous.worktreeCommit) {
+          return Result.err(new ArtifactsSnapshotError({
+            operation: 'writeSnapshot',
+            message: `Snapshot conflict: checkpoint ref has advanced (${input.previous.checkpointRef} is at ${simulatedRef}; this write starts from ${input.previous.worktreeCommit} and publishes ${input.machine.worktreeCommit})`,
+            certainty: 'not-published',
+          }));
+        }
+        simulatedRef = mergedAfterDrain.worktreeCommit;
+        return Result.ok(mergedAfterDrain);
+      },
+      writeSnapshot: async (input: WriteSnapshotInput) => {
+        if (simulatedRef !== input.previous.worktreeCommit) {
+          return Result.err(new ArtifactsSnapshotError({
+            operation: 'writeSnapshot',
+            message: `Snapshot conflict: checkpoint ref has advanced (${input.previous.checkpointRef} is at ${simulatedRef}; this write starts from ${input.previous.worktreeCommit} and publishes ${'d1'.repeat(20)})`,
+            certainty: 'not-published',
+          }));
+        }
+        const next = { ...input.previous, worktreeCommit: 'd2'.repeat(20), worktreeTree: 'd3'.repeat(20) };
+        simulatedRef = next.worktreeCommit;
+        return Result.ok(next);
+      },
+    };
+    const splitStore = new CloudFileStore(this.ctx.storage, { list: () => caches }, splitCode, 'cloud', () => {}, lfs, retainLfs);
+    // Step 1: orphanPending advances simulatedRef, then fails before DO commit.
+    await assert.rejects(splitStore.commitMachine(orphanPending, beforeSplit.worktreeCommit, 'machine'));
+    assert.equal(simulatedRef, orphanPending.worktreeCommit);
+    assert.equal((await splitStore.snapshot())?.worktreeCommit, beforeSplit.worktreeCommit);
+    // Step 2: a brand-new machine commit arrives; Rule 1 drains orphanPending and merges newerMachine on top!
+    const healed = await splitStore.commitMachine(newerMachine, beforeSplit.worktreeCommit, 'machine');
+    assert.equal(healed.worktreeCommit, mergedAfterDrain.worktreeCommit);
+    assert.equal((await splitStore.snapshot())?.worktreeCommit, mergedAfterDrain.worktreeCommit);
+    assert.equal(observedSplitPrevious.includes(orphanPending.worktreeCommit), true, 'Newer machine commit must merge on top of drained orphanPending');
+
+    // Rule 2a: Artifacts ref advanced to a GitSpace-authored descendant with NO pending row -> adopt & succeed.
+    simulatedRef = orphanNoPending.worktreeCommit;
+    const afterAdopt = await splitStore.execute({ tool: 'write', args: { path: 'adopted.txt', content: 'after orphan adopt' }, requestId: 'adopt-1', attemptId: 'adopt-1' });
+    assert.equal(afterAdopt.status, 'completed');
+    assert.equal((await splitStore.snapshot())?.worktreeCommit, 'd2'.repeat(20));
+
+    // Rule 2b: Artifacts ref moved to a FOREIGN commit -> refuse loudly, never clobber!
+    const beforeForeign = (await splitStore.snapshot())!.worktreeCommit;
+    simulatedRef = foreignCommit;
+    const refusedForeign = await splitStore.execute({ tool: 'write', args: { path: 'foreign.txt', content: 'must refuse' }, requestId: 'foreign-1', attemptId: 'foreign-1' });
+    assert.equal(refusedForeign.status, 'failed');
+    assert.match(JSON.stringify(refusedForeign.content), /Snapshot conflict: checkpoint ref has advanced/u);
+    assert.equal((await splitStore.snapshot())?.worktreeCommit, beforeForeign);
+    assert.equal(simulatedRef, foreignCommit);
     return Response.json({ passed: true });
   }
 }

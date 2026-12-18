@@ -388,7 +388,27 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * offering `needs`: its tools and platform (`machineCapabilities`). Its attachment is requested without waiting for
    * setup, and the conversation hears when it is ready. A machine agents may not attach becomes a question to the user
    * instead. A person's or bot's own machine joins only a workspace its owner holds (TEAMS-DESIGN §7, P5). */
+  /** Single-flight coalescing for concurrent auto-attach calls (`machine === undefined`) so parallel tool calls on a
+   * cold workspace pick and attach one machine instead of fanning out across the pool (specs/machine-attachment.qnt). */
+  const inFlightAutoAttach = new Map<string, Promise<MachineAttachOutcome>>();
   async function attachMachine(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
+    if (request.machine !== undefined) return attachMachineOnce(conversationId, request);
+    const key = JSON.stringify([...new Set(request.needs ?? [])].sort());
+    const existing = inFlightAutoAttach.get(key);
+    if (existing) {
+      const outcome = await existing;
+      if (outcome.state === 'attaching') {
+        options.runtime().noticeWhenReady({ attachmentId: outcome.attachmentId, generation: outcome.generation, conversationId, label: outcome.label });
+      }
+      return outcome;
+    }
+    const promise = attachMachineOnce(conversationId, request).finally(() => {
+      if (inFlightAutoAttach.get(key) === promise) inFlightAutoAttach.delete(key);
+    });
+    inFlightAutoAttach.set(key, promise);
+    return promise;
+  }
+  async function attachMachineOnce(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
     const [machines, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]);
