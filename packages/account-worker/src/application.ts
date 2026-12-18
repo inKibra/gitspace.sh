@@ -3506,6 +3506,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   slackReply(input: { channel: string; user: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }) { return this.slack.reply(input); }
   /** Posts a message everyone in the conversation sees (a direct message's answer); its timestamp. */
   slackSay(input: { channel: string; threadTs: string | null; text: string; blocks: readonly unknown[] | null }) { return this.slack.say(input); }
+  /** Sends `user` `text` in their direct messages with the Slack bot. */
+  slackNotify(user: string, text: string) { return this.slack.notify(user, text); }
   /** The install's team, bot user and whether it holds the assistant's scopes; null for another team. */
   slackInstall(teamId: string) { return this.slack.install(teamId); }
   /** Takes a delivery: false when its event or its message was already taken. */

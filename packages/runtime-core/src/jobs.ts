@@ -126,7 +126,7 @@ export function createJobTask(services: JobServices) {
             let body = rawOutput;
             if (boundOutput(rawOutput, BACKGROUND_JOB_OUTPUT_LIMITS).droppedBytes > 0) {
               if (services.results) {
-                const kept = await keepWholeOutput({ output: [{ type: 'text', text: rawOutput }] }, services.results, { conversationId: String(runtime.conversationId), callId: `job:${observation.job.jobId}` }, BACKGROUND_JOB_OUTPUT_LIMITS);
+                const kept = await keepWholeOutput({ output: [{ type: 'text', text: rawOutput }] }, services.results, { conversationId: String(runtime.conversationId), callId: observation.job.jobId.startsWith('job:') ? observation.job.jobId : `job:${observation.job.jobId}` }, BACKGROUND_JOB_OUTPUT_LIMITS);
                 body = (kept.output ?? []).flatMap(item => item.type === 'text' ? [item.text] : []).join('\n');
               } else {
                 const bounded = boundOutput(rawOutput, BACKGROUND_JOB_OUTPUT_LIMITS);

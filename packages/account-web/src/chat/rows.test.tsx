@@ -125,4 +125,20 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     expect(page.querySelector('details pre')?.textContent).toBe(board);
     expect(page.body.textContent?.startsWith('Workspace board · Workspace board, 2026-11-08 21:57:04 UTC (2 workspaces)')).toBe(true);
   });
+
+  it('formats command-completed cards cleanly: strips duplicate header + LLM truncation hint and flags failures', () => {
+    const raw = [
+      'Background command job:390 completed:',
+      '[Output truncated: its last 276 of 2392 lines follow (156.4 KB in all). The whole output is kept as result://ws/1/job%3A390: read it with offset and limit, grep it, or call this tool from codemode, which receives it whole.]',
+      '',
+      '  FAIL  src/SSOWizard.spec.tsx > F-T2 autosave',
+    ].join('\n');
+    const item: TranscriptItem = { id: 'c390', type: 'interruption', reason: 'event', kind: 'command-completed', title: 'Background command job:390', detail: raw, body: raw };
+    const rendered = text(item);
+    expect(rendered).toContain('Background command job:390 failed');
+    expect(rendered).toContain('Output truncated · its last 276 of 2392 lines follow (156.4 KB in all)');
+    expect(rendered).toContain('FAIL  src/SSOWizard.spec.tsx');
+    expect(rendered).not.toContain('call this tool from codemode');
+    expect(rendered).not.toContain('Background command job:390 completed:');
+  });
 });

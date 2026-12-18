@@ -199,4 +199,25 @@ describe('the assistant\'s agent (A4)', () => {
     // The catalog the agent searches: its project list first for the same question.
     expect(rankTools(buildReadOnlyCatalog({ capabilities: PROMPTING, scope: { kind: 'user' } }), 'list projects', 8)[0]?.name).toBe('gitspace_project_list');
   });
+
+  it('returns a compact pruned inputSchema for exact-name find_changes matches larger than ASSISTANT_RESULT_BYTES (gitspace_runtime_session)', async () => {
+    const { createAssistantTools } = await import('../src/assistant-tools.js');
+    const tools = createAssistantTools({
+      env,
+      actor: { surface: 'slack', teamId: 'T1', slackUserId: 'U1' },
+      principalId: env.ACCOUNT_ID,
+      grant: { capabilities: ['rpc.read', 'rpc.write', 'session.prompt'], scope: { kind: 'user' } },
+      ledger: {
+        async recordCall() {},
+        async suggest(_p, input) { return { nonce: 'n1', tool: input.tool, argsJson: JSON.stringify(input.args), title: input.title, createdAt: Date.now(), expiresAt: Date.now() + 60_000, state: 'open' as const, confirmationId: null }; },
+      },
+    });
+    const res = await tools.run({ type: 'toolCall', id: 'c1', name: 'find_changes', arguments: { query: 'gitspace_runtime_session' } });
+    expect(res.isError).toBe(false);
+    const parsed = JSON.parse(res.text) as Array<{ name: string; inputSchema?: { properties?: Record<string, unknown>; note?: string } }>;
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.name).toBe('gitspace_runtime_session');
+    expect(parsed[0]?.inputSchema).toBeDefined();
+    expect(parsed[0]?.inputSchema?.note).toContain('gitspace_runtime_submit');
+  });
 });

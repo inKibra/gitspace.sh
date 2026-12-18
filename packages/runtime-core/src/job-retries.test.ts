@@ -101,6 +101,7 @@ test('an oversized background command completion is bounded in the delivered eve
     expect(delivered).toHaveLength(1);
     expect(new TextEncoder().encode(delivered[0]!.text).length).toBeLessThanOrEqual(BACKGROUND_JOB_OUTPUT_LIMITS.maxBytes + 256);
     expect(delivered[0]!.text).toContain('result://workspace/job:');
+    expect(delivered[0]!.text).not.toContain('job:job:');
     expect(delivered[0]!.text).toContain('vitest line 999:');
   } finally { await harness.close(BACKGROUND_CONTEXT); }
 });

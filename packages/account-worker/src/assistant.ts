@@ -95,13 +95,10 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
     const prSummary = await mentionedPrSummary(env, records, asked, classified.subject);
     const brief = briefing(records, classified.subject, thread.lastAnswer, prSummary);
     const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: asked.context }));
-    const failureWaiting = records.answer(format).waiting();
     reply = {
       text: ran.status === 'answered' ? ran.text
         : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the team's Default inference profile has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
-        : asked.publicChannel ? `I could not finish: ${ran.reason}. I sent what is waiting on you privately above.`
-        : `I could not finish: ${ran.reason}. Here is what is waiting on you.\n${failureWaiting}`,
-      ...(ran.status === 'failed' && asked.publicChannel ? { privateText: failureWaiting } : {}),
+        : `I could not finish: ${ran.reason}.`,
       subject: classified.subject, suggestions: ran.suggestions,
     };
   }

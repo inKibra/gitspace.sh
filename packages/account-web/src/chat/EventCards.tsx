@@ -179,21 +179,50 @@ const EVENT_KIND: Record<string, { tone: string; icon: ReactNode; kind: (source:
   question: { tone: badgeColors.orange, icon: <MessageQuestionCircle {...ICON} />, kind: (source) => <>Question · {source}</> },
 };
 /** Events whose card also names their sender under the kind. */
-const SOURCED_EVENT: Record<string, true> = { 'process-exited': true, 'command-completed': true, 'mcp-result': true };
+const SOURCED_EVENT: Record<string, true> = { 'process-exited': true, 'mcp-result': true };
 
 /** What GitSpace delivered to the agent on someone else's behalf: a subagent's or workspace's message, a finished
  * background command, an exited process, a browser event, the result of an MCP call a person answered a request for. A
  * message whose first line heads a JSON value shows the line and the value as a tree. */
+/** Formats a `command-completed` background job body for human reading: strips the redundant leading
+ * `Background command job:N completed:` line, separates any internal LLM truncation note into a compact
+ * subtitle, and detects command failure (`failed`, non-zero exit code, or `FAIL ` test output). */
+function formatCommandCompleted(text: string): { failed: boolean; truncationNote: string | null; body: string } {
+  const lines = text.split('\n');
+  let start = 0;
+  const first = lines[0] ?? '';
+  const headerFailed = /\bfailed\b|\bdid not start\b/iu.test(first);
+  if (/^Background command\s+\S+\s+(completed|failed|did not start)\b/iu.test(first)) {
+    start = 1;
+  }
+  let truncationNote: string | null = null;
+  const remaining = lines.slice(start).join('\n');
+  const truncMatch = /^\[Output truncated:\s*([^\]]+)\]\n?/u.exec(remaining);
+  let body = remaining;
+  if (truncMatch) {
+    const raw = truncMatch[1] ?? '';
+    const summary = raw.split(/\.\s+The whole output/iu)[0]?.trim() ?? raw.trim();
+    truncationNote = `Output truncated · ${summary}`;
+    body = remaining.slice(truncMatch[0].length).replace(/^\n+/, '');
+  }
+  const bodyFailed = /(?:^|\n)\s*(?:Exit code:\s*[1-9]\d*|FAIL\s+\S)/u.test(body);
+  return { failed: headerFailed || bodyFailed, truncationNote, body: body || text };
+}
+
 export function EventCard({ item }: { item: InterruptionBlock }) {
   const text = item.body ?? item.detail ?? '';
   const [head = '', ...rest] = text.split('\n');
   let value: unknown = null;
   try { value = rest.length ? JSON.parse(rest.join('\n')) : null; } catch { value = null; }
   const structured = value !== null && typeof value === 'object' && isJsonValue(value) ? value : null;
-  const style = EVENT_KIND[item.kind ?? ''] ?? { tone: badgeColors.violet, icon: <Zap {...ICON} />, kind: (source: string) => source };
-  return <div data-event={item.kind ?? 'event'}><OriginCard tone={style.tone} icon={style.icon} kind={style.kind(item.title)} source={SOURCED_EVENT[item.kind ?? ''] ? item.title : undefined}
+  const baseStyle = EVENT_KIND[item.kind ?? ''] ?? { tone: badgeColors.violet, icon: <Zap {...ICON} />, kind: (source: string) => source };
+  const cmd = item.kind === 'command-completed' && !structured ? formatCommandCompleted(text) : null;
+  const tone = cmd?.failed ? badgeColors.red : baseStyle.tone;
+  const kind = cmd?.failed ? <>{item.title} failed</> : baseStyle.kind(item.title);
+  const source = cmd?.truncationNote ?? (SOURCED_EVENT[item.kind ?? ''] ? item.title : undefined);
+  return <div data-event={item.kind ?? 'event'}><OriginCard tone={tone} icon={baseStyle.icon} kind={kind} source={source}
     footer={<><span className="ml-auto pr-1">Delivered to the agent</span><ItemTime at={item.at} className="pr-1" /></>}>
-    {structured ? <>{head ? <p className="[overflow-wrap:anywhere]">{head}</p> : null}<Disclosure label="Details"><JsonTree value={structured} name={item.kind ?? 'event'} /></Disclosure></> : item.kind === 'command-completed' ? <FoldedPre text={text} /> : <FoldedMarkdown text={text} />}
+    {structured ? <>{head ? <p className="[overflow-wrap:anywhere]">{head}</p> : null}<Disclosure label="Details"><JsonTree value={structured} name={item.kind ?? 'event'} /></Disclosure></> : cmd ? <FoldedPre text={cmd.body} /> : <FoldedMarkdown text={text} />}
   </OriginCard></div>;
 }
 
