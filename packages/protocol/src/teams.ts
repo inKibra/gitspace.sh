@@ -4,7 +4,7 @@
 // Lead in every project. Pure data and functions: the worker enforces with them and the web mirrors them for disabled
 // states and refusal text.
 import { z } from 'zod';
-import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
+import { WorkspacePhaseSchema, type WorkspacePhase } from '@gitspace/protocol-workspace';
 import type { GitSpaceProcedurePath } from './account-rpc.js';
 import { ChatterTopicActionSchema } from './chatter-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
@@ -136,8 +136,8 @@ export function isProjectAction(value: string): value is ProjectAction {
 const BASE: readonly ProjectAction[] = ['workspace.create', 'workspace.claim', 'workspace.ask', 'workspace.archive', 'phase.plan', 'automations.propose', 'chatter.post'];
 export const DEFAULT_PROJECT_ROLES: Readonly<Record<DefaultProjectRoleId, ProjectRole>> = {
   lead: { id: 'lead', name: 'Lead', description: 'Fixed, with every permission, including managing members and their project roles.', fixed: true, custom: false, allowed: new Set(PROJECT_ALL) },
-  engineer: { id: 'engineer', name: 'Engineer', description: 'Builds: every phase move, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
-    allowed: new Set<ProjectAction>([...BASE, 'phase.code', 'phase.review', 'phase.ship', 'environment.approve', 'secrets.view', 'secrets.edit', 'chatter.pin', 'chatter.close']) },
+  engineer: { id: 'engineer', name: 'Engineer', description: 'Builds: moves into Plan, Code and Review, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
+    allowed: new Set<ProjectAction>([...BASE, 'phase.code', 'phase.review', 'environment.approve', 'secrets.view', 'secrets.edit', 'chatter.pin', 'chatter.close']) },
   designer: { id: 'designer', name: 'Designer', description: 'Plans and reviews; may not move into Code or Ship.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.review', 'secrets.view', 'chatter.pin']) },
   contributor: { id: 'contributor', name: 'Contributor', description: 'Claims free workspaces, plans and codes; asks for held ones.', fixed: false, custom: false,
@@ -182,6 +182,19 @@ export function whyMembers(actor: { accountRole: AccountRole; projectRole: Proje
 export function whyInstructions(actor: { accountRole: AccountRole; projectRole: ProjectRole | null }, project: string): string | null {
   if (whyAccount(actor.accountRole, 'account.instructions') === null) return null;
   return whyProject(actor.projectRole, project, 'project.settings');
+}
+
+/** Who may move a workspace into Ship: Owners and Admins, and project roles with `phase.ship` (Lead by default). */
+export function whyShip(actor: { accountRole: AccountRole; projectRole: ProjectRole | null }, project: string, subject?: string): string | null {
+  if (actor.accountRole === 'owner' || actor.accountRole === 'admin') return null;
+  return whyProject(actor.projectRole, project, 'phase.ship', subject);
+}
+
+/** Null when `actor` may move a workspace into `phase` in `project`, else the refusal text. Ship allows Owners, Admins,
+ * and project roles with `phase.ship` (Lead by default); other phases follow the project role alone. */
+export function whyPhaseMove(actor: { accountRole: AccountRole; projectRole: ProjectRole | null }, project: string, phase: WorkspacePhase, subject?: string): string | null {
+  if (phase === 'ship') return whyShip(actor, project, subject);
+  return whyProject(actor.projectRole, project, `phase.${phase}`, subject);
 }
 
 /** Someone holding a workspace's handle, named as refusals name them. */

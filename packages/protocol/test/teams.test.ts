@@ -21,6 +21,8 @@ import {
   procedurePolicyFor,
   whyAccount,
   whyChangeMemberRole,
+  whyPhaseMove,
+  whyShip,
   whyHandle,
   whyInstructions,
   whyMembers,
@@ -71,7 +73,7 @@ describe('project roles', () => {
     ['lead', 'members.manage', true],
     ['lead', 'phase.ship', true],
     ['engineer', 'phase.code', true],
-    ['engineer', 'phase.ship', true],
+    ['engineer', 'phase.ship', false],
     ['engineer', 'members.manage', false],
     ['designer', 'phase.review', true],
     ['designer', 'phase.code', false],
@@ -90,6 +92,16 @@ describe('project roles', () => {
     expect(whyProject(DEFAULT_PROJECT_ROLES.designer, 'Crumb', 'phase.code')).toBe("Your project role in Crumb (Designer) can't move into Code");
     expect(whyProject(DEFAULT_PROJECT_ROLES.contributor, 'Ledger', 'phase.review', 'Deps bot')).toBe("Deps bot’s project role in Ledger (Contributor) can't move into Review");
     expect(whyProject(null, 'Crumb', 'chatter.post')).toBe('You’re not a member of Crumb');
+  });
+
+  it('gates Ship moves to Leads, Owners and Admins while refusing Engineers and lower roles', () => {
+    expect(whyShip({ accountRole: 'owner', projectRole: DEFAULT_PROJECT_ROLES.lead }, 'Crumb')).toBeNull();
+    expect(whyShip({ accountRole: 'admin', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb')).toBeNull();
+    expect(whyShip({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.lead }, 'Crumb')).toBeNull();
+    expect(whyShip({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb')).toBe("Your project role in Crumb (Engineer) can't move into Ship");
+    expect(whyPhaseMove({ accountRole: 'admin', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb', 'ship')).toBeNull();
+    expect(whyPhaseMove({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb', 'ship')).toBe("Your project role in Crumb (Engineer) can't move into Ship");
+    expect(whyPhaseMove({ accountRole: 'member', projectRole: DEFAULT_PROJECT_ROLES.engineer }, 'Crumb', 'review')).toBeNull();
   });
 
   it('only Leads edit secret rules; no default role lists it', () => {

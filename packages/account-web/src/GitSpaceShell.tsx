@@ -37,7 +37,7 @@ import {
 } from '@gitspace/ui';
 import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { AccountSidebarContext, AppSidebar, PhaseMenuItems, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
+import { AccountSidebarContext, AppSidebar, PhaseMenuItems, PhasePermissionContext, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
 import { BoardBesideContext } from './board/beside.js';
 import { phaseRefusal } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
@@ -863,8 +863,9 @@ export function CreateWorkspaceDialog({ projectId, repositories = [], workspaces
 
 /** The pane header's phase control: every phase, one the phase rule refuses disabled with why under it before you choose
  * it. A move reports in the stack pill with Undo; a refusal the server still makes shows there too. */
-function PhaseControl({ workspace, workspaces, onSetPhase }: { workspace: WorkspaceView; workspaces: readonly WorkspaceView[]; onSetPhase: NonNullable<GitSpaceShellProps['onSetWorkspacePhase']> }) {
+function PhaseControl({ projectName, workspace, workspaces, onSetPhase }: { projectName: string; workspace: WorkspaceView; workspaces: readonly WorkspaceView[]; onSetPhase: NonNullable<GitSpaceShellProps['onSetWorkspacePhase']> }) {
   const toast = useStackToast();
+  const phasePermissionRefusal = useContext(PhasePermissionContext);
   const rule = (item: WorkspaceView) => ({ id: item.id, name: item.name, phase: item.phase, dependsOn: item.relations.dependsOn, relatedTo: item.relations.relatedTo, stackedOn: item.relations.stackedOn });
   const self = rule(workspace);
   const items = [self, ...workspaces.filter((item) => item.projectId === workspace.projectId && item.id !== workspace.id && !item.closedAt).map(rule)];
@@ -879,7 +880,7 @@ function PhaseControl({ workspace, workspaces, onSetPhase }: { workspace: Worksp
     <DropdownTrigger render={<button type="button" aria-label="Workspace phase" className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-caption text-foreground hover:bg-hover">{PHASE_LABEL[workspace.phase]}<ChevronDown width={14} height={14} className="text-muted-foreground" /></button>} />
     <DropdownContent className="w-[240px]" align="center" sideOffset={4} checkedIndex={PHASES.indexOf(workspace.phase)}>
       <DropdownLabel>Phase · never ahead of its parent</DropdownLabel>
-      <PhaseMenuItems phase={{ current: workspace.phase, refusal: (next) => phaseRefusal(items, self, next), onSet: move }} from={0} />
+      <PhaseMenuItems phase={{ current: workspace.phase, refusal: (next) => phasePermissionRefusal(workspace.projectId, projectName, next) ?? phaseRefusal(items, self, next), onSet: move }} from={0} />
     </DropdownContent>
   </DropdownMenu>;
 }
@@ -1187,7 +1188,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
             {profileChange ? <span className="px-2 text-caption text-muted-foreground">{profileChange}</span> : null}
             {workspace.kind === 'project' ? projectOperation : null}
             {remote?.behind ? <BehindOrigin branch={workspace.branch} kind={workspace.kind} checkedAt={remote.checkedAt} onUpdate={workspace.kind === 'project' ? onUpdateBase : undefined} /> : null}
-            {workspace.kind === 'workspace' && onSetWorkspacePhase ? <PhaseControl workspace={workspace} workspaces={workspaces} onSetPhase={onSetWorkspacePhase} /> : null}
+            {workspace.kind === 'workspace' && onSetWorkspacePhase ? <PhaseControl projectName={project.name} workspace={workspace} workspaces={workspaces} onSetPhase={onSetWorkspacePhase} /> : null}
             {sessionControls?.value.context ? <Tooltip content={`${Math.round(sessionControls.value.context.tokens).toLocaleString()} of ${Math.round(sessionControls.value.context.contextWindow).toLocaleString()} tokens`} side="bottom"><span className="tabular-nums px-2 text-caption text-muted-foreground">{Math.round(sessionControls.value.context.percent)}%</span></Tooltip> : null}
         </div>
         {/* Pinned to the bar's end: when the bar scrolls sideways on a narrow screen these stay in view, labels hidden. */}

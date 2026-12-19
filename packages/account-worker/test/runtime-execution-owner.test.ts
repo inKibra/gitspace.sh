@@ -532,6 +532,44 @@ test('an automation\'s turn moves the phase as the system, after a Designer\'s t
   audited.mockRestore();
 });
 
+test('an agent\'s space_phase only moves into Ship while a Lead or Admin holds the workspace handle', async () => {
+  const { identity, people } = await starterProject('starter-ship-gate');
+  await actAs('device-lead', 'principal-lead', 'member');
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: identity.projectId, principalId: 'principal-lead', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await actAs('device-admin', 'principal-admin', 'admin');
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: identity.projectId, principalId: 'principal-admin', roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-ship-gate:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
+    const { run } = await workspaceAdmissions(ctx, identity);
+    try {
+      // 1. Free workspace (system/automation turn) — refused.
+      const freeAttempt = await invoke('space_phase', { phase: 'ship' });
+      expect(freeAttempt.status, text(freeAttempt)).toBe('failed');
+      expect(text(freeAttempt)).toContain('Lead or Admin');
+      // 2. Engineer holds handle — refused even when Engineer started the turn.
+      await index.claimHandle({ workspaceId: identity.workspaceId, principalId: people.engineer, via: 'claim' });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-eng-ship', text: 'Ship it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: `device-${people.engineer}` }, ...identity }, () => run(String(root.id), 'turn-eng-ship'));
+      const engAttempt = await invoke('space_phase', { phase: 'ship' });
+      expect(engAttempt.status, text(engAttempt)).toBe('failed');
+      expect(text(engAttempt)).toContain('Lead or Admin');
+      // 3. Lead takes handle and starts the turn — allowed!
+      await index.releaseHandle({ workspaceId: identity.workspaceId, principalId: people.engineer });
+      await index.assignHandle({ workspaceId: identity.workspaceId, principalId: 'principal-lead', by: env.ACCOUNT_ID });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-lead-ship', text: 'Ship it', steer: false, actor: { principalId: 'principal-lead', via: null, deviceId: 'device-lead' }, ...identity }, () => run(String(root.id), 'turn-lead-ship'));
+      const leadAttempt = await invoke('space_phase', { phase: 'ship' });
+      expect(leadAttempt.status, text(leadAttempt)).toBe('completed');
+      // Reset back to review and verify Admin (even with Engineer project role) holding handle allows Ship!
+      await invoke('space_phase', { phase: 'review' });
+      await index.releaseHandle({ workspaceId: identity.workspaceId, principalId: 'principal-lead' });
+      await index.assignHandle({ workspaceId: identity.workspaceId, principalId: 'principal-admin', by: env.ACCOUNT_ID });
+      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-admin-ship', text: 'Ship it', steer: false, actor: { principalId: 'principal-admin', via: null, deviceId: 'device-admin' }, ...identity }, () => run(String(root.id), 'turn-admin-ship'));
+      const adminAttempt = await invoke('space_phase', { phase: 'ship' });
+      expect(adminAttempt.status, text(adminAttempt)).toBe('completed');
+    } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
+  });
+});
+
 test('a bash dispatch credits its turn\'s starter and other prompters by their Git identities, only to a machine that commits with them', async () => {
   const { identity, people } = await starterProject('starter-commits');
   const silent = `p-silent-${crypto.randomUUID()}`;

@@ -57,6 +57,8 @@ import { InboxSourcesContext } from './inbox/index.js';
 import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
 import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readPicked, setBoard, storePicked } from './board/location.js';
 import { usePersonalStars } from './personal-stars.js';
+export type PhasePermissionRefusal = (projectId: string, projectName: string, phase: WorkspaceView['phase']) => string | null;
+export const PhasePermissionContext = createContext<PhasePermissionRefusal>(() => null);
 import { RECENT_LIMIT_OPTIONS, useRecentSessions, visibleRecentSessions, type RecentLimit } from './recent-sessions.js';
 
 /** The rail: the pages that exist of the nine (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage,
@@ -597,6 +599,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const [renaming, setRenaming] = useState<string | null>(null);
   const viewer = useHandle();
   const { active: starsEnabled, starredIds, toggleStar } = usePersonalStars();
+  const phasePermissionRefusal = useContext(PhasePermissionContext);
   const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph, viewer, starredIds));
   const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined, viewer, starredIds));
   const baseSelected = selected?.workspaceId === null && selected.projectId === project.id;
@@ -666,7 +669,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
     const foldTo = (fold: boolean) => folds.fold(project.id, item.id, fold);
     if (head && change && editable) stack.push({ key: 'leave', label: 'Leave the stack…', icon: LeaveGlyph, act: () => picker.start(item, 'head') }, { key: 'disband', label: 'Disband the stack', icon: DisbandGlyph, act: () => change(item, null) });
     if (head) stack.push({ key: 'fold', label: folded ? 'Expand the stack' : 'Collapse the stack', icon: folded ? ExpandGlyph : CollapseGlyph, act: () => foldTo(!folded) });
-    const phase: PhaseSection | undefined = move && editable ? { current: item.phase, refusal: (next) => phaseRefusal(items, item, next), onSet: (next) => move(item, next) } : undefined;
+    const phase: PhaseSection | undefined = move && editable ? { current: item.phase, refusal: (next) => phasePermissionRefusal(project.id, project.name, next) ?? phaseRefusal(items, item, next), onSet: (next) => move(item, next) } : undefined;
     const waits = item.dependsOn.flatMap((id) => byId.get(id)?.name ?? []);
     const blocked = blocks(items, item.id).flatMap((id) => byId.get(id)?.name ?? []);
     const title = choosing?.role === 'refused' ? choosing.why : [
