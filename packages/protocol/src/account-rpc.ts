@@ -108,6 +108,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'people.connections': 'cloud',
   'people.revoke': 'cloud',
   'people.notices': 'cloud',
+  'people.stars': 'cloud',
+  'people.setStar': 'cloud',
   'bots.create': 'cloud',
   'bots.update': 'cloud',
   'bots.reassign': 'cloud',

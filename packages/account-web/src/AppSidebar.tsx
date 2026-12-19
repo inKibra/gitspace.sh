@@ -32,7 +32,7 @@ import {
   DropdownSeparator,
   type IconComponent,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
+import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHorizontal, Edit03, FolderClosed, FolderPlus, GitBranch01, Globe02, Hourglass03, LayersThree01, Link03, Lock01, LogOut04, Maximize01, Minimize01, Plus, RefreshCcw01, Rocket02, SearchMd, Server01, Settings01, Square, Star01, Trash01, Users01, Zap, Activity } from '@untitledui/icons';
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
@@ -40,7 +40,7 @@ import { GHOST, GhostGlyph } from './ghost/ghost-parts.js';
 import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
 import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
-import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
+import { PHASE_LABEL, PHASES, STATUS_COLOR, StatusDot, workspaceStatusColor, workspaceStatusLabel, WorkspaceStatusDot, type AgentScopeView, type ProjectAgentView, type ProjectLifecycleView, type WorkspaceCreationState, type WorkspaceView } from './GitSpaceShell.js';
 import { ProjectAgentVolume, StripVolume } from './chatter/ChatterVolume.js';
 import { blocks, lit, relation, stackRoot, type Lit, type Relation } from './sidebar/graph.js';
 import { ACCENT, DOWNSTREAM_TONE, GroupHeading, HeadTag, LabelText, PhaseTag, PrChips, StackCaption, StackFold, StackMarker, StackPile, UPSTREAM_TONE } from './sidebar/parts.js';
@@ -55,6 +55,7 @@ import { BoardBody, BoardHeader, BoardRailButton, InboxBoardRailButton, useViewp
 import { InboxSourcesContext } from './inbox/index.js';
 import { BOARD_SNAP, CLOSE_BESIDE_SLOP, SidebarEdge } from './board/Edge.js';
 import { closeBeside, foldBoard, openBeside, openBoard, readBoardLocation, readPicked, setBoard, storePicked } from './board/location.js';
+import { usePersonalStars } from './personal-stars.js';
 
 /** The rail: the pages that exist of the nine (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage,
  * Settings), with Automations and Monitoring until their replacements exist. Settings opens the full-page Settings. */
@@ -590,8 +591,9 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const viewer = useHandle();
-  const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph, viewer));
-  const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined, viewer));
+  const { starredIds, toggleStar } = usePersonalStars();
+  const items = workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, graph, viewer, starredIds));
+  const archived = workspaces.filter((workspace) => !!workspace.closedAt).map((workspace) => rowItem(workspace, undefined, viewer, starredIds));
   const baseSelected = selected?.workspaceId === null && selected.projectId === project.id;
   const selectedId = selected?.projectId === project.id ? selected.workspaceId : null;
   // A folded project still shows its selected workspace, without rewriting the stored preference.
@@ -679,8 +681,11 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       renaming={renamed} onStartRename={startRename}
       volume={archivedRow ? null : <StripVolume projectId={project.id} strip={item.id} name={item.name} phase={item.phase} className="absolute bottom-[6px] z-10 flex" style={{ left: stacked ? INSET.stacked : INSET.first }} />}
       drag={edit && editable ? { draggable: !picker.mode && renaming !== item.id, start: () => { picker.setDragging(item.id); picker.start(item, 'stack'); }, drop: () => { if (picker.dragging) picker.pick(item.id); picker.setDragging(null); }, end: () => { picker.setDragging(null); if (picker.dragging) picker.leave(); } } : undefined}
-      flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}{released ? <span className="ml-1 shrink-0 text-caption text-muted-foreground/70">· released</span> : null}</>}
+      flags={<>{item.starred ? <Star01 width={11} height={11} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" aria-label="Starred" /> : null}{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}{released ? <span className="ml-1 shrink-0 text-caption text-muted-foreground/70">· released</span> : null}</>}
       actions={<>
+        <Tooltip content={item.starred ? 'Remove star' : 'Star workspace'} side="right">
+          <SidebarMenuAction aria-label={item.starred ? `Remove star from ${item.name}` : `Star ${item.name}`} onClick={() => toggleStar(item.id)} className={item.starred ? 'text-amber-500' : undefined}><Star01 width={14} height={14} strokeWidth={1.75} className={item.starred ? 'fill-amber-400 text-amber-500' : undefined} /></SidebarMenuAction>
+        </Tooltip>
         {onAskGhost ? <Tooltip content={archivedRow ? 'Ask a ghost · reads the archived session' : 'Ask a ghost · reads this conversation, changes nothing'} side="right">
           <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
         </Tooltip> : null}
@@ -881,12 +886,16 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     else next.add(projectId);
     setOpenArchivedProjects(next);
   };
-  const everyItem = active.flatMap((project) => project.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, project.graph, viewer)));
+  const { starredIds, starredOrder, toggleStar } = usePersonalStars();
+  const everyItem = active.flatMap((project) => project.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, project.graph, viewer, starredIds)));
+  const starredItems = starredOrder
+    .map((id) => everyItem.find((item) => item.id === id))
+    .filter((item): item is RowItem => item !== undefined);
   const pickedIds = picked.filter((id) => active.some((project) => project.id === id));
   const scoped = active.filter((project) => !pickedIds.length || pickedIds.includes(project.id));
   const items = everyItem.filter((item) => scoped.some((project) => project.id === item.workspace.projectId));
   const modeProject = mode ? shown.find((project) => project.id === mode.projectId) : undefined;
-  const modeItems = modeProject ? modeProject.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, modeProject.graph, viewer)) : [];
+  const modeItems = modeProject ? modeProject.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, modeProject.graph, viewer, starredIds)) : [];
   const source = mode ? modeItems.find((item) => item.id === mode.id) : undefined;
   const leave = (): void => { setMode(null); setPickHover(null); };
   // The workspace being chosen for left the list (archived, deleted): nothing is left to choose for.
@@ -902,7 +911,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     storeCollapsedStacks(next);
   };
   const selectedProject = selected ? shown.find((project) => project.id === selected.projectId) : undefined;
-  const selectedOpen = selectedProject?.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, selectedProject.graph, viewer)) ?? [];
+  const selectedOpen = selectedProject?.workspaces.filter((workspace) => !workspace.closedAt).map((workspace) => rowItem(workspace, selectedProject.graph, viewer, starredIds)) ?? [];
   const selectedRoot = selected?.workspaceId ? stackRoot(selectedOpen, selected.workspaceId) : null;
   const hiddenIn = selected && selectedRoot && selectedRoot !== selected.workspaceId && collapsedStacks.has(`${selected.projectId}/${selectedRoot}`) ? selectedRoot : null;
   useEffect(() => {
@@ -1089,6 +1098,28 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       : <>
         <SidebarContent data-return-scroll="sidebar">
           {filters}
+          {starredItems.length > 0 ? <SidebarGroup collapsible>
+            <SidebarGroupLabel>Starred</SidebarGroupLabel>
+            <SidebarMenu>
+              {starredItems.map((item) => {
+                const projectName = active.find((entry) => entry.id === item.workspace.projectId)?.name ?? item.workspace.projectId;
+                const isSelected = selected?.workspaceId === item.id;
+                return <SidebarMenuItem key={`star:${item.id}`}>
+                  <SidebarMenuButton size="sm" isActive={isSelected} onClick={() => onSelectWorkspace(item.workspace)} title={`${item.name} · ${projectName}`}>
+                    <StatusDot color={item.summary ? workspaceStatusColor(item.summary) : 'dim'} />
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                  </SidebarMenuButton>
+                  <SidebarMenuActions showOnHover>
+                    <Tooltip content="Remove star" side="right">
+                      <SidebarMenuAction aria-label={`Remove star from ${item.name}`} onClick={() => toggleStar(item.id)} className="text-amber-500">
+                        <Star01 width={13} height={13} strokeWidth={1.75} className="fill-amber-400 text-amber-500" />
+                      </SidebarMenuAction>
+                    </Tooltip>
+                  </SidebarMenuActions>
+                </SidebarMenuItem>;
+              })}
+            </SidebarMenu>
+          </SidebarGroup> : null}
           <SidebarGroup collapsible>
             <SidebarGroupLabel>Projects</SidebarGroupLabel>
             <SidebarGroupActions>

@@ -33,6 +33,8 @@ import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
 import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
+import { PersonalStarsProvider } from './personal-stars.js';
+import { SessionTabsBar, SessionTabsProvider, sessionTabKey, useSessionTabs } from './SessionTabs.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
@@ -484,10 +486,12 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const machineValues = useRetainedQueryValue(machines, 'account-machines');
   const [runtimeSidebar, setRuntimeSidebar] = useState<AppSidebarProps | null>(null);
   const [commandKOpen, setCommandKOpen] = useState(false);
+  const [commandKNewTab, setCommandKNewTab] = useState(false);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        setCommandKNewTab(false);
         setCommandKOpen((prev) => !prev);
       }
     };
@@ -579,7 +583,10 @@ function AccountFrame({ children }: { children: ReactNode }) {
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
     sidebarActionError ? { key: `sidebar-action:${sidebarActionError}`, tone: 'error', message: sidebarActionError, onDismiss: () => setSidebarActionError(null) } : null,
   ]);
-  return <AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  const activeTabProjectId = (route === 'agent' || route === 'board') ? projectId : null;
+  const activeTabWorkspaceId = activeTabProjectId ? (workspaceId === activeTabProjectId ? null : workspaceId) : null;
+  const openTabPicker = useCallback(() => { setCommandKNewTab(true); setCommandKOpen(true); }, []);
+  return <PersonalStarsProvider><SessionTabsProvider currentProjectId={activeTabProjectId} currentWorkspaceId={activeTabWorkspaceId} onNavigateTab={(p, w) => selectInspection(p, w)} onAllTabsClosed={() => navigate('board')}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -610,6 +617,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       </ChatterVolumesProvider>
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
+        {(route === 'agent' || (route === 'board' && projectId)) ? <SessionTabsBar projects={sidebarProjects} onOpenNewTab={openTabPicker} /> : null}
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
         {children}
         {lfsTransition.dialog}
@@ -623,18 +631,53 @@ function AccountFrame({ children }: { children: ReactNode }) {
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
     </SidebarProvider>}
-    <CommandKModal
+    <CommandKWithTabs
       open={commandKOpen}
-      onClose={() => setCommandKOpen(false)}
+      newTab={commandKNewTab}
+      onClose={() => { setCommandKOpen(false); setCommandKNewTab(false); }}
       projects={sidebarProjects}
       currentProjectId={projectId}
       currentWorkspaceId={workspaceId}
-      onSelectProject={(id) => selectInspection(id, null)}
-      onSelectWorkspace={(targetProjectId, targetWorkspaceId) => selectInspection(targetProjectId, targetWorkspaceId)}
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
     />
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider>;
+  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></SessionTabsProvider></PersonalStarsProvider>;
+}
+
+const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
+
+function CommandKWithTabs({
+  open,
+  newTab,
+  onClose,
+  projects,
+  currentProjectId,
+  currentWorkspaceId,
+  onNavigateView,
+  onOpenSettings,
+}: {
+  open: boolean;
+  newTab: boolean;
+  onClose(): void;
+  projects: readonly SidebarProject[];
+  currentProjectId: string | null;
+  currentWorkspaceId: string | null;
+  onNavigateView(view: AppView): void;
+  onOpenSettings(page?: SettingsPageId): void;
+}) {
+  const { openTab } = useSessionTabs();
+  return <CommandKModal
+    open={open}
+    onClose={onClose}
+    projects={projects}
+    currentProjectId={currentProjectId}
+    currentWorkspaceId={currentWorkspaceId}
+    placeholder={newTab ? 'Open a workspace or project in a new tab…' : undefined}
+    onSelectProject={(id) => openTab({ projectId: id, workspaceId: null }, { forceNew: newTab })}
+    onSelectWorkspace={(targetProjectId, targetWorkspaceId) => openTab({ projectId: targetProjectId, workspaceId: targetWorkspaceId }, { forceNew: newTab })}
+    onNavigateView={onNavigateView}
+    onOpenSettings={onOpenSettings}
+  />;
 }
 
 type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
@@ -647,26 +690,65 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const projectValues = useRetainedQueryValue(projects, 'projects');
   const account = useContext(AccountDirectoryContext);
   const operations = useAccountOperations();
+  const { state: tabState, mountedKeys, engageActive } = useSessionTabs();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
   if (!projectValues && projects.state === 'failure') return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(projects.error, 'Load project directory')} action={<Button variant="ghost" onClick={() => void projects.refetch()}>Retry</Button>} /></PageCanvas>;
   // The workspace opens at once; the directory, when it arrives, only says whether the project exists.
   const selectedProject = projectValues?.find((project) => project.id === projectId);
   if (projectValues && !selectedProject) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from your account sidebar." /></PageCanvas>;
-  const projectOperation = latestOperation(operations.filter((operation) => operation.projectId === projectId), null);
-  // A workspace link under the wrong project: the directory knows the workspace's own project.
-  const owner = workspaceId ? account?.projects.find((project) => project.id !== projectId && account.directory[project.id]?.workspaces.some((workspace) => workspace.id === workspaceId)) : undefined;
-  const notFound = <PageCanvas><EmptyState title={owner ? `This workspace is in ${owner.name}` : workspaceId ? 'Workspace not found' : 'Project not found'}
-    description={owner ? `The link names ${selectedProject?.name ?? 'another project'}, but the workspace belongs to ${owner.name}.` : workspaceId ? `${selectedProject?.name ?? 'This project'} has no such workspace. It may have been deleted, or the link names the wrong project.` : 'Choose another project from your account sidebar.'}
-    action={<div className="flex flex-wrap justify-center gap-2">
-      {owner && workspaceId ? <Button variant="primary" onClick={() => selectInspection(owner.id, workspaceId)}>Open in {owner.name}</Button> : null}
-      {workspaceId ? <Button variant="ghost" onClick={() => selectInspection(projectId, null)}>Back to {selectedProject?.name ?? 'the project'}</Button> : null}
-      <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
-    </div>} /></PageCanvas>;
-  return <RuntimeWorkspace key={JSON.stringify([projectId, workspaceId])} projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => selectInspection(projectId, null)} /> : null}
-    projectOperation={projectOperation && projectOperation.state !== 'succeeded' ? projectOperation : null}
-    notFound={notFound}
-    onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(projectId, 'repositories'))} />;
+  const normalizedWorkspaceId = workspaceId === projectId ? null : workspaceId;
+  const activeKey = sessionTabKey(projectId, normalizedWorkspaceId);
+  const projectIds = new Set(projectValues?.map((project) => project.id) ?? [projectId]);
+  const keepAliveEntries = mountedKeys
+    .map((key) => tabState.tabs.find((tab) => tab.key === key))
+    .filter((tab): tab is NonNullable<typeof tab> => Boolean(tab && projectIds.has(tab.projectId)));
+  if (!keepAliveEntries.some((tab) => tab.key === activeKey)) {
+    keepAliveEntries.unshift({ key: activeKey, projectId, workspaceId: normalizedWorkspaceId, pinned: false, engaged: false, lastActiveAt: Date.now() });
+  }
+
+  const renderPane = (paneProjectId: string, paneWorkspaceId: string | null) => {
+    const paneProject = projectValues?.find((project) => project.id === paneProjectId);
+    const paneOperation = latestOperation(operations.filter((operation) => operation.projectId === paneProjectId), null);
+    const owner = paneWorkspaceId ? account?.projects.find((project) => project.id !== paneProjectId && account.directory[project.id]?.workspaces.some((workspace) => workspace.id === paneWorkspaceId)) : undefined;
+    const notFound = <PageCanvas><EmptyState title={owner ? `This workspace is in ${owner.name}` : paneWorkspaceId ? 'Workspace not found' : 'Project not found'}
+      description={owner ? `The link names ${paneProject?.name ?? 'another project'}, but the workspace belongs to ${owner.name}.` : paneWorkspaceId ? `${paneProject?.name ?? 'This project'} has no such workspace. It may have been deleted, or the link names the wrong project.` : 'Choose another project from your account sidebar.'}
+      action={<div className="flex flex-wrap justify-center gap-2">
+        {owner && paneWorkspaceId ? <Button variant="primary" onClick={() => selectInspection(owner.id, paneWorkspaceId)}>Open in {owner.name}</Button> : null}
+        {paneWorkspaceId ? <Button variant="ghost" onClick={() => selectInspection(paneProjectId, null)}>Back to {paneProject?.name ?? 'the project'}</Button> : null}
+        <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
+      </div>} /></PageCanvas>;
+    return <RuntimeWorkspace projectId={paneProjectId} workspaceId={paneWorkspaceId ?? paneProjectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(paneProjectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={paneWorkspaceId ? <CloudCreationProgress projectId={paneProjectId} workspaceId={paneWorkspaceId} onDeleted={() => selectInspection(paneProjectId, null)} /> : null}
+      projectOperation={paneOperation && paneOperation.state !== 'succeeded' ? paneOperation : null}
+      notFound={notFound}
+      onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(paneProjectId, 'repositories'))} />;
+  };
+
+  return <>
+    {keepAliveEntries.map((entry) => {
+      const isActive = entry.key === activeKey;
+      const pane = renderPane(entry.projectId, entry.workspaceId);
+      if (isActive) {
+        return <div
+          key={entry.key}
+          className="flex min-h-0 flex-1 flex-col"
+          onInputCapture={engageActive}
+          onSubmitCapture={engageActive}
+          onClickCapture={(event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest?.('button,input,textarea,[role="tab"]')) engageActive();
+          }}
+        >
+          {pane}
+        </div>;
+      }
+      return <div key={entry.key} className="hidden" aria-hidden="true">
+        <AccountSidebarContext.Provider value={noopSetSidebar}>
+          {pane}
+        </AccountSidebarContext.Provider>
+      </div>;
+    })}
+  </>;
 }
 
 /** The Inspector of the open workspace, as the principal this browser acts as reviews it. */

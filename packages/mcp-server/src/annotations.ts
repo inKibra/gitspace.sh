@@ -166,6 +166,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "people.connections": { "readOnlyHint": true, "openWorldHint": false },
   "people.revoke": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "people.notices": { "readOnlyHint": true, "openWorldHint": false },
+  "people.stars": { "readOnlyHint": true, "openWorldHint": false },
+  "people.setStar": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "bots.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "bots.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "bots.reassign": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },

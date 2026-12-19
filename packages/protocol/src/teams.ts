@@ -808,6 +808,8 @@ export const PROCEDURE_POLICY = {
   'people.connections': personal,
   'people.revoke': personal,
   'people.notices': personal,
+  'people.stars': personal,
+  'people.setStar': personal,
   // Owners and Admins create bots and manage every bot (`whyManageBot`, Q-B9).
   'bots.create': { account: 'account.bots' },
   'bots.update': { account: 'account.bots' },
