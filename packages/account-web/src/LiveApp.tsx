@@ -37,7 +37,7 @@ import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
 import { ACCOUNT_DIRECTORY_CHANGED, AUTOMATIONS_PROJECT_PARAM, AUTOMATIONS_RUN_PARAM, PEOPLE_PERSON_PARAM, PRODUCT_ROUTE_LABELS, SETTINGS_BOT_PARAM, automationsUrl, browserPluginsUrl, canonicalSettingsUrl, isGlobalView, leaveProjectSettings, leaveSettings, navigateProductUrl, peopleUrl, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, selectInspection, setProductRoute, settingsForUrl, settingsPageFromLocation, settingsUrl, type AppView, type ProjectSettingsPageId, type SettingsPageId } from './routes.js';
 import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
-import { SessionTabsBar, SessionTabsProvider, sessionTabKey, useSessionTabs } from './SessionTabs.js';
+import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
@@ -491,12 +491,10 @@ function AccountFrame({ children }: { children: ReactNode }) {
   const machineValues = useRetainedQueryValue(machines, 'account-machines');
   const [runtimeSidebar, setRuntimeSidebar] = useState<AppSidebarProps | null>(null);
   const [commandKOpen, setCommandKOpen] = useState(false);
-  const [commandKNewTab, setCommandKNewTab] = useState(false);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setCommandKNewTab(false);
         setCommandKOpen((prev) => !prev);
       }
     };
@@ -588,10 +586,9 @@ function AccountFrame({ children }: { children: ReactNode }) {
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
     sidebarActionError ? { key: `sidebar-action:${sidebarActionError}`, tone: 'error', message: sidebarActionError, onDismiss: () => setSidebarActionError(null) } : null,
   ]);
-  const activeTabProjectId = (route === 'agent' || route === 'board') ? projectId : null;
-  const activeTabWorkspaceId = activeTabProjectId ? (workspaceId === activeTabProjectId ? null : workspaceId) : null;
-  const openTabPicker = useCallback(() => { setCommandKNewTab(true); setCommandKOpen(true); }, []);
-  return <PersonalStarsProvider><SessionTabsProvider currentProjectId={activeTabProjectId} currentWorkspaceId={activeTabWorkspaceId} onNavigateTab={(p, w) => selectInspection(p, w)} onAllTabsClosed={() => navigate('board')}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  const activeSessionProjectId = (route === 'agent' || route === 'board') ? projectId : null;
+  const activeSessionWorkspaceId = activeSessionProjectId ? (workspaceId === activeSessionProjectId ? null : workspaceId) : null;
+  return <PersonalStarsProvider><RecentSessionsProvider currentProjectId={activeSessionProjectId} currentWorkspaceId={activeSessionWorkspaceId}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -622,7 +619,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
       </ChatterVolumesProvider>
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
-        {(route === 'agent' || (route === 'board' && projectId)) ? <SessionTabsBar projects={sidebarProjects} onOpenNewTab={openTabPicker} /> : null}
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
         {children}
         {lfsTransition.dialog}
@@ -636,54 +632,21 @@ function AccountFrame({ children }: { children: ReactNode }) {
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
     </SidebarProvider>}
-    <CommandKWithTabs
+    <CommandKModal
       open={commandKOpen}
-      newTab={commandKNewTab}
-      onClose={() => { setCommandKOpen(false); setCommandKNewTab(false); }}
+      onClose={() => setCommandKOpen(false)}
       projects={sidebarProjects}
       currentProjectId={projectId}
       currentWorkspaceId={workspaceId}
+      onSelectProject={(id) => selectInspection(id, null)}
+      onSelectWorkspace={(targetProjectId, targetWorkspaceId) => selectInspection(targetProjectId, targetWorkspaceId)}
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
     />
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></SessionTabsProvider></PersonalStarsProvider>;
+  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
-
-function CommandKWithTabs({
-  open,
-  newTab,
-  onClose,
-  projects,
-  currentProjectId,
-  currentWorkspaceId,
-  onNavigateView,
-  onOpenSettings,
-}: {
-  open: boolean;
-  newTab: boolean;
-  onClose(): void;
-  projects: readonly SidebarProject[];
-  currentProjectId: string | null;
-  currentWorkspaceId: string | null;
-  onNavigateView(view: AppView): void;
-  onOpenSettings(page?: SettingsPageId): void;
-}) {
-  const { openTab } = useSessionTabs();
-  return <CommandKModal
-    open={open}
-    onClose={onClose}
-    projects={projects}
-    currentProjectId={currentProjectId}
-    currentWorkspaceId={currentWorkspaceId}
-    placeholder={newTab ? 'Open a workspace or project in a new tab…' : undefined}
-    onSelectProject={(id) => openTab({ projectId: id, workspaceId: null }, { forceNew: newTab })}
-    onSelectWorkspace={(targetProjectId, targetWorkspaceId) => openTab({ projectId: targetProjectId, workspaceId: targetWorkspaceId }, { forceNew: newTab })}
-    onNavigateView={onNavigateView}
-    onOpenSettings={onOpenSettings}
-  />;
-}
 
 type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
 
@@ -695,7 +658,7 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const projectValues = useRetainedQueryValue(projects, 'projects');
   const account = useContext(AccountDirectoryContext);
   const operations = useAccountOperations();
-  const { state: tabState, mountedKeys, engageActive } = useSessionTabs();
+  const { keepAlivePanes, engage } = useRecentSessions();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
   if (!projectValues && projects.state === 'failure') return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(projects.error, 'Load project directory')} action={<Button variant="ghost" onClick={() => void projects.refetch()}>Retry</Button>} /></PageCanvas>;
@@ -703,14 +666,15 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   const selectedProject = projectValues?.find((project) => project.id === projectId);
   if (projectValues && !selectedProject) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas>;
   const normalizedWorkspaceId = workspaceId === projectId ? null : workspaceId;
-  const activeKey = sessionTabKey(projectId, normalizedWorkspaceId);
+  const activeKey = sessionKey(projectId, normalizedWorkspaceId);
   const projectIds = new Set(projectValues?.map((project) => project.id) ?? [projectId]);
-  const keepAliveEntries = mountedKeys
-    .map((key) => tabState.tabs.find((tab) => tab.key === key))
-    .filter((tab): tab is NonNullable<typeof tab> => Boolean(tab && projectIds.has(tab.projectId)));
-  if (!keepAliveEntries.some((tab) => tab.key === activeKey)) {
-    keepAliveEntries.unshift({ key: activeKey, projectId, workspaceId: normalizedWorkspaceId, pinned: false, engaged: false, lastActiveAt: Date.now() });
+  const panes = keepAlivePanes.filter((pane) => projectIds.has(pane.projectId));
+  if (!panes.some((pane) => pane.key === activeKey)) {
+    panes.unshift({ key: activeKey, projectId, workspaceId: normalizedWorkspaceId, lastVisitedAt: Date.now() });
   }
+  const recordInteraction = () => {
+    if (normalizedWorkspaceId) engage({ projectId, workspaceId: normalizedWorkspaceId });
+  };
 
   const renderPane = (paneProjectId: string, paneWorkspaceId: string | null) => {
     const paneProject = projectValues?.find((project) => project.id === paneProjectId);
@@ -730,18 +694,18 @@ function LiveWorkspace(props: LiveWorkspaceProps) {
   };
 
   return <>
-    {keepAliveEntries.map((entry) => {
+    {panes.map((entry) => {
       const isActive = entry.key === activeKey;
       const pane = renderPane(entry.projectId, entry.workspaceId);
       if (isActive) {
         return <div
           key={entry.key}
           className="flex min-h-0 flex-1 flex-col"
-          onInputCapture={engageActive}
-          onSubmitCapture={engageActive}
+          onInputCapture={recordInteraction}
+          onSubmitCapture={recordInteraction}
           onClickCapture={(event) => {
             const target = event.target as HTMLElement | null;
-            if (target?.closest?.('button,input,textarea,[role="tab"]')) engageActive();
+            if (target?.closest?.('button,input,textarea,[role="tab"]')) recordInteraction();
           }}
         >
           {pane}

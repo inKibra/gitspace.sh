@@ -35,7 +35,7 @@ import {
   Tooltip,
   useShape,
 } from '@gitspace/ui';
-import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Terminal, XClose } from '@untitledui/icons';
+import { Archive, ArrowDown, Check, ChevronDown, GitBranch01, LayoutRight, RefreshCcw01, Star01, Terminal, XClose } from '@untitledui/icons';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { AccountSidebarContext, AppSidebar, PhaseMenuItems, type AppSidebarProps, type SidebarDeploymentProps, type SidebarProject, type SidebarSpaceSummary } from './AppSidebar.js';
 import { BoardBesideContext } from './board/beside.js';
@@ -63,6 +63,7 @@ import type { WorkspaceDraftBinding, WorkspaceDraftCapture } from './workspace-d
 import { PrChips, StatusBadge } from './sidebar/parts.js';
 import { ProjectGraphsContext } from './sidebar/project-graph.js';
 import { githubRepositoryOf, type GitHubRemoteReach } from '@gitspace/protocol/github';
+import { usePersonalStars } from './personal-stars.js';
 import { BlockReferences, type BlockReferenceTargets } from './blocks/references.js';
 import { GuideSectionNavigation } from './chat/staging.js';
 import { anchorEntity } from './comments/CommentLayer.js';
@@ -1192,6 +1193,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
         {/* Pinned to the bar's end: when the bar scrolls sideways on a narrow screen these stay in view, labels hidden. */}
         {/* On the inset's own surface, so it shows no slab of its own; where the bar scrolls under it, a short fade. */}
         <div className="sticky right-0 z-10 flex shrink-0 items-center gap-1 bg-surface-2 before:pointer-events-none before:absolute before:inset-y-0 before:-left-6 before:w-6 before:bg-gradient-to-r before:from-transparent before:to-surface-2 max-sm:pl-1">
+            {workspace.kind === 'workspace' ? <WorkspaceHeaderStarButton workspaceId={workspace.id} workspaceName={workspaceName} /> : null}
             {(openCreateWorkspace || onCreateWorkspace) && workspace.projectId ? <Tooltip content={workspace.kind === 'workspace' ? `Fork ${workspace.name} with its conversation context` : `Start a workspace off ${workspace.branch} with context from the project agent`} side="bottom">
               <button type="button" aria-label="Fork workspace" onClick={() => {
                 const launch: CreateWorkspaceLaunch = workspace.kind === 'workspace'
@@ -1246,4 +1248,21 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     }} /> : null}
   </DocumentNavigation.Provider></GuideSectionNavigation.Provider></ResourceNavigation.Provider></ResourceFiles.Provider></BlockReferences.Provider></GhostWorkspace.Provider>;
   return accountSidebar ? content : <SidebarProvider className="gitspace-shell" persist={false} width="19rem"><AppSidebar {...sidebar} /><SidebarInset className="overflow-hidden">{content}</SidebarInset></SidebarProvider>;
+}
+
+function WorkspaceHeaderStarButton({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
+  const { isStarred, toggleStar } = usePersonalStars();
+  const starred = isStarred(workspaceId);
+  return <Tooltip content={starred ? `Remove star from ${workspaceName}` : `Star ${workspaceName}`} side="bottom">
+    <Button
+      variant="ghost"
+      size="icon-compact"
+      aria-label={starred ? `Remove star from ${workspaceName}` : `Star ${workspaceName}`}
+      aria-pressed={starred}
+      onClick={() => toggleStar(workspaceId)}
+      className={starred ? 'text-amber-500' : undefined}
+    >
+      <Star01 width={15} height={15} strokeWidth={1.75} className={starred ? 'fill-amber-400 text-amber-500' : undefined} />
+    </Button>
+  </Tooltip>;
 }

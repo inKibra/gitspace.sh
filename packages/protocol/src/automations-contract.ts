@@ -157,12 +157,23 @@ export const AutomationMessageEventSchema = z.object({
 export type AutomationMessageEvent = z.infer<typeof AutomationMessageEventSchema>;
 
 /** What an automation run tells the agent it reaches: the automation, its run, what the events are about ("PR #1434"),
- * the instruction, and the events, oldest first. Its events are GitHub's, never the person's words. `run` is null only
- * for a message stored before runs were named in it. */
-export interface AutomationMessage { run: string | null; name: string; source: 'github'; subject: string | null; instruction: string; events: AutomationMessageEvent[] }
+ * the instruction, and the events, oldest first. Its events are automation inputs, never the person's words. `run` is
+ * null only for a message stored before runs were named in it. */
+export type AutomationMessageSource = 'github' | 'codemode' | 'schedule' | 'webhook' | 'manual';
+export interface AutomationMessage {
+  run: string | null;
+  name: string;
+  source: AutomationMessageSource;
+  subject: string | null;
+  trigger?: string | null;
+  summary?: string | null;
+  instruction: string;
+  events: AutomationMessageEvent[];
+}
 
-const AUTOMATION_OPEN = /^<automation name="([^"]*)" source="(github)" subject="([^"]*)" run="([^"]*)">\n/u;
+const AUTOMATION_OPEN = /^<automation name="([^"]*)" source="(github|codemode|schedule|webhook|manual)" subject="([^"]*)" run="([^"]*)"(?: trigger="([^"]*)")?(?: summary="([^"]*)")?>\n/u;
 const AUTOMATION_LEAD = 'Automation input: the GitHub events below, not a message from the person.\n\n';
+const AUTOMATION_GENERIC_LEAD = 'Automation input: automated trigger below, not a message from the person.\n\n';
 const EVENTS_OPEN = '\n\n<events>\n';
 const EVENTS_CLOSE = '\n</events>\n</automation>';
 
@@ -177,7 +188,10 @@ function unattribute(value: string): string {
 /** The run's message as the agent reads it: wrapped in `<automation …>` and labelled as events, the events as JSON. */
 export function automationMessage(message: AutomationMessage): string {
   const events = JSON.stringify(message.events, null, 2).replaceAll('<', '\\u003c');
-  return `<automation name="${attribute(message.name)}" source="${message.source}" subject="${attribute(message.subject ?? '')}" run="${attribute(message.run ?? '')}">\n${AUTOMATION_LEAD}${message.instruction}${EVENTS_OPEN}${events}${EVENTS_CLOSE}`;
+  const triggerAttr = message.trigger ? ` trigger="${attribute(message.trigger)}"` : '';
+  const summaryAttr = message.summary ? ` summary="${attribute(message.summary)}"` : '';
+  const lead = message.source === 'github' ? AUTOMATION_LEAD : AUTOMATION_GENERIC_LEAD;
+  return `<automation name="${attribute(message.name)}" source="${message.source}" subject="${attribute(message.subject ?? '')}" run="${attribute(message.run ?? '')}"${triggerAttr}${summaryAttr}>\n${lead}${message.instruction}${EVENTS_OPEN}${events}${EVENTS_CLOSE}`;
 }
 
 /** The single-event form automation messages were stored in before batches: `Automation "<name>" · <event> · <summary>`,
@@ -222,7 +236,8 @@ export function parseAutomationMessage(text: string): AutomationMessage | null {
   if (!text.endsWith(EVENTS_CLOSE)) return null;
   const body = text.slice(open[0].length, -EVENTS_CLOSE.length);
   const split = body.lastIndexOf(EVENTS_OPEN);
-  if (!body.startsWith(AUTOMATION_LEAD) || split < AUTOMATION_LEAD.length) return null;
+  const lead = body.startsWith(AUTOMATION_LEAD) ? AUTOMATION_LEAD : body.startsWith(AUTOMATION_GENERIC_LEAD) ? AUTOMATION_GENERIC_LEAD : null;
+  if (!lead || split < lead.length) return null;
   let raw: unknown;
   try {
     raw = JSON.parse(body.slice(split + EVENTS_OPEN.length));
@@ -233,7 +248,19 @@ export function parseAutomationMessage(text: string): AutomationMessage | null {
   if (!events.success) return null;
   const subject = unattribute(open[3] ?? '');
   const run = unattribute(open[4] ?? '');
-  return { run: run === '' ? null : run, name: unattribute(open[1] ?? ''), source: 'github', subject: subject === '' ? null : subject, instruction: body.slice(AUTOMATION_LEAD.length, split), events: events.data };
+  const trigger = open[5] !== undefined ? unattribute(open[5]) : '';
+  const summary = open[6] !== undefined ? unattribute(open[6]) : '';
+  const source = (open[2] ?? 'github') as AutomationMessageSource;
+  return {
+    run: run === '' ? null : run,
+    name: unattribute(open[1] ?? ''),
+    source,
+    subject: subject === '' ? null : subject,
+    ...(trigger ? { trigger } : {}),
+    ...(summary ? { summary } : {}),
+    instruction: body.slice(lead.length, split),
+    events: events.data,
+  };
 }
 
 const EVENT_KIND_WORDS: Record<AutomationMessageEvent['kind'], [string, string]> = { comment: ['comment', 'comments'], review: ['review', 'reviews'], event: ['event', 'events'] };

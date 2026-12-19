@@ -62,34 +62,84 @@ export function Notice({ icon, title, detail, body, badge, at }: { icon: ReactNo
 type InterruptionBlock = Extract<TranscriptItem, { type: 'interruption' }>;
 const ICON = { width: 14, height: 14, strokeWidth: 1.75 };
 
-/** A turn that is neither the person's nor the agent's own: what started it and from where, edged in its kind's colour. */
-function OriginCard({ tone, icon, kind, source, children, footer }: { tone: string; icon: ReactNode; kind: ReactNode; source?: ReactNode; children?: ReactNode; footer?: ReactNode }) {
-  const shape = useShape();
-  const edge: CSSProperties & Record<'--edge', string> = { '--edge': tone };
-  return <section className={`relative isolate min-w-0 overflow-hidden border border-border bg-card ${shape.container}`} style={edge}>
-    <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 -z-10 w-40 bg-[radial-gradient(100%_75%_at_0%_50%,color-mix(in_oklab,var(--edge)_9%,transparent),transparent)] dark:bg-[radial-gradient(100%_75%_at_0%_50%,color-mix(in_oklab,var(--edge)_14%,transparent),transparent)]" />
-    <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-[linear-gradient(180deg,transparent,var(--edge)_14%,var(--edge)_86%,transparent)] dark:shadow-[0_0_12px_color-mix(in_oklab,var(--edge)_65%,transparent)]" />
-    <header className="flex min-w-0 items-start gap-2.5 px-4 pb-1 pt-3">
-      <span className="mt-px flex size-6 shrink-0 items-center justify-center rounded-full" style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}>{icon}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-body font-medium text-foreground [overflow-wrap:anywhere]">{kind}</span>
-        {source ? <span className="block text-caption text-muted-foreground [overflow-wrap:anywhere]">{source}</span> : null}
-      </span>
-    </header>
-    {children ? <div className="min-w-0 px-4 pb-3 pl-[50px] text-body text-foreground">{children}</div> : null}
-    {footer ? <footer className="flex min-w-0 flex-wrap items-center gap-1 border-t border-border px-3 py-1.5 pl-[46px] text-caption text-muted-foreground">{footer}</footer> : null}
-  </section>;
-}
-
-function Disclosure({ label, children }: { label: string; children: ReactNode }) {
+/** Compact collapsible system strip (collapsed by default) for automation wakes and delivered events — visually distinct
+ * from user bubbles and agent prose, keeping transcripts scannable. */
+function CompactOriginStrip({
+  tone,
+  dashed = false,
+  tag,
+  icon,
+  title,
+  preview,
+  previewTone,
+  actions,
+  at,
+  footer,
+  children,
+}: {
+  tone: string;
+  dashed?: boolean;
+  tag: string;
+  icon: ReactNode;
+  title: ReactNode;
+  preview?: ReactNode;
+  previewTone?: string;
+  actions?: ReactNode;
+  at?: string;
+  footer?: ReactNode;
+  children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
+  const shape = useShape();
   const Chevron = open ? ChevronDown : ChevronRight;
-  return <div className="mt-2 flex min-w-0 flex-col gap-1.5">
-    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1 self-start text-caption text-muted-foreground hover:text-foreground">
-      <Chevron width={14} height={14} strokeWidth={1.5} />{label}
-    </button>
-    {open ? children : null}
-  </div>;
+  const edge: CSSProperties & Record<'--edge', string> = { '--edge': tone };
+  return <section
+    className={`relative isolate min-w-0 overflow-hidden border ${dashed ? 'border-dashed' : ''} ${shape.container}`}
+    style={{
+      ...edge,
+      borderColor: dashed ? `color-mix(in oklab, ${tone} 38%, var(--border))` : `color-mix(in oklab, ${tone} 26%, var(--border))`,
+      background: dashed ? `color-mix(in oklab, ${tone} 5%, var(--card))` : 'var(--card)',
+    }}
+  >
+    <span aria-hidden className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full" style={{ background: tone }} />
+    <div className="flex min-h-9 min-w-0 items-center gap-2 px-2.5 py-1.5 pl-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]"
+      >
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full" style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}>{icon}</span>
+        <span
+          className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+          style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}
+        >
+          {tag}
+        </span>
+        <span className="min-w-0 truncate text-caption font-medium text-foreground">{title}</span>
+        {preview ? (
+          <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground" style={previewTone ? { color: previewTone } : undefined}>
+            {preview}
+          </span>
+        ) : <span className="flex-1" />}
+      </button>
+      {actions ? <span className="flex shrink-0 items-center gap-1.5 text-caption">{actions}</span> : null}
+      <ItemTime at={at} className="shrink-0" />
+      <button
+        type="button"
+        aria-label={open ? 'Collapse details' : 'Expand details'}
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"
+      >
+        <Chevron width={14} height={14} strokeWidth={1.75} />
+      </button>
+    </div>
+    {open ? <div className="border-t border-border/70 px-3 py-2.5 text-caption text-foreground">
+      {children}
+      {footer ? <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">{footer}</div> : null}
+    </div> : null}
+  </section>;
 }
 
 /** Strips terminal ANSI CSI/OSC escape sequences so captured command output reads cleanly. */
@@ -149,21 +199,73 @@ function AutomationEventRow({ event }: { event: AutomationMessageEvent }) {
   </li>;
 }
 
-/** An automation run's message: the turn it started, or a notice the agent reads on its next turn. Its GitHub events
- * fold under the instruction. */
+const AUTOMATION_SOURCE_TAG: Record<AutomationMessage['source'], string> = {
+  github: 'Automation',
+  codemode: 'Codemode',
+  webhook: 'Webhook',
+  schedule: 'Schedule',
+  manual: 'Manual',
+};
+
+/** An automation run's message: rendered as a compact dashed timeline trigger strip (collapsed by default) so it never
+ * looks like a user chat bubble, surfacing the triggering event and GitHub / run link directly on the row. */
 export function AutomationCard({ message, delivery, at }: { message: AutomationMessage; delivery: 'turn' | 'notice'; at?: string }) {
   const count = automationEventCount(message.events);
-  return <OriginCard tone={badgeColors.amber} icon={<Zap {...ICON} />}
-    kind={[message.name, message.subject, count].filter(Boolean).join(' · ')}
-    source="Automation · GitHub events, not a message from you"
-    footer={<>
-      <Button variant="ghost" size="compact" type="button" onClick={() => navigateProductUrl(automationsUrl(new URL(window.location.href).searchParams.get('project'), message.run))}>Open run<ArrowUpRight width={12} height={12} strokeWidth={1.5} className="ml-0.5 opacity-60" /></Button>
-      <span className="ml-auto pr-1">{delivery === 'turn' ? 'Started this turn' : 'The agent reads this on its next turn'}</span>
-      <ItemTime at={at} className="pr-1" />
-    </>}>
-    <FoldedMarkdown text={message.instruction} />
-    {message.events.length ? <Disclosure label={`Events · ${count}`}><ul aria-label="Events" className="flex min-w-0 flex-col gap-3">{message.events.map((event, index) => <AutomationEventRow key={`${index}:${event.event}`} event={event} />)}</ul></Disclosure> : null}
-  </OriginCard>;
+  const firstEvent = message.events[0] ?? null;
+  const eventUrl = message.events.find((event) => Boolean(event.url))?.url ?? null;
+  const triggerLabel = message.trigger ?? firstEvent?.event ?? null;
+  const title = [message.name, message.subject, count].filter(Boolean).join(' · ');
+  const preview = [triggerLabel, message.summary].filter(Boolean).join(' · ');
+  return <div data-automation-source={message.source}>
+    <CompactOriginStrip
+      tone={badgeColors.amber}
+      dashed
+      tag={AUTOMATION_SOURCE_TAG[message.source]}
+      icon={<Zap {...ICON} />}
+      title={title}
+      preview={preview || undefined}
+      at={at}
+      actions={<>
+        {eventUrl ? (
+          <a
+            href={eventUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-0.5 text-caption text-primary hover:underline"
+          >
+            GitHub<ArrowUpRight width={11} height={11} strokeWidth={1.75} />
+          </a>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="compact"
+          type="button"
+          onClick={() => navigateProductUrl(automationsUrl(new URL(window.location.href).searchParams.get('project'), message.run))}
+        >
+          Open run<ArrowUpRight width={11} height={11} strokeWidth={1.5} className="ml-0.5 opacity-60" />
+        </Button>
+      </>}
+      footer={<>
+        <span>{delivery === 'turn' ? 'Started this turn' : 'The agent reads this on its next turn'}</span>
+        <span className="ml-auto">Automated trigger · not a message from you</span>
+      </>}
+    >
+      {message.events.length > 0 ? (
+        <div className="mb-2.5 space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">Trigger events · {count}</p>
+          <ul aria-label="Events" className="flex min-w-0 flex-col gap-2">
+            {message.events.map((event, index) => <AutomationEventRow key={`${index}:${event.event}`} event={event} />)}
+          </ul>
+        </div>
+      ) : null}
+      {message.instruction ? (
+        <div className="space-y-1">
+          <p className="text-[11px] font-medium text-muted-foreground">Instruction</p>
+          <FoldedMarkdown text={message.instruction} />
+        </div>
+      ) : null}
+    </CompactOriginStrip>
+  </div>;
 }
 
 const EVENT_KIND: Record<string, { tone: string; icon: ReactNode; kind: (source: string) => ReactNode }> = {
@@ -209,6 +311,14 @@ function formatCommandCompleted(text: string): { failed: boolean; truncationNote
   return { failed: headerFailed || bodyFailed, truncationNote, body: body || text };
 }
 
+function firstMeaningfulLine(text: string): string {
+  for (const line of stripAnsi(text).split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed.slice(0, 140);
+  }
+  return '';
+}
+
 export function EventCard({ item }: { item: InterruptionBlock }) {
   const text = item.body ?? item.detail ?? '';
   const [head = '', ...rest] = text.split('\n');
@@ -219,11 +329,32 @@ export function EventCard({ item }: { item: InterruptionBlock }) {
   const cmd = item.kind === 'command-completed' && !structured ? formatCommandCompleted(text) : null;
   const tone = cmd?.failed ? badgeColors.red : baseStyle.tone;
   const kind = cmd?.failed ? <>{item.title} failed</> : baseStyle.kind(item.title);
+  const tag = cmd?.failed ? 'Failed' : item.kind === 'command-completed' ? 'Job' : item.kind === 'workspace' || item.kind === 'agent-message' ? 'Msg' : 'Event';
+  const failSnippet = cmd?.failed
+    ? (stripAnsi(cmd.body).split('\n').map((l) => l.trim()).find((l) => /^(FAIL\s+|Exit code:\s*[1-9]|Error:)/u.test(l)) ?? firstMeaningfulLine(cmd.body))
+    : null;
+  const preview = failSnippet ?? cmd?.truncationNote ?? firstMeaningfulLine(cmd ? cmd.body : (head || text));
   const source = cmd?.truncationNote ?? (SOURCED_EVENT[item.kind ?? ''] ? item.title : undefined);
-  return <div data-event={item.kind ?? 'event'}><OriginCard tone={tone} icon={baseStyle.icon} kind={kind} source={source}
-    footer={<><span className="ml-auto pr-1">Delivered to the agent</span><ItemTime at={item.at} className="pr-1" /></>}>
-    {structured ? <>{head ? <p className="[overflow-wrap:anywhere]">{head}</p> : null}<Disclosure label="Details"><JsonTree value={structured} name={item.kind ?? 'event'} /></Disclosure></> : cmd ? <FoldedPre text={cmd.body} /> : <FoldedMarkdown text={text} />}
-  </OriginCard></div>;
+  return <div data-event={item.kind ?? 'event'}>
+    <CompactOriginStrip
+      tone={tone}
+      tag={tag}
+      icon={baseStyle.icon}
+      title={kind}
+      preview={preview || undefined}
+      previewTone={cmd?.failed ? badgeColors.red : undefined}
+      at={item.at}
+      footer={<>{source ? <span>{source}</span> : null}<span className="ml-auto">Delivered to the agent</span></>}
+    >
+      {structured ? (
+        <>{head ? <p className="mb-1.5 [overflow-wrap:anywhere]">{head}</p> : null}<JsonTree value={structured} name={item.kind ?? 'event'} /></>
+      ) : cmd ? (
+        <FoldedPre text={cmd.body} />
+      ) : (
+        <FoldedMarkdown text={text} />
+      )}
+    </CompactOriginStrip>
+  </div>;
 }
 
 const NOTICE_SOURCE_COLOR: Record<string, string> = { Stack: badgeColors.gray, Blocks: badgeColors.amber, 'Chatter since its last turn': badgeColors.blue };
