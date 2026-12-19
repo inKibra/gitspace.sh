@@ -42,9 +42,11 @@ module machine_attachment_common {
 
   pure def liveForMachine(rows: Set[Attachment], m: str): Set[Attachment] =
     rows.filter(r => r.machineId == m and r.state != "detached")
-
   pure def liveAll(rows: Set[Attachment]): Set[Attachment] =
     rows.filter(r => r.state != "detached")
+
+  pure def attachingAll(rows: Set[Attachment]): Set[Attachment] =
+    rows.filter(r => r.state == "attaching")
 
   pure def maxGen(rows: Set[Attachment]): int =
     rows.fold(-1, (acc, r) => if (r.generation > acc) r.generation else acc)
@@ -70,15 +72,27 @@ module machine_attachment_buggy {
     ),
   }
 
+  // Mirrors pre-fix runtime-services.ts:442: checks only `state === 'attaching'`, NEVER `state === 'ready'`!
+  // So both concurrent cold callers AND a later caller after m1 becomes `ready` fall through to placementOrder.
   action beginAutoAttach = {
     nondet cid = callers.keys().oneOf()
     val c = callers.get(cid)
     all {
       c.phase == "idle",
-      liveAll(rows).size() == 0,
+      attachingAll(rows).size() == 0,
       callers' = callers.put(cid, { ...c, phase: "choosing" }),
       rows' = rows,
       nextAttachmentId' = nextAttachmentId,
+    }
+  }
+
+  action markReady = {
+    nondet target = attachingAll(rows).oneOf()
+    all {
+      attachingAll(rows).size() > 0,
+      rows' = rows.exclude(Set(target)).union(Set({ ...target, state: "ready" })),
+      nextAttachmentId' = nextAttachmentId,
+      callers' = callers,
     }
   }
 
@@ -126,6 +140,7 @@ module machine_attachment_buggy {
     beginAutoAttach,
     finishChooseAndStartSeal,
     finishSealAndInsert,
+    markReady,
   }
 
   // EXPECTED: VIOLATED (duplicate generation-0 rows for the same machineId).
@@ -304,6 +319,19 @@ module machine_attachment_fixed {
     }
   }
 
+  action markReady = {
+    nondet target = attachingAll(rows).oneOf()
+    all {
+      attachingAll(rows).size() > 0,
+      rows' = rows.exclude(Set(target)).union(Set({ ...target, state: "ready" })),
+      nextAttachmentId' = nextAttachmentId,
+      nextGen' = nextGen,
+      callers' = callers,
+      autoAttachLeader' = autoAttachLeader,
+      explicitUsed' = explicitUsed,
+    }
+  }
+
   action detachMachine = {
     nondet target = liveAll(rows).oneOf()
     all {
@@ -322,6 +350,7 @@ module machine_attachment_fixed {
     beginExplicitAttach,
     finishChooseAndStartSeal,
     finishSealAndCommitAtomic,
+    markReady,
     detachMachine,
   }
 

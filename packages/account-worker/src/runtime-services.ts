@@ -438,10 +438,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (missing.length) throw new Error(`${chosen.label} does not offer ${missing.join(', ')}, which this workspace's repository layout needs. Update GitSpace on ${chosen.label} or attach another machine.`);
       if (!joins(chosen)) throw new Error(`${chosen.label} is someone's own machine: it joins only workspaces its owner holds. Attach a team machine, or ask its owner to hold this workspace.`);
     } else {
-      // A machine already setting up for this workspace is the one to wait for.
+      // A machine already ready or setting up for this workspace is the one to reuse (specs/machine-attachment.qnt).
+      const alreadyReady = attachments.find(item => isAttachmentReady(item) && offers(item.machineId));
+      if (alreadyReady) return { state: 'ready', machineId: alreadyReady.machineId, label: fleet.find(machine => machine.id === alreadyReady.machineId)?.label ?? alreadyReady.machineId, attachmentId: alreadyReady.attachmentId, generation: alreadyReady.generation };
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
-      // Machines ready for the project's machine profiles first (a soft preference: with none ready, as before); then
       // the default machine of the actor, then of the other holders, oldest hold first, then the team's (the account id's).
       const people = [...new Set([...await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId)), env.ACCOUNT_ID])];
       const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
