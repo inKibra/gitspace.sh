@@ -2520,10 +2520,10 @@ describe('the account policy by account role', () => {
 describe('project actions by project role', () => {
   const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'];
   /** A browser of a Member who holds `roleId` in each listed project. */
-  async function member(roles: Array<[projectId: string, roleId: string]>) {
+  async function member(roles: Array<[projectId: string, roleId: string]>, accountRole: 'member' | 'admin' = 'member') {
     const fixture = await account(capabilities);
     const principalId = `p-${crypto.randomUUID()}`;
-    await actAs(fixture.deviceId, principalId, 'member');
+    await actAs(fixture.deviceId, principalId, accountRole);
     for (const [projectId, roleId] of roles) await env.USER_PROJECTS.getByName(fixture.userId).putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: fixture.userId });
     return { ...fixture, principalId };
   }
@@ -2601,13 +2601,14 @@ describe('project actions by project role', () => {
     expect(answered.mock.calls.map(([, actor]) => [actor.canApprove, actor.lifecycleControl])).toEqual([[false, false], [true, true], [true, true]]);
   });
 
-  it('approves a Review Guide only with a role that may move into Ship', async () => {
+  it('approves a Review Guide only with a role that may move into Ship (Lead, Admin, Owner — not Engineer or Contributor)', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
-    const [contributor, engineer] = await Promise.all(['contributor', 'engineer'].map((roleId) => member([[projectId, roleId]])));
+    const [contributor, engineer, lead] = await Promise.all(['contributor', 'engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
     const approve = { projectId, spaceId, revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'ignored', decision: 'approved', note: null };
     expect(await call(contributor, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Contributor) can't move into Ship`));
-    expect((await call(engineer, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
+    expect(await call(engineer, 'inspector.guide.setApproval', approve)).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't move into Ship`));
+    expect((await call(lead, 'inspector.guide.setApproval', approve)).text).not.toContain('PROJECT_ROLE_FORBIDDEN');
   });
 
   it('refuses a session\'s phase move, settings and driving to a role without them, and approves plans in prompts only with Work', async () => {
@@ -2626,6 +2627,13 @@ describe('project actions by project role', () => {
     session.mockClear();
     for (const fixture of [designer, engineer, owner]) await call(fixture, 'runtime.session', command({ type: 'prompt', text: 'Approved' }));
     expect(session.mock.calls.map(([, actor]) => actor.canApprove)).toEqual([false, true, true]);
+    // Moving into Ship is gated to Leads, Admins and Owners (Engineers are refused).
+    const [lead, admin] = await Promise.all([member([[projectId, 'lead']]), member([[projectId, 'engineer']], 'admin')]);
+    const intoShip = command({ type: 'setWorkspacePhase', phase: 'ship' });
+    expect((await call(engineer, 'runtime.session', intoShip)).text).toContain(`Your project role in ${name(projectId)} (Engineer) can't move into Ship`);
+    expect((await call(lead, 'runtime.session', intoShip)).text).toContain('reached the session');
+    expect((await call(admin, 'runtime.session', intoShip)).text).toContain('reached the session');
+    expect((await call(owner, 'runtime.session', intoShip)).text).toContain('reached the session');
   });
 
   it('names the person who sent a prompt and, for an API client, the client by its device label', async () => {

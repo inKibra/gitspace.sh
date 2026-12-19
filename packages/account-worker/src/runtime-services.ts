@@ -51,7 +51,7 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { appendAuditBestEffort, principalRefusal, turnCommitCredits } from './turn-starters.js';
+import { appendAuditBestEffort, principalRefusal, shipHolderRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
@@ -1475,9 +1475,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const parsedPhase = RuntimeSpacePhaseArgumentsSchema.parse(input.args).phase;
         const phase = parsedPhase === 'work' ? 'code' : parsedPhase;
         // The agent moves as the person who started its turn, with their project role; a turn no person started is the
-        // system's, which may move it. The workspace object enforces the phase rule against its stack; the runtime's
-        // workspace document drives this agent.
+        // system's, which may move it. Moving into Ship additionally requires a Lead or Admin to hold the handle, even
+        // for system/automation turns.
         const starter = await actingFor(ctx.storage, input.conversationId);
+        if (phase === 'ship') {
+          const holderRefused = await shipHolderRefusal(env, identity.projectId, identity.workspaceId);
+          if (holderRefused !== null) throw new Error(holderRefused);
+        }
         const refused = starter.system ? null : await principalRefusal(env, starter.principalId, identity.projectId, `phase.${phase}`);
         if (refused !== null) throw new Error(`This turn moves as the person who started it. ${refused}`);
         const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, undefined, { principalId: starter.principalId, via: starter.via, deviceId: starter.deviceId, requestId: starter.turnId });

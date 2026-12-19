@@ -5,7 +5,7 @@ import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
-import type { ActingPerson } from './acting-person.js';
+import { workspaceHolders, type ActingPerson } from './acting-person.js';
 import { accountObject, principalObject } from './account-objects.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { projectRefusal } from './runtime-access.js';
@@ -136,17 +136,50 @@ function gitSpaceIdentity(principalId: string, profile: { readonly displayName: 
   return { name, email: `${local}@users.${host}` };
 }
 
-/** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, a person off the team
- * nothing, anyone else what their project role allows. */
+/** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, an Admin may also move
+ * into Ship, a person off the team nothing, a bot never ships on its own authority, anyone else what their project role allows. */
 export async function principalRefusal(env: Env, principalId: string, projectId: string, action: ProjectAction): Promise<string | null> {
   if (principalId === env.ACCOUNT_ID) return null;
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
   const principal = view.registry?.principals?.find(record => record.principalId === principalId);
   if (!principal || principal.status === 'removed') return 'The person who started this turn is no longer on the team';
+  if (action === 'phase.ship' && principal.kind === 'bot') return 'Bots can only move a workspace into Ship while a project Lead or Admin holds the handle';
   const accountRole = principal.accountRole ?? 'owner';
   if (accountRole === 'owner') return null;
+  if (action === 'phase.ship' && accountRole === 'admin') return null;
   return projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess({ principalId, accountRole }, projectId), action);
+}
+
+/** Whether `principalId` is registered as a bot principal on this account. */
+export async function isBotPrincipal(env: Env, principalId: string): Promise<boolean> {
+  if (principalId === env.ACCOUNT_ID) return false;
+  const view = await deviceAuthority(env).current();
+  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
+  return view.registry?.principals?.find(record => record.principalId === principalId)?.kind === 'bot';
+}
+
+export const SHIP_BOT_REFUSAL = 'Only a project Lead or Admin can move a workspace into Ship, and bots can only do so while a Lead or Admin holds the handle.';
+
+/** Null when at least one active human handle holder on `workspaceId` is a project Lead, Admin, or Owner (may move into
+ * Ship in `projectId`); else `SHIP_BOT_REFUSAL`. Bots holding a handle never satisfy this check. */
+export async function shipHolderRefusal(env: Env, projectId: string, workspaceId: string): Promise<string | null> {
+  const holders = await workspaceHolders(env, workspaceId);
+  if (holders.length === 0) return SHIP_BOT_REFUSAL;
+  const view = await deviceAuthority(env).current();
+  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
+  const principals = view.registry?.principals ?? [];
+  const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
+  for (const holderId of holders) {
+    if (holderId === env.ACCOUNT_ID) return null;
+    const principal = principals.find(record => record.principalId === holderId);
+    if (!principal || principal.status === 'removed' || principal.kind !== 'person') continue;
+    const accountRole = principal.accountRole ?? 'owner';
+    if (accountRole === 'owner' || accountRole === 'admin') return null;
+    const access = await index.projectAccess({ principalId: holderId, accountRole }, projectId);
+    if (access.status === 'member' && projectRefusal(access, 'phase.ship') === null) return null;
+  }
+  return SHIP_BOT_REFUSAL;
 }
 
 /** Appends a prompt's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is

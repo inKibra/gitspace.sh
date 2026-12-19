@@ -40,7 +40,7 @@ import { PersonalStarsProvider } from './personal-stars.js';
 import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
 import { ProjectSettingsPage } from './settings/project.js';
 import type { ProjectMembersApi } from './settings/members.js';
-import { AccountSidebarContext, AppSidebar, sidebarWorkspaceSummary, type AppSidebarProps, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
+import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle } from './handle.js';
 import { ChatterVolumesProvider } from './chatter/ChatterVolume.js';
@@ -57,7 +57,7 @@ import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.
 import { SkillsPage } from './SkillsPage.js';
 import { PluginsPage } from './PluginsPage.js';
 import { SlackAppSettings } from './settings/slack.js';
-import { DEFAULT_PROJECT_ROLES, whyAccount } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove } from '@gitspace/protocol/teams';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
@@ -586,9 +586,18 @@ function AccountFrame({ children }: { children: ReactNode }) {
     projectsError ? { key: `project-directory:${projectsError}`, tone: 'error', persistent: true, message: projectsError, action: { label: 'Retry', onClick: () => void projects.refetch() } } : null,
     sidebarActionError ? { key: `sidebar-action:${sidebarActionError}`, tone: 'error', message: sidebarActionError, onDismiss: () => setSidebarActionError(null) } : null,
   ]);
+  const viewer = useViewer();
+  const directoryProjects = useAccountDirectorySnapshot().value?.projects;
+  const phasePermissionRefusal = useCallback<PhasePermissionRefusal>((phaseProjectId, projectName, phase) => {
+    if (!viewer) return null;
+    const sent = directoryProjects?.find((candidate) => candidate.id === phaseProjectId)?.viewerRole;
+    if (!sent && viewer.accountRole !== 'owner' && viewer.accountRole !== 'admin') return null;
+    const projectRole = sent ? { id: sent.id, name: sent.name, description: '', fixed: false, custom: false, allowed: new Set(sent.allowed) } : null;
+    return whyPhaseMove({ accountRole: viewer.accountRole, projectRole }, projectName, phase);
+  }, [viewer, directoryProjects]);
   const activeSessionProjectId = (route === 'agent' || route === 'board') ? projectId : null;
   const activeSessionWorkspaceId = activeSessionProjectId ? (workspaceId === activeSessionProjectId ? null : workspaceId) : null;
-  return <PersonalStarsProvider><RecentSessionsProvider currentProjectId={activeSessionProjectId} currentWorkspaceId={activeSessionWorkspaceId}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  return <PersonalStarsProvider><RecentSessionsProvider currentProjectId={activeSessionProjectId} currentWorkspaceId={activeSessionWorkspaceId}><PhasePermissionContext.Provider value={phasePermissionRefusal}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -643,7 +652,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
       onNavigateView={navigate}
       onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
     />
-  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
+  </StackToasts></InboxProvider></HandleProvider></BoardBesideContext.Provider></ProjectGraphsContext.Provider></AccountDirectoryContext.Provider></AccountSidebarContext.Provider></OpenCreateWorkspaceContext.Provider></AccountWorkActionsContext.Provider></PhasePermissionContext.Provider></RecentSessionsProvider></PersonalStarsProvider>;
 }
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};

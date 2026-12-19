@@ -735,7 +735,7 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
 async function projectPolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
   if (caller.accountRole !== 'owner') {
-    const refused = await projectRoleRefusal(env, userId, items, viewer);
+    const refused = await projectRoleRefusal(env, userId, items, caller);
     if (refused !== null) return refused;
   }
   const driven = new Set(items.flatMap((item) => policyByPath[item.path]?.drive === true ? namedTargets(item.input).workspaces : []));
@@ -746,7 +746,8 @@ async function projectPolicyRefusal(env: Env, userId: string, items: readonly { 
   return null;
 }
 
-async function projectRoleRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], viewer: ProjectViewer): Promise<Refusal | null> {
+async function projectRoleRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Pick<Caller, 'principalId' | 'accountRole' | 'bot'>): Promise<Refusal | null> {
+  const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
   const calls = items.flatMap((item) => {
     if (!isGitSpaceProcedurePath(item.path) || teamReaches(item.path, item.input, viewer.accountRole)) return [];
     const actions = projectActionsFor(item.path, item.input);
@@ -763,6 +764,8 @@ async function projectRoleRefusal(env: Env, userId: string, items: readonly { pa
       const held = access.get(projectId);
       if (held?.status !== 'member') continue;
       for (const action of call.actions) {
+        if (action === 'phase.ship' && caller.bot) return { code: 'PROJECT_ROLE_FORBIDDEN', message: 'Only a project Lead or Admin can move a workspace into Ship, and bots can only do so while a Lead or Admin holds the handle.' };
+        if (action === 'phase.ship' && caller.accountRole === 'admin') continue;
         const why = projectRefusal(held, action);
         if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };
       }
