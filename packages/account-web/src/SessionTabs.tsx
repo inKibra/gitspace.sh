@@ -218,6 +218,10 @@ export function SessionTabsProvider({
 }) {
   const [state, setState] = useState<SessionTabsState>(() => loadSessionTabs());
   const forceNewNextRef = useRef(false);
+  const onNavigateTabRef = useRef(onNavigateTab);
+  onNavigateTabRef.current = onNavigateTab;
+  const onAllTabsClosedRef = useRef(onAllTabsClosed);
+  onAllTabsClosedRef.current = onAllTabsClosed;
 
   // Sync URL navigation into the tab strip (direct links, browser Back/Forward, sidebar clicks).
   useEffect(() => {
@@ -244,8 +248,8 @@ export function SessionTabsProvider({
   const openTab = useCallback((target: SessionTabTarget, options?: { forceNew?: boolean; engage?: boolean }) => {
     if (options?.forceNew) forceNewNextRef.current = true;
     update((prev) => openSessionTab(prev, target, options));
-    onNavigateTab(target.projectId, target.workspaceId);
-  }, [update, onNavigateTab]);
+    onNavigateTabRef.current(target.projectId, target.workspaceId);
+  }, [update]);
 
   const engageActive = useCallback(() => {
     update((prev) => engageSessionTab(prev, prev.activeKey));
@@ -267,9 +271,9 @@ export function SessionTabsProvider({
       }
       return next;
     });
-    if (nextTarget.value === null) onAllTabsClosed();
-    else if (nextTarget.value !== 'unchanged') onNavigateTab(nextTarget.value.projectId, nextTarget.value.workspaceId);
-  }, [onNavigateTab, onAllTabsClosed]);
+    if (nextTarget.value === null) onAllTabsClosedRef.current();
+    else if (nextTarget.value !== 'unchanged') onNavigateTabRef.current(nextTarget.value.projectId, nextTarget.value.workspaceId);
+  }, []);
 
   const closeOthers = useCallback((keepKey: string) => {
     update((prev) => closeOtherSessionTabs(prev, keepKey));

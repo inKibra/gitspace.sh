@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { act, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 import {
   closeOtherSessionTabs,
@@ -7,8 +9,10 @@ import {
   keepAliveTabKeys,
   openSessionTab,
   reorderSessionTabs,
+  SessionTabsProvider,
   sessionTabKey,
   togglePinSessionTab,
+  useSessionTabs,
   type SessionTabsState,
 } from './SessionTabs.js';
 import { matches, type RowItem } from './sidebar/rows.js';
@@ -103,5 +107,41 @@ describe('SessionTabs state engine', () => {
     } satisfies RowItem;
     expect(matches(base, 'starred')).toBe(true);
     expect(matches({ ...base, starred: false }, 'starred')).toBe(false);
+  });
+
+  it('keeps SessionTabsContext value referentially stable across parent re-renders with inline callbacks', async () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let childRenders = 0;
+
+    function Child({ onSideEffect }: { onSideEffect: (obj: object) => void }) {
+      useSessionTabs();
+      childRenders += 1;
+      useLayoutEffect(() => { onSideEffect({}); });
+      return <div>ok</div>;
+    }
+
+    let setMirrorRef: ((v: object) => void) | null = null;
+    function Parent({ children }: { children: ReactNode }) {
+      const [, setMirror] = useState<object | null>(null);
+      setMirrorRef = setMirror;
+      return <SessionTabsProvider
+        currentProjectId="p1"
+        currentWorkspaceId="ws-1"
+        onNavigateTab={() => {}}
+        onAllTabsClosed={() => {}}
+      >
+        {children}
+      </SessionTabsProvider>;
+    }
+
+    await act(async () => {
+      root.render(<Parent><Child onSideEffect={(v) => setMirrorRef?.(v)} /></Parent>);
+    });
+    expect(childRenders).toBeLessThan(5);
+    await act(async () => root.unmount());
+    container.remove();
   });
 });
