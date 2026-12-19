@@ -88,6 +88,7 @@ export function createRoutedTransport(options: RoutedTransportOptions): ClientTr
   // vault, and a workspace's runtime reads wait on its runtime opening: each gets its own batch, so neither holds
   // back the other or the account's quick reads.
   const accountState = batch();
+  const projectViews = batch();
   const runtimes = new Map<string, ClientTransport>();
   // A signed machine batch goes whole to one explicit machine and workspace. A machine runs its own release, which
   // reloading this page cannot change: its replies carry this page's contract, so a machine on another release never
@@ -120,7 +121,8 @@ export function createRoutedTransport(options: RoutedTransportOptions): ClientTr
     if (path === 'speech.clip') return speech;
     if (longRpcTimeoutMs(path) !== null) return provisioning;
     if (path === 'inspector.view' || path === 'inspector.transcript' || path === 'inspector.transcriptPage' || path === 'inspector.transcriptContent' || path === 'inspector.availability') return inspectorContext;
-    if (path === 'settings.state' || path === 'inference.list' || path === 'machine.image.list') return accountState;
+    if (path === 'settings.state' || path === 'inference.list' || path === 'machine.image.list' || path === 'providers.list' || path === 'personal.providers.list') return accountState;
+    if (path === 'space.view' || path === 'automations.list') return projectViews;
     if (path === 'runtime.watch' || path === 'runtime.session') {
       const workspace = input !== null && typeof input === 'object' && 'workspaceId' in input && typeof input.workspaceId === 'string' ? input.workspaceId : '';
       let runtime = runtimes.get(workspace);

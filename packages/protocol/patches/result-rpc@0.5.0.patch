@@ -51,7 +51,7 @@ index 8e5b9ae29883760341e55dd1bf5ec9f8a8580281..1ae211df190a0a3b394ba8a38c9b1195
 -				if (chunk.done) {
 +				// HTTP reads may contain many frames; deserialize caps each complete
 +				// frame above. Only the unfinished frame belongs to this buffer cap.
-+				if (new TextEncoder().encode(buffer).byteLength > 1048576) {
++				if (new TextEncoder().encode(buffer).byteLength > 4194304) {
  					yield err(ClientProtocolViolation({ reason: "envelope" }));
  					return;
  				}
@@ -63,6 +63,39 @@ index 8e5b9ae29883760341e55dd1bf5ec9f8a8580281..1ae211df190a0a3b394ba8a38c9b1195
  			}
  		} catch (failure) {
  			if (isCancelled(failure)) throw failure;
+diff --git a/dist/client/transport.js b/dist/client/transport.js
+--- a/dist/client/transport.js
++++ b/dist/client/transport.js
+@@ -65,7 +65,7 @@
+ 				body: encoded.value,
+ 				signal
+ 			});
+-			const body = await readResponseBody(response, options.maxResponseBytes ?? 1048576);
++			const body = await readResponseBody(response, options.maxResponseBytes ?? 4194304);
+ 			const contract = response.headers.get(CONTRACT_HEADER);
+ 			if (body === void 0) return {
+ 				ok: true,
+@@ -208,7 +208,7 @@
+ 				body: encoded.value,
+ 				signal: timeoutController.signal
+ 			});
+-			const body = await readResponseBody(response, options.maxResponseBytes ?? 1048576);
++			const body = await readResponseBody(response, options.maxResponseBytes ?? 4194304);
+ 			const contract = response.headers.get(CONTRACT_HEADER);
+ 			if (body === void 0) {
+ 				const outcome = {
+diff --git a/dist/serializer.js b/dist/serializer.js
+--- a/dist/serializer.js
++++ b/dist/serializer.js
+@@ -2,7 +2,7 @@
+ import "temporal-polyfill/global";
+ //#region src/serializer.ts
+ const SERIALIZER_VERSION = 1;
+-const DEFAULT_MAX_WIRE_BYTES = 1048576;
++const DEFAULT_MAX_WIRE_BYTES = 4194304;
+ const DEFAULT_MAX_ERROR_BYTES = 65536;
+ const encodedBytes = (value) => new TextEncoder().encode(value).byteLength;
+ const serialize = (value, options = {}) => {
 diff --git a/dist/wire.js b/dist/wire.js
 index 8655432f8a29a16e6e439c694c4c8b8db709990d..6732551d5464cd7e27e3f3eef31806182dd409da 100644
 --- a/dist/wire.js

@@ -424,7 +424,15 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       if ((await projectIndex.projectAccess(viewer, input.projectId)).status !== 'member') return err(errors.ProjectNotFound({ projectId: input.projectId }));
       const view = await readCloudSpaceView(env, userId, input.projectId);
       if (input.workspaceId !== null && !view.workspaces.some((workspace) => workspace.id === input.workspaceId)) return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId }));
-      return ok(view);
+      // Omit archived workspaces except the explicitly opened one and any archived workspace referenced by an included workspace's relations.
+      const primary = view.workspaces.filter((workspace) => workspace.closedAt === null || workspace.id === input.workspaceId);
+      const keep = new Set(primary.map((workspace) => workspace.id));
+      for (const workspace of primary) {
+        for (const id of workspace.relations.dependsOn) keep.add(id);
+        for (const id of workspace.relations.relatedTo) keep.add(id);
+        if (workspace.relations.stackedOn) keep.add(workspace.relations.stackedOn);
+      }
+      return ok({ ...view, workspaces: view.workspaces.filter((workspace) => keep.has(workspace.id)) });
     } catch (error) { return err(errors.OperationFailed({ operation: 'load project workspaces', message: message(error) })); }
   });
   const setRelations = server.implement(setWorkspaceRelationsContract).handler(async ({ input, errors }) => {

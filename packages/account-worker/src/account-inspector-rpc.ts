@@ -131,7 +131,9 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         catalog.listMachines(),
         source.workspace.kind === 'worktree' ? source.authority.latestWorkspaceOperation(source.workspace.id, 'workspace.create') : null,
       ]);
-      return ok({ identity: source.identity, project: source.project, workspace: source.workspace, workspaces: source.workspaces,
+      // Omit archived sibling workspaces from the per-workspace view; keep the opened workspace itself when viewing an archived one.
+      const workspaces = source.workspaces.filter((workspace) => workspace.lifecycle !== 'archived' || workspace.id === source.workspace.id);
+      return ok({ identity: source.identity, project: source.project, workspace: source.workspace, workspaces,
         placement: source.placement ? { state: source.placement.state, machineId: source.placement.machineId, generation: source.placement.generation, updatedAt: source.placement.updatedAt } : null,
         overview, artifacts, machines,
         creation: created ? {

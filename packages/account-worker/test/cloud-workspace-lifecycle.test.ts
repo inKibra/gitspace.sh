@@ -649,6 +649,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await authority.retiredWorkspaces([workspaceId, 'never-held'])).toEqual([workspaceId]);
     expect(await space.runtimeAttachmentRecords(identity)).toMatchObject([{ attachmentId: 'cache-a', state: 'detached' }]);
     expect(await client.space.view({ projectId: project.id, workspaceId })).toMatchObject({ status: 'ok', value: { workspaces: [{ id: workspaceId, closedAt: expect.any(Date) }] } });
+    expect(await client.space.view({ projectId: project.id, workspaceId: null })).toMatchObject({ status: 'ok', value: { workspaces: [] } });
 
     expect(await client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 3 })).toMatchObject({ status: 'error' });
     expect(await run(client.workspace.restore({ spaceId: workspaceId, expectedGeneration: 0 }))).toMatchObject({ kind: 'workspace.restore', state: 'succeeded' });
