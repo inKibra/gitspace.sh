@@ -99,7 +99,7 @@ it('reports a missing terminal frame as an interrupted transport instead of comp
 });
 
 it.each([true, false])('rejects a single oversized frame (newline complete: %s)', async (complete) => {
-  const frame = encoded({ v: 1, seq: 0, done: false, response: { v: 1, status: 'ok', value: { data: 'x'.repeat(1024 * 1024), complete: true } } });
+  const frame = encoded({ v: 1, seq: 0, done: false, response: { v: 1, status: 'ok', value: { data: 'x'.repeat(4 * 1024 * 1024), complete: true } } });
   const client = transcriptClient(new ReadableStream({ start(controller) {
     controller.enqueue(new TextEncoder().encode(frame + (complete ? '\n' : ''))); controller.close();
   } }));
