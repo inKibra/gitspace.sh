@@ -29,6 +29,7 @@ import { serveArtifactFile } from './artifact-file-url.js';
 import { serveRuntimeImage } from './runtime-images.js';
 import { serveWait } from './wait-link.js';
 import { serveGuideShare } from './guide-shares.js';
+import { serveServiceShareApi } from './service-shares.js';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
@@ -6054,6 +6055,10 @@ const worker = {
     if (url.pathname.startsWith('/v1/shared-guides/')) {
       const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
       return denied ?? serveGuideShare(request, env, url);
+    }
+    if (url.pathname.startsWith('/v1/service-share/')) {
+      const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
+      return denied ?? serveServiceShareApi(request, env, url);
     }
 
     const mcpAccessRoute = /^\/v1\/mcp-access\/(status|create|rotate|disable|regrant)$/u.exec(url.pathname);

@@ -14,6 +14,7 @@ import { AutomationEventSchema, automationEvent, type AutomationEvent, type Watc
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
+import { completeServiceGitHubSignIn } from './service-shares.js';
 import { holderRepositoryToken, personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
@@ -230,7 +231,10 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
   if (route === 'GET /github/callback') {
     const state = url.searchParams.get('state') ?? '';
     const code = url.searchParams.get('code') ?? '';
-    if (!await acrossRelease(() => github.receivePersonSignIn(state, code))) return completeGuideReaderSignIn(request, env, url);
+    if (!await acrossRelease(() => github.receivePersonSignIn(state, code))) {
+      const serviceShare = await completeServiceGitHubSignIn(request, env, url);
+      return serviceShare ?? completeGuideReaderSignIn(request, env, url);
+    }
     const target = new URL('/settings', env.ACCOUNT_URL);
     target.searchParams.set('page', 'git');
     if (code === '') {

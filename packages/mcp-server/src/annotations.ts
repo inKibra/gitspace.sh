@@ -618,6 +618,22 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "environment.serviceShares": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "environment.createServiceShare": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "environment.revokeServiceShare": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "environment.revisions.list": {
     "readOnlyHint": true,
     "openWorldHint": false

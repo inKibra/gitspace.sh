@@ -19,6 +19,7 @@ import {
   putWorkspaceEnvironmentValueContract, deleteWorkspaceEnvironmentValueContract,
   runWorkspaceEnvironmentChecksContract, runWorkspaceEnvironmentPhaseContract,
   getWorkspaceServiceTokensContract, mintWorkspaceServiceTokenContract, rotateWorkspaceServiceTokenKeyContract, revokeWorkspaceServiceTokenContract,
+  getWorkspaceServiceSharesContract, createWorkspaceServiceShareContract, revokeWorkspaceServiceShareContract,
   listEnvironmentRevisionsContract, getEnvironmentRevisionContract, saveEnvironmentRevisionContract, rollBackEnvironmentRevisionContract,
   proposeEnvironmentRevisionContract, approveEnvironmentRevisionContract, declineEnvironmentRevisionContract,
   importEnvironmentContract, reimportEnvironmentContract,
@@ -29,6 +30,7 @@ import { procedurePolicyFor } from '@gitspace/protocol/teams';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { mintServiceToken, revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from './service-tokens.js';
+import { createServiceShare, revokeServiceShare, serviceSharesView } from './service-shares.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
 /** Cloud reads do not possess, materialize, or start an agent in the workspace; edits land in cloud state alone. A
@@ -262,6 +264,33 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
       return err(errors.OperationFailed({ operation: 'revoke service token', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  const serviceShares = server.implement(getWorkspaceServiceSharesContract).handler(async ({ input, errors }) => {
+    try {
+      const { projectId } = await authorityFor(input.spaceId);
+      return ok(await serviceSharesView(env, projectId, input.spaceId, input.hostname));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'read service shares', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const createShare = server.implement(createWorkspaceServiceShareContract).handler(async ({ input, errors }) => {
+    try {
+      const { projectId } = await authorityFor(input.spaceId);
+      return ok(await createServiceShare(env, {
+        projectId, spaceId: input.spaceId, hostname: input.hostname, mode: input.mode,
+        ttlSeconds: input.ttlSeconds, label: input.label, createdBy: principalId,
+      }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'create service share', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const revokeShare = server.implement(revokeWorkspaceServiceShareContract).handler(async ({ input, errors }) => {
+    try {
+      const { projectId } = await authorityFor(input.spaceId);
+      return ok(await revokeServiceShare(env, projectId, input.spaceId, input.hostname, input.shareId));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'revoke service share', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
   /** The project's revision store for a call to `path`, for a caller with a role in it (Owners lead every project) or
    * one whose account role the path's policy lets into every project (`ProcedurePolicy.team`: Admins with its
    * Instructions); the account policy has already refused a write the role does not allow. Anyone else reads and
@@ -359,6 +388,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   return {
     get, putBundle, setProfile, putValue, deleteValue, approve: approveExecution, revokeApproval, cancelRun, runLog, runChecks, runPhase,
     serviceTokens, mintServiceToken: mintToken, rotateServiceTokenKey: rotateKey, revokeServiceToken: revokeToken,
+    serviceShares, createServiceShare: createShare, revokeServiceShare: revokeShare,
     revisions: {
       list: listRevisions, get: getRevision, save: saveRevision, rollBack: rollBackRevision, propose: proposeRevision, approve: approveRevision, decline: declineRevision,
       import: importOnce, reimport,

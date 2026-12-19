@@ -4,6 +4,7 @@ import type { RuntimeService, RuntimeServiceCommand, RuntimeServiceResult } from
 import { Badge, Button } from '@gitspace/ui';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { ServiceShareControls } from './ServiceShareControls.js';
 
 type Inventory = Extract<RuntimeServiceResult, { op: 'list' }>['machines'];
 const serviceControls = {
@@ -86,7 +87,10 @@ export function RuntimeServices({ snapshot, machines: names }: { snapshot: Runti
           {machine.available && serviceControls[service.state].progress && <p role="status" className="text-xs text-muted-foreground">{serviceControls[service.state].progress}</p>}
           {service.ports.map(port => <div key={port.name} className="space-y-1 text-xs" aria-label={`${service.name} port ${port.name}`}>
             {service.ports.length > 1 && <p className="text-muted-foreground">Port {port.name}</p>}
-            {port.url && <a className="block break-all underline" href={port.url} target="_blank" rel="noopener noreferrer">{port.url} · Workspace URL · Private</a>}
+            {port.url && <div className="space-y-1">
+              <a className="block break-all underline" href={port.url} target="_blank" rel="noopener noreferrer">{port.url} · Workspace URL</a>
+              <ServiceShareControls spaceId={snapshot.workspaceId} url={port.url} />
+            </div>}
             {port.servedBy && <p className="text-muted-foreground">Workspace URL served by {port.servedBy}</p>}
             {port.machineUrl && <a className="block break-all underline" href={port.machineUrl} target="_blank" rel="noopener noreferrer">{port.machineUrl} · This machine · Private</a>}
           </div>)}

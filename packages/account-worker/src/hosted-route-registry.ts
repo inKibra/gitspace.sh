@@ -3,6 +3,7 @@ import { hostedServicePointerSchema, hostedServiceRouteSchema, hostedServiceUrlK
 import { HostedIngressCredentialSchema, ServiceIngressRouteSchema, serviceIngressMatches, type HostedIngressCredential, type IssuedServiceToken, type ServiceIngressRoute } from '@gitspace/protocol-environment';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { ManagedKeySchema, verifyingKeys, type ManagedIngressCredential, type ManagedKey, type ManagedRefreshRecord, type ManagedTokenRecord } from './service-tokens.js';
+import { ServiceShareModeSchema, type ServiceShareMode } from '@gitspace/protocol/service-access';
 
 interface HostedRouteRow extends Record<string, SqlStorageValue> {
   tenant: string;
@@ -49,6 +50,74 @@ interface ManagedRefreshRow extends Record<string, SqlStorageValue> {
   spent_at: string | null;
 }
 
+
+interface ServiceShareRow extends Record<string, SqlStorageValue> {
+  id: string;
+  tenant: string;
+  workspace_id: string;
+  mode: string;
+  token_hash: string | null;
+  repositories_json: string;
+  label: string | null;
+  created_by: string;
+  created_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
+interface ServiceShareKeyRow extends Record<string, SqlStorageValue> {
+  secret_hex: string;
+}
+
+interface ServiceShareTicketRow extends Record<string, SqlStorageValue> {
+  ticket: string;
+  share_id: string;
+  tenant: string;
+  workspace_id: string;
+  mode: string;
+  github_login: string | null;
+  state: string;
+  return_to: string;
+  expires_at: string;
+  used_at: string | null;
+}
+
+export interface StoredServiceShare {
+  id: string;
+  tenant: string;
+  workspaceId: string;
+  mode: ServiceShareMode;
+  repositories: string[];
+  label: string | null;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface ActivePublicShare {
+  id: string;
+  tenant: string;
+  workspaceId: string;
+  expiresAt: string | null;
+}
+
+export interface ActiveGitHubShare {
+  id: string;
+  tenant: string;
+  workspaceId: string;
+  repositories: string[];
+  expiresAt: string | null;
+}
+
+export interface ValidatedShareCookie {
+  shareId: string;
+  tenant: string;
+  workspaceId: string;
+  mode: 'link' | 'github';
+  githubLogin?: string;
+  expiresAt: string | null;
+}
 export interface ResolvedHostedRoute extends HostedServiceRoute {
   tenant: string;
 }
@@ -85,6 +154,9 @@ export interface HostedRouteTarget {
 
 export interface HostedRouteResolution extends HostedRouteTarget {
   ingress: HostedIngress | null;
+  publicShare: ActivePublicShare | null;
+  githubShare: ActiveGitHubShare | null;
+  hasLinkShares: boolean;
 }
 
 export type HostedIngressAdmission = { admitted: true; at: string } | { admitted: false; at: string; reason: string };
@@ -165,7 +237,38 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
           spent_at TEXT
         );
         CREATE INDEX IF NOT EXISTS managed_refresh_expiry ON managed_refresh(expires_at);
-        CREATE INDEX IF NOT EXISTS managed_refresh_family ON managed_refresh(family)
+        CREATE INDEX IF NOT EXISTS managed_refresh_family ON managed_refresh(family);
+        CREATE TABLE IF NOT EXISTS service_shares (
+          id TEXT PRIMARY KEY,
+          tenant TEXT NOT NULL,
+          workspace_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          token_hash TEXT,
+          repositories_json TEXT NOT NULL DEFAULT '[]',
+          label TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT,
+          revoked_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS service_shares_active ON service_shares(tenant, workspace_id, mode, revoked_at);
+        CREATE INDEX IF NOT EXISTS service_shares_token ON service_shares(token_hash);
+        CREATE TABLE IF NOT EXISTS service_share_keys (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          secret_hex TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS service_share_tickets (
+          ticket TEXT PRIMARY KEY,
+          share_id TEXT NOT NULL,
+          tenant TEXT NOT NULL,
+          workspace_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          github_login TEXT,
+          state TEXT NOT NULL,
+          return_to TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          used_at TEXT
+        )
       `);
     });
   }
@@ -224,15 +327,16 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
   resolve(method: string, pathname: string, now = new Date().toISOString()): HostedRouteResolution {
     const route = this.get(now);
     const offline = this.offline(now);
+    const shares = this.activeShareSummary(route, now);
     const row = this.ctx.storage.sql.exec<HostedIngressRow>('SELECT tenant, workspace_id, routes_json, credentials_json FROM ingress WHERE id=1').toArray()[0];
     const routes = row ? z.array(ServiceIngressRouteSchema).parse(JSON.parse(row.routes_json)) : [];
-    if (!row || !serviceIngressMatches(routes, method, pathname)) return { route, offline, ingress: null };
+    if (!row || !serviceIngressMatches(routes, method, pathname)) return { route, offline, ingress: null, ...shares };
     const stored = this.storedPointer();
-    if (stored && (stored.tenant !== row.tenant || stored.pointer.workspaceId !== row.workspace_id)) return { route, offline, ingress: null };
+    if (stored && (stored.tenant !== row.tenant || stored.pointer.workspaceId !== row.workspace_id)) return { route, offline, ingress: null, ...shares };
     const credentials: StoredIngressCredential[] = z.array(StoredIngressCredentialSchema).parse(JSON.parse(row.credentials_json));
     const managed = serviceIngressMatches(routes.filter(entry => entry.tokens), method, pathname) ? this.managedRow(row.tenant, row.workspace_id) : null;
     if (managed) credentials.push({ kind: 'managed', issuer: managed.issuer, keys: verifyingKeys(z.array(ManagedKeySchema).parse(JSON.parse(managed.keys_json)), now) });
-    return { route, offline, ingress: { tenant: row.tenant, workspaceId: row.workspace_id, credentials } };
+    return { route, offline, ingress: { tenant: row.tenant, workspaceId: row.workspace_id, credentials }, ...shares };
   }
 
   /**
@@ -409,6 +513,257 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
       workspaceId,
     );
     this.clearIngress(tenant, workspaceId);
+    this.clearShares(tenant, workspaceId, new Date().toISOString());
+  }
+
+  /** Returns the owning workspace for this hostname (from its pointer or active route), or null if unassigned. */
+  owner(now = new Date().toISOString()): { tenant: string; workspaceId: string } | null {
+    const stored = this.storedPointer();
+    if (stored) return { tenant: stored.tenant, workspaceId: stored.pointer.workspaceId };
+    const route = this.get(now);
+    return route ? { tenant: route.tenant, workspaceId: route.workspaceId } : null;
+  }
+
+  createShare(input: {
+    id: string;
+    tenant: string;
+    workspaceId: string;
+    mode: ServiceShareMode;
+    tokenHash: string | null;
+    repositories: string[];
+    label: string | null;
+    createdBy: string;
+    createdAt: string;
+    expiresAt: string | null;
+  }): StoredServiceShare {
+    const current = this.owner(input.createdAt);
+    if (!current || current.tenant !== input.tenant || current.workspaceId !== input.workspaceId) {
+      throw new Error('This service URL does not belong to this workspace');
+    }
+    if (input.expiresAt !== null && input.expiresAt <= input.createdAt) {
+      throw new Error('Share expiry must be in the future');
+    }
+    this.ctx.storage.transactionSync(() => {
+      // Public and GitHub modes are single-active-policy per hostname: creating a new one supersedes any earlier one.
+      if (input.mode === 'public' || input.mode === 'github') {
+        this.ctx.storage.sql.exec(
+          'UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND mode=? AND revoked_at IS NULL',
+          input.createdAt, input.tenant, input.workspaceId, input.mode,
+        );
+      }
+      this.ctx.storage.sql.exec(
+        `INSERT INTO service_shares(id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        input.id, input.tenant, input.workspaceId, input.mode, input.tokenHash,
+        JSON.stringify(input.repositories), input.label, input.createdBy, input.createdAt, input.expiresAt,
+      );
+    });
+    return {
+      id: input.id, tenant: input.tenant, workspaceId: input.workspaceId, mode: input.mode,
+      repositories: input.repositories, label: input.label, createdBy: input.createdBy,
+      createdAt: input.createdAt, expiresAt: input.expiresAt, revokedAt: null,
+    };
+  }
+
+  listShares(tenant: string, workspaceId: string, now = new Date().toISOString()): StoredServiceShare[] {
+    const current = this.owner(now);
+    if (!current || current.tenant !== tenant || current.workspaceId !== workspaceId) return [];
+    return this.ctx.storage.sql.exec<ServiceShareRow>(
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+       FROM service_shares
+       WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+       ORDER BY created_at DESC`,
+      tenant, workspaceId, now,
+    ).toArray().map(row => this.parseShareRow(row));
+  }
+
+  revokeShare(tenant: string, workspaceId: string, shareId: string, revokedAt = new Date().toISOString()): boolean {
+    return this.ctx.storage.sql.exec(
+      'UPDATE service_shares SET revoked_at=? WHERE id=? AND tenant=? AND workspace_id=? AND revoked_at IS NULL RETURNING id',
+      revokedAt, shareId, tenant, workspaceId,
+    ).toArray().length > 0;
+  }
+
+  clearShares(tenant: string, workspaceId: string, revokedAt = new Date().toISOString()): void {
+    this.ctx.storage.sql.exec(
+      'UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL',
+      revokedAt, tenant, workspaceId,
+    );
+    this.ctx.storage.sql.exec('DELETE FROM service_share_tickets WHERE tenant=? AND workspace_id=?', tenant, workspaceId);
+  }
+
+  /** Returns the active GitHub share for this hostname regardless of caller auth (used by the public sign-in gate). */
+  activeGitHubShare(tenant: string, now = new Date().toISOString()): ActiveGitHubShare | null {
+    const current = this.owner(now);
+    if (!current || current.tenant !== tenant) return null;
+    const row = this.ctx.storage.sql.exec<ServiceShareRow>(
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+       FROM service_shares
+       WHERE tenant=? AND workspace_id=? AND mode='github' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+       ORDER BY created_at DESC LIMIT 1`,
+      tenant, current.workspaceId, now,
+    ).toArray()[0];
+    if (!row) return null;
+    const parsed = this.parseShareRow(row);
+    return { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt };
+  }
+
+  /** Redeems a link-share token hash into a signed HttpOnly cookie value scoped to this hostname. */
+  async redeemLinkShare(tenant: string, tokenHash: string, now = new Date().toISOString()): Promise<{ cookie: string; maxAgeSeconds: number; shareId: string; workspaceId: string } | null> {
+    const current = this.owner(now);
+    if (!current || current.tenant !== tenant) return null;
+    const row = this.ctx.storage.sql.exec<ServiceShareRow>(
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+       FROM service_shares
+       WHERE tenant=? AND workspace_id=? AND mode='link' AND token_hash=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+       LIMIT 1`,
+      tenant, current.workspaceId, tokenHash, now,
+    ).toArray()[0];
+    if (!row) return null;
+    const nowMs = Date.parse(now);
+    const expMs = row.expires_at ? Date.parse(row.expires_at) : nowMs + 7 * 24 * 60 * 60_000;
+    const maxAgeSeconds = Math.max(1, Math.floor((expMs - nowMs) / 1000));
+    const cookie = await this.signShareCookie({ shareId: row.id, mode: 'link', workspaceId: row.workspace_id, exp: expMs });
+    return { cookie, maxAgeSeconds, shareId: row.id, workspaceId: row.workspace_id };
+  }
+
+  /** Mints a 60s one-time ticket after GitHub repo read verification on the account origin. */
+  issueGitHubShareTicket(input: { tenant: string; shareId: string; workspaceId: string; githubLogin: string; state: string; returnTo: string; now?: string }): string {
+    const now = input.now ?? new Date().toISOString();
+    const active = this.activeGitHubShare(input.tenant, now);
+    if (!active || active.id !== input.shareId || active.workspaceId !== input.workspaceId) {
+      throw new Error('GitHub sharing is no longer active for this service');
+    }
+    const ticket = crypto.randomUUID();
+    const expiresAt = new Date(Date.parse(now) + 60_000).toISOString();
+    this.ctx.storage.sql.exec('DELETE FROM service_share_tickets WHERE expires_at<=? OR used_at IS NOT NULL', now);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO service_share_tickets(ticket, share_id, tenant, workspace_id, mode, github_login, state, return_to, expires_at, used_at)
+       VALUES (?, ?, ?, ?, 'github', ?, ?, ?, ?, NULL)`,
+      ticket, input.shareId, input.tenant, input.workspaceId, input.githubLogin, input.state, input.returnTo, expiresAt,
+    );
+    return ticket;
+  }
+
+  /** Redeems a one-time GitHub share ticket on the service hostname into a signed cookie. */
+  async redeemGitHubShareTicket(tenant: string, ticket: string, state: string | null, now = new Date().toISOString()): Promise<{ cookie: string; maxAgeSeconds: number; returnTo: string } | null> {
+    if (!ticket || !state) return null;
+    const row = this.ctx.storage.sql.exec<ServiceShareTicketRow>(
+      `UPDATE service_share_tickets SET used_at=?
+       WHERE ticket=? AND tenant=? AND state=? AND used_at IS NULL AND expires_at>?
+       RETURNING ticket, share_id, tenant, workspace_id, mode, github_login, state, return_to, expires_at, used_at`,
+      now, ticket, tenant, state, now,
+    ).toArray()[0];
+    if (!row) return null;
+    const active = this.activeGitHubShare(tenant, now);
+    if (!active || active.id !== row.share_id || active.workspaceId !== row.workspace_id) return null;
+    const nowMs = Date.parse(now);
+    const shareExpMs = active.expiresAt ? Date.parse(active.expiresAt) : Infinity;
+    // GitHub-verified cookies cap at 8 hours (same as member service sessions) or the share's expiry, whichever is sooner.
+    const expMs = Math.min(nowMs + 8 * 60 * 60_000, shareExpMs);
+    const maxAgeSeconds = Math.max(1, Math.floor((expMs - nowMs) / 1000));
+    const cookie = await this.signShareCookie({ shareId: row.share_id, mode: 'github', workspaceId: row.workspace_id, ...(row.github_login ? { githubLogin: row.github_login } : {}), exp: expMs });
+    return { cookie, maxAgeSeconds, returnTo: row.return_to };
+  }
+
+  /** Verifies a signed share cookie and checks live in SQLite that the underlying share has not been revoked or expired. */
+  async validateShareCookie(tenant: string, cookieValue: string | null, now = new Date().toISOString()): Promise<ValidatedShareCookie | null> {
+    if (!cookieValue) return null;
+    const dot = cookieValue.indexOf('.');
+    if (dot <= 0) return null;
+    const payloadB64 = cookieValue.slice(0, dot);
+    const sigHex = cookieValue.slice(dot + 1);
+    if (!/^[a-f0-9]{64}$/u.test(sigHex)) return null;
+    const expected = await this.hmacHex(payloadB64);
+    if (!timingSafeEqualHex(sigHex, expected)) return null;
+    let parsed: { shareId: string; mode: 'link' | 'github'; workspaceId: string; githubLogin?: string; exp: number };
+    try {
+      const decoded = atob(payloadB64.replaceAll('-', '+').replaceAll('_', '/'));
+      parsed = z.object({
+        shareId: z.string().min(1),
+        mode: z.enum(['link', 'github']),
+        workspaceId: z.string().min(1),
+        githubLogin: z.string().min(1).optional(),
+        exp: z.number().int(),
+      }).parse(JSON.parse(decoded));
+    } catch { return null; }
+    if (parsed.exp <= Date.parse(now)) return null;
+    const current = this.owner(now);
+    if (!current || current.tenant !== tenant || current.workspaceId !== parsed.workspaceId) return null;
+    const row = this.ctx.storage.sql.exec<ServiceShareRow>(
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+       FROM service_shares
+       WHERE id=? AND tenant=? AND workspace_id=? AND mode=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+       LIMIT 1`,
+      parsed.shareId, tenant, parsed.workspaceId, parsed.mode, now,
+    ).toArray()[0];
+    if (!row) return null;
+    return {
+      shareId: row.id, tenant: row.tenant, workspaceId: row.workspace_id, mode: parsed.mode,
+      ...(parsed.githubLogin ? { githubLogin: parsed.githubLogin } : {}),
+      expiresAt: row.expires_at,
+    };
+  }
+
+  private activeShareSummary(route: ResolvedHostedRoute | null, now: string): Pick<HostedRouteResolution, 'publicShare' | 'githubShare' | 'hasLinkShares'> {
+    const stored = this.storedPointer();
+    const tenant = stored?.tenant ?? route?.tenant ?? null;
+    const workspaceId = stored?.pointer.workspaceId ?? route?.workspaceId ?? null;
+    if (!tenant || !workspaceId) return { publicShare: null, githubShare: null, hasLinkShares: false };
+    const rows = this.ctx.storage.sql.exec<ServiceShareRow>(
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+       FROM service_shares
+       WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+       ORDER BY created_at DESC`,
+      tenant, workspaceId, now,
+    ).toArray();
+    let publicShare: ActivePublicShare | null = null;
+    let githubShare: ActiveGitHubShare | null = null;
+    let hasLinkShares = false;
+    for (const row of rows) {
+      const parsed = this.parseShareRow(row);
+      if (parsed.mode === 'public' && !publicShare) publicShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, expiresAt: parsed.expiresAt };
+      else if (parsed.mode === 'github' && !githubShare) githubShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt };
+      else if (parsed.mode === 'link') hasLinkShares = true;
+    }
+    return { publicShare, githubShare, hasLinkShares };
+  }
+
+  private parseShareRow(row: ServiceShareRow): StoredServiceShare {
+    return {
+      id: row.id,
+      tenant: row.tenant,
+      workspaceId: row.workspace_id,
+      mode: ServiceShareModeSchema.parse(row.mode),
+      repositories: z.array(z.string()).parse(JSON.parse(row.repositories_json)),
+      label: row.label,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+    };
+  }
+
+  private shareSecretHex(): string {
+    const existing = this.ctx.storage.sql.exec<ServiceShareKeyRow>('SELECT secret_hex FROM service_share_keys WHERE id=1').toArray()[0];
+    if (existing) return existing.secret_hex;
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    this.ctx.storage.sql.exec('INSERT OR IGNORE INTO service_share_keys(id, secret_hex) VALUES (1, ?)', hex);
+    return this.ctx.storage.sql.exec<ServiceShareKeyRow>('SELECT secret_hex FROM service_share_keys WHERE id=1').toArray()[0]!.secret_hex;
+  }
+
+  private async hmacHex(data: string): Promise<string> {
+    const keyBytes = new Uint8Array(this.shareSecretHex().match(/../gu)!.map(pair => Number.parseInt(pair, 16)));
+    const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+    return [...sig].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  private async signShareCookie(payload: { shareId: string; mode: 'link' | 'github'; workspaceId: string; githubLogin?: string; exp: number }): Promise<string> {
+    const encoded = btoa(JSON.stringify(payload)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+    const sig = await this.hmacHex(encoded);
+    return `${encoded}.${sig}`;
   }
 
   private managedRow(tenant: string, workspaceId: string): ManagedRow | undefined {
@@ -463,4 +818,11 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
       route.leaseExpiresAt,
     );
   }
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }

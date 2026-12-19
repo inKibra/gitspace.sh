@@ -585,6 +585,9 @@ export const PROCEDURE_POLICY = {
   'environment.mintServiceToken': environment,
   'environment.rotateServiceTokenKey': environment,
   'environment.revokeServiceToken': environment,
+  'environment.serviceShares': visible,
+  'environment.createServiceShare': workspaceWrite,
+  'environment.revokeServiceShare': workspaceWrite,
   // A Lead saves, rolls back and decides proposals (`project.settings`), and so do Owners and Admins in every project,
   // members of it or not (`whyInstructions`); anyone with a role in the project reads and proposes, which the handler
   // checks (Q-E8).
