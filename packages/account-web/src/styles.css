@@ -5,8 +5,8 @@
    product components compose Fluid parts with Tailwind utilities and never
    style inside them. */
 
-html, body, #root { height: 100%; }
-body { overflow: hidden; }
+html:has(.gitspace-shell), body:has(.gitspace-shell), #root:has(.gitspace-shell) { height: 100%; }
+body:has(.gitspace-shell) { overflow: hidden; }
 
 /* ── Shell ── */
 /* The shell follows the visual viewport and always protects the top notch.
@@ -28,9 +28,9 @@ body { overflow: hidden; }
 @media (pointer: coarse) {
   /* Fluid's document min-height: 100vh uses the large viewport. A full-screen
      app must not leave that document available for focus/scroll anchoring. */
-  html, body, #root { min-height: 0; }
-  html { overflow: hidden; }
-  body { position: fixed; inset: 0; }
+  html:has(.gitspace-shell), body:has(.gitspace-shell), #root:has(.gitspace-shell) { min-height: 0; }
+  html:has(.gitspace-shell) { overflow: hidden; }
+  body:has(.gitspace-shell) { position: fixed; inset: 0; }
   .gitspace-shell {
     position: absolute;
     top: var(--app-viewport-top, 0px);
