@@ -546,18 +546,22 @@ export function createRuntimeTools(services: ToolServices, operations: JobServic
     // A model's call is checked against the advertised schema (steps required) before it runs. A recovered call runs
     // with its recorded arguments only, and one recorded before plans had steps has none: it proposes a Markdown-only plan.
     const args = parseToolArguments('propose_plan', RecordedProposePlanArgumentsSchema, input);
-    // Steps are stored with their blocks' literal colours as theme colours.
+    // Prompt and steps are stored with their blocks' literal colours as theme colours.
+    const prompt = mapBlockColours(args.prompt);
     const steps = args.steps?.map(step => ({ ...step, detail: mapBlockColours(step.detail) }));
-    const issues = (steps ?? []).flatMap((step, index) => validateMarkdownBlocks(step.detail).map(issue => `steps/${index}/detail: ${issue.path}: ${issue.message}`));
-    if (issues.length > 0) throw new Error(`The plan's steps hold invalid blocks:\n${issues.join('\n')}`);
+    const issues = [
+      ...validateMarkdownBlocks(prompt).map(issue => `prompt: ${issue.path}: ${issue.message}`),
+      ...(steps ?? []).flatMap((step, index) => validateMarkdownBlocks(step.detail).map(issue => `steps/${index}/detail: ${issue.path}: ${issue.message}`)),
+    ];
+    if (issues.length > 0) throw new Error(`The plan holds invalid blocks:\n${issues.join('\n')}`);
     // The proposal is recorded once per task: a rerun of the call finds its question and leaves the plan as it is.
     const id = await api.memo('gitspace.question', `question:${api.taskId}`, context);
     await api.commit(async tx => {
-      await postQuestion(tx, { id, conversationId: String(api.conversationId), kind: 'approval', prompt: args.prompt, choices: args.choices });
+      await postQuestion(tx, { id, conversationId: String(api.conversationId), kind: 'approval', prompt, choices: args.choices });
       const plan = await tx.doc(PlanDoc, api.conversationId);
       if (plan.questionId === id) return;
       if (plan.status === 'approved') plan.approved = { text: plan.text, steps: (plan.steps ?? []).map(step => ({ ...step, where: [...step.where], requirementIds: [...step.requirementIds] })) };
-      plan.text = args.prompt; plan.steps = (steps ?? []).map((step): RuntimePlanStep => ({ ...step, status: 'pending' })); plan.status = 'proposed'; plan.questionId = id;
+      plan.text = prompt; plan.steps = (steps ?? []).map((step): RuntimePlanStep => ({ ...step, status: 'pending' })); plan.status = 'proposed'; plan.questionId = id;
     }, context);
     return questionPosted(id, 'your plan for approval');
   } }));

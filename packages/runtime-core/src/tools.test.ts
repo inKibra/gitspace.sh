@@ -1003,3 +1003,35 @@ test('one line of JSON past the cap is kept and shown indented, so lines page it
     expect(JSON.parse(outcome.value[0].text)).toEqual(value);
   } finally { await harness.close(BACKGROUND_CONTEXT); }
 }, 5000);
+
+test('propose_plan rejects invalid gitspace-ui blocks in prompt and accepts valid FlowMap blocks', async () => {
+  const badPrompt = [
+    'Plan overview:',
+    '```gitspace-ui FlowMap id=bad-flow',
+    '{"title":"Oops","nodes":[{"id":"a"}],"edges":[]}',
+    '```',
+  ].join('\n');
+  const goodPrompt = [
+    'Plan overview:',
+    '```gitspace-ui FlowMap id=good-flow',
+    '{"areas":[{"id":"a","name":"API","group":"api"},{"id":"b","name":"DB","group":"db"}],"paths":[{"id":"p1","from":"a","to":"b","label":"query","state":"added"}],"steps":[{"paths":["p1"],"from":"a","to":"b","caption":"API queries DB"}]}',
+    '```',
+  ].join('\n');
+  const step = { id: 's1', title: 'Step 1', detail: 'Do it.' };
+  const { harness, root } = await registered([
+    [call('propose_plan', { prompt: badPrompt, choices: ['Approve', 'Reject'], steps: [step] }, 'bad-plan')],
+    [call('propose_plan', { prompt: goodPrompt, choices: ['Approve', 'Reject'], steps: [step] }, 'good-plan')],
+  ], async input => completed(input));
+  try {
+    await root.submit({ type: 'input', content: 'Propose a plan with a FlowMap.' }, BACKGROUND_CONTEXT);
+    await root.waitForIdle(withAbortSignal(AbortSignal.timeout(5000), BACKGROUND_CONTEXT));
+    const messages = (await root.context(BACKGROUND_CONTEXT)).messages;
+    const bad = resultOf(messages, 'bad-plan');
+    const good = resultOf(messages, 'good-plan');
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.content)).toContain('prompt:');
+    expect(JSON.stringify(bad.content)).toContain('unknown prop of FlowMap');
+    expect(good.isError).toBe(false);
+    expect((await harness.snapshot(PlanDoc, root.id, BACKGROUND_CONTEXT))?.text).toContain('good-flow');
+  } finally { await harness.close(BACKGROUND_CONTEXT); }
+}, 5000);
