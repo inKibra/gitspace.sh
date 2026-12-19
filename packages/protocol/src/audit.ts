@@ -260,6 +260,8 @@ export const PROCEDURE_AUDIT = {
   'people.connections': null,
   'people.revoke': team,
   'people.notices': null,
+  'people.stars': null,
+  'people.setStar': resource,
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),

@@ -1,10 +1,11 @@
 // Global Cmd+K / Ctrl+K command palette: instant fuzzy search across projects, workspaces/sessions, branches and PRs,
 // plus inline "Ask GitSpace" Q&A backed by `rpcClient.assistant.ask` (same engine as @GitSpace in Slack).
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CornerDownLeft, Folder, MessageChatSquare, SearchMd, Stars02, XClose } from '@untitledui/icons';
+import { CornerDownLeft, Folder, MessageChatSquare, SearchMd, Star01, Stars02, XClose } from '@untitledui/icons';
 import type { SidebarProject, SidebarWorkspace } from './AppSidebar.js';
 import type { AppView, SettingsPageId } from './routes.js';
 import { rpcClient } from './rpc-client.js';
+import { usePersonalStars } from './personal-stars.js';
 
 export interface AssistantAskFn {
   (input: { question: string; thread?: string | null; projectId?: string | null }): Promise<{
@@ -25,6 +26,8 @@ export interface CommandKModalProps {
   onSelectWorkspace: (projectId: string, workspaceId: string) => void;
   onNavigateView?: (view: AppView) => void;
   onOpenSettings?: (page?: SettingsPageId) => void;
+  /** Optional custom placeholder when opened from the tab strip's + button. */
+  placeholder?: string;
   /** Injectable for tests; defaults to `rpcClient.assistant.ask`. */
   askAssistant?: AssistantAskFn;
 }
@@ -119,8 +122,10 @@ export function CommandKModal({
   onSelectWorkspace,
   onNavigateView,
   onOpenSettings,
+  placeholder,
   askAssistant = defaultAsk,
 }: CommandKModalProps) {
+  const { isStarred } = usePersonalStars();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mode, setMode] = useState<'search' | 'ask'>('search');
@@ -155,7 +160,7 @@ export function CommandKModal({
         const prTokens = prs.map((n) => `#${n} pr ${n}`).join(' ');
         const score = matchScore(trimmed, [workspace.name, workspace.branch, project.name, workspace.phase ?? '', prTokens, workspace.id]);
         if (score === 0) continue;
-        const boost = (workspace.id === currentWorkspaceId ? 2 : 0) + (project.id === currentProjectId ? 1 : 0);
+        const boost = (isStarred(workspace.id) ? 6 : 0) + (workspace.id === currentWorkspaceId ? 2 : 0) + (project.id === currentProjectId ? 1 : 0);
         out.push({ kind: 'workspace', id: `ws:${workspace.id}`, projectId: project.id, projectName: project.name, workspace, prs, score: score + boost });
       }
       const pScore = matchScore(trimmed, [project.name, project.id, 'project']);
@@ -188,7 +193,7 @@ export function CommandKModal({
       return [...limited, askItem];
     }
     return limited;
-  }, [projects, query, currentProjectId, currentWorkspaceId]);
+  }, [projects, query, currentProjectId, currentWorkspaceId, isStarred]);
 
   useEffect(() => {
     setSelectedIndex((idx) => (results.length === 0 ? 0 : Math.min(idx, results.length - 1)));
@@ -294,7 +299,7 @@ export function CommandKModal({
                 }
               }
             }}
-            placeholder={mode === 'ask' ? 'Ask a follow-up question…' : 'Search workspaces, branches, PRs, or ask GitSpace…'}
+            placeholder={mode === 'ask' ? 'Ask a follow-up question…' : (placeholder ?? 'Search workspaces, branches, PRs, or ask GitSpace…')}
             aria-label="Search or ask GitSpace"
             className="min-w-0 flex-1 bg-transparent text-body text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
@@ -359,6 +364,7 @@ export function CommandKModal({
                           <MessageChatSquare className="shrink-0 text-muted-foreground" width={15} height={15} strokeWidth={1.5} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
+                              {isStarred(item.workspace.id) ? <Star01 width={12} height={12} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" /> : null}
                               <span className="truncate font-medium">{item.workspace.name}</span>
                               {item.workspace.phase ? (
                                 <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">

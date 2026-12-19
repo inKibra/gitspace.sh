@@ -601,6 +601,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       }
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_journals(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,journal_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_goals(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,goal_json TEXT NOT NULL)');
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_stars(principal_id TEXT NOT NULL, workspace_id TEXT NOT NULL, starred_at INTEGER NOT NULL, PRIMARY KEY(principal_id, workspace_id))');
+      this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
         const legacy = LegacyWaitingOnSchema.safeParse(JSON.parse(row.waiting_json));
@@ -1711,10 +1713,30 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_handles WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,
     ).toArray().length > 0;
+  }
+
+  starredWorkspaces(principalId: string): string[] {
+    return this.ctx.storage.sql.exec<{ workspace_id: string }>(
+      'SELECT workspace_id FROM workspace_stars WHERE principal_id=? ORDER BY starred_at DESC',
+      principalId,
+    ).toArray().map(row => row.workspace_id);
+  }
+
+  setWorkspaceStar(principalId: string, workspaceId: string, starred: boolean): string[] {
+    if (starred) {
+      this.ctx.storage.sql.exec(
+        'INSERT INTO workspace_stars(principal_id, workspace_id, starred_at) VALUES(?, ?, ?) ON CONFLICT(principal_id, workspace_id) DO UPDATE SET starred_at=excluded.starred_at',
+        principalId, workspaceId, Date.now(),
+      );
+    } else {
+      this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE principal_id=? AND workspace_id=?', principalId, workspaceId);
+    }
+    return this.starredWorkspaces(principalId);
   }
 
   /** A workspace's project, when `viewer` sees that project; null for a workspace the directory does not place or one in

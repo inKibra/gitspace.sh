@@ -8,7 +8,7 @@ import { serverRpc } from 'result-rpc/server';
 import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
 import {
   listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract,
-  listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract,
+  listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract, listPersonalStarsContract, setPersonalStarContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
   listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
@@ -209,6 +209,14 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try { return ok(await vault.principalNotices(actor.principalId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
+  const stars = server.implement(listPersonalStarsContract).handler(async ({ errors }) => {
+    try { return ok({ workspaceIds: await index.starredWorkspaces(actor.principalId) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read stars', message: message(error) })); }
+  });
+  const setStar = server.implement(setPersonalStarContract).handler(async ({ input, errors }) => {
+    try { return ok({ workspaceIds: await index.setWorkspaceStar(actor.principalId, input.workspaceId, input.starred) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'update star', message: message(error) })); }
+  });
 
   /** Creates a bot: its project roles are checked first, its Git identity (`<handle>@bots.<account host>`) is seeded
    * under its new principal id so its first turn commits as it, then the vault creates it, then it joins its projects. */
@@ -371,7 +379,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
 
   return {
-    people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices },
+    people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar },
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },

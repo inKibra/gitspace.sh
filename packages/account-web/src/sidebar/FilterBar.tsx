@@ -49,7 +49,7 @@ export function FilterBar({ projects, items, everyItem, filter, onFilter, groupB
     <div role="group" aria-label="Filter workspaces" className="flex flex-wrap items-center gap-1 px-2">
       {FILTERS.map((option) => {
         const pressed = option.id === filter;
-        const tone = option.id === 'needs-you' ? STATUS_COLOR.orange : option.id === 'running' ? STATUS_COLOR.green : null;
+        const tone = option.id === 'needs-you' ? STATUS_COLOR.orange : option.id === 'running' ? STATUS_COLOR.green : option.id === 'starred' ? '#f59e0b' : null;
         return <button type="button" key={option.id} aria-pressed={pressed} onClick={() => onFilter(option.id)}
           className={`inline-flex h-6 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition-colors duration-150 ${pressed ? 'bg-active text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground'}`}>
           {tone ? <span className="size-1.5 rounded-full" style={{ background: tone }} /> : null}

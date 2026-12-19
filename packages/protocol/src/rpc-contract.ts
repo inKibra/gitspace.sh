@@ -2563,6 +2563,18 @@ export const listPrincipalNoticesContract = gitspaceRpc
   .output(wire.array(PrincipalNoticeCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
+export const listPersonalStarsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ workspaceIds: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+export const setPersonalStarContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ workspaceId: wire.string, starred: wire.boolean }))
+  .output(wire.object({ workspaceIds: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** One open Needs-you row that no workspace owns (TEAMS-DESIGN §4), shown to the people it is for when read. `since`: when
  * it opened; `updatedAt`: its latest raise; `count`: how many times it was raised while open. `automation`: an
  * automation's runs are failing; `runId` and `outcome` are the latest failed run's; `enabledBy` is who last enabled,
@@ -4489,7 +4501,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     },
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
-  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
+  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
