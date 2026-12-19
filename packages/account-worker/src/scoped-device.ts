@@ -99,6 +99,9 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'environment.get': spaceTarget,
   'environment.runLog': spaceTarget,
   'environment.serviceTokens': spaceTarget,
+  'environment.serviceShares': spaceTarget,
+  'environment.createServiceShare': spaceTarget,
+  'environment.revokeServiceShare': spaceTarget,
   'environment.revisions.list': projectTarget,
   'environment.revisions.get': projectTarget,
   // Inspector reads and workspace mutations (transcripts, diffs, files, artifacts, guides, goals, journals, reviews).

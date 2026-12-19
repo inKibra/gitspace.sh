@@ -26,6 +26,7 @@ import { TranscriptChunkCodec, TranscriptPageCodec, TranscriptContentPageCodec, 
 import { DRIVE_FILE_MAX_BYTES } from './artifact-storage.js';
 import { AUDIT_GROUPS } from './audit.js';
 import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
+import { CreateServiceShareResultSchema, ServiceShareModeSchema, ServiceSharesViewSchema } from './service-access.js';
 import {
   ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
   RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
@@ -1479,6 +1480,36 @@ export const revokeWorkspaceServiceTokenContract = gitspaceRpc
   .procedure()
   .input(wire.object({ spaceId: wire.string, service: wire.string, url: wire.string, tokenId: wire.string }))
   .output(runtimeWire(ServiceTokensViewSchema, 'gitspace/service-tokens/v1'))
+  .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Active shares (public lease, share links, GitHub repo access) for one workspace service URL. */
+export const getWorkspaceServiceSharesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ spaceId: wire.string, hostname: wire.string }))
+  .output(runtimeWire(ServiceSharesViewSchema, 'gitspace/service-shares/v1'))
+  .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Grants a time-bounded share on a workspace service URL (public open lease, private share link, or GitHub repo access). */
+export const createWorkspaceServiceShareContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    spaceId: wire.string,
+    hostname: wire.string,
+    mode: runtimeWire(ServiceShareModeSchema, 'gitspace/service-share-mode/v1'),
+    ttlSeconds: wire.optional(wire.nullable(wire.number)),
+    label: wire.optional(wire.nullable(wire.string)),
+  }))
+  .output(runtimeWire(CreateServiceShareResultSchema, 'gitspace/service-share-created/v1'))
+  .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Immediately revokes one share on a workspace service URL; any active cookies for it stop verifying at once. */
+export const revokeWorkspaceServiceShareContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ spaceId: wire.string, hostname: wire.string, shareId: wire.string }))
+  .output(runtimeWire(ServiceSharesViewSchema, 'gitspace/service-shares/v1'))
   .errors({ EnvironmentFailure: rpcErrors.environmentFailure, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -4356,6 +4387,9 @@ export const gitspaceContract = gitspaceRpc.contract({
     mintServiceToken: mintWorkspaceServiceTokenContract,
     rotateServiceTokenKey: rotateWorkspaceServiceTokenKeyContract,
     revokeServiceToken: revokeWorkspaceServiceTokenContract,
+    serviceShares: getWorkspaceServiceSharesContract,
+    createServiceShare: createWorkspaceServiceShareContract,
+    revokeServiceShare: revokeWorkspaceServiceShareContract,
     revisions: {
       list: listEnvironmentRevisionsContract, get: getEnvironmentRevisionContract, save: saveEnvironmentRevisionContract, rollBack: rollBackEnvironmentRevisionContract,
       propose: proposeEnvironmentRevisionContract, approve: approveEnvironmentRevisionContract, decline: declineEnvironmentRevisionContract,

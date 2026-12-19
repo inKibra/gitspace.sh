@@ -12,7 +12,7 @@ export function stripGitSpaceCredentials(headers: Headers): void {
   if (cookies === null) return;
   const retained = cookies.split(';').filter(cookie => {
     const name = cookie.trim().split('=', 1)[0];
-    return name !== '__Host-gitspace-service' && name !== '__Host-gitspace-service-state';
+    return name !== '__Host-gitspace-service' && name !== '__Host-gitspace-service-state' && name !== '__Host-gitspace-service-share';
   }).map(cookie => cookie.trim()).filter(Boolean);
   if (retained.length) headers.set('cookie', retained.join('; '));
   else headers.delete('cookie');
@@ -54,3 +54,43 @@ export function verifyServiceAssertion(input: { header: string | null; publicKey
     return ed25519.verify(credentialProtocolBase64.decode(signature), serviceAssertionPayload(body), credentialProtocolBase64.decode(input.publicKey)) ? body : null;
   } catch { return null; }
 }
+
+export const SERVICE_SHARE_COOKIE = '__Host-gitspace-service-share';
+export const SERVICE_SHARE_MODES = ['public', 'link', 'github'] as const;
+export const ServiceShareModeSchema = z.enum(SERVICE_SHARE_MODES);
+export type ServiceShareMode = z.infer<typeof ServiceShareModeSchema>;
+/** Hard upper bounds for service share leases. Public open leases are strictly short-lived. */
+export const SERVICE_SHARE_MAX_PUBLIC_TTL_S = 4 * 60 * 60;
+export const SERVICE_SHARE_DEFAULT_PUBLIC_TTL_S = 60 * 60;
+export const SERVICE_SHARE_MAX_LINK_TTL_S = 7 * 24 * 60 * 60;
+export const SERVICE_SHARE_DEFAULT_LINK_TTL_S = 24 * 60 * 60;
+export const SERVICE_SHARE_MAX_GITHUB_TTL_S = 7 * 24 * 60 * 60;
+
+export const ServiceShareViewSchema = z.object({
+  id: z.string().min(1),
+  hostname: z.string().min(1),
+  mode: ServiceShareModeSchema,
+  createdAt: z.string().datetime(),
+  createdBy: z.string().min(1),
+  expiresAt: z.string().datetime().nullable(),
+  revokedAt: z.string().datetime().nullable(),
+  repositories: z.array(z.string().min(1)),
+  label: z.string().max(120).nullable(),
+  /** Direct URL for public/github shares; one-time redemption URL returned only when a link share is created. */
+  shareUrl: z.string().url().nullable(),
+}).strict();
+export type ServiceShareView = z.infer<typeof ServiceShareViewSchema>;
+
+export const ServiceSharesViewSchema = z.object({
+  hostname: z.string().min(1),
+  url: z.string().url(),
+  repositories: z.array(z.string().min(1)),
+  shares: z.array(ServiceShareViewSchema),
+}).strict();
+export type ServiceSharesView = z.infer<typeof ServiceSharesViewSchema>;
+
+export const CreateServiceShareResultSchema = z.object({
+  share: ServiceShareViewSchema,
+  view: ServiceSharesViewSchema,
+}).strict();
+export type CreateServiceShareResult = z.infer<typeof CreateServiceShareResultSchema>;
