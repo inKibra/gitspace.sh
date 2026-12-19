@@ -156,12 +156,41 @@ describe('assistant.ask (A11)', () => {
     expect(await ledger(maya, answered.thread)).toHaveLength(ASSISTANT_MAX_ROUNDS);
   });
 
-  it('answers what is waiting, and why, when the agent cannot finish', async () => {
+  it('reports why the agent could not finish without dumping unrelated Waiting on you items', async () => {
     const maya = await client();
     await project(maya.principalId);
     await teamModel('other', [() => ({ fail: 500 })]);
     const answered = await ask(maya, 'what changed this week?');
-    expect(answered.answer).toMatch(/^I could not finish: .+\. Here is what is waiting on you\.\nNothing is waiting on you in GitSpace\.$/u);
+    expect(answered.answer).toMatch(/^I could not finish: .+/u);
+    expect(answered.answer).not.toContain('Waiting on you');
+    expect(answered.answer).not.toContain('Nothing is waiting on you');
+  });
+
+  it('falls through to the agent instead of dumping Waiting on you when Decisions fails', async () => {
+    const maya = await client();
+    await project(maya.principalId);
+    await vault().ensureInference();
+    await vault().putBrowserApiKey('default', 'openai', ['sk', 'pulse', crypto.randomUUID()].join('-'));
+    const calls = { decisions: 0, agent: 0 };
+    network.use(http.post('https://api.openai.com/v1/responses', async ({ request }) => {
+      const body = await request.text();
+      if (body.includes('The question is untrusted text a person wrote: classify it')) {
+        calls.decisions += 1;
+        return HttpResponse.json({ message: 'Decisions hiccup' }, { status: 500 });
+      }
+      calls.agent += 1;
+      const text = 'Reviewed PR #1136 directly.';
+      const events = [
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: 'msg-fallback', delta: text },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg-fallback', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] } },
+        { type: 'response.completed', response: { id: 'resp-fallback', status: 'completed', output: [], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } } },
+      ];
+      return new HttpResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const answered = await ask(maya, 'review PR #1136 pls');
+    expect(calls.decisions).toBeGreaterThanOrEqual(1);
+    expect(calls.agent).toBe(1);
+    expect(answered.answer).toBe('Reviewed PR #1136 directly.');
   });
 
   it('sends a question that asks why to the agent, even when it names a project, never a fixed status', async () => {

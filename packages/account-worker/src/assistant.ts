@@ -84,7 +84,7 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   const thread = await acrossRelease(async () => (await assistantThread(env, key)).open(key));
   const format = key.surface === 'slack' ? SLACK_FORMAT : MARKDOWN_FORMAT;
   const records = await readRecords(env, viewer);
-  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true });
+  const classified = await classify(env, records, viewer, format, asked.question.slice(0, QUESTION_CHARACTERS), { thread: thread.subject, channelProject: asked.channelProject, publicChannel: asked.publicChannel === true, agent: asked.agent });
   let reply: Omit<AssistantReply, 'answerId' | 'subjectName'>;
   if (classified.kind === 'fixed') {
     reply = { text: classified.text, ...(classified.privateText ? { privateText: classified.privateText } : {}), subject: classified.subject, suggestions: [] };
@@ -149,7 +149,7 @@ async function readRecords(env: Env, viewer: ProjectViewer): Promise<Records> {
 
 /** What `question` asks and is about, from the asker's records. `hints`: the thread's stored subject and the channel's
  * one project. A fixed answer's subject is null when the thread's subject stays. */
-async function classify(env: Env, records: Records, viewer: ProjectViewer, format: AnswerFormat, question: string, hints: { thread: AssistantSubject | null; channelProject: string | null; publicChannel?: boolean }): Promise<Classified> {
+async function classify(env: Env, records: Records, viewer: ProjectViewer, format: AnswerFormat, question: string, hints: { thread: AssistantSubject | null; channelProject: string | null; publicChannel?: boolean; agent?: boolean }): Promise<Classified> {
   const { projects, projectNames, workspaces, rows } = records;
   const answer = records.answer(format);
   const waitingReply = (subject: AssistantSubject | null): Classified => hints.publicChannel
@@ -195,9 +195,12 @@ async function classify(env: Env, records: Records, viewer: ProjectViewer, forma
     decided = AnswersSchema.parse(answers);
   } catch (error) {
     console.error(JSON.stringify({ event: 'assistant_question_unread', message: error instanceof Error ? error.message : String(error) }));
-    return hints.publicChannel
-      ? { kind: 'fixed', privateText: answer.waiting(), text: 'The team\'s Decisions service could not read your question; I sent what is waiting on you privately above.', subject: null }
-      : { kind: 'fixed', text: `The team's Decisions service could not read your question, so here is what is waiting on you.\n${answer.waiting()}`, subject: null };
+    // Never abort a real question or dump an unrelated Waiting-on-you list when the fast classifier fails: hand off to the agent.
+    if (hints.agent !== false) {
+      const fallbackSubject = match.kind === 'one' ? match.subject : context.thread;
+      return { kind: 'agent', subject: fallbackSubject, ...(fallbackSubject === null ? {} : { fastStatus: answer.subject(fallbackSubject) }) };
+    }
+    return { kind: 'fixed', text: 'The team\'s Decisions service could not read your question; try again shortly.', subject: null };
   }
   const intent = decided.intent.choice;
   const workspace = offer.workspaces[Number(/^w([0-9]+)$/u.exec(decided.workspace?.choice ?? '')?.[1] ?? -1)];

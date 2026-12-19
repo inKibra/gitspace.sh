@@ -40,7 +40,7 @@ Turn the diff into the PR as a build-order story a reviewer reads top to bottom,
 
 The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; \`await tools.describe('space_guide', 'put')\` declares an operation's arguments.
 
-1. \`tools.space_workspace({ method: 'current' })\`, \`tools.space_goal({ method: 'get' })\` for the requirements, and \`tools.space_journal({ method: 'list' })\` for decisions and their conversation citations.
+1. \`tools.space_workspace({ method: 'current' })\`, \`tools.space_workspace({ method: 'links' })\`, \`tools.space_goal({ method: 'get' })\` for the requirements, and \`tools.space_journal({ method: 'list' })\` for decisions and their conversation citations. If a pull request exists for this change or review and is not already listed in \`links\`, link it explicitly with \`tools.space_workspace({ method: 'link', subject: { kind: 'pullRequest', number } })\` — do not rely on branch-name webhooks.
 2. \`tools.space_guide({ method: 'get' })\` for the current revision; reuse sections whose code did not change.
 3. In the checkout: \`baseCommit\` is \`git merge-base <baseRef> HEAD\`; read \`git diff <baseCommit>..HEAD\` and the files it touches. For a large diff, delegate reading to one subagent with the goal, the journal and the file list.
 
