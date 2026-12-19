@@ -23,6 +23,7 @@ function writeCachedStars(ids: readonly string[]): void {
 }
 
 export interface PersonalStarsValue {
+  readonly active: boolean;
   readonly starredOrder: readonly string[];
   readonly starredIds: ReadonlySet<string>;
   isStarred(workspaceId: string): boolean;
@@ -31,6 +32,7 @@ export interface PersonalStarsValue {
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const FALLBACK: PersonalStarsValue = {
+  active: false,
   starredOrder: [],
   starredIds: EMPTY_SET,
   isStarred: () => false,
@@ -87,6 +89,7 @@ export function PersonalStarsProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PersonalStarsValue>(() => {
     const starredIds = new Set(order);
     return {
+      active: true,
       starredOrder: order,
       starredIds,
       isStarred: (workspaceId: string) => starredIds.has(workspaceId),

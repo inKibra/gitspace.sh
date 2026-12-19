@@ -171,24 +171,24 @@ it('draws each stack whole under its head\'s group, counts every workspace in th
     await act(() => button!.click());
   };
   await render();
-  expect(listed()).toEqual(['bakery-core', 'bakery-api', 'bakery-payments', 'bakery-docs']);
+  expect(listed()).toEqual(['Project agent', 'bakery-core', 'bakery-api', 'bakery-payments', 'bakery-docs']);
   await press('Group by', 'State');
   // bakery-api needs you yet sits in its stack under its head's Running; Needs you still counts it, as its filter tab
   // does, and Running counts only bakery-core.
-  expect(listed()).toEqual(['Needs you2', 'bakery-docs', 'Running1', 'bakery-core', 'bakery-api', 'Waiting1', 'bakery-payments']);
+  expect(listed()).toEqual(['Project agent', 'Needs you2', 'bakery-docs', 'Running1', 'bakery-core', 'bakery-api', 'Waiting1', 'bakery-payments']);
   expect(inset('bakery-api')).toBe('30px');
   expect(container.querySelector('[data-workspace="bakery-api"]')?.textContent).toContain('on bakery-core');
   await press('Group by', 'Phase');
-  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Project agent', 'Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
   await press('Filter workspaces', 'Needs you');
   // The stack stays whole while bakery-api matches; its head is faded and not counted.
-  expect(listed()).toEqual(['Review1', 'bakery-docs', 'Work1', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Project agent', 'Review1', 'bakery-docs', 'Work1', 'bakery-core', 'bakery-api']);
   expect(container.querySelector('[data-workspace="bakery-core"] button')?.className).toContain('opacity-40');
 
   await act(() => root.unmount());
   root = createRoot(container);
   await render();
-  expect(listed()).toEqual(['Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
+  expect(listed()).toEqual(['Project agent', 'Review2', 'bakery-payments', 'bakery-docs', 'Work2', 'bakery-core', 'bakery-api']);
 });
 
 /** A bakery: Billing UI (Review) on Billing export (Ship), Billing emails (Code) on Billing UI; Gift cards (Plan) on

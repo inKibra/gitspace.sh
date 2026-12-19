@@ -55,24 +55,35 @@ describe('turns that are not the person\'s or the agent\'s', () => {
   ];
   const run = automationMessage({ run: 'run-7', name: 'Review feedback', source: 'github', subject: 'PR #1434', instruction: 'Read the review and address it.', events });
 
-  it('shows an automation run\'s message as the run\'s card, the turn it started or a notice', () => {
+  it('shows an automation run\'s message as a compact collapsed trigger strip with GitHub link and expands on click', async () => {
     const turnText = text({ id: 'u1', type: 'message', role: 'user', text: run });
     expect(turnText).not.toContain('Automation input');
     expect(turnText).not.toContain('"kind"');
     expect(turnText).toContain('Review feedback · PR #1434 · 3 comments, 1 review');
-    expect(turnText).toContain('Read the review and address it.');
-    expect(turnText).toContain('Started this turn');
-    expect(text({ id: 'n1', type: 'interruption', reason: 'machine', title: 'GitHub', detail: run })).toContain('The agent reads this on its next turn');
+    expect(turnText).toContain('GitHub');
+    // Collapsed by default so boilerplate prompt does not bloat the transcript.
+    expect(turnText).not.toContain('Read the review and address it.');
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(() => root.render(<TranscriptItemView item={{ id: 'u1', type: 'message', role: 'user', text: run }} active={false} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click());
+    expect(container.textContent).toContain('Read the review and address it.');
+    expect(container.textContent).toContain('Started this turn');
+    await act(() => root.render(<TranscriptItemView item={{ id: 'n1', type: 'interruption', reason: 'machine', title: 'GitHub', detail: run }} active={false} />));
+    expect(container.textContent).toContain('The agent reads this on its next turn');
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
   });
 
-  it('lists the run\'s events under a fold: who, where, what they said and the link to GitHub', async () => {
+  it('lists the run\'s events when expanded: who, where, what they said and the link to GitHub', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     const root = createRoot(container);
     await act(() => root.render(<TranscriptItemView item={{ id: 'u2', type: 'message', role: 'user', text: run }} active={false} />));
     expect(container.textContent).not.toContain('Round after summing');
-    const fold = [...container.querySelectorAll('button')].find(button => button.textContent === 'Events · 3 comments, 1 review');
-    await act(async () => fold?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click());
     const rows = [...container.querySelectorAll('[aria-label="Events"] > li')];
     expect(rows.map(row => row.textContent)).toEqual([
       '@danasrc/cart/total.ts:12GitHubRound after summing, not per line.',
@@ -85,7 +96,27 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows an automation message stored in the single-event form as the run\'s card, not as the person\'s message', async () => {
+  it('renders codemode automation envelopes as distinct Codemode trigger strips instead of user bubbles', () => {
+    const codemodeMsg = automationMessage({
+      run: 'run-cm-1',
+      name: 'CI Guardian',
+      source: 'codemode',
+      subject: 'PR #1136',
+      trigger: 'check_suite.completed',
+      summary: 'Debounced 2 CI failures',
+      instruction: 'Inspect the failing CI suite and fix.',
+      events: [{ kind: 'event', event: 'check_suite.completed', author: null, path: null, line: null, state: null, text: 'ci.yaml failed', url: 'https://github.com/acme/repo/runs/99' }],
+    });
+    const markup = html({ id: 'u-cm', type: 'message', role: 'user', text: codemodeMsg });
+    expect(markup).toContain('data-automation-source="codemode"');
+    expect(markup).toContain('https://github.com/acme/repo/runs/99');
+    const rendered = text({ id: 'u-cm', type: 'message', role: 'user', text: codemodeMsg });
+    expect(rendered).toContain('Codemode');
+    expect(rendered).toContain('CI Guardian · PR #1136 · 1 event');
+    expect(rendered).toContain('Debounced 2 CI failures');
+  });
+
+  it('shows an automation message stored in the single-event form as the run\'s strip, not as the person\'s message', async () => {
     const fields = {
       action: 'created', 'sender.login': 'dana', 'repository.full_name': 'acme/widgets', 'subject.title': 'Cart totals', 'subject.url': 'https://github.com/acme/widgets/pull/14',
       'pull_request.html_url': 'https://github.com/acme/widgets/pull/14', 'pull_request.title': 'Cart totals', 'pull_request.number': '14', 'pull_request.user.login': 'robin',
@@ -95,25 +126,32 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     const stored = `Automation "Review feedback to its workspace" · pull_request_review_comment.created · Review comment from @dana on PR #14 · Cart totals\n\nA person reviewed this workspace's pull request or commented on it. Read the feedback and address it.\n\nThe event:\n${JSON.stringify(fields, null, 2)}`;
     const turn = text({ id: 'u3', type: 'message', role: 'user', text: stored });
     expect(turn).toContain('Review feedback to its workspace · PR #14 · 1 comment');
-    expect(turn).toContain('Started this turn');
     expect(turn).not.toContain('The event:');
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     const root = createRoot(container);
     await act(() => root.render(<TranscriptItemView item={{ id: 'u3', type: 'message', role: 'user', text: stored }} active={false} />));
-    await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Events · 1 comment')?.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click());
+    expect(container.textContent).toContain('Started this turn');
     expect([...container.querySelectorAll('[aria-label="Events"] > li')].map(row => row.textContent)).toEqual(['@danasrc/cart/total.tsGitHubRound after summing, not per line.']);
     await act(() => root.unmount());
     vi.unstubAllGlobals();
   });
 
-  it('shows GitSpace\'s own notices as quiet rows and delivered events as cards of their kind', () => {
+  it('shows GitSpace\'s own notices as quiet rows and delivered events as compact expandable strips', async () => {
     const stack = html({ id: 'n2', type: 'interruption', reason: 'machine', title: 'Stack', detail: '3 commits behind the parent branch.' });
     expect(stack).toContain('data-notice="Stack"');
     expect(text({ id: 'n2', type: 'interruption', reason: 'machine', title: 'Stack', detail: '3 commits behind the parent branch.' })).toBe('Stack · 3 commits behind the parent branch.');
-    const reply = text({ id: 'e1', type: 'interruption', reason: 'event', kind: 'agent-message', title: 'Reviewer (child-1)', detail: 'No findings.' });
-    expect(reply).toContain('Message from Reviewer (child-1)');
-    expect(reply).toContain('Delivered to the agent');
+    const replyItem: TranscriptItem = { id: 'e1', type: 'interruption', reason: 'event', kind: 'agent-message', title: 'Reviewer (child-1)', detail: 'No findings.' };
+    expect(text(replyItem)).toContain('Message from Reviewer (child-1)');
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(() => root.render(<TranscriptItemView item={replyItem} active={false} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click());
+    expect(container.textContent).toContain('Delivered to the agent');
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
     expect(html({ id: 'e2', type: 'interruption', reason: 'event', kind: 'machine-ready', title: 'Machine', detail: 'The build machine is ready.' })).toContain('data-notice="Machine"');
   });
 
@@ -126,7 +164,7 @@ describe('turns that are not the person\'s or the agent\'s', () => {
     expect(page.body.textContent?.startsWith('Workspace board · Workspace board, 2026-11-08 21:57:04 UTC (2 workspaces)')).toBe(true);
   });
 
-  it('formats command-completed cards cleanly: strips duplicate header + LLM truncation hint and flags failures', () => {
+  it('formats command-completed strips cleanly: surfaces failure snippet inline and strips LLM truncation hint', async () => {
     const raw = [
       'Background command job:390 completed:',
       '[Output truncated: its last 276 of 2392 lines follow (156.4 KB in all). The whole output is kept as result://ws/1/job%3A390: read it with offset and limit, grep it, or call this tool from codemode, which receives it whole.]',
@@ -134,11 +172,19 @@ describe('turns that are not the person\'s or the agent\'s', () => {
       '  FAIL  src/SSOWizard.spec.tsx > F-T2 autosave',
     ].join('\n');
     const item: TranscriptItem = { id: 'c390', type: 'interruption', reason: 'event', kind: 'command-completed', title: 'Background command job:390', detail: raw, body: raw };
-    const rendered = text(item);
-    expect(rendered).toContain('Background command job:390 failed');
-    expect(rendered).toContain('Output truncated · its last 276 of 2392 lines follow (156.4 KB in all)');
-    expect(rendered).toContain('FAIL  src/SSOWizard.spec.tsx');
-    expect(rendered).not.toContain('call this tool from codemode');
-    expect(rendered).not.toContain('Background command job:390 completed:');
+    const collapsed = text(item);
+    expect(collapsed).toContain('Background command job:390 failed');
+    expect(collapsed).toContain('FAIL  src/SSOWizard.spec.tsx');
+    expect(collapsed).not.toContain('call this tool from codemode');
+    expect(collapsed).not.toContain('Background command job:390 completed:');
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(() => root.render(<TranscriptItemView item={item} active={false} />));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click());
+    expect(container.textContent).toContain('Output truncated · its last 276 of 2392 lines follow (156.4 KB in all)');
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
   });
 });

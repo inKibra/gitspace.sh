@@ -1852,7 +1852,22 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const trigger = firing.trigger === 'webhook' ? 'webhook'
       : event === null ? (firing.trigger === 'schedule' ? 'schedule' : 'manual')
         : automation.trigger.kind === 'label' ? 'label' : 'github';
-    const message = event !== null && ended === null && automation.action.kind !== 'codemode' ? eventMessage(id, automation, events, null) : plan.message;
+    const message = ended === null
+      ? (event !== null && automation.action.kind !== 'codemode'
+          ? eventMessage(id, automation, events, null)
+          : plan.kind !== 'notice' && plan.message.trim() !== ''
+            ? automationMessage({
+                run: id,
+                name: automation.name,
+                source: automation.action.kind === 'codemode' ? 'codemode' : trigger === 'webhook' ? 'webhook' : trigger === 'schedule' ? 'schedule' : 'manual',
+                subject: subject ? automationSubjectName(subject) : null,
+                trigger: firing.trigger === 'webhook' ? firing.eventName : event !== null ? automationEventName(event) : firing.trigger,
+                summary: plan.timeline.at(-1)?.slice(0, 180) ?? null,
+                instruction: plan.message,
+                events: messageEvents(events, null),
+              })
+            : plan.message)
+      : plan.message;
     const whenBusy = plan.kind !== 'message' ? null : 'when' in automation.action && automation.action.when === 'queue' ? 'followUp' : 'steer';
     this.ctx.storage.sql.exec(`
       INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, finished_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha)
