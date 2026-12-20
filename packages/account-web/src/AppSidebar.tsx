@@ -490,10 +490,11 @@ function Ring({ chosen }: { chosen: boolean }) {
  * row selects nothing; double-clicking the name starts it. While choosing (`target`), only its second line and right
  * edge change: the source says what the change would make of it, a refused row says why, a choice shows its ring.
  */
-function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, override, flags, dimmed, title, target, actions, volume, fold, renaming, onStartRename, onHover, onClick, drag }: {
+function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, override, flags, dimmed, title, target, actions, volume, fold, renaming, onStartRename, onHover, onClick, drag, shortcutSection }: {
   item: RowItem; kin: Relation; selected: boolean; inset: number; guides: readonly number[]; caption: ReactNode; meta: ReactNode; override: ReactNode; flags: ReactNode; dimmed: boolean; title: string;
   target: Target | null; actions: ReactNode; renaming?: { onDone(name: string | null): void }; onStartRename?(): void; onHover(id: string | null): void; onClick(): void;
   drag?: { draggable: boolean; start(): void; drop(): void; end(): void };
+  shortcutSection?: 'starred' | 'recent';
   /** The Chatter volume indicator, under the status dot on the second line; outside the row's button, which it would
    * otherwise nest in. */
   volume?: ReactNode;
@@ -533,7 +534,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
     </span>
     {target?.role === 'choice' ? <Ring chosen={target.chosen} /> : null}
   </>;
-  return <SidebarMenuSubItem data-workspace={item.id} data-relation={kin}>
+  return <SidebarMenuSubItem data-workspace={shortcutSection ? undefined : item.id} data-workspace-shortcut={shortcutSection ? item.id : undefined} data-shortcut-section={shortcutSection} data-relation={kin}>
     {renaming ? <div className={className} style={style}>{body}</div>
       : <button type="button" aria-current={selected && !target ? 'page' : undefined} title={title} aria-description={summary?.detail ?? undefined} data-pick={target?.role}
         draggable={drag?.draggable} onDragStart={drag ? (event) => { event.dataTransfer.setData('text/plain', item.id); drag.start(); } : undefined}
@@ -1124,25 +1125,43 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
           {filters}
           {starredItems.length > 0 ? <SidebarGroup collapsible>
             <SidebarGroupLabel>Starred</SidebarGroupLabel>
-            <SidebarMenu>
+            <ul className="flex flex-col gap-0.5 px-1">
               {starredItems.map((item) => {
-                const projectName = active.find((entry) => entry.id === item.workspace.projectId)?.name ?? item.workspace.projectId;
+                const ownerProject = active.find((entry) => entry.id === item.workspace.projectId);
+                const projectName = ownerProject?.name ?? item.workspace.projectId;
                 const isSelected = selected?.workspaceId === item.id;
-                return <SidebarMenuItem key={`star:${item.id}`}>
-                  <SidebarMenuButton size="sm" isActive={isSelected} onClick={() => onSelectWorkspace(item.workspace)} title={`${item.name} · ${projectName}`}>
-                    <StatusDot color={item.summary ? workspaceStatusColor(item.summary) : 'dim'} />
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuActions showOnHover className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3">
+                const pulls = ownerProject?.graph?.pullRequests?.[item.id] ?? [];
+                const title = [item.name, projectName, item.branch, item.summary ? summaryLabel(item.summary) : null].filter(Boolean).join(' · ');
+                return <WorkspaceRow
+                  key={`star:${item.id}`}
+                  shortcutSection="starred"
+                  item={item}
+                  kin="none"
+                  selected={isSelected}
+                  inset={8}
+                  guides={[]}
+                  dimmed={false}
+                  title={title}
+                  target={null}
+                  onHover={() => {}}
+                  onClick={() => onSelectWorkspace(item.workspace)}
+                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
+                  override={null}
+                  flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
+                  actions={<>
                     <Tooltip content="Remove star" side="right">
                       <SidebarMenuAction aria-label={`Remove star from ${item.name}`} onClick={() => toggleStar(item.id)} className="text-amber-500">
                         <Star01 width={13} height={13} strokeWidth={1.75} className="fill-amber-400 text-amber-500" />
                       </SidebarMenuAction>
                     </Tooltip>
-                  </SidebarMenuActions>
-                </SidebarMenuItem>;
+                    {onAskGhost ? <Tooltip content="Ask a ghost · reads this conversation, changes nothing" side="right">
+                      <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
+                    </Tooltip> : null}
+                  </>}
+                />;
               })}
-            </SidebarMenu>
+            </ul>
           </SidebarGroup> : null}
           {recentItems.length > 0 ? <SidebarGroup collapsible>
             <SidebarGroupLabel>Recent</SidebarGroupLabel>
@@ -1156,25 +1175,43 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                 {RECENT_LIMIT_OPTIONS.map((count) => <option key={count} value={count}>Last {count}</option>)}
               </select>
             </SidebarGroupActions>
-            <SidebarMenu>
+            <ul className="flex flex-col gap-0.5 px-1">
               {recentItems.map(({ item }) => {
-                const projectName = active.find((entry) => entry.id === item.workspace.projectId)?.name ?? item.workspace.projectId;
+                const ownerProject = active.find((entry) => entry.id === item.workspace.projectId);
+                const projectName = ownerProject?.name ?? item.workspace.projectId;
                 const isSelected = selected?.workspaceId === item.id;
-                return <SidebarMenuItem key={`recent:${item.id}`}>
-                  <SidebarMenuButton size="sm" isActive={isSelected} onClick={() => onSelectWorkspace(item.workspace)} title={`${item.name} · ${projectName} (recently engaged)`}>
-                    <StatusDot color={item.summary ? workspaceStatusColor(item.summary) : 'dim'} />
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuActions showOnHover className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3">
+                const pulls = ownerProject?.graph?.pullRequests?.[item.id] ?? [];
+                const title = [item.name, projectName, item.branch, item.summary ? summaryLabel(item.summary) : null].filter(Boolean).join(' · ');
+                return <WorkspaceRow
+                  key={`recent:${item.id}`}
+                  shortcutSection="recent"
+                  item={item}
+                  kin="none"
+                  selected={isSelected}
+                  inset={8}
+                  guides={[]}
+                  dimmed={false}
+                  title={title}
+                  target={null}
+                  onHover={() => {}}
+                  onClick={() => onSelectWorkspace(item.workspace)}
+                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
+                  override={null}
+                  flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
+                  actions={<>
                     <Tooltip content="Star workspace" side="right">
                       <SidebarMenuAction aria-label={`Star ${item.name}`} onClick={() => toggleStar(item.id)}>
                         <Star01 width={13} height={13} strokeWidth={1.75} />
                       </SidebarMenuAction>
                     </Tooltip>
-                  </SidebarMenuActions>
-                </SidebarMenuItem>;
+                    {onAskGhost ? <Tooltip content="Ask a ghost · reads this conversation, changes nothing" side="right">
+                      <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
+                    </Tooltip> : null}
+                  </>}
+                />;
               })}
-            </SidebarMenu>
+            </ul>
           </SidebarGroup> : null}
           <SidebarGroup collapsible>
             <SidebarGroupLabel>Projects</SidebarGroupLabel>
