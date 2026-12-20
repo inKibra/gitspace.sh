@@ -36,7 +36,6 @@ import { Archive, ArrowDown, ArrowUp, BarChart07, Check, ChevronRight, DotsHoriz
 import { AnimatePresence, motion } from 'framer-motion';
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { glyph } from './glyph.js';
-import { GHOST, GhostGlyph } from './ghost/ghost-parts.js';
 import { converging, latestLaunchProgress, launchPhaseLabel, machineConvergence, RELEASE_TARGETS, runningLabel, workspaceRelease, type LaunchTrack } from './release.js';
 import { PRODUCT_ROUTE_LABELS, type AppView, type ProductRoute, type SettingsPageId } from './routes.js';
 import { operationActive } from './OperationProgress.js';
@@ -216,8 +215,6 @@ export interface AppSidebarProps {
   onOpenProjectSettings?(projectId: string): void;
   /** Opens Automations with this project chosen. */
   onOpenProjectAutomations?(projectId: string): void;
-  /** Opens a ghost of the workspace's main conversation: a read-only chat about it. Archived workspaces too. */
-  onAskGhost?(workspace: SidebarWorkspace): void;
   /** Automation runs that failed today across every project; the Automations item shows it. */
   failedAutomationRuns?: number;
   onNewProject?(): void;
@@ -573,7 +570,7 @@ function StateCounts({ items }: { items: readonly RowItem[] }) {
   </span>;
 }
 
-interface ProjectRowsProps extends Pick<AppSidebarProps, 'selected' | 'deployment' | 'onSelectProject' | 'onSelectWorkspace' | 'onReleaseMachines' | 'releasePendingSpaceId' | 'onArchive' | 'onRestore' | 'onDelete' | 'onRename' | 'onNewWorkspace' | 'onOpenProjectSettings' | 'onOpenProjectAutomations' | 'onAskGhost'> {
+interface ProjectRowsProps extends Pick<AppSidebarProps, 'selected' | 'deployment' | 'onSelectProject' | 'onSelectWorkspace' | 'onReleaseMachines' | 'releasePendingSpaceId' | 'onArchive' | 'onRestore' | 'onDelete' | 'onRename' | 'onNewWorkspace' | 'onOpenProjectSettings' | 'onOpenProjectAutomations'> {
   project: SidebarProject;
   /** Archived or being deleted: the row is dimmed and offers no new workspace. */
   archived: boolean;
@@ -594,7 +591,7 @@ interface ProjectRowsProps extends Pick<AppSidebarProps, 'selected' | 'deploymen
   folds: StackFolds;
 }
 
-function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse, selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups, onToggleGroup, hovered, onHover, picker, edit, move, change, folds }: ProjectRowsProps) {
+function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse, selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, filter, groupBy, collapsedGroups, onToggleGroup, hovered, onHover, picker, edit, move, change, folds }: ProjectRowsProps) {
   const { base, workspaces, graph } = project;
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -691,12 +688,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       volume={archivedRow ? null : <StripVolume projectId={project.id} strip={item.id} name={item.name} phase={item.phase} className="absolute bottom-[6px] z-10 flex" style={{ left: stacked ? INSET.stacked : INSET.first }} />}
       drag={edit && editable ? { draggable: !picker.mode && renaming !== item.id, start: () => { picker.setDragging(item.id); picker.start(item, 'stack'); }, drop: () => { if (picker.dragging) picker.pick(item.id); picker.setDragging(null); }, end: () => { picker.setDragging(null); if (picker.dragging) picker.leave(); } } : undefined}
       flags={<>{item.starred ? <Star01 width={11} height={11} strokeWidth={2} className="shrink-0 fill-amber-400 text-amber-500" aria-label="Starred" /> : null}{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}{released ? <span className="ml-1 shrink-0 text-caption text-muted-foreground/70">· released</span> : null}</>}
-      actions={<>
-        {onAskGhost ? <Tooltip content={archivedRow ? 'Ask a ghost · reads the archived session' : 'Ask a ghost · reads this conversation, changes nothing'} side="right">
-          <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
-        </Tooltip> : null}
-        <SpaceMenu space={item.workspace} kind="workspace" summary={summary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={onArchive} onRestore={onRestore} onDelete={onDelete} onRename={startRename} starred={item.starred} onToggleStar={starsEnabled && !archivedRow ? () => toggleStar(item.id) : undefined} phase={phase} stack={stack} />
-      </>} />;
+      actions={<SpaceMenu space={item.workspace} kind="workspace" summary={summary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={onArchive} onRestore={onRestore} onDelete={onDelete} onRename={startRename} starred={item.starred} onToggleStar={starsEnabled && !archivedRow ? () => toggleStar(item.id) : undefined} phase={phase} stack={stack} />} />;
   };
   // A heading folds in its own project only: the same group in another project stays as it is.
   const projectFolded = new Set([...collapsedGroups].flatMap((key) => key.startsWith(`${project.id}/`) ? [key.slice(project.id.length + 1)] : []));
@@ -827,7 +819,7 @@ export function AppSidebar(props: AppSidebarProps) {
   return <StackToasts><SidebarBody {...props} /></StackToasts>;
 }
 
-function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
+function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
   const [collapsedProjects, setCollapsedProjects] = useState(readCollapsedProjects);
   const [collapsedGroups, setCollapsedGroups] = useState(readCollapsedGroups);
   const [filter, setFilter] = useState<SidebarFilter>('all');
@@ -1076,7 +1068,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     setCollapsedGroups(next);
     storeCollapsedGroups(next);
   };
-  const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, onAskGhost, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
+  const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
   return <Sidebar ref={scroller} variant="inset" rail={false}>
     <SidebarEdge onReflow={setReflowing} onRelease={release} />
     <SidebarHeader>
@@ -1149,16 +1141,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
-                  actions={<>
-                    <Tooltip content="Remove star" side="right">
-                      <SidebarMenuAction aria-label={`Remove star from ${item.name}`} onClick={() => toggleStar(item.id)} className="text-amber-500">
-                        <Star01 width={13} height={13} strokeWidth={1.75} className="fill-amber-400 text-amber-500" />
-                      </SidebarMenuAction>
-                    </Tooltip>
-                    {onAskGhost ? <Tooltip content="Ask a ghost · reads this conversation, changes nothing" side="right">
-                      <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
-                    </Tooltip> : null}
-                  </>}
+                  actions={<Tooltip content="Remove star" side="right">
+                    <SidebarMenuAction aria-label={`Remove star from ${item.name}`} onClick={() => toggleStar(item.id)} className="text-amber-500">
+                      <Star01 width={13} height={13} strokeWidth={1.75} className="fill-amber-400 text-amber-500" />
+                    </SidebarMenuAction>
+                  </Tooltip>}
                 />;
               })}
             </ul>
@@ -1199,16 +1186,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
-                  actions={<>
-                    <Tooltip content="Star workspace" side="right">
-                      <SidebarMenuAction aria-label={`Star ${item.name}`} onClick={() => toggleStar(item.id)}>
-                        <Star01 width={13} height={13} strokeWidth={1.75} />
-                      </SidebarMenuAction>
-                    </Tooltip>
-                    {onAskGhost ? <Tooltip content="Ask a ghost · reads this conversation, changes nothing" side="right">
-                      <SidebarMenuAction aria-label={`Ask a ghost about ${item.name}`} onClick={() => onAskGhost(item.workspace)} style={{ color: `color-mix(in oklab, ${GHOST} 80%, var(--foreground))` }}><GhostGlyph size={15} /></SidebarMenuAction>
-                    </Tooltip> : null}
-                  </>}
+                  actions={<Tooltip content="Star workspace" side="right">
+                    <SidebarMenuAction aria-label={`Star ${item.name}`} onClick={() => toggleStar(item.id)}>
+                      <Star01 width={13} height={13} strokeWidth={1.75} />
+                    </SidebarMenuAction>
+                  </Tooltip>}
                 />;
               })}
             </ul>

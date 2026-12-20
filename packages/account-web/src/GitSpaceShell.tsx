@@ -1042,7 +1042,6 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     onNewWorkspace: onCreateWorkspace ? (projectId) => setNewWorkspaceFor({ projectId, phase: 'plan' }) : undefined,
     onNewProject: onCreateProject ? () => setNewProject(true) : undefined,
     onOpenSettings,
-    onAskGhost: (target) => summonGhost({ projectId: target.projectId, workspaceId: target.id, workspaceName: target.name, archived: target.closedAt !== null, conversationId: null, title: null, until: null }),
     deployment,
   };
   useLayoutEffect(() => { accountSidebar?.(sidebar); });

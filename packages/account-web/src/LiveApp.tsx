@@ -97,7 +97,6 @@ import { useWorkspaceAutomations } from './goal/useWorkspaceAutomations.js';
 import { ACCOUNT_GROUP, openFirstPaintCache, workspaceGroup } from './first-paint-cache.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
-import { summonGhost } from './ghost/ghost-store.js';
 import { SERVICE_USAGE_DAYS } from './ServiceUsage.js';
 
 
@@ -618,7 +617,6 @@ function AccountFrame({ children }: { children: ReactNode }) {
         onSetPhase={setPhase}
         onChangeStack={changeStack}
         onUndoStackChange={undoStackChange}
-        onAskGhost={(workspace) => summonGhost({ projectId: workspace.projectId, workspaceId: workspace.id, workspaceName: workspace.name, archived: workspace.closedAt !== null, conversationId: null, title: null, until: null })}
       />
       </ChatterVolumesProvider>
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
