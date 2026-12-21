@@ -317,6 +317,18 @@ const MARKDOWN: Record<keyof typeof components, Draw> = {
   BlockRef: draw(components.BlockRef.props, (props, _, context) => refMarkdown(props.id, context)),
   Image: draw(components.Image.props, (props) => paragraphs([`![${props.alt}](${props.src})`, props.caption ? `_${props.caption}_` : null])),
   Video: draw(components.Video.props, (props) => paragraphs([`[Video: ${props.alt}](${props.src})`, props.caption ? `_${props.caption}_` : null])),
+  MediaCompare: draw(components.MediaCompare.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    `- **${props.before.label}** (${props.kind}): ${props.before.src}${props.before.caption ? ` — ${props.before.caption}` : ''}`,
+    `- **${props.after.label}** (${props.kind}): ${props.after.src}${props.after.caption ? ` — ${props.after.caption}` : ''}`,
+    props.caption ? `_${props.caption}_` : null,
+  ])),
+  MediaGallery: draw(components.MediaGallery.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    ...props.items.map((item, index) => `${index + 1}. **${item.title ?? item.alt}** (${item.kind ?? 'media'}): ${item.src}${item.caption ? ` — ${item.caption}` : ''}`),
+  ])),
+  HtmlFrame: draw(components.HtmlFrame.props, (props) => paragraphs([`[HTML Artifact: ${props.title}](${props.src})`, props.caption ? `_${props.caption}_` : null])),
+  ServiceFrame: draw(components.ServiceFrame.props, (props) => paragraphs([`[Live Service: ${props.title ?? props.service}${props.path ? props.path : ''}] (service: \`${props.service}\`${props.port ? `, port: \`${props.port}\`` : ''})`, props.caption ? `_${props.caption}_` : null])),
   Sequence: draw(components.Sequence.props, (props, _, context) => paragraphs([bold(props.title), ...props.frames.map((frame, index) => {
     const content = typeof frame.content.ref === 'string' ? refMarkdown(frame.content.ref, context) : drawElement(frame.content, context.document, context.scope);
     const voice = frame.say ?? frame.caption;

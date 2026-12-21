@@ -13,6 +13,7 @@ import { ChevronLeft, ChevronRight, Maximize01, PauseCircle, Play, PlayCircle, V
 import { useContext, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import type { z } from 'zod';
 import { SpeechContext } from '../speech.js';
+import { renderRichInlineCode } from '../GitSpaceMarkdownRenderer.js';
 import { BlockRendering, DocumentRefs, SequenceFrame, SequenceStart, conforms } from './BlockDocument.js';
 import { BlockErrorCard } from './BlockFrames.js';
 import { ItemComment, commentItem } from '../comments/CommentLayer.js';
@@ -216,24 +217,24 @@ function SequencePlayer({ title, frames, large, startAt, autoPlay, onExpand }: S
       <span className="text-[11px] tabular-nums text-muted-foreground">{frames.length} frames · about {clock(total)}</span>
     </figcaption>
     <div className={`flex flex-col gap-1 ${large ? 'min-h-0 flex-1' : ''}`}>
-      <div className={`relative overflow-auto bg-background shadow-[inset_0_0_0_1px_var(--border)] ${shape.container} ${large ? 'min-h-48 flex-1 p-6' : 'max-h-[28rem] min-h-[16rem] p-3'}`}>
+      <div className={`relative overflow-auto bg-background shadow-[inset_0_0_0_1px_var(--border)] ${shape.container} ${large ? 'min-h-48 flex-1 p-6' : 'max-h-[42rem] min-h-[22rem] p-5'}`}>
         <SequenceFrame.Provider value={{ playing }}>
           {/* In the full-screen player the frame stands in the middle of the stage, or from its top once taller. */}
-          {frame ? <div key={index} className={`${large ? 'flex min-h-full flex-col justify-center' : ''} ${started ? '' : 'pointer-events-none opacity-60'}`} aria-hidden={started ? undefined : true}><FrameContent content={frame.content} /></div> : null}
+          {frame ? <div key={index} className={`${large ? 'flex min-h-full flex-col justify-center' : ''} ${started ? '' : 'pointer-events-none opacity-85'}`} aria-hidden={started ? undefined : true}><FrameContent content={frame.content} /></div> : null}
         </SequenceFrame.Provider>
-        {started ? null : <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/55">
+        {started ? null : <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/35 backdrop-blur-[1px]">
           <button type="button" aria-label={`Play ${title}`} onClick={toggle}
-            className="flex size-16 items-center justify-center rounded-full text-white shadow-md transition-transform hover:scale-105 active:scale-95"
+            className="flex size-16 items-center justify-center rounded-full text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
             style={{ background: badgeColors.blue }}><Play width={28} height={28} className="translate-x-0.5" /></button>
-          <span className="rounded-md bg-background/90 px-2 py-0.5 text-caption text-muted-foreground">Play · {frames.length} frames · {voiced ? 'with voice' : 'captions only'}</span>
+          <span className="rounded-md border border-border bg-background/95 px-2.5 py-1 text-caption font-medium text-foreground shadow-sm">Play · {frames.length} frames · {voiced ? 'with voice' : 'captions only'}</span>
         </div>}
       </div>
       <div aria-hidden className="h-0.5 overflow-hidden rounded-full bg-border/50">
         {playing && phase && phase.kind !== 'waiting' ? <div key={phase.at} data-sequence-progress="" className="sequence-progress h-full" style={{ animationDuration: `${Math.round(phase.ms)}ms`, background: badgeColors.blue }} /> : null}
       </div>
     </div>
-    <p aria-live="polite" data-sequence-caption="" className={`group/item min-h-10 text-center leading-snug ${large ? 'mx-auto max-w-4xl text-[17px]' : 'text-body'}`} {...commentItem(`frames/${index}`, `frame ${index + 1}`)}>
-      <span className={started ? 'text-foreground' : 'text-muted-foreground'}>{caption}</span>
+    <p aria-live="polite" data-sequence-caption="" className={`group/item min-h-10 text-center leading-relaxed ${large ? 'mx-auto max-w-4xl text-[17px]' : 'mx-auto max-w-[820px] text-body'}`} {...commentItem(`frames/${index}`, `frame ${index + 1}`)}>
+      <span className={started ? 'text-foreground' : 'text-muted-foreground'}>{renderRichInlineCode(caption)}</span>
       {' '}<ItemComment path={`frames/${index}`} label={`frame ${index + 1}`} quote={caption || null} />
     </p>
     <div className="flex flex-wrap items-center gap-1">

@@ -106,6 +106,22 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
   },
   Image: { spec: one('Image', { src: 'drive://workspace/shot.png', alt: 'The board', caption: 'After the fix' }), holds: ['![The board](drive://workspace/shot.png)', '_After the fix_'] },
   Video: { spec: one('Video', { src: 'capture:run-1', alt: 'The replay' }), holds: ['[Video: The replay](capture:run-1)'] },
+  MediaCompare: {
+    spec: one('MediaCompare', { kind: 'audio', title: 'Patient call', before: { src: 'drive://workspace/before.wav', label: 'Before' }, after: { src: 'drive://workspace/after.wav', label: 'After' } }),
+    holds: ['**Patient call**', '**Before** (audio): drive://workspace/before.wav', '**After** (audio): drive://workspace/after.wav'],
+  },
+  MediaGallery: {
+    spec: one('MediaGallery', { title: 'Screenshots', items: [{ src: 'drive://workspace/a.png', alt: 'Screen A' }] }),
+    holds: ['**Screenshots**', '1. **Screen A**'],
+  },
+  HtmlFrame: {
+    spec: one('HtmlFrame', { src: 'drive://workspace/sim.html', title: 'Fault Simulator', spaceApi: true }),
+    holds: ['[HTML Artifact: Fault Simulator](drive://workspace/sim.html)'],
+  },
+  ServiceFrame: {
+    spec: one('ServiceFrame', { service: 'care-simulator', path: '/demo', title: 'Voice Sandbox' }),
+    holds: ['[Live Service: Voice Sandbox/demo]', 'service: `care-simulator`'],
+  },
   Sequence: {
     spec: one('Sequence', { title: 'Fix', frames: [{ content: { type: 'Markdown', props: { content: '**Cached**.' }, children: [] }, say: 'Replies are cached now.' }, { content: { ref: 'elsewhere' }, caption: 'Reads hit it first.' }] }),
     holds: ['**Fix**', '**1.**\n\n**Cached**.\n\n> Replies are cached now.', '**2.**\n\n_(block "elsewhere")_\n\n> Reads hit it first.'],

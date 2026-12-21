@@ -220,10 +220,19 @@ function AskCard({ item, onAnswer, plainPrompt = false, state, onStateChange }: 
   };
   // The picks shown: the ones being made, else the staged answer's, else what the card was asked with.
   const picks = interaction.answers ?? (staged ? stagedPicks(item, staged.answer) : Object.fromEntries(item.questions.flatMap((question) => question.answer === undefined ? [] : [[question.id, { questionId: question.id, selectedIds: Array.isArray(question.answer) ? question.answer : [question.answer] }]])));
-  return <div className={`flex min-w-0 flex-col gap-1.5 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
+  return <div className={`flex min-w-0 flex-col gap-3 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
     <AskOrigin item={item} waiting answeredBy={undefined} ended="pending" />
     <AskUserQuestions
-      questions={item.questions.map((question) => ({ id: question.id, title: question.prompt, options: (question.options ?? []).map((option) => ({ id: option.id, title: option.title, description: option.description ?? option.preview })), multiSelect: question.multiple, allowOther: question.written !== false, skippable: question.written === false ? question.optional === true : question.optional, freeText: !(question.options?.length), layout: question.options?.some((option) => option.description || option.preview) ? 'stacked' : 'inline' }))}
+      questions={item.questions.map((question) => ({
+        id: question.id,
+        title: question.prompt,
+        options: (question.options ?? []).map((option) => ({ id: option.id, title: option.title, description: option.description ?? option.preview })),
+        multiSelect: question.multiple,
+        allowOther: question.written !== false,
+        skippable: question.written === false ? question.optional === true : question.optional,
+        freeText: !(question.options?.length),
+        layout: question.options?.some((option) => option.description || option.preview) ? 'stacked' : 'inline',
+      }))}
       answers={picks}
       onAnswersChange={(answers) => update({ answers })}
       currentIndex={interaction.questionIndex}

@@ -95,7 +95,11 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
   ];
   // A secret an agent asks for is typed only on its secure-input page, which each one links to; an MCP server's request
   // is answered on its card in the chat.
-  const questions = useContext(QuestionCardsContext)?.questions.filter((question) => questionState(question) === 'open') ?? [];
+  const allQuestions = useContext(QuestionCardsContext)?.questions ?? [];
+  const questions = allQuestions.filter((question) => questionState(question) === 'open');
+  const latestPlanProposal = [...allQuestions].reverse().find((question) => question.kind === 'approval' && question.tool === undefined && question.prompt.trim().length > 0) ?? null;
+  const planProposalOpen = latestPlanProposal !== null && questionState(latestPlanProposal) === 'open';
+  const stagedPlanAnswer = latestPlanProposal ? staging?.answers.find((entry) => entry.questionId === latestPlanProposal.id) : undefined;
   const secrets = questions.flatMap((question) => question.kind === 'secure-input' && question.secureInput ? [question.secureInput] : []);
   const elicitations = questions.flatMap((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation ? [{ id: question.id, card: question.mcpElicitation }] : []);
   const entries = journalEntries.length ? journalEntries : overview.journal.recent;
@@ -115,9 +119,9 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const notes = useFoundAgain(root, useMemo(() => goalNotes(layer?.notes ?? [], revision, quotes), [layer?.notes, revision, quotes]));
   const documentComments = useMemo((): DocumentCommentsValue => ({ document: { kind: 'goal', revision }, notes, onShowRevision: null }), [revision, notes]);
-  const markdown = useMemo(() => [goal?.summary ?? '', ...requirements.map((requirement) => requirement.description), ...entries.map((entry) => entry.body), ...(plan?.steps ?? []).map((step) => step.detail)], [goal?.summary, requirements, entries, plan]);
+  const markdown = useMemo(() => [goal?.summary ?? '', latestPlanProposal?.prompt ?? '', ...requirements.map((requirement) => requirement.description), ...entries.map((entry) => entry.body), ...(plan?.steps ?? []).map((step) => step.detail)], [goal?.summary, latestPlanProposal?.prompt, requirements, entries, plan]);
 
-  return <BlockActionsProvider actions={blockActions}><DocumentComments.Provider value={documentComments}><RecordBlockDocument markdown={markdown}><ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><div ref={setRoot}><CommentMarginLayout columnMax={768} notes={notes}><div className="flex flex-col gap-6 p-4">
+  return <BlockActionsProvider actions={blockActions}><DocumentComments.Provider value={documentComments}><RecordBlockDocument markdown={markdown}><ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><div ref={setRoot}><CommentMarginLayout columnMax={1040} notes={notes}><div className="flex flex-col gap-6 p-4">
     <section className={`${shape.container} flex flex-col gap-2 bg-surface-1 p-4 shadow-surface-1`} aria-label="Where we are">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-caption font-semibold tabular-nums text-muted-foreground">1</span>
@@ -141,10 +145,25 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
       </dl> : <p className="text-body text-muted-foreground">No goal is attached. The agent writes the workspace goal: the problem, its requirements and their evidence.</p>}
     </Part>
 
-    <Part number={3} title="The plan" detail="The agent’s steps. Steps mark themselves done as the agent finishes them; you approve the plan in the conversation and comment on any step.">
+    <Part number={3} title="The plan" detail="The latest plan from Main Chat and its steps. Approve or request changes here or in chat — your decision stages on the input bar.">
+      {latestPlanProposal ? (
+        <div className={`flex flex-col gap-4 border border-border bg-surface-1/40 p-4 ${shape.container}`}>
+          <GitSpaceMarkdown>{latestPlanProposal.prompt}</GitSpaceMarkdown>
+          {planProposalOpen && staging ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <span className="text-caption text-muted-foreground">
+                {stagedPlanAnswer ? 'Decision staged on the input bar — press Enter there to send.' : 'Stage a plan decision onto the input bar, add optional notes, and press Enter.'}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="secondary" size="compact" type="button" onClick={() => void staging.stageAnswer(latestPlanProposal.id, { approved: false, note: null })}>Request changes</Button>
+                <Button variant="primary" size="compact" type="button" onClick={() => void staging.stageAnswer(latestPlanProposal.id, { approved: true, note: null })}>Approve Plan</Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <PlanSection plan={plan} todos={controls?.todos ?? []} requirements={requirements} threads={threads} />
     </Part>
-
     <Part number={4} title="Requirements and evidence" detail="Each points at the evidence that shows it and the guide section that explains it.">
       <RequirementsSection requirements={requirements} guide={overview.changeGuide} viewerId={viewerId} onSetAcceptance={onSetAcceptance} onOpenEvidence={onOpenEvidence} onOpenGuideSection={onOpenGuideSection} />
     </Part>

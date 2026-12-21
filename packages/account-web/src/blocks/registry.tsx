@@ -22,6 +22,8 @@ import { ChangeMapView } from '../guide/ChangeMap.js';
 import { BlockQuestionClosed, BlockRefView, BlockStagedAnswer } from './BlockDocument.js';
 import { BudgetView, CallDiffView, CheckGridView, LogTableView, MetricDeltaView, RankView, SchemaDiffView, TimelineView, TradeoffsView, WorkspaceGraphView } from './ExplainViews.js';
 import { ImageView, VideoView } from './MediaBlocks.js';
+import { MediaCompareView, MediaGalleryView } from './RichMediaBlocks.js';
+import { HtmlFrameView, ServiceFrameView } from './InteractiveFrames.js';
 import { RoadmapView } from './RoadmapView.js';
 import { ChangeSetView, CodeExcerptView, CommandRunView, TestReportView } from './SourceViews.js';
 import { SequenceView } from './SequenceView.js';
@@ -152,7 +154,7 @@ interface Pane { label: string; title?: string | null; body: string }
 
 function PaneView({ pane, after }: { pane: Pane; after: boolean }) {
   const shape = useShape();
-  return <div className={`flex h-full min-w-[12rem] flex-col gap-1.5 border border-border bg-surface-1 p-3 ${shape.container}`}>
+  return <div className={`flex h-full min-w-0 flex-col gap-1.5 border border-border bg-surface-1 p-3.5 ${shape.container}`}>
     <span className="flex items-center gap-1.5"><Badge size="compact" variant="dot" color={after ? 'green' : 'gray'}>{pane.label}</Badge>{pane.title ? <span className="text-body font-medium">{pane.title}</span> : null}</span>
     <div className="text-body"><GitSpaceMarkdown>{pane.body}</GitSpaceMarkdown></div>
   </div>;
@@ -324,6 +326,10 @@ export const BLOCK_COMPONENTS: Components<typeof blockCatalog> = {
   BlockRef: ({ props }) => <BlockRefView id={props.id} />,
   Image: ({ props }) => <ImageView {...props} />,
   Video: ({ props }) => <VideoView {...props} />,
+  MediaCompare: ({ props }) => <MediaCompareView {...props} />,
+  MediaGallery: ({ props }) => <MediaGalleryView {...props} />,
+  HtmlFrame: ({ props }) => <HtmlFrameView {...props} />,
+  ServiceFrame: ({ props }) => <ServiceFrameView {...props} />,
   Sequence: ({ props }) => <SequenceView {...props} />,
   Reply: ({ props }) => <ReplyView comment={props.comment} quote={props.quote ?? null} text={props.text} />,
 };
