@@ -36,6 +36,8 @@ import type { ResourceRequest } from './ResourceNavigation.js';
 import type { WorkspaceTerminalMachine } from './WorkspaceTerminals.js';
 import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
+import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
+import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
@@ -307,6 +309,28 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       if (response.status === 'error') throw response.error;
     },
     watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity]);
+  const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
+    type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
+    const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>
+      machines.flatMap((m) => m.services.map((service) => ({ machineId: m.machineId, attachmentId: m.attachmentId, generation: m.generation, available: m.available, service })));
+    return {
+      async list() {
+        const result = await rpcClient.runtime.services({ ...identity, command: { op: 'list' } });
+        if (result.status === 'error') throw new Error(rpcErrorMessage(result.error, 'runtime.services'));
+        return result.value.op === 'list' ? flatten(result.value.machines) : [];
+      },
+      async act(op, record) {
+        const result = await rpcClient.runtime.services({
+          ...identity,
+          command: { op, name: record.service.name, source: record.service.source, machineId: record.machineId, attachmentId: record.attachmentId, generation: record.generation },
+        });
+        if (result.status === 'error') throw new Error(rpcErrorMessage(result.error, 'runtime.services'));
+        const listed = await rpcClient.runtime.services({ ...identity, command: { op: 'list' } });
+        if (listed.status === 'error') throw new Error(rpcErrorMessage(listed.error, 'runtime.services'));
+        return listed.value.op === 'list' ? flatten(listed.value.machines) : [];
+      },
+    };
+  }, [identity]);
   // The staged answers to the workspace's questions, which wait as chips for the next message, and where the comment
   // window starts, which decides the current turn's notes.
   const commentsDocument = useMemo(() => CommentsDocumentSchema.safeParse(snapshot.documents['gitspace.comments']).data, [snapshot.documents]);
@@ -341,6 +365,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   }, [reads.providers.value, value?.models]);
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
+    <WorkspaceServicesContext.Provider value={servicesBridge}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
     <ComposerStagingProvider answers={stagedAnswers}>
@@ -393,6 +418,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     </ComposerStagingProvider>
     </CommentLayerProvider>
     </LiveNotesProvider>
+    </WorkspaceServicesContext.Provider>
     </QuestionCardsContext.Provider>
     {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
     {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}

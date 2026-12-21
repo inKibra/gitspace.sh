@@ -4,13 +4,13 @@
 // least; inside a column, areas stack by how far along the paths they sit. The same map always lays out the same way.
 import type { ChangeMap } from '@gitspace/protocol';
 
-export const AREA_WIDTH = 208;
-export const AREA_HEIGHT = 72;
+export const AREA_WIDTH = 216;
+export const AREA_HEIGHT = 78;
 /** The gaps between areas in a column and between columns leave room for a path's label at full size. */
-const AREA_GAP = 32;
-const PACKAGE_PAD = 16;
-const PACKAGE_HEAD = 30;
-const PACKAGE_GAP = 112;
+const AREA_GAP = 48;
+const PACKAGE_PAD = 18;
+const PACKAGE_HEAD = 34;
+const PACKAGE_GAP = 176;
 /** Up to this many packages, every column order is tried; past it, columns keep the order of their first area. */
 const ORDERED_PACKAGES = 7;
 

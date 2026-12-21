@@ -29,26 +29,36 @@ const CROWDED_PACKAGES = 5;
 export const READABLE_TEXT = 11;
 /** The flow view's text, in pixels at its natural size: area names, then what an area does and its lines, then path
  * labels and package names. */
-const FLOW_TEXT = { name: 13, detail: 12, label: 12 };
+const FLOW_TEXT = { name: 13, detail: 12, label: 11.5 };
 const SMALLEST_FLOW_TEXT = Math.min(FLOW_TEXT.name, FLOW_TEXT.detail, FLOW_TEXT.label);
 /** Room around the flow drawing, in pixels. */
-const FLOW_PAD = 20;
+const FLOW_PAD = 24;
 const SIDE_POSITION: Record<MapSide, Position> = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
 /** Where each side's handle sits on an area box. */
 const HANDLE_AT: Record<MapSide, { x: number; y: number }> = { top: { x: AREA_WIDTH / 2, y: 0 }, right: { x: AREA_WIDTH, y: AREA_HEIGHT / 2 }, bottom: { x: AREA_WIDTH / 2, y: AREA_HEIGHT }, left: { x: 0, y: AREA_HEIGHT / 2 } };
 /** Where a label sits beside an area a path leaves or reaches, outside the side it leaves or reaches by. */
 const LABEL_NEAR: Record<MapSide, { dx: number; dy: number; anchor: 'start' | 'end' }> = {
-  right: { dx: 10, dy: -10, anchor: 'start' }, left: { dx: -10, dy: -10, anchor: 'end' },
-  bottom: { dx: 8, dy: 14, anchor: 'start' }, top: { dx: 8, dy: -14, anchor: 'start' },
+  right: { dx: 12, dy: -12, anchor: 'start' }, left: { dx: -12, dy: -12, anchor: 'end' },
+  bottom: { dx: 10, dy: 16, anchor: 'start' }, top: { dx: 10, dy: -16, anchor: 'start' },
 };
-const HALO = { stroke: 'var(--surface-2)', strokeWidth: 4, paintOrder: 'stroke' } satisfies CSSProperties;
-/** About how wide a character of a path label is, and how tall a label's line is, as shares of its size; and where
- * else, in lines up (negative) or down, a label goes when its place covers an area or another label. */
-const LABEL_CHAR = 0.62;
-const LABEL_LINE = 1.35;
-const LABEL_SHIFTS = [0, -1, 1, -2, 2];
+const LABEL_CHAR = 0.63;
+const LABEL_LINE = 1.65;
+const LABEL_PAD_X = 7;
+const LABEL_MAX_CHARS = 24;
+const LABEL_SHIFTS = [0, -1, 1, -2, 2, -3, 3];
 
-interface LabelPlace { x: number; y: number; anchor: 'start' | 'middle' | 'end' }
+interface Box { left: number; top: number; right: number; bottom: number }
+interface LabelPlace { x: number; y: number; anchor: 'start' | 'middle' | 'end'; text: string; pillLeft: number; pillWidth: number; pillHeight: number }
+
+function overlapArea(a: Box, b: Box): number {
+  const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return dx > 0 && dy > 0 ? dx * dy : 0;
+}
+
+function clampLabel(raw: string): string {
+  return raw.length <= LABEL_MAX_CHARS ? raw : `${raw.slice(0, LABEL_MAX_CHARS - 1).trimEnd()}…`;
+}
 
 /** The flow view: packages as columns of areas, the paths between them beneath, their labels above. `lit` paths and
  * areas stand out and, while a step plays, the rest fade; `faded` areas fade on their own. With `focus`, the view
@@ -80,32 +90,56 @@ function FlowMap({ map, changes, litPaths, litAreas, faded, label, focus = null,
   })), [layout, changes]);
   const paths = useMemo(() => {
     const at = new Map(layout.areas.map((placed) => [placed.area.id, placed]));
-    const taken = layout.areas.map(({ x, y }) => ({ left: x, top: y, right: x + AREA_WIDTH, bottom: y + AREA_HEIGHT }));
+    const pad = 6;
+    const taken: Box[] = [
+      ...layout.areas.map(({ x, y }) => ({ left: x - pad, top: y - pad, right: x + AREA_WIDTH + pad, bottom: y + AREA_HEIGHT + pad })),
+      ...layout.packages.map((pkg) => ({ left: pkg.x, top: pkg.y, right: pkg.x + pkg.width, bottom: pkg.y + 28 })),
+    ];
     const line = FLOW_TEXT.label * LABEL_LINE;
+    // Separate parallel paths connecting the same pair of areas so red (removed) and green (added) arrows never sit on top of each other.
+    const pairGroups = new Map<string, number>();
+    const pairCounts = new Map<string, number>();
+    for (const item of layout.paths) {
+      const key = [item.path.from, item.path.to].sort().join('::');
+      pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
+    }
     return layout.paths.flatMap(({ path, from, to, passesOver }) => {
       const source = at.get(path.from);
       const target = at.get(path.to);
       if (!source || !target) return [];
-      const start = { x: source.x + HANDLE_AT[from].x, y: source.y + HANDLE_AT[from].y };
-      const end = { x: target.x + HANDLE_AT[to].x, y: target.y + HANDLE_AT[to].y };
+      const key = [path.from, path.to].sort().join('::');
+      const count = pairCounts.get(key) ?? 1;
+      const slot = pairGroups.get(key) ?? 0;
+      pairGroups.set(key, slot + 1);
+      const spread = count > 1 ? (slot - (count - 1) / 2) * 24 : 0;
+      const isHorizontal = from === 'left' || from === 'right';
+      const start = {
+        x: source.x + HANDLE_AT[from].x + (isHorizontal ? 0 : spread),
+        y: source.y + HANDLE_AT[from].y + (isHorizontal ? spread : 0),
+      };
+      const end = {
+        x: target.x + HANDLE_AT[to].x + (isHorizontal ? 0 : spread),
+        y: target.y + HANDLE_AT[to].y + (isHorizontal ? spread : 0),
+      };
       const [d, labelX, labelY] = getBezierPath({ sourceX: start.x, sourceY: start.y, sourcePosition: SIDE_POSITION[from], targetX: end.x, targetY: end.y, targetPosition: SIDE_POSITION[to] });
-      const near: LabelPlace = { x: start.x + LABEL_NEAR[from].dx, y: start.y + LABEL_NEAR[from].dy, anchor: LABEL_NEAR[from].anchor };
-      const nearTarget: LabelPlace = { x: end.x + LABEL_NEAR[to].dx, y: end.y + LABEL_NEAR[to].dy, anchor: LABEL_NEAR[to].anchor };
-      const middle: LabelPlace = { x: labelX, y: labelY, anchor: 'middle' };
-      // A label sits at the path's middle or, for a path whose middle lies on another area or when the middle is
-      // taken, beside the area it leaves or the one it reaches: the first place a line or two up or down that covers
-      // no area and no label placed before it.
-      const width = path.label.length * FLOW_TEXT.label * LABEL_CHAR;
-      const places = passesOver ? [near, nearTarget] : [middle, near, nearTarget];
+      const text = clampLabel(path.label);
+      const textWidth = text.length * FLOW_TEXT.label * LABEL_CHAR;
+      const pillWidth = textWidth + LABEL_PAD_X * 2;
+      const pillHeight = line;
+      const near = { x: start.x + LABEL_NEAR[from].dx, y: start.y + LABEL_NEAR[from].dy, anchor: LABEL_NEAR[from].anchor };
+      const nearTarget = { x: end.x + LABEL_NEAR[to].dx, y: end.y + LABEL_NEAR[to].dy, anchor: LABEL_NEAR[to].anchor };
+      const middle = { x: labelX, y: labelY + (count > 1 ? spread * 0.45 : 0), anchor: 'middle' as const };
+      const places = passesOver ? [near, nearTarget, middle] : [middle, near, nearTarget];
       const candidates = places.flatMap((place) => LABEL_SHIFTS.map((shift) => {
-        const left = place.anchor === 'start' ? place.x : place.anchor === 'end' ? place.x - width : place.x - width / 2;
-        const y = place.y + shift * line;
-        return { place: { ...place, y }, box: { left, right: left + width, top: y - line / 2, bottom: y + line / 2 } };
+        const y = place.y + shift * (pillHeight + 4);
+        const pillLeft = place.anchor === 'start' ? place.x - LABEL_PAD_X : place.anchor === 'end' ? place.x - textWidth - LABEL_PAD_X : place.x - pillWidth / 2;
+        const box: Box = { left: pillLeft - 3, right: pillLeft + pillWidth + 3, top: y - pillHeight / 2 - 2, bottom: y + pillHeight / 2 + 2 };
+        const overlap = taken.reduce((sum, other) => sum + overlapArea(box, other), 0);
+        return { place: { ...place, y, text, pillLeft, pillWidth, pillHeight } satisfies LabelPlace, box, overlap };
       }));
-      const chosen = candidates.find(({ box }) => taken.every((other) => box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top)) ?? candidates[0];
-      if (path.label && chosen) taken.push(chosen.box);
-      const label = chosen?.place ?? near;
-      return [{ path, d, label, lit: litPaths.has(path.id), faded: (playing && !litPaths.has(path.id)) || faded.has(path.from) || faded.has(path.to) }];
+      const chosen = candidates.reduce((best, cand) => (cand.overlap < best.overlap ? cand : best), candidates[0]!);
+      if (path.label) taken.push(chosen.box);
+      return [{ path, d, label: chosen.place, lit: litPaths.has(path.id), faded: (playing && !litPaths.has(path.id)) || faded.has(path.from) || faded.has(path.to) }];
     });
   }, [layout, litPaths, faded, playing]);
   // The focused area is scrolled to the middle of the box.
@@ -147,8 +181,17 @@ function FlowMap({ map, changes, litPaths, litAreas, faded, label, focus = null,
       </div>;
     })}
     <svg width={width} height={height} viewBox={`${-FLOW_PAD} ${-FLOW_PAD} ${width} ${height}`} className="pointer-events-none absolute left-0 top-0" aria-hidden>
-      {paths.map(({ path, label: at, faded: dim }) => path.label ? <text key={path.id} x={at.x} y={at.y} textAnchor={at.anchor} dominantBaseline="middle" opacity={dim ? 0.2 : 1}
-        style={{ ...HALO, fill: PATH_COLOR[path.state], font: `${FLOW_TEXT.label}px ui-monospace, monospace`, textDecoration: path.state === 'removed' ? 'line-through' : undefined }}>{path.label}</text> : null)}
+      {paths.map(({ path, label: at, lit, faded: dim }) => path.label ? <g key={path.id} opacity={dim ? 0.2 : 1}>
+        <title>{path.label}</title>
+        <rect x={at.pillLeft} y={at.y - at.pillHeight / 2} width={at.pillWidth} height={at.pillHeight} rx={5}
+          style={{
+            fill: 'var(--surface-2)',
+            stroke: lit ? PATH_COLOR[path.state] : `color-mix(in oklab, ${PATH_COLOR[path.state]} 45%, var(--border))`,
+            strokeWidth: lit ? 1.5 : 1,
+          }} />
+        <text x={at.pillLeft + at.pillWidth / 2} y={at.y + 0.5} textAnchor="middle" dominantBaseline="middle"
+          style={{ fill: PATH_COLOR[path.state], font: `500 ${FLOW_TEXT.label}px ui-monospace, monospace`, textDecoration: path.state === 'removed' ? 'line-through' : undefined }}>{at.text}</text>
+      </g> : null)}
     </svg>
   </div>;
   if (natural) return <div role="img" aria-label={label} className={`bg-surface-2 ${shape.container}`}>{drawing}</div>;

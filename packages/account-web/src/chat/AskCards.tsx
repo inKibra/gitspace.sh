@@ -7,6 +7,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { answerShown } from '@gitspace/protocol-runtime/comments';
 import { useComposerStaging } from './staging.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
+import { RecordBlockDocument } from '../blocks/BlockDocument.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { LifecycleApprovalCard } from '../LifecycleApprovalCard.js';
 import { CLOSED_REASON, QuestionCardsContext } from '../QuestionCards.js';
@@ -73,8 +74,9 @@ function ProposedSteps({ steps }: { steps: NonNullable<AskBlock['steps']> }) {
 function AnsweredAsk({ item, ended, answered }: { item: AskBlock; ended: string; answered: boolean }) {
   const shape = useShape();
   const title = item.kind === 'plan' ? 'Plan approval' : item.questions.length > 1 ? 'Questions' : 'Question';
-  const decision = item.kind === 'plan' ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.answer : undefined;
-  return <section aria-label={`${title}, ${ended}`} className={`relative w-full max-w-[520px] overflow-hidden border border-border bg-card ${shape.container}`}>
+  const isPlan = item.kind === 'plan';
+  const decision = isPlan ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.answer : undefined;
+  return <section aria-label={`${title}, ${ended}`} className={`relative w-full overflow-hidden border border-border bg-card ${isPlan ? '' : 'max-w-[520px]'} ${shape.container}`}>
     <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3.5 text-[12px] text-muted-foreground sm:px-5 sm:pt-4">
       <span className="inline-flex items-center gap-1.5"><Lock01 width={12} height={12} strokeWidth={1.5} />{title} · {ended}</span>
       {decision === APPROVE ? <Badge variant="dot" size="compact" color="green">Approved</Badge> : decision === REJECT ? <Badge variant="dot" size="compact" color="red">Rejected</Badge> : null}
@@ -87,8 +89,10 @@ function AnsweredAsk({ item, ended, answered }: { item: AskBlock; ended: string;
         if (question.optional && !given.length) return null;
         return <div key={question.id} className="flex flex-col gap-2">
           {item.questions.length > 1 ? <span className="text-[12px] text-muted-foreground">Question {index + 1} of {item.questions.length}</span> : null}
-          <div className="max-h-64 w-full overflow-y-auto text-[14px] leading-relaxed text-foreground">{item.kind === 'plan' && question.id === APPROVAL_DECISION ? <PlanPrompt prompt={question.prompt} /> : <GitSpaceMarkdown>{question.prompt}</GitSpaceMarkdown>}</div>
-          {item.kind === 'plan' && question.id === APPROVAL_DECISION && item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}
+          <div className={`w-full text-[14px] leading-relaxed text-foreground ${isPlan ? '' : 'max-h-64 overflow-y-auto'}`}>
+            {isPlan && question.id === APPROVAL_DECISION ? <RecordBlockDocument markdown={[question.prompt]}><PlanPrompt prompt={question.prompt} /></RecordBlockDocument> : <GitSpaceMarkdown>{question.prompt}</GitSpaceMarkdown>}
+          </div>
+          {isPlan && question.id === APPROVAL_DECISION && item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}
           <ul className="-mx-3 flex flex-col">
             {options.map((option, optionIndex) => {
               const chosen = given.includes(option.id);
@@ -216,19 +220,38 @@ export function AskBlockView({ item, onAnswer, plainPrompt = false, state, onSta
       update({ submitting: false, error: rpcErrorMessage(failure, 'Dismiss') });
     });
   };
-  const decisionPrompt = item.kind === 'plan' ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.prompt : undefined;
+  const isPlan = item.kind === 'plan';
+  const decisionPrompt = isPlan ? item.questions.find((question) => question.id === APPROVAL_DECISION)?.prompt : undefined;
   // The picks shown: the ones being made, else the staged answer's, else what the card was asked with.
   const picks = interaction.answers ?? (staged ? stagedPicks(item, staged.answer) : Object.fromEntries(item.questions.flatMap((question) => question.answer === undefined ? [] : [[question.id, { questionId: question.id, selectedIds: Array.isArray(question.answer) ? question.answer : [question.answer] }]])));
-  return <div className={`flex min-w-0 flex-col gap-1.5 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
+  return <div className={`flex min-w-0 flex-col gap-3 ${submitting ? 'pointer-events-none opacity-60' : ''}`} aria-busy={submitting || undefined} data-ask-staged={staged ? '' : undefined}>
     <AskOrigin item={item} waiting answeredBy={undefined} ended="pending" />
+    {/* Proposed plans render as a full-width visual document (supporting Sequence, FlowMap, StateFlow, MediaCompare, HtmlFrame, ServiceFrame) above the approval decision controls. */}
+    {isPlan && decisionPrompt && !plainPrompt ? (
+      <RecordBlockDocument markdown={[decisionPrompt]}>
+        <div className="flex flex-col gap-4">
+          <PlanPrompt prompt={decisionPrompt} />
+          {item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}
+        </div>
+      </RecordBlockDocument>
+    ) : null}
     <AskUserQuestions
-      questions={item.questions.map((question) => ({ id: question.id, title: question.prompt, options: (question.options ?? []).map((option) => ({ id: option.id, title: option.title, description: option.description ?? option.preview })), multiSelect: question.multiple, allowOther: question.written !== false, skippable: question.written === false ? question.optional === true : question.optional, freeText: !(question.options?.length), layout: question.options?.some((option) => option.description || option.preview) ? 'stacked' : 'inline' }))}
+      questions={item.questions.map((question) => ({
+        id: question.id,
+        title: isPlan && !plainPrompt && question.id === APPROVAL_DECISION ? 'Plan decision' : question.prompt,
+        options: (question.options ?? []).map((option) => ({ id: option.id, title: option.title, description: option.description ?? option.preview })),
+        multiSelect: question.multiple,
+        allowOther: question.written !== false,
+        skippable: question.written === false ? question.optional === true : question.optional,
+        freeText: !(question.options?.length),
+        layout: question.options?.some((option) => option.description || option.preview) ? 'stacked' : 'inline',
+      }))}
       answers={picks}
       onAnswersChange={(answers) => update({ answers })}
       currentIndex={interaction.questionIndex}
       onCurrentIndexChange={(questionIndex) => update({ questionIndex })}
       onComplete={answer ? complete : undefined}
-      renderTitle={(prompt) => <div className="max-h-80 overflow-y-auto">{plainPrompt ? <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{prompt}</p> : prompt === decisionPrompt ? <><PlanPrompt prompt={prompt} />{item.steps?.length ? <ProposedSteps steps={item.steps} /> : null}</> : <GitSpaceMarkdown>{prompt}</GitSpaceMarkdown>}</div>}
+      renderTitle={(prompt) => <div className={isPlan && !plainPrompt ? '' : 'max-h-80 overflow-y-auto'}>{plainPrompt ? <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{prompt}</p> : <GitSpaceMarkdown>{prompt}</GitSpaceMarkdown>}</div>}
     />
     {staged ? <span className="flex flex-wrap items-center gap-2 px-1 text-caption"><span className="text-foreground [overflow-wrap:anywhere]">{answerShown(staged.answer)}</span><Badge size="compact" variant="dot" color="amber">staged · in your message</Badge></span> : null}
     {questionId !== undefined && cards && !permission ? <span className="px-1 text-caption text-muted-foreground">Your answer goes with your next message.</span> : null}

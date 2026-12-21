@@ -60,15 +60,19 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
 
 Every section's \`diagram\` holds one block, in the short form of the drawing brief in your context (skill://gitspace-ui for every prop), chosen by what changed:
 
-- a call path: CallDiff, the calls one request makes before and after;
+- a call path: CallDiff, the calls one request makes before and after (use real types and boundary calls);
 - a request or data path across parts: StateFlow (the state each service holds as a call moves) or FlowMap (areas and the paths between them);
-- a multi-step process: a StateFlow whose step captions are numbered, or a Sequence;
-- counts or before/after numbers: MetricDelta (before → after) or Stats (headline numbers);
+- a multi-step process or narrated overview: Sequence (2 to 30 frames with voice captions);
+- logs or incident traces: LogTable (folds repeats and highlights the key lines);
+- before/after voice calls, screenshots, or recordings: MediaCompare (kind "audio" for A/B call clips, "image" for wipe/side-by-side/onion-skin screenshots, "video" for synced dual playback);
+- multiple screenshots or clips: MediaGallery (grid with click-to-open carousel lightbox);
+- interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered review pins and optional spaceApi bridge);
+- live workspace web apps to demo: ServiceFrame (embedded service frame with inline Start service button);
+- counts or before/after numbers: MetricDelta (before → after) or Chart;
 - many files by kind: a ChangeSet; take \`props\` from \`tools.blocks({ op: 'changeSet' })\`, keep the section's files, and group them by kind (tests deleted, tests rewritten, production code);
 - a schema: SchemaDiff.
 
-Only a section that is purely a list of decisions may go without one, and its \`readersGuide\` then says why. Draw from the diff's real calls, files and numbers, never invented ones.
-
+Only a section that is purely a list of decisions may go without one, and its \`readersGuide\` then says why. Draw from the diff's real calls, files and numbers, never invented ones. When the person asks for a Plan or Change Guide in chat, also write the visual story directly in your chat reply using these blocks (not a prose wall), so they can read, watch, listen, comment, and approve right in the conversation while the Inspector keeps the latest revision pinned.
 ## Walkthrough
 
 Every guide you put carries a \`walkthrough\`, a revision that only updates blobs or a note included: carry it forward from \`get\`, fixing refs to anything you removed. It is a gitspace-ui spec whose root is a Sequence of 2 to 30 frames in reading order. Each frame shows one thing, mostly a diagram or an exhibit rather than prose, and says one or two plain sentences (\`say\`) about what to look at:

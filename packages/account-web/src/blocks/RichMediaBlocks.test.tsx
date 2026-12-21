@@ -1,0 +1,212 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateUiSpec } from '@gitspace/protocol/gitspace-ui';
+import { blockMarkdown } from '@gitspace/protocol/block-markdown';
+import { ComposerStagingProvider, useComposerStaging, type ComposerStaging } from '../chat/staging.js';
+import { ResourceFiles, type ResourceFile } from '../resource-files.js';
+import { MediaCompareView, MediaGalleryView } from './RichMediaBlocks.js';
+import { HtmlFrameView, ServiceFrameView, WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './InteractiveFrames.js';
+
+let container: HTMLDivElement;
+let root: Root;
+let stagingRef: ComposerStaging | null = null;
+
+function CaptureStaging() {
+  stagingRef = useComposerStaging();
+  return null;
+}
+
+const fakeFile = (uri: string): ResourceFile => ({
+  url: uri.endsWith('.html') ? 'https://example.test/sim.html' : uri.endsWith('.wav') ? 'https://example.test/call.wav' : 'https://example.test/shot.png',
+  downloadUrl: 'https://example.test/dl',
+  size: 1024,
+  mediaType: uri.endsWith('.html') ? 'text/html' : uri.endsWith('.wav') ? 'audio/wav' : 'image/png',
+  version: 'v1',
+  expiresAt: '2027-01-01T00:00:00.000Z',
+});
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  stagingRef = null;
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, ServiceFrame)', () => {
+  it('validates all four new blocks against gitspace-ui protocol schema and exports Markdown', () => {
+    const specs = [
+      {
+        root: 'mc',
+        elements: {
+          mc: {
+            type: 'MediaCompare',
+            props: {
+              kind: 'image',
+              title: 'Assemble before vs. after',
+              before: { src: 'drive://workspace/before.png', label: 'Before' },
+              after: { src: 'drive://workspace/after.png', label: 'After' },
+              mode: 'wipe',
+            },
+            children: [],
+          },
+        },
+      },
+      {
+        root: 'mg',
+        elements: {
+          mg: {
+            type: 'MediaGallery',
+            props: {
+              title: 'Call captures',
+              items: [
+                { src: 'drive://workspace/one.png', alt: 'First screen' },
+                { src: 'capture:cap-1', kind: 'video', alt: 'Walkthrough clip' },
+              ],
+            },
+            children: [],
+          },
+        },
+      },
+      {
+        root: 'hf',
+        elements: {
+          hf: {
+            type: 'HtmlFrame',
+            props: { src: 'drive://workspace/sim.html', title: 'Fault simulator', spaceApi: true, height: 380 },
+            children: [],
+          },
+        },
+      },
+      {
+        root: 'sf',
+        elements: {
+          sf: {
+            type: 'ServiceFrame',
+            props: { service: 'care-simulator', path: '/demo', title: 'Care Voice Sandbox' },
+            children: [],
+          },
+        },
+      },
+    ];
+    for (const spec of specs) {
+      expect(validateUiSpec(spec)).toEqual([]);
+      expect(blockMarkdown(spec).length).toBeGreaterThan(10);
+    }
+  });
+
+  it('renders MediaCompare image wipe, side-by-side, and onion-skin modes cleanly', async () => {
+    await act(async () => {
+      root.render(
+        <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
+          <ComposerStagingProvider>
+            <MediaCompareView
+              kind="image"
+              title="Catalog UI"
+              before={{ src: 'drive://workspace/before.png', label: 'Before' }}
+              after={{ src: 'drive://workspace/after.png', label: 'After' }}
+              mode="wipe"
+            />
+          </ComposerStagingProvider>
+        </ResourceFiles.Provider>,
+      );
+    });
+    expect(container.querySelector('input[type="range"]')).not.toBeNull();
+    const onionBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Onion-skin');
+    expect(onionBtn).toBeDefined();
+    await act(async () => { onionBtn!.click(); });
+    expect(container.querySelector('input[aria-label*="Blend"]')).not.toBeNull();
+  });
+
+  it('renders MediaCompare audio A/B switcher and stages timestamp comments onto ComposerStaging', async () => {
+    await act(async () => {
+      root.render(
+        <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
+          <ComposerStagingProvider>
+            <CaptureStaging />
+            <MediaCompareView
+              kind="audio"
+              title="Patient call"
+              before={{ src: 'drive://workspace/before.wav', label: 'Before', segments: [{ start: 0, end: 5, speaker: 'Agent', text: 'Anything else?' }] }}
+              after={{ src: 'drive://workspace/after.wav', label: 'After', segments: [{ start: 0, end: 5, speaker: 'Agent', text: 'Annual Wellness Visit available.' }] }}
+            />
+          </ComposerStagingProvider>
+        </ResourceFiles.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('Annual Wellness Visit available.');
+    const commentBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Comment @'));
+    expect(commentBtn).toBeDefined();
+    await act(async () => { commentBtn!.click(); });
+    expect(stagingRef?.chips).toHaveLength(1);
+    expect(stagingRef?.chips[0]?.kind).toBe('comment');
+  });
+
+  it('renders MediaGallery tiles and opens carousel lightbox on click', async () => {
+    await act(async () => {
+      root.render(
+        <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
+          <MediaGalleryView
+            title="Visual proofs"
+            items={[
+              { src: 'drive://workspace/a.png', alt: 'First proof', title: 'Screen A' },
+              { src: 'drive://workspace/b.png', alt: 'Second proof', title: 'Screen B' },
+            ]}
+          />
+        </ResourceFiles.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('2 items');
+    const firstTile = container.querySelector('button');
+    expect(firstTile).not.toBeNull();
+    await act(async () => { firstTile!.click(); });
+    expect(document.body.textContent).toContain('1 / 2');
+  });
+
+  it('renders HtmlFrame in sandboxed iframe and mounts ServiceFrame iframe after clicking Start service', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('<html><body><h1>Sim</h1></body></html>', { status: 200 }));
+    const stopped: WorkspaceServiceRecord = {
+      machineId: 'm1' as WorkspaceServiceRecord['machineId'],
+      attachmentId: 'a1',
+      generation: 1,
+      available: true,
+      service: { name: 'care-simulator', source: 'declared', terminalName: 'care-simulator', state: 'stopped', url: 'https://sim.srv.test', machineUrl: null, ports: [{ name: 'http', url: 'https://sim.srv.test', machineUrl: null, servedBy: null }] },
+    };
+    const running: WorkspaceServiceRecord = { ...stopped, service: { ...stopped.service, state: 'ready' } };
+    const bridge: WorkspaceServicesBridge = {
+      list: vi.fn(async () => [stopped]),
+      act: vi.fn(async () => [running]),
+    };
+
+    await act(async () => {
+      root.render(
+        <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
+          <WorkspaceServicesContext.Provider value={bridge}>
+            <ComposerStagingProvider>
+              <HtmlFrameView src="drive://workspace/sim.html" title="Fault Simulator" spaceApi />
+              <ServiceFrameView service="care-simulator" path="/demo" title="Voice Sandbox" />
+            </ComposerStagingProvider>
+          </WorkspaceServicesContext.Provider>
+        </ResourceFiles.Provider>,
+      );
+    });
+
+    const htmlIframe = container.querySelector('iframe[title="Fault Simulator"]');
+    expect(htmlIframe?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(htmlIframe?.getAttribute('srcdoc')).toContain('<h1>Sim</h1>');
+
+    const startBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Start care-simulator'));
+    expect(startBtn).toBeDefined();
+    await act(async () => { startBtn!.click(); });
+    expect(bridge.act).toHaveBeenCalledWith('start', stopped);
+    const serviceIframe = container.querySelector('iframe[title="Voice Sandbox"]');
+    expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
+  });
+});

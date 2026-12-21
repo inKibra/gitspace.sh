@@ -100,8 +100,23 @@ const askSchema = z.strictObject({
   prompt: z.string().min(1).max(300).nullish().describe('One line: what you ask'),
 });
 export type UiAsk = z.infer<typeof askSchema>;
-/** Where a picture or clip lives: a drive file or a browser capture. */
+/** Where a picture, audio clip or video lives: a drive file or a browser capture. */
 const mediaSource = z.string().regex(/^(?:drive:\/\/(?:workspace|base)\/\S+|capture:[\w-]{1,128})$/u, 'src is a drive file (drive://workspace/… or drive://base/…) or a browser capture (capture:<id>)');
+/** Where an HTML artifact lives: a drive file or repository file. */
+const htmlSource = z.string().regex(/^(?:drive:\/\/(?:workspace|base)\/\S+|repo:\/\/\S+)$/u, 'src is a drive file (drive://workspace/… or drive://base/…) or repository file (repo://…)');
+const mediaSegment = z.strictObject({
+  start: z.number().min(0),
+  end: z.number().positive(),
+  speaker: z.string().min(1).max(40).nullish(),
+  text: z.string().min(1).max(300),
+});
+const mediaCompareSide = z.strictObject({
+  src: mediaSource,
+  label: z.string().min(1).max(60),
+  alt: z.string().min(1).max(200).nullish(),
+  caption: z.string().max(300).nullish(),
+  segments: z.array(mediaSegment).max(60).nullish().describe('Optional timestamped transcript segments for audio or video comparisons'),
+});
 const FRAME_CONTENT_SHAPE = 'content is one element { "type", "props", "children" } as in "elements", or { "ref": "<block id>" }';
 /** The languages a CallDiff highlights. */
 const CODE_LANGUAGES = ['typescript', 'tsx', 'javascript', 'jsx', 'python', 'go', 'rust', 'java', 'kotlin', 'swift', 'ruby', 'sql', 'shell', 'yaml', 'markdown', 'json', 'css', 'html'] as const;
@@ -499,6 +514,52 @@ const components = {
       end: z.number().positive().nullish().describe('Seconds: stop here'),
     }),
     description: 'A clip from the drive or a browser capture, played inline with its controls; `start` and `end` play only that part. It opens full-screen.',
+  },
+  MediaCompare: {
+    props: z.strictObject({
+      kind: z.enum(['audio', 'image', 'video']),
+      title: z.string().min(1).max(120).nullish(),
+      before: mediaCompareSide,
+      after: mediaCompareSide,
+      mode: z.enum(['wipe', 'side-by-side', 'onion-skin']).nullish().describe('Initial visual compare mode for image/video; defaults to "wipe" for image and "side-by-side" for video'),
+      caption: z.string().max(300).nullish(),
+    }),
+    description: 'Before vs. after media comparison: "audio" plays synced A/B voice/call clips with instant switching and optional transcript segments; "image" compares two screenshots with a pixel-aligned wipe slider, side-by-side, and onion-skin blend plus lightbox; "video" plays two recordings on one shared clock (side-by-side or wipe overlay).',
+  },
+  MediaGallery: {
+    props: z.strictObject({
+      title: z.string().min(1).max(120).nullish(),
+      columns: z.union([z.literal(2), z.literal(3), z.literal(4)]).nullish(),
+      items: z.array(z.strictObject({
+        src: mediaSource,
+        kind: z.enum(['image', 'video', 'audio']).nullish(),
+        alt: z.string().min(1).max(200),
+        title: z.string().min(1).max(80).nullish(),
+        caption: z.string().max(300).nullish(),
+      })).min(1).max(24),
+    }),
+    description: 'A media gallery of drive files or browser captures (images, videos, audio clips) with a click-to-open carousel lightbox and keyboard arrow navigation.',
+  },
+  HtmlFrame: {
+    props: z.strictObject({
+      src: htmlSource,
+      title: z.string().min(1).max(120),
+      caption: z.string().max(300).nullish(),
+      height: z.number().int().min(160).max(960).nullish(),
+      spaceApi: z.boolean().nullish().describe('true: bridge approved window.gitspace.spaceApi postMessage requests to the workspace Space API'),
+    }),
+    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe with full-screen lightbox, numbered review pin commenting, and optional Space API bridge.',
+  },
+  ServiceFrame: {
+    props: z.strictObject({
+      service: z.string().min(1).max(80).describe('The workspace service name'),
+      port: z.string().min(1).max(40).nullish().describe('Optional port name when the service exposes multiple ports'),
+      path: z.string().max(300).nullish().describe('Optional route path on the service, e.g. /demo'),
+      title: z.string().min(1).max(120).nullish(),
+      caption: z.string().max(300).nullish(),
+      height: z.number().int().min(200).max(960).nullish(),
+    }),
+    description: 'An embedded workspace service web app: displays a framed Start service overlay when stopped and mounts the live OIDC-authenticated service iframe inline once running, with full-screen lightbox.',
   },
   Sequence: {
     props: z.strictObject({
@@ -2050,10 +2111,10 @@ Every block has Copy as Markdown beside its expand button: the person gets the b
 - A choice made with a card's own controls: a full-form Card whose button stages the choice (the example below).
 - A spend against a limit: Budget. Log lines: LogTable. Checks by platform or run: CheckGrid. Items the person puts in order: Rank.
 - Work in phases with its PRs and issues: Roadmap. Workspaces and what each waits on: WorkspaceGraph.
-- A picture or a clip from the drive or a browser capture: Image, Video. Before and after: BeforeAfter.
+- A picture or clip from the drive or a browser capture: Image, Video, MediaGallery (carousel lightbox). Before and after text: BeforeAfter (side-by-side). Before and after audio, screenshots, or video: MediaCompare.
+- Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered pins + optional Space API bridge) and ServiceFrame (embedded live workspace service with inline Start service button).
 - Layout, geometry, a UI mockup, or a drawing the components cannot express: ${fence}svg. ${fence}mermaid only for the most basic flow, or when the work is already about Mermaid; anything more is a FlowMap or SVG.
 - Real code, a change, a command or a test run: Diff, CodeExcerpt, ChangeSet, CommandRun, TestReport, made by the builders below.
-
 ## Builders
 Show real data, never retyped: the \`blocks\` tool (tools.blocks({ op, … }) from a script) reads the source and answers JSON { component, props, fence }, the props already checked. Paste \`fence\` into your reply as it is and write your notes around it; a call that cannot read its source fails and says why, rather than inventing data.
 - diff { path, base? } → Diff: one file's changes in the workspace's cloud working copy against its merge base with the project's base branch (or the branch \`base\`), with every hunk. A patch over 32 KiB is refused: show the parts that matter with excerpt.

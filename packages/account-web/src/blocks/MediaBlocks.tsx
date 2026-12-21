@@ -19,8 +19,7 @@ import { LightboxComments, LightboxPlaceReport, type LightboxPlace } from '../co
 type ImageProps = z.output<typeof gitspaceUiCatalog.components.Image.props>;
 type VideoProps = z.output<typeof gitspaceUiCatalog.components.Video.props>;
 /** What a source shows: a file URL to play or show, or a capture's screencast frames. */
-type Media = { kind: 'video' | 'image'; url: string } | { kind: 'frames'; data: string; index: string; lengthMs: number };
-
+export type Media = { kind: 'audio' | 'video' | 'image'; url: string } | { kind: 'frames'; data: string; index: string; lengthMs: number };
 const CAPTURE_PREFIX = 'capture:';
 /** The workspace's captures are read again for each block that shows one: a capture gains files as it records, and a
  * new one may have started since the last read. Blocks that ask while a read is out share it; a file that has not
@@ -50,7 +49,7 @@ function captureStill(view: RuntimeBrowserCaptureView): Media | null {
 
 /** The media a source names: a drive file by its URL and type (in a message, at the version the message pinned it at),
  * or a capture's recording or still. */
-function useMedia(src: string, still: boolean, enabled = true): { media: Media | null; error: string | null } {
+export function useMedia(src: string, still: boolean, enabled = true): { media: Media | null; error: string | null } {
   const capture = src.startsWith(CAPTURE_PREFIX) ? src.slice(CAPTURE_PREFIX.length) : null;
   const drive = useResourceFile(src, enabled && capture === null, useMediaPin(src));
   const cards = useContext(QuestionCardsContext);
@@ -79,11 +78,13 @@ function useMedia(src: string, still: boolean, enabled = true): { media: Media |
   }
   if (drive.unavailable) return { media: null, error: 'files are not available here' };
   if (!drive.file) return { media: null, error: drive.error };
-  return { media: { kind: drive.file.mediaType?.startsWith('image/') ? 'image' : 'video', url: drive.file.url }, error: null };
+  const mt = drive.file.mediaType ?? '';
+  const kind = mt.startsWith('image/') ? 'image' : mt.startsWith('audio/') ? 'audio' : 'video';
+  return { media: { kind, url: drive.file.url }, error: null };
 }
 
 /** While the media is read, or why it could not be. */
-function MediaPending({ label, error }: { label: string; error: string | null }) {
+export function MediaPending({ label, error }: { label: string; error: string | null }) {
   if (error !== null) return <span role="alert" className="text-caption text-destructive">{label}: {error}</span>;
   return <span aria-busy="true" aria-label={`Loading ${label}`} className="block h-40 w-64 max-w-full animate-pulse rounded-md bg-surface-2" />;
 }

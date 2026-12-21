@@ -37,7 +37,7 @@ createRoot(root).render(
         <SizeProvider defaultSize="default">
           <IconProvider icons={untitledIcons}>
             <TooltipProvider>
-              {/^\/shared-guides\/[^/]+\/[A-Za-z0-9_-]{43}$/u.test(window.location.pathname) ? <SharedGuide />
+                {/^\/shared-guides\/[^/]+\/[A-Za-z0-9_-]{43}$/u.test(window.location.pathname) ? <SharedGuide />
                 : window.location.pathname === '/service-share' ? <ServiceSharePage />
                 : SHARE_PAGE.test(window.location.pathname) ? <SharePage /> : CAPTURE_SHARE_PAGE.test(window.location.pathname) ? <CaptureSharePage /> : <LiveApp />}
             </TooltipProvider>
