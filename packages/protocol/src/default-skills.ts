@@ -40,21 +40,22 @@ Tell a clear, human story of the change — **never a file-by-file changelog**. 
 The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; \`await tools.describe('space_guide', 'put')\` declares an operation's arguments.
 
 1. \`tools.space_workspace({ method: 'current' })\`, \`tools.space_workspace({ method: 'links' })\`, \`tools.space_goal({ method: 'get' })\` for the requirements, and \`tools.space_journal({ method: 'list' })\` for decisions and their conversation citations. If a pull request exists for this change or review and is not already listed in \`links\`, link it explicitly with \`tools.space_workspace({ method: 'link', subject: { kind: 'pullRequest', number } })\` — do not rely on branch-name webhooks.
-2. \`tools.space_guide({ method: 'get' })\` for the current revision; reuse sections whose code did not change.
-3. In the checkout: \`baseCommit\` is \`git merge-base <baseRef> HEAD\`; read \`git diff <baseCommit>..HEAD\` and the files it touches. For a large diff, delegate reading to one subagent with the goal, the journal and the file list.
+2. **Always gather the human "Why" and "So What"**: on PR review workspaces the workspace Journal is often empty — read the **pull request title, body, comments, linked issues/tickets, and \`git log <baseCommit>..HEAD\` commit messages** (via \`gh pr view\` or git log) so you never leave \`why\` blank or invent missing intent.
+3. \`tools.space_guide({ method: 'get' })\` for the current revision; reuse sections whose code did not change.
+4. In the checkout: \`baseCommit\` is \`git merge-base <baseRef> HEAD\`; read \`git diff <baseCommit>..HEAD\` and the files it touches. For a large diff, delegate reading to one subagent with the goal, PR context, journal and file list.
 
 ## Write (Story First: Why → So What → Proof → Code)
 
 - \`title\`: an outcome headline ("Isolate corrupt briefs so one bad record never silences a clinic"), never a generic commit title ("Refactor wire parser").
 - \`intro\`: **3 crisp beats** a non-author reads in 20 seconds:
-  1. **The problem / Why now:** what was broken, slow, painful, or missing for real users or operators (include real incident details, numbers, or logs).
+  1. **The problem / Why now:** what was broken, slow, painful, or missing for real users or operators (include real incident details, ticket context, numbers, or logs).
   2. **The "so what" (outcome):** what measurably improves once this ships — backed by concrete proof (inline \`MetricDelta\`, \`MediaCompare\`, \`LogTable\`, \`BeforeAfter\`, or visual captures).
   3. **What to check / Biggest risk:** the 1–2 tricky seams, tradeoffs, or code smells where human judgment matters most.
 - \`captures\`: artifact references to what a reader sees or hears of the change: screenshots, videos, audio clips, or browser captures (\`drive://workspace/browser/captures/<id>/\`). Attach JSON, logs, and transcripts as \`evidence\`.
 - \`map\`: \`areas\` (each part of the system the change touches: name, package, role, what it does, its changed files), \`paths\` between areas (\`added\`, \`removed\` or \`same\`), and \`steps\` walking the main flow, each naming the section that explains it. GitSpace lays the map out; never send coordinates.
 - \`sections\` in **story order** (Problem/Outcome → Core Mechanism → Edge Cases & Risks → Mechanical Cleanup), each readable in under a minute:
   - \`title\`, \`kind\` (decision, behavior, risk, mechanical), \`summary\` (one plain-English sentence of what this beat accomplishes);
-  - \`why\`: **REQUIRED substantive "so what"** — why this beat exists, what breaks without it, grounded in journal decisions (never leave empty or restate the code);
+  - \`why\`: **REQUIRED substantive "so what"** — why this beat exists and what breaks without it, grounded in the Goal, Journal, PR description, linked issue, or commit messages (never leave empty or restate the code);
   - \`explanation\`: concise explanation of how it works (skip line-by-line narration of obvious boilerplate);
   - \`readersGuide\`: the exact boundary, invariant, or smell to eyeball in the diff;
   - \`exhibits\`: path, blob, note, and \`ranges\` highlighting only the lines that matter; fold boilerplate/mechanical files into ONE final \`mechanical\` section;
