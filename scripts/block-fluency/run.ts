@@ -332,7 +332,7 @@ async function run(prompt: EvalPrompt, target: { provider: string; model: string
     if (control.provider !== target.provider || control.model !== target.model) throw new Error(`session model is ${control.provider}/${control.model}, not ${target.provider}/${target.model}`);
 
     const started = Date.now();
-    const submitted = await call('gitspace_runtime_submit', { projectId, workspaceId, requestId: `bf-${stamp}-${prompt.id}-${label}-${attempt}`, text: prompt.text }, submitSchema);
+    const submitted = await call('gitspace_workspace_prompt', { projectId, workspaceId, requestId: `bf-${stamp}-${prompt.id}-${label}-${attempt}`, text: prompt.text }, submitSchema);
     if (!submitted.accepted) throw new Error('submission not accepted');
     // The turn is over once the conversation leaves running (a block fix step runs inside the same busy period) and
     // stays out of it for a second read. Every version of each assistant text part is kept: a fix step's correction

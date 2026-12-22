@@ -690,7 +690,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   });
   // Only a legacy machine-held space without a live holder reaches these handlers without cloud runtime state.
   /** Null for a legacy space without cloud runtime state; otherwise `read` runs against its checkout. */
-  const withRepositoryCheckout = async <T>(input: { spaceId: string; expectedGeneration: number; mode: RepositoryMode; baseRef?: string | null }, read: (checkout: CloudCheckout) => Promise<T>) => {
+  const withRepositoryCheckout = async <T>(input: { spaceId: string; expectedGeneration?: number; mode: RepositoryMode; baseRef?: string | null }, read: (checkout: CloudCheckout) => Promise<T>) => {
     const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
     if (!await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).hasCloudRuntime()) return null;
     return withCloudCheckout(env, userId, source, input.mode, input.baseRef ?? null, read);

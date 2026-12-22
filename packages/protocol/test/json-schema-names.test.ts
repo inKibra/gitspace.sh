@@ -47,6 +47,7 @@ describe('JSON schema definition names', () => {
     for (const [path, schema] of Object.entries(pair)) expect(schema, path).toBe(forward[path]!);
     expect(forward['inspector.view']).toMatch(/"#\/\$defs\/gitspaceZod_[0-9a-f]{12}"/);
     expect(Object.values(forward).join('')).not.toContain('gitspacePending');
+    expect(Object.values(forward).join('')).not.toMatch(/#\/\$defs\/[^"]+\/\$defs\//);
   }, 120_000);
 
   it('names a definition by its content', () => {

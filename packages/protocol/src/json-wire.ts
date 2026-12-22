@@ -14,7 +14,7 @@ const definitions: Record<string, JsonSchema> = { ...richJsonDefinitions };
 const definitionPrefix = '#/$defs/';
 
 interface PendingDefinition {
-  readonly schema: z.ZodType;
+  readonly schema?: z.ZodType;
   readonly reference: { $ref: string };
   output: JsonSchema;
 }
@@ -51,10 +51,10 @@ function zodJsonSchema(schema: z.ZodType): JsonSchema {
   batch.set(placeholder, definition);
   schemaCache.set(schema, definition.reference);
   try {
-    definition.output = zodDefinition(schema, placeholder);
+    definition.output = zodDefinition(schema, placeholder, batch);
     if (outermost) nameDefinitions(batch);
   } catch (error) {
-    if (outermost) for (const unnamed of batch.values()) schemaCache.delete(unnamed.schema);
+    if (outermost) for (const unnamed of batch.values()) if (unnamed.schema) schemaCache.delete(unnamed.schema);
     throw error;
   } finally {
     if (outermost) pending = undefined;
@@ -62,7 +62,7 @@ function zodJsonSchema(schema: z.ZodType): JsonSchema {
   return definition.reference;
 }
 
-function zodDefinition(schema: z.ZodType, name: string): JsonSchema {
+function zodDefinition(schema: z.ZodType, name: string, batch: Map<string, PendingDefinition>): JsonSchema {
   const output = z.toJSONSchema(schema, {
     io: 'input',
     // The override below supplies explicit representations for rich values and
@@ -133,8 +133,39 @@ function zodDefinition(schema: z.ZodType, name: string): JsonSchema {
     },
   }) as JsonSchema;
   delete output.$schema;
-  // Zod-local refs must survive composition under structural wire codecs.
-  rewriteReferences(output, (ref) => ref.startsWith('#') && !ref.startsWith('#/$defs/gitspace') ? `${definitionPrefix}${name}${ref.slice(1)}` : ref);
+  // Hoist Zod-local $defs to top-level definitions so every emitted $ref is a flat `#/$defs/<name>` pointer
+  // (nested `#/$defs/<outer>/$defs/__schema0` pointers fail strict JSON Schema / MCP validators).
+  const localMap = new Map<string, string>();
+  const hoisted: JsonSchema[] = [];
+  const collectLocalDefs = (node: JsonSchema): void => {
+    const defs = node.$defs;
+    if (!defs || typeof defs !== 'object' || Array.isArray(defs)) return;
+    delete node.$defs;
+    for (const [localName, localSchema] of Object.entries(defs)) {
+      if (!localSchema || typeof localSchema !== 'object' || Array.isArray(localSchema)) continue;
+      const subPlaceholder = `gitspacePending${batch.size}`;
+      const subOutput = localSchema as JsonSchema;
+      localMap.set(localName, subPlaceholder);
+      batch.set(subPlaceholder, { reference: { $ref: `${definitionPrefix}${subPlaceholder}` }, output: subOutput });
+      hoisted.push(subOutput);
+      collectLocalDefs(subOutput);
+    }
+  };
+  collectLocalDefs(output);
+  const rewriteLocal = (ref: string): string => {
+    if (!ref.startsWith('#') || ref.startsWith('#/$defs/gitspace')) return ref;
+    if (ref === '#') return `${definitionPrefix}${name}`;
+    if (ref.startsWith(definitionPrefix)) {
+      const rest = ref.slice(definitionPrefix.length);
+      const slash = rest.indexOf('/');
+      const localName = slash === -1 ? rest : rest.slice(0, slash);
+      const mapped = localMap.get(localName);
+      if (mapped) return `${definitionPrefix}${mapped}${slash === -1 ? '' : rest.slice(slash)}`;
+    }
+    return `${definitionPrefix}${name}${ref.slice(1)}`;
+  };
+  rewriteReferences(output, rewriteLocal);
+  for (const sub of hoisted) rewriteReferences(sub, rewriteLocal);
   return output;
 }
 

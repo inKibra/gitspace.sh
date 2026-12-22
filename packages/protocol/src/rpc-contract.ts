@@ -3624,7 +3624,7 @@ export const chatterDigestPreviewContract = gitspaceRpc
 
 const inspectorSpaceRequestCodec = wire.object({
   spaceId: wire.string,
-  expectedGeneration: wire.integer({ min: 0 }),
+  expectedGeneration: wire.optional(wire.integer({ min: 0 })),
 });
 const inspectorRepositoryModeCodec = wire.enum(['current', 'working', 'staged', 'base']);
 const inspectorReadErrors = {
@@ -3752,7 +3752,7 @@ export const InspectorArtifactContentCodec = wire.union([
 
 export const inspectorReadArtifactContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), url: wire.string, hash: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string, hash: wire.nullable(wire.string) }))
   .output(InspectorArtifactContentCodec)
   .errors(inspectorReadErrors)
   .subscription();
@@ -3760,7 +3760,7 @@ export const inspectorReadArtifactContract = gitspaceRpc
 /** Finite native snapshot pages; cursors bind to the source snapshot. */
 export const inspectorReadArtifactPageContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), url: wire.string, hash: wire.nullable(wire.string), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string, hash: wire.nullable(wire.string), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 100 }) }))
   .output(wire.object({ items: wire.array(InspectorArtifactContentCodec), nextCursor: wire.nullable(wire.string) }))
   .errors(inspectorReadErrors)
   .query();
@@ -3771,21 +3771,21 @@ export const inspectorReadArtifactPageContract = gitspaceRpc
  * output is the version served. */
 export const inspectorArtifactFileContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), url: wire.string, hash: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string, hash: wire.nullable(wire.string) }))
   .output(wire.object({ url: uriString, downloadUrl: uriString, size: wire.integer({ min: 0 }), mediaType: wire.nullable(wire.string), expiresAt: wire.string, hash: wire.string }))
   .errors(inspectorReadErrors)
   .query();
 
 export const inspectorReadResourceContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), sessionId: wire.nullable(wire.string), url: wire.string }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), sessionId: wire.nullable(wire.string), url: wire.string }))
   .output(InspectorArtifactContentCodec)
   .errors(inspectorReadErrors)
   .subscription();
 
 export const inspectorReadResourcePageContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), sessionId: wire.nullable(wire.string), url: wire.string, cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), sessionId: wire.nullable(wire.string), url: wire.string, cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 100 }) }))
   .output(wire.object({ items: wire.array(InspectorArtifactContentCodec), nextCursor: wire.nullable(wire.string) }))
   .errors(inspectorReadErrors)
   .query();
@@ -3873,7 +3873,7 @@ export const ArtifactShareViewCodec = wire.object({
 });
 export type ArtifactShareView = InputOf<typeof ArtifactShareViewCodec>;
 export const inspectorListArtifactsContract = gitspaceRpc.procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })) }))
   .output(InspectorArtifactCatalogCodec).errors(inspectorReadErrors).query();
 export const inspectorCopyArtifactsContract = gitspaceRpc.procedure()
   .input(wire.object({
@@ -3887,7 +3887,7 @@ export const inspectorDeleteArtifactsContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), urls: wire.array(wire.string) }))
   .output(InspectorArtifactCatalogCodec).errors(inspectorMutationErrors).mutation();
 export const inspectorListArtifactSharesContract = gitspaceRpc.procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), url: wire.string }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), url: wire.string }))
   .output(wire.array(ArtifactShareViewCodec)).errors(inspectorReadErrors).query();
 export const inspectorCreateArtifactShareContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), url: wire.string, hash: wire.string, expiresAt: wire.nullable(wire.string) }))
@@ -3913,22 +3913,22 @@ export const GuideShareViewCodec = wire.object({
 export type GuideShareView = InputOf<typeof GuideShareViewCodec>;
 /** Every stored revision of the workspace's Change Guide, newest first. */
 export const inspectorGuideRevisionsContract = gitspaceRpc.procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })) }))
   .output(wire.array(ChangeGuideRevisionSummaryCodec)).errors(inspectorReadErrors).query();
 /** One revision of the workspace's Change Guide with its sections and reviewer state; the latest when `revision` is absent. */
 export const inspectorGetGuideContract = gitspaceRpc.procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), revision: wire.optional(wire.integer({ min: 1 })) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), revision: wire.optional(wire.integer({ min: 1 })) }))
   .output(ChangeGuideViewCodec).errors(inspectorReadErrors).query();
 /** One exhibit's diff in a revision of the workspace's Change Guide (the latest when `revision` is absent), between that
  * revision's recorded base and head commits; with `sinceRevision`, between that earlier revision's head and this one's. */
 export const inspectorGuideDiffContract = gitspaceRpc.procedure()
   .input(wire.object({
-    spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), path: wire.string,
+    spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), path: wire.string,
     revision: wire.optional(wire.integer({ min: 1 })), sinceRevision: wire.optional(wire.integer({ min: 1 })),
   }))
   .output(RepositoryDiffViewCodec).errors(inspectorReadErrors).query();
 export const inspectorListGuideSharesContract = gitspaceRpc.procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })) }))
   .output(wire.array(GuideShareViewCodec)).errors(inspectorReadErrors).query();
 export const inspectorCreateGuideShareContract = gitspaceRpc.procedure()
   .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), expiresAt: wire.nullable(wire.string) }))
@@ -3940,21 +3940,21 @@ export const inspectorRevokeGuideShareContract = gitspaceRpc.procedure()
 /** Finite tree snapshot in bounded chunks. Accept the snapshot only after clean stream completion. */
 export const inspectorRepositoryTreeContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean) }))
   .output(wire.array(RepositoryTreeEntryCodec))
   .errors(inspectorReadErrors)
   .subscription();
 
 export const inspectorRepositoryTreePageContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 16 }) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), shallow: wire.optional(wire.boolean), cursor: wire.nullable(wire.string), limit: wire.integer({ min: 1, max: 100 }) }))
   .output(wire.object({ items: wire.array(wire.array(RepositoryTreeEntryCodec)), nextCursor: wire.nullable(wire.string) }))
   .errors(inspectorReadErrors)
   .query();
 
 export const inspectorRepositoryStatusContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string) }))
   .output(wire.array(RepositoryStatusEntryCodec))
   .errors(inspectorReadErrors)
   .query();
@@ -3962,14 +3962,14 @@ export const inspectorRepositoryStatusContract = gitspaceRpc
 export const inspectorRepositoryFileContract = gitspaceRpc
   .procedure()
   // `commit` reads the file as it was at that commit instead of in `mode`.
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.string, commit: wire.optional(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), mode: inspectorRepositoryModeCodec, path: wire.string, commit: wire.optional(wire.string) }))
   .output(RepositoryFileViewCodec)
   .errors(inspectorReadErrors)
   .query();
 
 export const inspectorRepositoryDiffContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.integer({ min: 0 }), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), baseRef: wire.nullable(wire.string) }))
+  .input(wire.object({ spaceId: wire.string, expectedGeneration: wire.optional(wire.integer({ min: 0 })), mode: inspectorRepositoryModeCodec, path: wire.nullable(wire.string), baseRef: wire.nullable(wire.string) }))
   .output(RepositoryDiffViewCodec)
   .errors(inspectorReadErrors)
   .query();

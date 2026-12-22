@@ -13,8 +13,8 @@ import { streamBytes } from '@gitspace/protocol-workspace';
 import type { ArtifactScopeAt, ProjectAuthorityDO } from './project-authority.js';
 import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import type { SpaceContextDO } from './space-context.js';
-import type { TranscriptContentRequest, TranscriptPageRequest } from '@gitspace/blocks';
-import { applyTextEdits, RuntimeSnapshotSchema, RuntimeSessionResultSchema, type RuntimeSessionCommand } from '@gitspace/protocol-runtime';
+import { transcriptContentPageSchema, transcriptPageSchema, type TranscriptContentRequest, type TranscriptPageRequest } from '@gitspace/blocks';
+import { applyTextEdits } from '@gitspace/protocol-runtime';
 import { readRuntimeTranscript } from './runtime-transcript-reader.js';
 import { tenantStore, type TenantStore } from './tenant-store.js';
 import { DriveFiles, DriveUploadSchema, type DriveFile, type DriveFileRef } from './drive-files.js';
@@ -604,7 +604,7 @@ export class InspectorCloudArtifacts {
     if (state.last?.offset === offset && state.last.sha256 === sha256) return { received: state.received };
     if (offset !== state.received) throw new Error(`Expected the chunk at offset ${state.received}`);
     const expected = Math.min(ARTIFACT_UPLOAD_CHUNK_BYTES, state.size - offset);
-    if (expected <= 0 || bytes.byteLength !== expected) throw new Error('Chunk length does not match the upload');
+    if (expected <= 0 || bytes.byteLength !== expected) throw new Error(`Chunk length does not match the upload (received ${bytes.byteLength} bytes, expected ${expected} bytes at offset ${offset} of ${state.size})`);
     await this.store.put(this.uploadKey(uploadId, String(offset)), this.stagingScope, bytes);
     const received = offset + bytes.byteLength;
     const sent = state.upload.size;
@@ -767,38 +767,28 @@ export async function serveArtifactShare(request: Request, env: Env): Promise<Re
   }
 }
 
-/** The workspace's main cloud conversation, read without starting a runtime that never ran; null before it exists. */
-async function mainConversation(env: Env, userId: string, source: InspectorCloudContext): Promise<string | null> {
-  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
-  if (!await space.hasCloudRuntime()) return null;
-  const live = RuntimeSnapshotSchema.parse(await (await space.runtimeSnapshot({ projectId: source.project.id, workspaceId: source.workspace.id })).json());
-  return live.conversations.find(item => item.parentId === null)?.id ?? null;
-}
-
-async function conversationSession(env: Env, userId: string, source: InspectorCloudContext, command: RuntimeSessionCommand) {
-  const conversationId = await mainConversation(env, userId, source);
-  if (!conversationId) throw new Error('This workspace has no conversation yet');
-  const response = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeSession({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId, command }, { canApprove: false });
-  return RuntimeSessionResultSchema.parse(await response.json());
-}
-
+/** Reads the workspace's saved main conversation transcript without starting or waking a closed/crash-looping runtime. */
 export async function readInspectorTranscript(env: Env, userId: string, source: InspectorCloudContext): Promise<AsyncIterable<TranscriptEvent>> {
-  const conversationId = await mainConversation(env, userId, source);
-  if (!conversationId) return (async function* () {})();
-  const response = await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`).runtimeTranscript({ projectId: source.project.id, workspaceId: source.workspace.id, conversationId }, 'ndjson');
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
+  if (!await space.hasCloudRuntime()) return (async function* () {})();
+  const response = await space.runtimeSavedTranscript({ projectId: source.project.id, workspaceId: source.workspace.id }, 'ndjson');
+  if (response.status === 204) return (async function* () {})();
+  const conversationId = response.headers.get('x-gitspace-conversation-id') ?? '';
   return (async function* () {
     for await (const event of readRuntimeTranscript(response)) yield { ...event, sessionId: conversationId, createdAt: new Date(event.createdAt) };
   })();
 }
 
 export async function readInspectorTranscriptPage(env: Env, userId: string, source: InspectorCloudContext, request: TranscriptPageRequest) {
-  const result = await conversationSession(env, userId, source, { type: 'transcriptPage', request });
-  if (!result.transcriptPage) throw new Error('Cloud transcript page is unavailable');
-  return result.transcriptPage;
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
+  if (!await space.hasCloudRuntime()) throw new Error('This workspace has no conversation yet');
+  const response = await space.runtimeSavedTranscriptPage({ projectId: source.project.id, workspaceId: source.workspace.id }, request);
+  return transcriptPageSchema.parse(await response.json());
 }
 
 export async function readInspectorTranscriptContent(env: Env, userId: string, source: InspectorCloudContext, request: TranscriptContentRequest) {
-  const result = await conversationSession(env, userId, source, { type: 'transcriptContent', request });
-  if (!result.transcriptContent) throw new Error('Cloud transcript content is unavailable');
-  return result.transcriptContent;
+  const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
+  if (!await space.hasCloudRuntime()) throw new Error('This workspace has no conversation yet');
+  const response = await space.runtimeSavedTranscriptContent({ projectId: source.project.id, workspaceId: source.workspace.id }, request);
+  return transcriptContentPageSchema.parse(await response.json());
 }

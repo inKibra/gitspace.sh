@@ -8,7 +8,7 @@
 import { parse } from 'devalue';
 import { z } from 'zod';
 import type { Tool, ToolCall } from '@earendil-works/pi-ai';
-import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, toolAllowed, type CatalogEntry, type CatalogGrant } from '@gitspace/mcp-server/catalog';
+import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, normalizeToolInput, toolAllowed, type CatalogEntry, type CatalogGrant } from '@gitspace/mcp-server/catalog';
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { requiresOperatorDecision, scopeAllowsProject } from '@gitspace/protocol/device-grant';
@@ -212,7 +212,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       type: schema?.type ?? 'object',
       ...(schema?.required ? { required: schema.required } : {}),
       properties: compactProps,
-      ...(entry.name === 'gitspace_runtime_session' ? { note: 'For sending a prompt to an existing workspace, prefer gitspace_runtime_submit (projectId, workspaceId, requestId, text) which has a compact schema.' } : {}),
+      ...(entry.name === 'gitspace_runtime_session' ? { note: 'For sending a prompt to an existing workspace, prefer gitspace_workspace_prompt (projectId, workspaceId, text; requestId optional) which has a compact schema.' } : {}),
     };
   }
   /** `tool`'s search of `entries`: an exact name, else the best matches of its words, each with its inputSchema while
@@ -253,8 +253,9 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
       return record(name, args, 'refused', why);
     }
     const representation = procedureJsonRepresentation(entry.path);
+    const normalized = normalizeToolInput(entry.path, args, representation.inputSchema);
     let decoded: unknown;
-    try { decoded = representation.decodeInput(args); } catch { return record(name, args, 'refused', `These arguments do not match ${name}'s inputSchema.`); }
+    try { decoded = representation.decodeInput(normalized); } catch { return record(name, args, 'refused', `These arguments do not match ${name}'s inputSchema.`); }
     const outcome = await runAssistantCalls(env, actor, [{ path: entry.path, input: decoded }]);
     if (outcome.status === 'refused') return record(name, args, 'refused', `${outcome.code}: ${outcome.message}`);
     if (outcome.status === 'confirm') return record(name, args, 'refused', `${name} waits for a passkey confirmation, so the assistant does not call it.`);
@@ -409,8 +410,10 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const never = unsuggestable(entry, readable);
     if (never !== null) return refuse(never);
     if (JSON.stringify(args).length > ASSISTANT_ARGS_CHARACTERS) return refuse(`These arguments are longer than ${ASSISTANT_ARGS_CHARACTERS} characters; the asker makes this change in GitSpace.`);
+    const representation = procedureJsonRepresentation(entry.path);
+    const normalized = normalizeToolInput(entry.path, args, representation.inputSchema);
     let decoded: unknown;
-    try { decoded = procedureJsonRepresentation(entry.path).decodeInput(args); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
+    try { decoded = representation.decodeInput(normalized); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
     if (entry.path === 'runtime.session' && ConversationPromptSchema.safeParse(decoded).success) return refuse(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
     if (requiresOperatorDecision(entry.path, decoded)) return refuse(`${tool} decides as the person: they do it in GitSpace.`);
     if (!toolAllowed(grant, entry.path, decoded)) return refuse(`The asker's ${actor.surface === 'mcp' ? 'connection' : 'Slack account'} may not make this change.`);
@@ -418,8 +421,8 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const stepUp = procedureStepUp(entry.path, decoded);
     const project = stepUp?.projectId == null ? undefined : (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).list()).find((candidate) => candidate.id === stepUp.projectId);
     const title = stepUp === null ? entry.tool.title ?? tool : stepUp.change(project?.name ?? stepUp.projectId ?? '');
-    const kept = await ledger.suggest(principalId, { tool: entry.path, args, title });
-    suggestions.push({ tool, argumentsJson: JSON.stringify(args), why: parsed.data.why.slice(0, WHY_CHARACTERS), title, nonce: kept.nonce });
+    const kept = await ledger.suggest(principalId, { tool: entry.path, args: normalized, title });
+    suggestions.push({ tool, argumentsJson: JSON.stringify(normalized), why: parsed.data.why.slice(0, WHY_CHARACTERS), title, nonce: kept.nonce });
     return record('suggest_change', { tool }, 'ok', `Kept for the asker to make themselves: ${title}. Nothing was changed; say in your answer what you suggested.`);
   }
 
