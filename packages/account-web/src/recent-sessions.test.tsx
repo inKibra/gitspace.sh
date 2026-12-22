@@ -14,31 +14,28 @@ import {
 import { matches, type RowItem } from './sidebar/rows.js';
 
 describe('recent-sessions engine & Starred filter', () => {
-  it('records only engaged sessions, deduplicates against starred, and respects configurable limit (3/5/10)', () => {
-    let state: RecentSessionsState = { engaged: [], limit: DEFAULT_RECENT_LIMIT };
-    for (let i = 1; i <= 7; i++) {
-      state = recordEngagedSession(state, { projectId: 'p1', workspaceId: `ws-${i}` }, i * 60_000);
-    }
-    const openIds = new Set(['ws-1', 'ws-2', 'ws-3', 'ws-4', 'ws-5', 'ws-6', 'ws-7']);
-    const starred = new Set(['ws-7', 'ws-5']);
+  it('keeps Recent rows slot-stable when switching among visible items and replaces the least-recently-engaged slot on overflow', () => {
+    let state: RecentSessionsState = { engaged: [], limit: 3 };
+    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-1' }, 1 * 60_000);
+    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-2' }, 2 * 60_000);
+    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-3' }, 3 * 60_000);
+    const openIds = new Set(['ws-1', 'ws-2', 'ws-3', 'ws-4', 'ws-5']);
+    const starred = new Set<string>();
 
-    // Default limit 5, newest first, excluding ws-7 and ws-5 (already in Starred).
-    expect(visibleRecentSessions(state, starred, openIds).map((e) => e.workspaceId)).toEqual([
-      'ws-6', 'ws-4', 'ws-3', 'ws-2', 'ws-1',
-    ]);
+    // Initial 3 slots filled newest-first.
+    expect(visibleRecentSessions(state, starred, openIds).map((e) => e.workspaceId)).toEqual(['ws-3', 'ws-2', 'ws-1']);
 
-    // Lowering limit to 3 trims immediately.
-    expect(visibleRecentSessions({ ...state, limit: 3 }, starred, openIds).map((e) => e.workspaceId)).toEqual([
-      'ws-6', 'ws-4', 'ws-3',
-    ]);
+    // Re-engaging ws-1 (already in slot 2) updates its timestamp WITHOUT jumping it to slot 0!
+    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-1' }, 10 * 60_000);
+    expect(visibleRecentSessions(state, starred, openIds).map((e) => e.workspaceId)).toEqual(['ws-3', 'ws-2', 'ws-1']);
 
-    // Re-engaging ws-2 promotes it to the top.
-    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-2' }, 10 * 60_000);
-    expect(visibleRecentSessions({ ...state, limit: 3 }, starred, openIds).map((e) => e.workspaceId)).toEqual([
-      'ws-2', 'ws-6', 'ws-4',
-    ]);
+    // Engaging a new workspace ws-4 evicts the least-recently-engaged slot (ws-2 at t=2m), keeping ws-3 and ws-1 anchored in place.
+    state = recordEngagedSession(state, { projectId: 'p1', workspaceId: 'ws-4' }, 12 * 60_000);
+    expect(visibleRecentSessions(state, starred, openIds).map((e) => e.workspaceId)).toEqual(['ws-3', 'ws-4', 'ws-1']);
+
+    // Starred workspaces are still deduplicated out of Recent.
+    expect(visibleRecentSessions(state, new Set(['ws-4']), openIds).map((e) => e.workspaceId)).toEqual(['ws-3', 'ws-1', 'ws-2']);
   });
-
   it('caps invisible LRU keep-alive panes at 4 with most recently visited first', () => {
     let panes = recordVisitedPane([], { projectId: 'p1', workspaceId: 'ws-1' }, 4, 1);
     panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-2' }, 4, 2);

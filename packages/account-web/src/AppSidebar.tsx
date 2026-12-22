@@ -1115,6 +1115,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       : <>
         <SidebarContent data-return-scroll="sidebar">
           {filters}
+          {(starredItems.length > 0 || recentItems.length > 0) ? <div data-sidebar-sticky-shortcuts className="sticky top-0 z-10 max-h-[38vh] overflow-y-auto border-b border-border/70 bg-sidebar/95 pb-1 backdrop-blur-sm">
           {starredItems.length > 0 ? <SidebarGroup collapsible>
             <SidebarGroupLabel>Starred</SidebarGroupLabel>
             <ul className="flex flex-col gap-0.5 px-1">
@@ -1195,6 +1196,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
               })}
             </ul>
           </SidebarGroup> : null}
+          </div> : null}
           <SidebarGroup collapsible>
             <SidebarGroupLabel>Projects</SidebarGroupLabel>
             <SidebarGroupActions>

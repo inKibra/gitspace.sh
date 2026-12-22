@@ -31,6 +31,9 @@ export interface RecentSessionsState {
   readonly limit: RecentLimit;
 }
 
+/** Records an engaged workspace with slot-stable ordering:
+ * - If the workspace is already inside the visible top-`limit` slots, update its `engagedAt` IN PLACE so rows never jump under the cursor while switching between recent workspaces.
+ * - If it is new (or below the visible window), place it into the top window (evicting the least-recently-engaged slot when full) while keeping every other slot's position fixed. */
 export function recordEngagedSession(
   state: RecentSessionsState,
   target: { projectId: string; workspaceId: string },
@@ -38,14 +41,30 @@ export function recordEngagedSession(
 ): RecentSessionsState {
   if (!target.projectId || !target.workspaceId) return state;
   const key = sessionKey(target.projectId, target.workspaceId);
-  const first = state.engaged[0];
-  // Avoid redundant state churn if the same workspace was just engaged within the last 10 seconds.
-  if (first && first.key === key && now - first.engagedAt < 10_000) return state;
+  const existingIndex = state.engaged.findIndex((entry) => entry.key === key);
+  if (existingIndex >= 0 && existingIndex < state.limit) {
+    const existing = state.engaged[existingIndex]!;
+    if (now - existing.engagedAt < 10_000) return state;
+    const updated = [...state.engaged];
+    updated[existingIndex] = { ...existing, engagedAt: now };
+    return { ...state, engaged: updated };
+  }
   const next: RecentSessionEntry = { key, projectId: target.projectId, workspaceId: target.workspaceId, engagedAt: now };
-  const filtered = state.engaged.filter((entry) => entry.key !== key);
-  return { ...state, engaged: [next, ...filtered].slice(0, MAX_STORED_RECENT) };
+  const rest = state.engaged.filter((entry) => entry.key !== key);
+  if (rest.length < state.limit) {
+    return { ...state, engaged: [next, ...rest].slice(0, MAX_STORED_RECENT) };
+  }
+  // Replace the least-recently-engaged slot inside the visible window, pushing the evicted entry just below the fold.
+  let evictIndex = 0;
+  for (let i = 1; i < state.limit; i++) {
+    if (rest[i]!.engagedAt < rest[evictIndex]!.engagedAt) evictIndex = i;
+  }
+  const evicted = rest[evictIndex]!;
+  const top = [...rest.slice(0, state.limit)];
+  top[evictIndex] = next;
+  const tail = [evicted, ...rest.slice(state.limit)].slice(0, MAX_STORED_RECENT - state.limit);
+  return { ...state, engaged: [...top, ...tail] };
 }
-
 export function visibleRecentSessions(
   state: RecentSessionsState,
   starredIds: ReadonlySet<string>,
