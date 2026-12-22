@@ -355,6 +355,9 @@ describe('Change Guide tab', () => {
 
   it('puts each range\'s note above its own lines, and only those lines under it', async () => {
     await surface();
+    // Raw file diffs start collapsed by default so visual diagrams stay primary and scroll never jumps.
+    expect(container.querySelectorAll('[data-range-lines]').length).toBe(0);
+    await act(async () => { (container.querySelector('[data-raw-diffs-toggle="schedule"]') as HTMLButtonElement).click(); });
     await vi.waitFor(() => expect(container.querySelectorAll('[data-range-lines]').length).toBe(2));
     const order = [...container.querySelectorAll('[data-range-note], [data-range-lines]')].map((node) => node.getAttribute('data-range-note') ? `note ${node.getAttribute('data-range-note')}` : `lines ${node.getAttribute('data-range-lines')}`);
     expect(order).toEqual(['note 4-4', 'lines 4-4', 'note 11-12', 'lines 11-12']);
@@ -373,6 +376,7 @@ describe('Change Guide tab', () => {
     expect(container.querySelector('svg [data-area="heater"]')?.getAttribute('data-lines')).toBe('2');
     // The scheduler's file is not one the guide shows, so it is not measured.
     expect(container.querySelector('svg [data-area="scheduler"]')?.hasAttribute('data-lines')).toBe(false);
+    await act(async () => { (container.querySelector('[data-raw-diffs-toggle="schedule"]') as HTMLButtonElement).click(); });
     await vi.waitFor(() => expect(container.querySelectorAll('[data-range-lines]').length).toBe(2));
     expect(loadDiff.mock.calls.filter(([path]) => path === 'ui/panel.tsx')).toHaveLength(1);
   });
@@ -486,7 +490,8 @@ describe('Change Guide revisions', () => {
     expect(button('Changes since').textContent).toContain('r2');
     expect(badges()).toEqual({ schedule: 'changed', heat: 'unchanged', quiet: 'new' });
     expect(container.querySelector('[data-removed-since="2"]')?.textContent).toContain('Legacy start button');
-    // A changed section's file shows its code since the compared revision's head.
+    // A changed section's file shows its code since the compared revision's head once raw diffs are opened.
+    await act(async () => { (container.querySelector('[data-raw-diffs-toggle="schedule"]') as HTMLButtonElement).click(); });
     await vi.waitFor(() => expect(button('Since r2')).toBeDefined());
     await act(async () => button('Since r2').click());
     expect(loadDiff).toHaveBeenLastCalledWith('ui/panel.tsx', { revision: 3, sinceRevision: 2 });

@@ -100,5 +100,39 @@ describe('InlineChangeGuide inside Main Chat ToolGroup', () => {
     expect(container.textContent).toContain('Why it matters.');
     expect(container.querySelector('[data-walkthrough-inline]')).not.toBeNull();
     expect(container.querySelector('details summary')?.textContent).toContain('file footprint');
+    // Raw file diffs stay collapsed by default so async diff fetches never expand and hijack scroll.
+    expect(container.querySelector('[data-block-type="Exhibit"]')).toBeNull();
+    expect(container.querySelector('[data-raw-diffs-toggle="wire"]')).not.toBeNull();
+  });
+
+  it('also renders InlineChangeGuide for truncated codemode space_guide rows whose details were stripped (PR #1288)', async () => {
+    const bridge: InlineGuideBridge = {
+      load: vi.fn(async () => ({ guide, goal: null })),
+      loadDiff: vi.fn(async (path) => fakeDiff(path)),
+    };
+    await act(async () => {
+      root.render(
+        <InlineGuideContext.Provider value={bridge}>
+          <ToolGroup
+            calls={[
+              {
+                complete: true,
+                block: {
+                  id: 'call-guide-truncated',
+                  type: 'tool-call',
+                  toolCallId: 'tc-2',
+                  tool: 'codemode',
+                  status: 'done',
+                  details: null,
+                  result: [{ id: 'res-1', type: 'code', text: '{"revision":4}' }],
+                },
+              },
+            ]}
+          />
+        </InlineGuideContext.Provider>,
+      );
+    });
+
+    expect(container.querySelector('[data-inline-change-guide="2"]')).not.toBeNull();
   });
 });

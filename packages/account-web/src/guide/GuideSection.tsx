@@ -187,6 +187,10 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
   const kind = SECTION_KIND[section.kind];
   const change = comparison?.changes.get(section.id) ?? null;
   const since = comparison?.onLoadSinceDiff && change === 'changed' ? { revision: comparison.since, onLoad: comparison.onLoadSinceDiff } : null;
+  // Keep raw file diffs collapsed by default (unless line-level review threads exist) so visual diagrams
+  // (`CallDiff`, `StateFlow`, `MediaCompare`, etc.) stay primary and async IntersectionObserver diff loads
+  // never unexpectedly expand and hijack scroll position while reading inside Main Chat.
+  const [diffsOpen, setDiffsOpen] = useState(() => threads > 0);
   return <section id={`guide-section-${section.id}`} data-section={section.id} data-block-type="GuideSection" data-map-now={onMapNow || undefined} className="scroll-mt-2 pt-4">
     <CommentEntity entity={entity} label={`section ${number}`} quote={entityQuote(section.title, section.summary ?? section.explanation)}>
     <div className={`flex items-start gap-3 border-t border-border pt-5 ${MEASURE}`}>
@@ -221,18 +225,32 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
         <SectionDiagram section={section} map={map} />
         <div className="text-body leading-relaxed text-foreground/90"><GitSpaceMarkdown>{section.explanation}</GitSpaceMarkdown></div>
       </div>
-      {section.exhibits.length ? <div className="flex flex-col gap-4">
-        <ReadersGuide section={section} number={number} />
-        {section.exhibits.map((exhibit) => {
-          const exhibitEntity = `exhibit:${section.id}:${exhibit.path}`;
-          return <div key={exhibit.path} className="flex flex-col gap-2" data-block-type="Exhibit">
-            <CommentEntity entity={exhibitEntity} label={exhibit.path} quote={entityQuote(exhibit.path, exhibit.note)} className="flex flex-col gap-2">
-              {exhibit.note && !exhibit.ranges?.length ? <div className={`flex items-start gap-1.5 text-caption text-muted-foreground ${MEASURE}`}><span className="mt-1"><Source by="agent" what="this exhibit's note" /></span><div className="min-w-0 flex-1"><GitSpaceMarkdown>{exhibit.note}</GitSpaceMarkdown></div></div> : null}
-              <ExhibitDiff exhibit={exhibit} entity={exhibitEntity} onLoadDiff={onLoadDiff} review={workspace?.review ?? null} since={since} />
-            </CommentEntity>
-            <EntityThreads entity={exhibitEntity} className={MEASURE} />
-          </div>;
-        })}
+      {section.exhibits.length ? <div className="flex flex-col gap-3">
+        <div className={MEASURE}>
+          <button
+            type="button"
+            data-raw-diffs-toggle={section.id}
+            aria-expanded={diffsOpen}
+            onClick={() => setDiffsOpen((prev) => !prev)}
+            className={`flex w-full items-center gap-2 border border-border bg-surface-1/60 px-3 py-2 text-left text-caption font-medium text-muted-foreground hover:bg-surface-1 hover:text-foreground ${shape.item}`}
+          >
+            {diffsOpen ? <ChevronDown width={14} height={14} className="shrink-0" /> : <ChevronRight width={14} height={14} className="shrink-0" />}
+            <span>Raw file diffs · {section.exhibits.length} file{section.exhibits.length === 1 ? '' : 's'}{ranges ? ` · ${ranges} range${ranges === 1 ? '' : 's'}` : ''}</span>
+          </button>
+        </div>
+        {diffsOpen ? <div className="flex flex-col gap-4">
+          <ReadersGuide section={section} number={number} />
+          {section.exhibits.map((exhibit) => {
+            const exhibitEntity = `exhibit:${section.id}:${exhibit.path}`;
+            return <div key={exhibit.path} className="flex flex-col gap-2" data-block-type="Exhibit">
+              <CommentEntity entity={exhibitEntity} label={exhibit.path} quote={entityQuote(exhibit.path, exhibit.note)} className="flex flex-col gap-2">
+                {exhibit.note && !exhibit.ranges?.length ? <div className={`flex items-start gap-1.5 text-caption text-muted-foreground ${MEASURE}`}><span className="mt-1"><Source by="agent" what="this exhibit's note" /></span><div className="min-w-0 flex-1"><GitSpaceMarkdown>{exhibit.note}</GitSpaceMarkdown></div></div> : null}
+                <ExhibitDiff exhibit={exhibit} entity={exhibitEntity} onLoadDiff={onLoadDiff} review={workspace?.review ?? null} since={since} />
+              </CommentEntity>
+              <EntityThreads entity={exhibitEntity} className={MEASURE} />
+            </div>;
+          })}
+        </div> : null}
       </div> : <p className={`text-caption text-muted-foreground ${MEASURE}`}>No file exhibits in this section.</p>}
       <div className={`flex flex-col gap-6 ${MEASURE}`}>
         {section.evidence?.length ? <div className="flex flex-col gap-2">

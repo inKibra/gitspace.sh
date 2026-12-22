@@ -276,8 +276,18 @@ function wroteChangeGuide(calls: readonly GroupCall[]): boolean {
     if (block.tool === 'space_guide') return true;
     if (block.tool !== 'codemode') return false;
     const parsed = RuntimeCodemodeDetailsSchema.safeParse(block.details);
-    if (!parsed.success) return false;
-    return parsed.data.calls.some((sub) => sub.tool === 'space_guide' && sub.status === 'completed' && /"(?:put|putSection)"/u.test(sub.args));
+    if (parsed.success && parsed.data.calls.some((sub) => sub.tool === 'space_guide' && sub.status === 'completed' && /"(?:put|putSection)"/u.test(sub.args))) {
+      return true;
+    }
+    const code = block.args && typeof block.args === 'object' && 'code' in block.args && typeof block.args.code === 'string' ? block.args.code : '';
+    if (code && /space_guide[\s\S]{0,120}['"](?:put|putSection)['"]/u.test(code)) return true;
+    // Fallback for already-persisted oversized codemode calls whose `details` and `args` were stripped in preview:
+    // `space_guide` put/putSection returns `{"revision":N}` (optionally with `toAdd`).
+    if (block.details == null && Array.isArray(block.result)) {
+      const text = block.result.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('').trim();
+      if (/^\{\s*(?:"toAdd"\s*:\s*\[[\s\S]*?\]\s*,\s*)?"revision"\s*:\s*\d+\s*\}$/u.test(text)) return true;
+    }
+    return false;
   });
 }
 
