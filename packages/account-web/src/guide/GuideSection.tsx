@@ -211,11 +211,15 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
     <EntityThreads entity={entity} className={`pt-2 ${MEASURE}`} />
     {open ? <div className="flex flex-col gap-6 pb-4 pt-5">
       <div className={`flex flex-col gap-4 ${MEASURE}`}>
-        {section.summary ? <div className="text-body font-medium leading-relaxed text-foreground"><GitSpaceMarkdown>{section.summary}</GitSpaceMarkdown></div> : null}
-        <div className="text-body leading-relaxed"><GitSpaceMarkdown>{section.explanation}</GitSpaceMarkdown></div>
-        {section.why ? <div className="text-body leading-relaxed text-muted-foreground"><GitSpaceMarkdown>{`**Why.** ${section.why}`}</GitSpaceMarkdown></div> : null}
+        {section.summary ? <div className="text-[15.5px] font-medium leading-relaxed text-foreground"><GitSpaceMarkdown>{section.summary}</GitSpaceMarkdown></div> : null}
+        {section.why ? (
+          <div className="rounded-r-md border-l-2 bg-surface-1/70 py-2.5 pl-3.5 pr-3 text-body leading-relaxed text-foreground" style={{ borderColor: badgeColors.blue }}>
+            <GitSpaceMarkdown>{`**Why it matters.** ${section.why}`}</GitSpaceMarkdown>
+          </div>
+        ) : null}
         {section.callouts?.map((callout, calloutIndex) => <Callout key={calloutIndex} callout={callout} />)}
         <SectionDiagram section={section} map={map} />
+        <div className="text-body leading-relaxed text-foreground/90"><GitSpaceMarkdown>{section.explanation}</GitSpaceMarkdown></div>
       </div>
       {section.exhibits.length ? <div className="flex flex-col gap-4">
         <ReadersGuide section={section} number={number} />

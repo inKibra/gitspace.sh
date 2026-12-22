@@ -38,6 +38,7 @@ import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protoc
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
 import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
 import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
+import { InlineGuideContext, type InlineGuideBridge } from './guide/InlineChangeGuide.js';
 import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
@@ -334,6 +335,18 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       },
     };
   }, [identity]);
+  const inlineGuideBridge = useMemo<InlineGuideBridge>(() => ({
+    async load() {
+      const overview = await rpcClient.inspector.overview({ spaceId, expectedGeneration: generation });
+      if (overview.status === 'error') throw new Error(rpcErrorMessage(overview.error, 'inspector.overview'));
+      return { guide: overview.value.changeGuide, goal: overview.value.goal };
+    },
+    async loadDiff(path, revision) {
+      const diff = await rpcClient.inspector.guide.diff({ spaceId, expectedGeneration: generation, path, revision });
+      if (diff.status === 'error') throw new Error(rpcErrorMessage(diff.error, 'inspector.guide.diff'));
+      return diff.value;
+    },
+  }), [spaceId, generation]);
   // The staged answers to the workspace's questions, which wait as chips for the next message, and where the comment
   // window starts, which decides the current turn's notes.
   const commentsDocument = useMemo(() => CommentsDocumentSchema.safeParse(snapshot.documents['gitspace.comments']).data, [snapshot.documents]);
@@ -369,6 +382,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
     <WorkspaceServicesContext.Provider value={servicesBridge}>
+    <InlineGuideContext.Provider value={inlineGuideBridge}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
     <ComposerStagingProvider answers={stagedAnswers}>
@@ -421,6 +435,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     </ComposerStagingProvider>
     </CommentLayerProvider>
     </LiveNotesProvider>
+    </InlineGuideContext.Provider>
     </WorkspaceServicesContext.Provider>
     </QuestionCardsContext.Provider>
     {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}

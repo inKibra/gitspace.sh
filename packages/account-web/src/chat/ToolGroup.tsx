@@ -17,6 +17,7 @@ import type { ItemInteractionProps, TranscriptItemState } from './TranscriptItem
 import { fullTime } from './time.js';
 import { CallComment, useCallCommentCount } from '../comments/CommentLayer.js';
 import { scriptSubmission } from './script-submission.js';
+import { InlineChangeGuide } from '../guide/InlineChangeGuide.js';
 
 const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, apply_patch: true };
 /** A `write` call's diff shows at most this many of its lines. */
@@ -271,6 +272,17 @@ function MiniWaterfall({ calls, timings, span }: { calls: readonly GroupCall[]; 
   </svg>;
 }
 
+function wroteChangeGuide(calls: readonly GroupCall[]): boolean {
+  return calls.some(({ block }) => {
+    if (block.status !== 'done') return false;
+    if (block.tool === 'space_guide') return true;
+    if (block.tool !== 'codemode') return false;
+    const parsed = RuntimeCodemodeDetailsSchema.safeParse(block.details);
+    if (!parsed.success) return false;
+    return parsed.data.calls.some((sub) => sub.tool === 'space_guide' && sub.status === 'completed' && /"(?:put|putSection)"/u.test(sub.args));
+  });
+}
+
 /** A run of tool calls. Interaction (open, the selected call) lives in `state` when given, so virtual rows keep it. */
 export function ToolGroup({ calls, state, onStateChange }: { calls: readonly GroupCall[] } & ItemInteractionProps) {
   const shape = useShape();
@@ -315,7 +327,9 @@ export function ToolGroup({ calls, state, onStateChange }: { calls: readonly Gro
   const comments = useCallCommentCount(callIds);
   const at = (ms: number): string => span ? `${((ms - span.start) / span.scale) * 100}%` : '0%';
   const Chevron = open ? ChevronDown : ChevronRight;
-  return <div role="group" aria-label={label} data-tool-group data-comment-calls={callIds.join(' ')} className={`min-w-0 overflow-hidden border bg-surface-2 ${running ? 'border-[#3b82f6]/40' : 'border-border'} ${shape.container}`}>
+  const showInlineGuide = useMemo(() => wroteChangeGuide(calls), [calls]);
+  return <div className="flex min-w-0 flex-col gap-2">
+  <div role="group" aria-label={label} data-tool-group data-comment-calls={callIds.join(' ')} className={`min-w-0 overflow-hidden border bg-surface-2 ${running ? 'border-[#3b82f6]/40' : 'border-border'} ${shape.container}`}>
     <button type="button" aria-expanded={open} onClick={() => update({ open: !open })} title={span ? `Started ${fullTime(span.start)}` : undefined} className="flex min-h-10 w-full min-w-0 items-center gap-2 px-3 py-2 text-left outline-none hover:bg-surface-1 focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]">
       <Chevron width={16} height={16} strokeWidth={1.5} className="shrink-0 text-muted-foreground" />
       <span className="shrink-0 text-body text-foreground">{label}</span>
@@ -357,6 +371,8 @@ export function ToolGroup({ calls, state, onStateChange }: { calls: readonly Gro
           selected={selected === call.block.id} onSelect={() => update({ selectedCall: selected === call.block.id ? null : call.block.id })} />)}</ol>
       </div>
     </div> : null}
+  </div>
+  {showInlineGuide ? <InlineChangeGuide /> : null}
   </div>;
 }
 
