@@ -314,6 +314,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>
       machines.flatMap((m) => m.services.map((service) => ({ machineId: m.machineId, attachmentId: m.attachmentId, generation: m.generation, available: m.available, service })));
     return {
+      spaceId: identity.workspaceId,
       async list() {
         const result = await rpcClient.runtime.services({ ...identity, command: { op: 'list' } });
         if (result.status === 'error') throw new Error(rpcErrorMessage(result.error, 'runtime.services'));

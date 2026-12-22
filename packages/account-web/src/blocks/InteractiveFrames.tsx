@@ -9,6 +9,7 @@ import type { z } from 'zod';
 import { useComposerStaging } from '../chat/staging.js';
 import { LightboxComments } from '../comments/LightboxComments.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
+import { ServiceShareControls } from '../ServiceShareControls.js';
 
 type HtmlFrameProps = z.output<typeof gitspaceUiCatalog.components.HtmlFrame.props>;
 type ServiceFrameProps = z.output<typeof gitspaceUiCatalog.components.ServiceFrame.props>;
@@ -24,6 +25,8 @@ export interface WorkspaceServiceRecord {
 }
 
 export interface WorkspaceServicesBridge {
+  /** Workspace id for managing service share leases (public / link / GitHub). */
+  spaceId?: string;
   /** Lists all known services across attached machines in this workspace. */
   list(): Promise<readonly WorkspaceServiceRecord[]>;
   /** Starts or stops a service on its machine and returns updated records. */
@@ -31,7 +34,6 @@ export interface WorkspaceServicesBridge {
   /** Optional approved Space API call forwarded for sandboxed HtmlFrame artifacts. */
   spaceApi?(path: string, body: unknown): Promise<{ status: number; data: unknown }>;
 }
-
 export const WorkspaceServicesContext = createContext<WorkspaceServicesBridge | null>(null);
 
 interface FramePin { id: number; xPct: number; yPct: number; note: string }
@@ -222,6 +224,8 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
   const state = record?.service.state ?? null;
   const running = state === 'running' || state === 'ready';
   const starting = busy || state === 'starting' || state === 'restarting';
+  const matchedPort = record ? (port ? record.service.ports.find((p) => p.name === port) : record.service.ports[0]) : undefined;
+  const workspaceShareUrl = matchedPort?.url ?? record?.service.url ?? null;
   const url = record ? resolveServiceUrl(record.service, port, path) : null;
   const heading = title ?? `${serviceName}${path ? ` · ${path}` : ''}`;
   const frameHeight = height ?? 400;
@@ -277,6 +281,9 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
             {running ? 'Live' : starting ? 'Starting…' : state ?? (loading ? 'Checking…' : 'Offline')}
           </Badge>
           <span className="flex-1" />
+          {bridge?.spaceId && workspaceShareUrl ? (
+            <ServiceShareControls spaceId={bridge.spaceId} url={workspaceShareUrl} />
+          ) : null}
           {url && running ? (
             <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded px-2 py-1 text-caption text-muted-foreground hover:text-foreground">
               Open<ArrowUpRight width={13} height={13} />

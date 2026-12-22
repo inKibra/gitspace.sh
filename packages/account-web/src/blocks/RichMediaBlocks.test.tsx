@@ -181,10 +181,10 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     };
     const running: WorkspaceServiceRecord = { ...stopped, service: { ...stopped.service, state: 'ready' } };
     const bridge: WorkspaceServicesBridge = {
+      spaceId: 'ws-test-1',
       list: vi.fn(async () => [stopped]),
       act: vi.fn(async () => [running]),
     };
-
     await act(async () => {
       root.render(
         <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
@@ -207,6 +207,7 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     await act(async () => { startBtn!.click(); });
     expect(bridge.act).toHaveBeenCalledWith('start', stopped);
     const serviceIframe = container.querySelector('iframe[title="Voice Sandbox"]');
+    expect(container.querySelector('[aria-label="Sharing for sim.srv.test"]')).not.toBeNull();
     expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
   });
 });
