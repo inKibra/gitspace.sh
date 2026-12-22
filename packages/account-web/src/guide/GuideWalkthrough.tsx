@@ -105,13 +105,10 @@ function SectionCard({ section, number, counted }: { section: ChangeGuideSection
   </section>;
 }
 
-/** The Play button, and the walkthrough playing while it is open. `changes`: the lines of each file the guide has
- * measured, null until they are. */
-export function GuideWalkthroughButton({ guide, changes, onLoadDiff }: { guide: WalkthroughGuide; changes: ReadonlyMap<string, FileChange> | null; onLoadDiff(path: string): Promise<RepositoryDiffView> }) {
-  const [playing, setPlaying] = useState(false);
+/** Shared walkthrough model (Sequence spec + DocumentRefs drawer) used by both the inline player and the full-screen Play button. */
+function useWalkthroughModel(guide: WalkthroughGuide, changes: ReadonlyMap<string, FileChange> | null, onLoadDiff: (path: string) => Promise<RepositoryDiffView>) {
   const spec = useMemo(() => guide.walkthrough ?? builtWalkthrough(guide), [guide]);
   const markdown = useMemo(() => guideMarkdown(guide), [guide]);
-  // Each section's lines, once every one of its files is measured.
   const lines = useMemo(() => new Map(guide.sections.flatMap((section): [string, FileChange][] => {
     const counted = section.exhibits.reduce<FileChange | null>((sum, exhibit) => {
       const change = changes?.get(exhibit.path);
@@ -144,6 +141,25 @@ export function GuideWalkthroughButton({ guide, changes, onLoadDiff }: { guide: 
       <GitSpaceMarkdown>{part.section.diagram}</GitSpaceMarkdown>
     </section>;
   }, [guide, lines, onLoadDiff]);
+  return { spec, markdown, drawPart };
+}
+
+/** Inline narrated Sequence walkthrough rendered right at the top of a Review Guide. */
+export function GuideWalkthroughInline({ guide, changes, onLoadDiff }: { guide: WalkthroughGuide; changes: ReadonlyMap<string, FileChange> | null; onLoadDiff(path: string): Promise<RepositoryDiffView> }) {
+  const { spec, markdown, drawPart } = useWalkthroughModel(guide, changes, onLoadDiff);
+  if (!guide.sections.length) return null;
+  return <div data-walkthrough-inline="" className="mt-4 w-full">
+    <RecordBlockDocument markdown={markdown}><DocumentRefs.Provider value={drawPart}><GuideScrollRoot.Provider value={PLAYER_SCROLL_ROOT}>
+      <UiBlock spec={spec} />
+    </GuideScrollRoot.Provider></DocumentRefs.Provider></RecordBlockDocument>
+  </div>;
+}
+
+/** The Play button, and the walkthrough playing full-screen while open. `changes`: the lines of each file the guide has
+ * measured, null until they are. */
+export function GuideWalkthroughButton({ guide, changes, onLoadDiff }: { guide: WalkthroughGuide; changes: ReadonlyMap<string, FileChange> | null; onLoadDiff(path: string): Promise<RepositoryDiffView> }) {
+  const [playing, setPlaying] = useState(false);
+  const { spec, markdown, drawPart } = useWalkthroughModel(guide, changes, onLoadDiff);
   const start = useMemo(() => ({ onClose: () => setPlaying(false) }), []);
   return <>
     <Button variant="secondary" size="compact" type="button" aria-label="Play the walkthrough" data-walkthrough={guide.walkthrough ? 'written' : 'built'} onClick={() => setPlaying(true)}>

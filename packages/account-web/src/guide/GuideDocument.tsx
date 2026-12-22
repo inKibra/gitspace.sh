@@ -13,14 +13,13 @@ import { entitySection } from '../comments/document-notes.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { artifactId, RuntimeAvailability, type ArtifactReference } from '../inspector/inspector-shared.js';
 import { GuideCapture, type GuideCaptures } from './GuideCapture.js';
-import { Source, SourceLegend } from './Authorship.js';
+import { Source } from './Authorship.js';
 import { ChangeMapView } from './ChangeMap.js';
 import { ChangeTreemap } from './ChangeTreemap.js';
 import type { FileChange } from './iso-layout.js';
 import { EvidenceLinks, GuideSection, MEASURE, type GuideWorkspace } from './GuideSection.js';
 import { ComparisonSummary, type GuideComparison } from './GuideRevisions.js';
-import { GuideWalkthroughButton } from './GuideWalkthrough.js';
-
+import { GuideWalkthroughButton, GuideWalkthroughInline } from './GuideWalkthrough.js';
 /** How many of the guide's files are measured at once. */
 const MEASURING = 4;
 
@@ -135,39 +134,48 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
           <Source by="gitspace" what="your read progress, and the requirements accepted in the Goal" />
         </span>
       </div> : null}
-      <SourceLegend />
       {orphaned.length ? <div data-orphaned-threads="" className="flex flex-col gap-1">
         <span className="text-caption text-muted-foreground">Comments on sections this revision no longer has</span>
         {orphaned.map((entity) => <EntityThreads key={entity} entity={entity} />)}
       </div> : null}
     </header>
 
+    {/* 1. The Story: Why this change exists, the "so what", and immediate visual proof */}
     {guide.intro || guide.captures?.length ? <>
-      <PartHeading id="guide-intro" title="What changed" source={<Source by="agent" what="the introduction and which captures show the change" />} />
+      <PartHeading id="guide-intro" title="Why & what changed" source={<Source by="agent" what="the why, outcome, and captures that show the change" />} />
       {guide.intro ? <div className={`text-body leading-relaxed ${MEASURE}`}><GitSpaceMarkdown>{guide.intro}</GitSpaceMarkdown></div> : null}
       {artifacts.length ? <div className={`mt-4 grid gap-4 ${artifacts.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} ${MEASURE}`}>{artifacts.map((reference) => <GuideCapture key={artifactId(reference)} reference={reference} captures={captures} onOpen={workspace ? workspace.onOpenEvidence : null} />)}</div> : null}
       {otherCaptures.length ? <div className={`mt-3 ${MEASURE}`}><EvidenceLinks evidence={otherCaptures} onOpen={workspace ? workspace.onOpenEvidence : null} /></div> : null}
     </> : null}
 
-    {files ? <>
-      <PartHeading id="guide-where" title="Where it changed" source={<Source by="gitspace" what="each file's size: the lines its diff changes" />}
-        detail="Each file is as large as the lines it changes, grouped by package and coloured by the kind of section that shows it. Press a file to read its section." />
-      <ChangeTreemap sections={guide.sections} map={guide.map} changes={changes} measuring={measuring} onOpenSection={openSection} />
-    </> : null}
+    {/* 2. Narrated video walkthrough inline right at the top */}
+    {guide.sections.length ? <GuideWalkthroughInline guide={guide} changes={changes} onLoadDiff={loadDiff} /> : null}
 
-    {guide.map?.areas.length ? <>
-      <PartHeading id="guide-map" title="The change map" source={<Source by="agent" what="the map's areas, paths and steps" />}
-        detail="The areas the change touches, grouped by package; in the overview, an area stands taller the more lines its files change. Paths are green when new, red when removed, grey when they stay." />
-      <ChangeMapView map={guide.map} sections={guide.sections} changes={changes} onOpenSection={openSection} onStep={setMapSection} />
-    </> : null}
-
+    {/* 3. Story sections in reading order */}
     <PartHeading id="guide-walkthrough" title="Walkthrough" source={<Source by="agent" what="the order the sections are read in" />}
-      detail={workspace ? 'Read the change one section at a time. Select line numbers in a diff to comment.' : 'Read the change one section at a time.'} />
+      detail={workspace ? 'Read the change one beat at a time. Select line numbers in a diff to comment.' : 'Read the change one beat at a time.'} />
     <div className="flex flex-col">
       {guide.sections.map((section, index) => <GuideSection key={section.id} section={section} index={index} map={guide.map} open={open.has(section.id)} onMapNow={mapSection === section.id}
         onToggle={() => setOpen((current) => { const next = new Set(current); if (next.has(section.id)) next.delete(section.id); else next.add(section.id); return next; })}
         onReadNext={workspace && !workspace.readOnly ? () => { workspace.onMarkRead(section.id); const next = guide.sections[index + 1]; if (next) openSection(next.id); } : null}
         onLoadDiff={loadDiff} workspace={workspace} comparison={comparison ?? null} />)}
     </div>
+
+    {/* 4. Architecture / Change Map */}
+    {guide.map?.areas.length ? <>
+      <PartHeading id="guide-map" title="The change map" source={<Source by="agent" what="the map's areas, paths and steps" />}
+        detail="How areas and paths changed across packages. Green paths are new, red dashed paths were removed." />
+      <ChangeMapView map={guide.map} sections={guide.sections} changes={changes} onOpenSection={openSection} onStep={setMapSection} />
+    </> : null}
+
+    {/* 5. File footprint treemap (secondary reference at bottom instead of hijacking the opening story) */}
+    {files ? <details className="mt-8 border-t border-border pt-4">
+      <summary className={`cursor-pointer text-caption font-medium text-muted-foreground hover:text-foreground ${MEASURE}`}>
+        Where it changed · file footprint ({files} file{files === 1 ? '' : 's'})
+      </summary>
+      <div className="mt-3">
+        <ChangeTreemap sections={guide.sections} map={guide.map} changes={changes} measuring={measuring} onOpenSection={openSection} />
+      </div>
+    </details> : null}
   </article>;
 }

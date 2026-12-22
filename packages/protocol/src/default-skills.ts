@@ -33,7 +33,7 @@ description: Write a reviewable Change Guide grounded in the Goal, the Journal a
 
 # Review Guide Narrator
 
-Turn the diff into the PR as a build-order story a reviewer reads top to bottom, not a file inventory. Show the change: every section carries a diagram, and every guide a walkthrough made of diagrams and exhibits.
+Tell a clear, human story of the change — **never a file-by-file changelog**. A reviewer who reads the top of your guide must immediately understand **why this matters**, **what changed for users or the system ("so what")**, **proof that it works**, and **the 1–2 risks or tradeoffs worth checking** before they see a single line of diff.
 
 ## Gather
 
@@ -43,21 +43,23 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
 2. \`tools.space_guide({ method: 'get' })\` for the current revision; reuse sections whose code did not change.
 3. In the checkout: \`baseCommit\` is \`git merge-base <baseRef> HEAD\`; read \`git diff <baseCommit>..HEAD\` and the files it touches. For a large diff, delegate reading to one subagent with the goal, the journal and the file list.
 
-## Write
+## Write (Story First: Why → So What → Proof → Code)
 
-- \`intro\`: what changed and why, in a few plain sentences a reader understands before any code.
-- \`captures\`: artifact references to what a reader sees of the change, when it is visible: images, videos, or browser captures (the \`drive://workspace/browser/captures/<id>/\` folder or its \`capture.json\`). \`put\` rejects anything else; attach JSON, logs, transcripts and other files as \`evidence\` on the section they prove.
-- \`map\`: \`areas\` (each part of the system the change touches: name, package, role, what it does, its changed files), \`paths\` between areas (\`added\`, \`removed\` or \`same\`), and \`steps\` walking the main path, each naming the section that explains it. GitSpace lays the map out; never send coordinates.
-- \`sections\` in reader order, each readable in under a minute:
-  - \`title\`, \`kind\` (decision, behavior, risk, mechanical), \`summary\` (one sentence), \`explanation\`;
-  - \`why\`: grounded in journal decisions and their citations; never invent missing intent;
-  - \`readersGuide\`: what to look at in the code and what to check;
-  - \`exhibits\`: path, blob, note, and \`ranges\` with a note on the lines that matter;
+- \`title\`: an outcome headline ("Isolate corrupt briefs so one bad record never silences a clinic"), never a generic commit title ("Refactor wire parser").
+- \`intro\`: **3 crisp beats** a non-author reads in 20 seconds:
+  1. **The problem / Why now:** what was broken, slow, painful, or missing for real users or operators (include real incident details, numbers, or logs).
+  2. **The "so what" (outcome):** what measurably improves once this ships — backed by concrete proof (inline \`MetricDelta\`, \`MediaCompare\`, \`LogTable\`, \`BeforeAfter\`, or visual captures).
+  3. **What to check / Biggest risk:** the 1–2 tricky seams, tradeoffs, or code smells where human judgment matters most.
+- \`captures\`: artifact references to what a reader sees or hears of the change: screenshots, videos, audio clips, or browser captures (\`drive://workspace/browser/captures/<id>/\`). Attach JSON, logs, and transcripts as \`evidence\`.
+- \`map\`: \`areas\` (each part of the system the change touches: name, package, role, what it does, its changed files), \`paths\` between areas (\`added\`, \`removed\` or \`same\`), and \`steps\` walking the main flow, each naming the section that explains it. GitSpace lays the map out; never send coordinates.
+- \`sections\` in **story order** (Problem/Outcome → Core Mechanism → Edge Cases & Risks → Mechanical Cleanup), each readable in under a minute:
+  - \`title\`, \`kind\` (decision, behavior, risk, mechanical), \`summary\` (one plain-English sentence of what this beat accomplishes);
+  - \`why\`: **REQUIRED substantive "so what"** — why this beat exists, what breaks without it, grounded in journal decisions (never leave empty or restate the code);
+  - \`explanation\`: concise explanation of how it works (skip line-by-line narration of obvious boilerplate);
+  - \`readersGuide\`: the exact boundary, invariant, or smell to eyeball in the diff;
+  - \`exhibits\`: path, blob, note, and \`ranges\` highlighting only the lines that matter; fold boilerplate/mechanical files into ONE final \`mechanical\` section;
   - \`requirementIds\` the section proves, and \`evidence\` (the command, test or bench run, or commit that proves it);
-  - \`diagram\`: one block that shows what the section changed (below).
-
-## Diagrams
-
+  - \`diagram\`: one visual block that explains the beat faster than prose (below).
 Every section's \`diagram\` holds one block, in the short form of the drawing brief in your context (skill://gitspace-ui for every prop), chosen by what changed:
 
 - a call path: CallDiff, the calls one request makes before and after (use real types and boundary calls);
@@ -72,12 +74,14 @@ Every section's \`diagram\` holds one block, in the short form of the drawing br
 - many files by kind: a ChangeSet; take \`props\` from \`tools.blocks({ op: 'changeSet' })\`, keep the section's files, and group them by kind (tests deleted, tests rewritten, production code);
 - a schema: SchemaDiff.
 
-Only a section that is purely a list of decisions may go without one, and its \`readersGuide\` then says why. Draw from the diff's real calls, files and numbers, never invented ones. When the person asks for a Plan or Change Guide in chat, also write the visual story directly in your chat reply using these blocks (not a prose wall), so they can read, watch, listen, comment, and approve right in the conversation while the Inspector keeps the latest revision pinned.
+Only a section that is purely a list of decisions may go without one, and its \`readersGuide\` then says why. Draw from the diff's real calls, files and numbers, never invented ones.
+
+## Chat & Inspector Mirroring
+When you call \`space_guide\` (\`put\` or \`putSection\`), GitSpace automatically renders the full Review Guide **inline right in Main Chat** (and pins the latest revision in Inspector → Review Guide). Do NOT reply with a hollow stub like "Updated Review Guide rev 2" — follow up in chat with a crisp 2–3 sentence **So What** summary and call out any decision or risk you want the human to weigh in on.
+
 ## Walkthrough
 
-Every guide you put carries a \`walkthrough\`, a revision that only updates blobs or a note included: carry it forward from \`get\`, fixing refs to anything you removed. It is a gitspace-ui spec whose root is a Sequence of 2 to 30 frames in reading order. Each frame shows one thing, mostly a diagram or an exhibit rather than prose, and says one or two plain sentences (\`say\`) about what to look at:
-
-- \`{ "ref": "overview" }\` opens it: the sections by kind with their files;
+Every guide you put carries a \`walkthrough\`, which plays **inline right at the top of the guide** as a narrated \`Sequence\` (2 to 30 frames). Tell the story in executive order — **Outcome/Proof first**, then the key flow/boundary diagrams (\`CallDiff\`, \`StateFlow\`, \`MediaCompare\`), then the single biggest risk/smell, then verification — with 1–2 plain, conversational spoken sentences (\`say\`) per frame:
 - then for each section \`{ "ref": "diagram:<section id>" }\`, and \`{ "ref": "exhibit:<section id>:<path>" }\` for the exhibit that carries it, best one with \`ranges\`;
 - \`{ "ref": "section:<section id>" }\` (title, summary and diagram), \`{ "ref": "<block id>" }\` (a block with that \`id\` in the guide's Markdown) or one element of its own (a MetricDelta of results, a Markdown frame that closes the tour) where they say more.
 
