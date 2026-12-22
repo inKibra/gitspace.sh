@@ -19,7 +19,7 @@ import { readCapture } from './browser-capture.js';
 import { workspaceDrive } from './workspace-drive.js';
 import { refreshCloudEnvironment } from './cloud-environment.js';
 import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts, projectMachineProfiles, recordRunReadiness } from './machine-profiles.js';
-import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
 import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
@@ -1982,6 +1982,57 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   async runtimeTranscript(raw: unknown, format: 'json' | 'ndjson' = 'json', range: unknown = {}): Promise<Response> {
     const input = RuntimeIdentitySchema.extend({ conversationId: z.string().optional() }).parse(raw);
     return (await this.getRuntime(input)).transcript(input.conversationId, format, RuntimeTranscriptRangeSchema.parse(range));
+  }
+
+  /** Reads a saved Inspector transcript page without waking a closed or crash-looping runtime. Uses the live runtime
+   * when already open (so an in-progress streaming reply is included), otherwise reads Pi's SQLite tables directly. */
+  async runtimeSavedTranscriptPage(raw: unknown, request: unknown): Promise<Response> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
+    const live = this.runtime ? await this.runtime.catch(() => null) : null;
+    if (live) {
+      const main = (await live.snapshot()).conversations.find(item => item.parentId === null)?.id;
+      if (!main) throw new Error('This workspace has no conversation yet');
+      const result = await live.session(main, { type: 'transcriptPage', request: request as never }, false);
+      if (!result.transcriptPage) throw new Error('Cloud transcript page is unavailable');
+      return Response.json(result.transcriptPage);
+    }
+    return Response.json(await readSavedTranscriptPage(this.ctx.storage, request as never));
+  }
+
+  /** Reads saved Inspector transcript row content without waking a closed or crash-looping runtime. */
+  async runtimeSavedTranscriptContent(raw: unknown, request: unknown): Promise<Response> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
+    const live = this.runtime ? await this.runtime.catch(() => null) : null;
+    if (live) {
+      const main = (await live.snapshot()).conversations.find(item => item.parentId === null)?.id;
+      if (!main) throw new Error('This workspace has no conversation yet');
+      const result = await live.session(main, { type: 'transcriptContent', request: request as never }, false);
+      if (!result.transcriptContent) throw new Error('Cloud transcript content is unavailable');
+      return Response.json(result.transcriptContent);
+    }
+    return Response.json(await readSavedTranscriptContent(this.ctx.storage, request as never));
+  }
+
+  /** Streams saved Inspector transcript events without waking a closed or crash-looping runtime. */
+  async runtimeSavedTranscript(raw: unknown, format: 'json' | 'ndjson' = 'ndjson', range: unknown = {}): Promise<Response> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    authorizeWorkspaceRuntime(await this.metadata(identity), identity, false);
+    const live = this.runtime ? await this.runtime.catch(() => null) : null;
+    if (live) {
+      const main = (await live.snapshot()).conversations.find(item => item.parentId === null)?.id;
+      if (!main) return new Response('', { status: 204 });
+      const response = await live.transcript(main, format, RuntimeTranscriptRangeSchema.parse(range));
+      const headers = new Headers(response.headers);
+      headers.set('x-gitspace-conversation-id', main);
+      return new Response(response.body, { status: response.status, headers });
+    }
+    const saved = await readSavedTranscriptResponse(this.ctx.storage, format, RuntimeTranscriptRangeSchema.parse(range));
+    if (!saved) return new Response('', { status: 204 });
+    const headers = new Headers(saved.response.headers);
+    headers.set('x-gitspace-conversation-id', saved.conversationId);
+    return new Response(saved.response.body, { status: saved.response.status, headers });
   }
 
   /** This workspace's part of a `history_search` (its index, and a scan of what the index does not cover yet). */

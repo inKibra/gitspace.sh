@@ -10,6 +10,7 @@ import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import { SKILL_LIST_SCOPES } from '@gitspace/protocol/skills-contract';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { buildToolCatalog, inputSecrets, toolAllowed, toolName, type CatalogEntry } from './catalog.js';
+import { normalizeToolInput } from './ergonomics.js';
 import { OperationFailure, type RpcResult } from './rpc-result.js';
 import { TASKS_EXTENSION_ID_V2 } from '@modelcontextprotocol/ext-tasks/core/v2';
 import { createGitSpaceTasks, declaredCapabilities, elicitationModes } from './tasks.js';
@@ -171,10 +172,13 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
   async function execute(path: string, raw: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
     const entry = catalog.get(toolName(path));
     if (!entry || !allowed(path)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unknown or unavailable tool');
-    const payload = record(raw ?? {});
+    const payload = normalizeToolInput(path, record(raw ?? {}), procedureJsonRepresentation(path).inputSchema);
     const representation = procedureJsonRepresentation(path);
     let input: unknown;
-    try { input = representation.decodeInput(payload); } catch { throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Input does not match the published tool schema'); }
+    try { input = representation.decodeInput(payload); } catch (error) {
+      const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Input does not match the published tool schema${detail}`);
+    }
     if (accountRpcAuthority(path) === 'machine' && !rpcCallTarget(path, input)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Machine operations require an explicit machineId and workspace where applicable');
     if (!allowed(path, input)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'The backing grant does not authorize this operation');
     // A call's budget matches the web app's: an agent copying a large repository in through a machine (about two minutes

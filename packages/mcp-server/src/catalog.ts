@@ -5,6 +5,8 @@ import { OPERATOR_SESSION_COMMANDS, requiredCapability, requiredAdministrativeCa
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { reviewedAnnotations } from './annotations.js';
 import { toolDescriptions } from './descriptions.js';
+import { ergonomicInputSchema, normalizeToolInput, TOOL_NAME_OVERRIDES, TOOL_TITLE_OVERRIDES } from './ergonomics.js';
+export { normalizeToolInput };
 
 /** The grant a catalog is built for: the backing device's capabilities and scope. */
 export interface CatalogGrant {
@@ -36,8 +38,8 @@ function agentInputSchema(path: string, schema: Record<string, unknown>, decides
     required: ['command'],
   }] };
 }
-export const toolName = (path: string) => `gitspace_${path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replaceAll('.', '_').toLowerCase()}`;
-const title = (path: string) => path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('.', ' ');
+export const toolName = (path: string) => TOOL_NAME_OVERRIDES[path] ?? `gitspace_${path.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replaceAll('.', '_').toLowerCase()}`;
+const title = (path: string) => TOOL_TITLE_OVERRIDES[path] ?? path.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replaceAll('.', ' ');
 const objectSchema = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: 'object' as const, properties, required, additionalProperties: false });
 /** JSON Schema references are document-relative, including inside nested schemas. */
 function embedSchema(value: unknown, pointer: string): unknown {
@@ -107,7 +109,7 @@ export function buildToolCatalog(grant: CatalogGrant): CatalogEntry[] {
     names.add(name);
     entries.push({ name, path, tool: {
       name, title: title(path), description: `${toolDescriptions[path]} Authority: ${authority}.${authority === 'machine' ? ' Supply the explicit machineId; no holder or default machine is selected.' : ''}`,
-      inputSchema: agentInputSchema(path, representation.inputSchema, grant.capabilities.includes('operator.decide')) as Tool['inputSchema'], outputSchema: objectSchema({ result: embedSchema(representation.outputSchema, '#/properties/result') }) as Tool['outputSchema'],
+      inputSchema: ergonomicInputSchema(path, agentInputSchema(path, representation.inputSchema, grant.capabilities.includes('operator.decide')), isReadOnly(path)) as Tool['inputSchema'], outputSchema: objectSchema({ result: embedSchema(representation.outputSchema, '#/properties/result') }) as Tool['outputSchema'],
       annotations: reviewedAnnotations[path],
     } });
   }

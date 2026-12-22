@@ -11,6 +11,7 @@
 import { waitUntil } from 'cloudflare:workers';
 import { parse } from 'devalue';
 import { z } from 'zod';
+import { normalizeToolInput } from '@gitspace/mcp-server/catalog';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { SLACK_LINK_TTL_MS } from '@gitspace/protocol/slack';
 import { accountObject } from './account-objects.js';
@@ -196,7 +197,10 @@ async function executeSuggestion(env: Env, key: AssistantThreadKey, action: Slac
   const title = escaped(suggestion.title);
   const representation = procedureJsonRepresentation(suggestion.tool);
   let input: unknown;
-  try { input = representation.decodeInput(JSON.parse(suggestion.argsJson)); } catch {
+  try {
+    const parsedArgs = JSON.parse(suggestion.argsJson) as Record<string, unknown>;
+    input = representation.decodeInput(normalizeToolInput(suggestion.tool, parsedArgs, representation.inputSchema));
+  } catch {
     await settle({ failed: true, confirmationId: null });
     return { status: 'failed', line: `${title} was not made: its arguments no longer match the change.` };
   }

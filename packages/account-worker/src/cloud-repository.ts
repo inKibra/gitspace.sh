@@ -664,11 +664,25 @@ async function forEachLimited<T>(items: readonly T[], limit: number, run: (item:
   if (failures.length > 0) throw failures[0];
 }
 
+/** Raised when a file or cumulative diff exceeds the 8 MiB cloud read budget so callers can omit just that file. */
+class CloudDiffBudgetError extends Error {}
+
+/** Synthetic diff stub for a file whose content exceeded the 8 MiB cloud read budget. */
+function omittedOversizedPatch(path: string, reason: string): CachedPatch {
+  return {
+    patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -0,0 +0,0 @@\n# Omitted: ${reason}\n`,
+    additions: 0,
+    deletions: 0,
+    binary: true,
+    sizes: [null, null],
+  };
+}
 
 /**
  * `git diff --full-index` for the paths `cloudRepositoryStatus` reports changed under `path`, between the same
  * snapshots. Only those paths' blobs are read, and at most 8 MiB of content in total, so one request never
- * holds more than a single cloud file read allows. Each file's patch is cached, so a workspace diff reuses
+ * holds more than a single cloud file read allows. Files that exceed the 8 MiB budget are omitted with a stub
+ * patch instead of failing the entire workspace diff. Each file's patch is cached, so a workspace diff reuses
  * the patches single-file diffs already built and the reverse. Each file carries its own repository's commits; the
  * view's are the selected repository's, null when it selects several.
  */
@@ -683,9 +697,17 @@ export async function cloudRepositoryDiff(env: Env, userId: string, checkout: Cl
   const budget: Budget = { remaining: CLOUD_FILE_READ_LIMIT };
   const patches: CachedPatch[] = new Array(listed.length);
   await forEachLimited(listed, DIFF_CONCURRENCY, async (change, index) => {
-    patches[index] = await filePatch(env, userId, checkout.source, change, budget, size => new Error(size > CLOUD_FILE_READ_LIMIT
-      ? `File ${change.path} (${size} bytes) exceeds the 8 MiB cloud read limit; use a machine to diff it.`
-      : `The diff of ${path ?? 'this workspace'} compares more than 8 MiB of content; open its files one at a time or use a machine.`));
+    try {
+      patches[index] = await filePatch(env, userId, checkout.source, change, budget, size => new CloudDiffBudgetError(size > CLOUD_FILE_READ_LIMIT
+        ? `File ${change.path} (${size} bytes) exceeds the 8 MiB cloud read limit; use a machine to diff it.`
+        : `The diff of ${path ?? 'this workspace'} compares more than 8 MiB of content; open its files one at a time or use a machine.`));
+    } catch (error) {
+      if (error instanceof CloudDiffBudgetError) {
+        patches[index] = omittedOversizedPatch(change.path, error.message);
+        return;
+      }
+      throw error;
+    }
   });
   const commits = (at: RepositoryCheckout) => ({ baseCommit: mode === 'base' ? at.baseCommit : at.headCommit, headCommit: at.headCommit });
   return repositoryDiffViewSchema.parse({

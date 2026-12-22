@@ -12,7 +12,7 @@ export async function snapshotPage<T>(
   source: Iterable<T>,
   input: { identity: unknown; cursor: string | null; limit: number },
 ): Promise<SnapshotPage<T>> {
-  if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 16) throw new Error('Snapshot page limit must be between 1 and 16');
+  if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) throw new Error('Snapshot page limit must be between 1 and 100');
   const values: readonly T[] = Array.isArray(source) ? source : Array.from(source);
   const bytes = new TextEncoder().encode(JSON.stringify([input.identity, values]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));

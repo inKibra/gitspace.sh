@@ -218,6 +218,6 @@ describe('the assistant\'s agent (A4)', () => {
     expect(parsed).toHaveLength(1);
     expect(parsed[0]?.name).toBe('gitspace_runtime_session');
     expect(parsed[0]?.inputSchema).toBeDefined();
-    expect(parsed[0]?.inputSchema?.note).toContain('gitspace_runtime_submit');
+    expect(parsed[0]?.inputSchema?.note).toContain('gitspace_workspace_prompt');
   });
 });

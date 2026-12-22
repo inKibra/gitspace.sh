@@ -51,7 +51,7 @@ const WaitReadSchema = z.object({ result: z.object({ outcome: z.string(), handle
 const WaitOverSchema = z.object({ _tag: z.enum(['gitspace/wait-not-found', 'gitspace/project-not-found']) });
 /** How long GitSpace keeps a wait's unread answer after its time is up. */
 const WAIT_KEPT_MS = 24 * 60 * 60 * 1000;
-const StartSchema = z.object({ projectId: z.string(), workspaceId: z.string() });
+const StartSchema = z.object({ projectId: z.string(), workspaceId: z.string().optional(), spaceId: z.string().optional() });
 const PromptSchema = z.object({ command: z.looseObject({ type: z.literal('prompt'), requestId: z.string().optional() }) });
 const SubmittedSchema = z.object({ result: z.object({ cursor: z.number().int().nonnegative(), conversationId: z.string() }) });
 const PromptedSchema = z.object({ result: z.object({ control: z.object({ sessionId: z.string() }) }) });
@@ -324,22 +324,26 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
         const created: CreateTaskResultV2 = { resultType: 'task', taskId: await mint({ v: 1, user: caller.userId, device: caller.deviceId, tool: path, wait, until, createdAt }), status: 'working', statusMessage: `Watching the board until ${until}.`, createdAt, lastUpdatedAt: createdAt, ...waitTimes(createdAt, until) };
         return { content: [], ...created };
       }
-      const identity = StartSchema.parse(raw);
+      const parsed = StartSchema.parse(raw);
+      const workspaceId = parsed.workspaceId ?? parsed.spaceId ?? parsed.projectId;
       let requestId: string;
       let input: unknown = raw;
       if (path === 'runtime.session') {
         const prompt = PromptSchema.parse(raw);
         // A prompt without a request id gets one, so the run it starts can be read back.
         requestId = prompt.command.requestId ?? `mcp-task:${crypto.randomUUID()}`;
-        input = { ...z.looseObject({}).parse(raw), command: { ...prompt.command, requestId } };
-      } else requestId = z.object({ requestId: z.string() }).parse(raw).requestId;
+        input = { ...z.looseObject({}).parse(raw), workspaceId, command: { ...prompt.command, requestId } };
+      } else {
+        const supplied = z.object({ requestId: z.string().min(1).optional() }).parse(raw).requestId;
+        requestId = supplied ?? `mcp-task:${crypto.randomUUID()}`;
+        input = { ...z.looseObject({}).parse(raw), workspaceId, requestId };
+      }
       const value = await options.execute(path, input, signal);
       const createdAt = new Date().toISOString();
       const started = path === 'runtime.session'
         ? { conversationId: PromptedSchema.parse(value).result.control.sessionId }
         : SubmittedSchema.parse(value).result;
-      const handle: Handle = { v: 1, user: caller.userId, device: caller.deviceId, tool: path, projectId: identity.projectId, workspaceId: identity.workspaceId, requestId, createdAt, ...started };
-      // `content` is required of a tools/call result's type; the task handle's fields ride beside it.
+      const handle: Handle = { v: 1, user: caller.userId, device: caller.deviceId, tool: path, projectId: parsed.projectId, workspaceId, requestId, createdAt, ...started };
       const created: CreateTaskResultV2 = { resultType: 'task', taskId: await mint(handle), status: 'working', statusMessage: 'GitSpace took the input; the agent runs it.', createdAt, lastUpdatedAt: createdAt, ttlMs: TASK_TTL_MS, pollIntervalMs: POLL_WORKING_MS };
       return { content: [], ...created };
     },

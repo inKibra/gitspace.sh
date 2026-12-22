@@ -224,8 +224,8 @@ describe('GitSpace MCP server on SDK v2', () => {
       expect(client.getProtocolEra()).toBe('modern');
       expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28');
       expect(client.getServerCapabilities()?.extensions).toEqual({ [TASKS]: {} });
-      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('gitspace_runtime_submit');
-      const result = await client.callTool({ name: 'gitspace_runtime_submit', arguments: { ...identity, requestId: 'plain', text: 'Pick a cache' } });
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('gitspace_workspace_prompt');
+      const result = await client.callTool({ name: 'gitspace_workspace_prompt', arguments: { ...identity, requestId: 'plain', text: 'Pick a cache' } });
       expect(result.structuredContent).toEqual({ result: { accepted: true, cursor: 7, conversationId: 'conversation' } });
       // A call that starts no run is ordinary for a Tasks client too.
       const raw = await startTask(mcp(backend), 'gitspace_runtime_session', { ...identity, command: { type: 'control' } });
@@ -279,7 +279,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     const backend = workspace();
     const key = keyFor('owner');
     const owner = mcp(backend, key);
-    const started = await startTask(owner, 'gitspace_runtime_submit', { ...identity, requestId: 'deploy-1', text: 'Ship it' });
+    const started = await startTask(owner, 'gitspace_workspace_prompt', { ...identity, requestId: 'deploy-1', text: 'Ship it' });
     const taskId = z.string().parse(started.taskId);
     const stranger = await tasksClient(mcp(backend, keyFor('stranger')));
     try {
@@ -304,8 +304,8 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a start sent again with the same request id follows the same run; a client without elicitation hears the question waits in GitSpace', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const first = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'retry-1', text: 'Pick a cache' });
-    const second = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'retry-1', text: 'Pick a cache' });
+    const first = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'retry-1', text: 'Pick a cache' });
+    const second = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'retry-1', text: 'Pick a cache' });
     expect(backend.runs.size).toBe(1);
     backend.move('retry-1', { state: 'waiting', question });
     const client = await tasksClient(handler, null);
@@ -334,7 +334,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a plain question goes to a client that declared form elicitation (a bare `{}` is form), not to one that declared only URL elicitation', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'cache-1', text: 'Pick a cache' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'cache-1', text: 'Pick a cache' });
     const taskId = z.string().parse(started.taskId);
     backend.move('cache-1', { state: 'waiting', question });
     const bare = await tasksClient(handler, {});
@@ -349,7 +349,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     const backend = workspace();
     const key = keyFor('owner');
     const handler = mcp(backend, key);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'sign-in', text: 'Sign in to GitHub' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'sign-in', text: 'Sign in to GitHub' });
     const taskId = z.string().parse(started.taskId);
     backend.move('sign-in', { state: 'waiting', question: secureQuestion });
     const client = await tasksClient(handler, { form: {}, url: {} });
@@ -382,7 +382,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a client without URL elicitation hears a secure-input request waits in GitSpace with its link, and never gets a form for it', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'sign-in', text: 'Sign in to GitHub' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'sign-in', text: 'Sign in to GitHub' });
     const taskId = z.string().parse(started.taskId);
     backend.move('sign-in', { state: 'waiting', question: secureQuestion });
     // The grant has operator.decide, and each client takes form elicitations (a bare `{}` is form) or none.
@@ -403,7 +403,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a non-secret server form passes through to a deciding form client; a valid answer is sent as its JSON, and the task follows the retry to the final reply', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'invoice', text: 'Make an invoice' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'invoice', text: 'Make an invoice' });
     const taskId = z.string().parse(started.taskId);
     backend.move('invoice', { state: 'waiting', question: formQuestion });
     const client = await tasksClient(handler);
@@ -427,7 +427,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a secret-looking server form stays in GitSpace even for a deciding form client, and an answer to it is ignored', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'key', text: 'Connect billing' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'key', text: 'Connect billing' });
     const taskId = z.string().parse(started.taskId);
     const secret = mcpQuestion('q-key', { mode: 'form', message: 'Your API key?', requestedSchema: FORM }, true);
     backend.move('key', { state: 'waiting', question: secret });
@@ -449,7 +449,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     const client = await tasksClient(handler, { url: {} });
     try {
       for (const [requestId, action, choice] of [['link-1', 'accept', 'Done'], ['link-2', 'decline', 'Decline']] as const) {
-        const taskId = z.string().parse((await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId, text: 'Bill' })).taskId);
+        const taskId = z.string().parse((await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId, text: 'Bill' })).taskId);
         backend.move(requestId, { state: 'waiting', question: { ...link, id: `${link.id}-${requestId}` } });
         const id = `${link.id}-${requestId}`;
         expect(await getTask(client, taskId)).toMatchObject({ status: 'input_required', inputRequests: { [id]: { method: 'elicitation/create', params: { mode: 'url', url: SERVER_URL, message: `${PREFIX}: Authorize billing (this page belongs to Billing, not GitSpace)` } } } });
@@ -462,7 +462,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a server question waits in GitSpace, named, for a client without decide, without form elicitation, or without URL elicitation', async () => {
     const backend = workspace();
     const key = keyFor('owner');
-    const started = await startTask(mcp(backend, key), 'gitspace_runtime_submit', { ...identity, requestId: 'invoice', text: 'Make an invoice' });
+    const started = await startTask(mcp(backend, key), 'gitspace_workspace_prompt', { ...identity, requestId: 'invoice', text: 'Make an invoice' });
     const taskId = z.string().parse(started.taskId);
     backend.move('invoice', { state: 'waiting', question: formQuestion });
     const cases = [
@@ -490,7 +490,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     test(`${name}: a URL client gets the workspace's link and the wait named, any other client the same name, and the task goes on once the card settles`, async () => {
       const backend = workspace();
       const handler = mcp(backend);
-      const taskId = z.string().parse((await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'person', text: 'Go on' })).taskId);
+      const taskId = z.string().parse((await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'person', text: 'Go on' })).taskId);
       backend.move('person', { state: 'waiting', question: asked });
       const linked = await tasksClient(handler, { form: {}, url: {} });
       try {
@@ -528,7 +528,7 @@ describe('GitSpace MCP server on SDK v2', () => {
     test(`${name}: a URL client gets the Environment panel's link and the wait named, any other client the same name, and the task works again once it is approved`, async () => {
       const backend = workspace();
       const handler = mcp(backend);
-      const taskId = z.string().parse((await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'setup', text: 'Go on' })).taskId);
+      const taskId = z.string().parse((await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'setup', text: 'Go on' })).taskId);
       Object.assign(backend.environment, environment);
       const linked = await tasksClient(handler, { form: {}, url: {} });
       try {
@@ -559,7 +559,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('a run paused on an approved script’s prompt: a URL client gets the prompt’s secure-input page, never a form, any other client its link in the wait; another workspace’s prompt names nothing', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const taskId = z.string().parse((await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'prompted', text: 'Deploy the preview' })).taskId);
+    const taskId = z.string().parse((await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'prompted', text: 'Deploy the preview' })).taskId);
     const url = `https://account.test/secure-input/${'P'.repeat(43)}/prompt`;
     const row = (workspaceId: string, runId: string): NeedsYouItem => ({
       id: `row-${runId}`, kind: 'script-prompt', projectId: identity.projectId, since: new Date().toISOString(), updatedAt: new Date().toISOString(), count: 1,
@@ -590,7 +590,7 @@ describe('GitSpace MCP server on SDK v2', () => {
   test('tasks methods from a client that did not declare Tasks are refused as a missing capability', async () => {
     const backend = workspace();
     const handler = mcp(backend);
-    const started = await startTask(handler, 'gitspace_runtime_submit', { ...identity, requestId: 'r', text: 'Go' });
+    const started = await startTask(handler, 'gitspace_workspace_prompt', { ...identity, requestId: 'r', text: 'Go' });
     const client = await connect(handler, { versionNegotiation: { mode: 'auto' } });
     try {
       const error = await getTask(client, z.string().parse(started.taskId)).catch((failure: unknown) => failure);
