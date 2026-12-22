@@ -206,6 +206,21 @@ function previewValue(value: unknown, budget: { remaining: number; truncated: bo
   return value;
 }
 
+function compactCodemodeDetails(details: unknown): { calls: Array<{ tool: string; args: string; status: string; durationMs: number }> } | null {
+  if (!details || typeof details !== 'object' || !('calls' in details) || !Array.isArray(details.calls)) return null;
+  const calls = details.calls.slice(0, 16).flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const call = entry as Record<string, unknown>;
+    if (typeof call.tool !== 'string' || typeof call.status !== 'string') return [];
+    const rawArgs = typeof call.args === 'string' ? call.args : '';
+    const methodMatch = rawArgs.match(/"method"\s*:\s*"([^"]{1,40})"/u);
+    const args = methodMatch ? `{"method":"${methodMatch[1]}"}` : rawArgs.slice(0, 64);
+    const durationMs = typeof call.durationMs === 'number' && Number.isFinite(call.durationMs) ? call.durationMs : 0;
+    return [{ tool: call.tool, args, status: call.status, durationMs }];
+  });
+  return calls.length > 0 ? { calls } : null;
+}
+
 export function previewTranscriptItem(item: TranscriptItem): { item: TranscriptItem; truncated: boolean; contentBytes: number } {
   const contentBytes = utf8Bytes(JSON.stringify(item));
   if (contentBytes <= ITEM_PREVIEW_BYTES) return { item, truncated: false, contentBytes };
@@ -218,5 +233,11 @@ export function previewTranscriptItem(item: TranscriptItem): { item: TranscriptI
     url: '',
     alt: 'Image available in full content',
   };
+  // Preserve compact codemode sub-call metadata (tool + method + status) so large `space_guide put` scripts
+  // still identify themselves in the transcript preview and render their inline Review Guide in Main Chat.
+  if (item.type === 'tool-call' && item.tool === 'codemode' && preview.type === 'tool-call') {
+    const compact = compactCodemodeDetails(item.details);
+    if (compact) preview = { ...preview, details: compact };
+  }
   return { item: preview, truncated: budget.truncated, contentBytes };
 }

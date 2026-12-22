@@ -53,6 +53,17 @@ export function InlineChangeGuide(): ReactElement | null {
   }), [guide, notes]);
 
   const blockActions = useMemo(() => workspaceBlockActions({ staging }), [staging]);
+  const emptyReadIds = useMemo(() => new Set<string>(), []);
+  const workspace = useMemo(() => ({
+    review: { threads: [], onOpenFile: () => undefined, onSelectThread: () => undefined },
+    readIds: emptyReadIds,
+    onMarkRead: () => undefined,
+    readOnly: false,
+    goal: data?.goal ?? null,
+    onOpenEvidence: () => undefined,
+    staging,
+    relate: null,
+  }), [data?.goal, emptyReadIds, staging]);
 
   if (!bridge) return null;
   if (error) return <p role="alert" className="text-caption text-destructive">Could not load Review Guide inline: {error}</p>;
@@ -81,16 +92,7 @@ export function InlineChangeGuide(): ReactElement | null {
           <GuideDocument
             guide={guide}
             kicker={`Review Guide · revision ${guide.revision}`}
-            workspace={{
-              review: { threads: [], onOpenFile: () => undefined, onSelectThread: () => undefined },
-              readIds: new Set<string>(),
-              onMarkRead: () => undefined,
-              readOnly: false,
-              goal: data?.goal ?? null,
-              onOpenEvidence: () => undefined,
-              staging,
-              relate: null,
-            }}
+            workspace={workspace}
             captures={null}
             onLoadDiff={(path) => bridge.loadDiff(path, guide.revision)}
           />
