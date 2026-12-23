@@ -105,3 +105,30 @@ it('does not save an empty draft after an accepted send with an unseen B revisio
   expect(a.snapshot()).toMatchObject({ text: 'new from B', dirty: false });
   a.dispose();
 });
+it('keeps a pasted draft when a newer empty remote revision arrives while save() is in flight (Quint NoDrainOverwriteBug)', async () => {
+  const firstSave = Promise.withResolvers<WorkspaceDraftSaveResult>();
+  let calls = 0;
+  const a = new WorkspaceDraftController({
+    deviceId: 'a',
+    key: 'a',
+    storage: null,
+    save: async (input) => {
+      calls++;
+      if (calls === 1) return firstSave.promise;
+      return { status: 'saved', draft: { text: input.text, revision: input.expectedRevision + 1, updatedAt: new Date().toISOString(), deviceId: 'a' } };
+    },
+  });
+  a.receive({ text: '', revision: 0, updatedAt: null, deviceId: null });
+  a.setConnected(true);
+  a.edit('large pasted text');
+  const saving = a.flush();
+  // While rev 0 -> 1 save is in flight, runtime.watch delivers a newer empty revision (rev 3) from another tab or clear.
+  a.receive({ text: '', revision: 3, updatedAt: new Date().toISOString(), deviceId: 'b' });
+  expect(a.snapshot().text).toBe('large pasted text');
+  // Original rev 0 -> 1 save resolves as 'saved': must NOT wipe text to rev 3's empty string; must re-save on top of rev 3.
+  firstSave.resolve({ status: 'saved', draft: { text: 'large pasted text', revision: 1, updatedAt: new Date().toISOString(), deviceId: 'a' } });
+  await saving;
+  expect(calls).toBe(2);
+  expect(a.snapshot()).toMatchObject({ text: 'large pasted text', dirty: false, error: null });
+  a.dispose();
+});

@@ -7,7 +7,7 @@ import { answersMessage, commentsMessage, notesMessage, type SentComment } from 
 import type { RuntimeMessageDecision, RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { Button, Dropdown, DropdownContent, DropdownMenu, DropdownTrigger, InputMessage, MenuItem, Select, SelectContent, SelectItem, SelectTrigger, ThinkingStep, ThinkingSteps, ThinkingStepsContent, ThinkingStepsHeader, badgeColors, useIcons, useShape, type IconName, type QueuedMessage } from '@gitspace/ui';
 import { Attachment01, CpuChip01, DotsHorizontal, XClose, Zap } from '@untitledui/icons';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { connectedTabText, TabChip } from './connected-tab.js';
 import { CaptureChip } from './capture-chip.js';
 import { glyph } from './glyph.js';
@@ -17,7 +17,11 @@ import { SessionTreeExplorer } from './SessionTreeExplorer.js';
 import { ModelCombobox, modelOptions } from './ModelCombobox.js';
 import { automationsUrl, navigateProductUrl, settingsUrl } from './routes.js';
 import { useInference } from './InferenceContext.js';
-import type { WorkspaceDraftBinding } from './workspace-draft.js';
+import type { WorkspaceDraftBinding, WorkspaceDraftState } from './workspace-draft.js';
+
+const EMPTY_DRAFT_STATE: WorkspaceDraftState = { text: '', dirty: false, saving: false, error: null };
+const GET_EMPTY_DRAFT_STATE = () => EMPTY_DRAFT_STATE;
+const NOOP_DRAFT_SUBSCRIBE = () => () => {};
 import { uploadArtifactFile, uploadRejection, type ArtifactUploadClient } from './inspector/artifact-upload.js';
 import { previewShare } from './share/share-client.js';
 import { StagedChips, useComposerStaging, type ShownAnswer, type ShownNote } from './chat/staging.js';
@@ -162,7 +166,23 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const selectedModelKey = `${controls?.value.provider ?? ''}/${controls?.value.model ?? ''}`;
   const invalidModel = !!controls?.value.model && !controls.value.models.some((model) => `${model.provider}/${model.id}` === selectedModelKey);
   const [localMessage, setLocalMessage] = useState('');
-  const message = workspaceDraft?.text ?? localMessage;
+  const subscribedDraft = useSyncExternalStore(
+    workspaceDraft?.subscribe ?? NOOP_DRAFT_SUBSCRIBE,
+    workspaceDraft?.snapshot ?? GET_EMPTY_DRAFT_STATE,
+    workspaceDraft?.snapshot ?? GET_EMPTY_DRAFT_STATE,
+  );
+  const draftText = workspaceDraft ? (workspaceDraft.snapshot ? subscribedDraft.text : workspaceDraft.text) : undefined;
+  const draftError = workspaceDraft ? (workspaceDraft.snapshot ? subscribedDraft.error : workspaceDraft.error) : null;
+  // If the user typed or pasted into localMessage before async currentDevice() resolved workspaceDraft,
+  // migrate that text into the workspace draft instead of silently discarding it.
+  useEffect(() => {
+    if (!workspaceDraft || !localMessage) return;
+    const existing = workspaceDraft.snapshot ? workspaceDraft.snapshot().text : workspaceDraft.text;
+    const merged = existing && !existing.includes(localMessage) ? `${existing}\n${localMessage}` : localMessage;
+    workspaceDraft.onChange(merged);
+    setLocalMessage('');
+  }, [workspaceDraft, localMessage]);
+  const message = draftText ?? localMessage;
   const setMessage = workspaceDraft?.onChange ?? setLocalMessage;
   const [attachments, setAttachments] = useState<File[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -179,7 +199,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const [joined, setJoined] = useState<readonly RuntimeBrowserConnectedTab[]>([]);
   const staging = useComposerStaging();
   useEffect(() => {
-    if (!sharing) return;
+    if (!sharing || !message.includes('/s/')) return;
     const links = shareLinksIn(message);
     if (!links.length) return;
     const words = new Set(links.map((link) => link.text));
@@ -198,6 +218,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const [captures, setCaptures] = useState<readonly string[]>([]);
   const [captureViews, setCaptureViews] = useState<ReadonlyMap<string, RuntimeBrowserCaptureView | null>>(new Map());
   useEffect(() => {
+    if (!/capture:\/\//iu.test(message)) return;
     const ids = captureMentionIds(message);
     if (!ids.length) return;
     setCaptures((current) => [...current, ...ids.filter((id) => !current.includes(id))]);
@@ -405,7 +426,7 @@ export function Composer({ workspace, controls, providers, skills = [], running,
     {controls ? <PlanSteps controls={controls} /> : null}
     {controls?.onReadHistory && showHistory ? <SessionTreeExplorer key={controls.value.sessionId} historyAnchorId={controls.value.historyAnchorId} onReadHistory={controls.onReadHistory} onNavigate={controls.onNavigateTree} onClose={() => setShowHistory(false)} /> : null}
     {message.startsWith('/') && commands.length ? <CommandPalette draft={message} commands={commands} onPick={(command) => { setMessage(''); command.run(); }} /> : null}
-    {workspaceDraft?.error ? <p role="alert" className="text-caption text-destructive">{workspaceDraft.error}</p> : null}
+    {draftError ? <p role="alert" className="text-caption text-destructive">{draftError}</p> : null}
     {joined.map((tab) => <p key={`${tab.pairingId}:${tab.targetId}`} role="status" className="flex items-center gap-2 text-caption text-muted-foreground"><span aria-hidden className="size-2 shrink-0 rounded-full bg-foreground/40" />Tab connected: {URL.canParse(tab.url) ? new URL(tab.url).host : tab.url} joined this workspace&apos;s group in {tab.browser}. The agent may use it while it stays there.</p>)}
     {tabs.length ? <ul aria-label="Shared tabs" className="flex flex-col gap-1.5">{tabs.map((link) => {
       const chip = shareChips.get(link.text);

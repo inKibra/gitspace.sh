@@ -6,7 +6,18 @@ const LocalDraftSchema = z.object({ draft: WorkspaceDraftSchema, text: z.string(
 export type WorkspaceDraftState = { text: string; dirty: boolean; saving: boolean; error: string | null };
 /** `text` is the exact draft text being sent; the runtime may clear this device's save of it even at a newer revision. */
 export type WorkspaceDraftCapture = { generation: number; draftRevision: number | undefined; text: string };
-export type WorkspaceDraftBinding = { text: string; saving: boolean; error: string | null; onChange(text: string): void; onBlur(): void; capture(): WorkspaceDraftCapture; accepted(capture: WorkspaceDraftCapture): void };
+export type WorkspaceDraftBinding = {
+  text: string;
+  saving: boolean;
+  error: string | null;
+  onChange(text: string): void;
+  onBlur(): void;
+  capture(): WorkspaceDraftCapture;
+  accepted(capture: WorkspaceDraftCapture): void;
+  /** Optional external-store subscription so Composer can update on keystrokes without re-rendering ancestor shells. */
+  subscribe?(listener: () => void): () => void;
+  snapshot?(): WorkspaceDraftState;
+};
 type Options = { deviceId: string; key: string; storage: Pick<Storage, 'getItem' | 'setItem'> | null; save(input: WorkspaceDraftSave): Promise<WorkspaceDraftSaveResult> };
 
 /** One owner per workspace/device. Remote revisions never replace unacknowledged local edits. */
@@ -18,6 +29,7 @@ export class WorkspaceDraftController {
   private received = false;
   private disposed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
   private flight: Promise<void> | null = null;
   /** Text of the last accepted send; this device's late saves of it must not refill the composer. */
   private sent: string | null = null;
@@ -34,10 +46,30 @@ export class WorkspaceDraftController {
   }
   snapshot = (): WorkspaceDraftState => this.state;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  private update(patch: Partial<WorkspaceDraftState>): void {
-    this.state = { ...this.state, ...patch };
+  private persistLocal(): void {
+    clearTimeout(this.persistTimer);
+    this.persistTimer = undefined;
     try { this.options.storage?.setItem(this.options.key, JSON.stringify({ draft: this.draft, text: this.state.text, dirty: this.state.dirty })); }
-    catch (error) { this.state = { ...this.state, error: rpcErrorMessage(error, 'Save local draft') }; }
+    catch (error) {
+      this.state = { ...this.state, error: rpcErrorMessage(error, 'Save local draft') };
+      for (const listener of this.listeners) listener();
+    }
+  }
+  private schedulePersistLocal(): void {
+    if (!this.options.storage || this.disposed) return;
+    clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => { this.persistLocal(); }, 150);
+  }
+  private update(patch: Partial<WorkspaceDraftState>, deferStorage = false): void {
+    this.state = { ...this.state, ...patch };
+    if (deferStorage) {
+      this.schedulePersistLocal();
+    } else {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+      try { this.options.storage?.setItem(this.options.key, JSON.stringify({ draft: this.draft, text: this.state.text, dirty: this.state.dirty })); }
+      catch (error) { this.state = { ...this.state, error: rpcErrorMessage(error, 'Save local draft') }; }
+    }
     for (const listener of this.listeners) listener();
   }
   private schedule(): void {
@@ -47,7 +79,7 @@ export class WorkspaceDraftController {
   edit(text: string): void {
     this.generation++;
     this.sent = null;
-    this.update({ text, dirty: true, error: null });
+    this.update({ text, dirty: true, error: null }, true);
     this.schedule();
   }
   capture(): WorkspaceDraftCapture { return { generation: this.generation, draftRevision: this.received ? this.draft.revision : undefined, text: this.state.text }; }
@@ -80,6 +112,7 @@ export class WorkspaceDraftController {
   }
   flush(): Promise<void> {
     clearTimeout(this.timer);
+    if (this.persistTimer !== undefined) this.persistLocal();
     if (this.flight) return this.flight;
     if (!this.connected || this.disposed || !this.state.dirty) return Promise.resolve();
     this.flight = this.drain().finally(() => { this.flight = null; this.schedule(); });
@@ -95,12 +128,20 @@ export class WorkspaceDraftController {
         if (!valid.success) { this.update({ error: `Draft is too long to sync (maximum ${WORKSPACE_DRAFT_MAX_LENGTH} characters).` }); break; }
         const result = await this.options.save({ text: valid.data, expectedRevision: this.draft.revision });
         this.receive(result.draft);
-        if (generation === this.generation && result.status === 'saved') {
+        // Only clear dirty and adopt this.draft.text when no newer remote revision superseded the save
+        // while the RPC was in flight; otherwise keep dirty=true so the loop saves our local text on top.
+        if (generation === this.generation && result.status === 'saved' && this.draft.revision === result.draft.revision) {
           this.update({ dirty: false, text: this.draft.text, error: null });
         }
       }
     } catch (error) { this.update({ error: rpcErrorMessage(error, 'Sync workspace draft') }); }
     finally { this.update({ saving: false }); }
   }
-  dispose(): void { this.disposed = true; clearTimeout(this.timer); this.listeners.clear(); }
+  dispose(): void {
+    if (this.persistTimer !== undefined) this.persistLocal();
+    this.disposed = true;
+    clearTimeout(this.timer);
+    clearTimeout(this.persistTimer);
+    this.listeners.clear();
+  }
 }
