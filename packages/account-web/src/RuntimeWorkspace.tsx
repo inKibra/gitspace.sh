@@ -9,7 +9,7 @@ import { questionState, RuntimeIdentitySchema, RuntimeSnapshotSchema, type Runti
 import { Button, ThinkingIndicator } from '@gitspace/ui';
 import { EmptyState, GitSpaceShell, StatusDot, type GitSpaceShellProps, type SessionControlsProps } from './GitSpaceShell.js';
 import { useWorkspaceRuntime } from './useWorkspaceRuntime.js';
-import { useWorkspaceDraft } from './useWorkspaceDraft.js';
+import { useWorkspaceDraftHandle } from './useWorkspaceDraft.js';
 import { useCloudSessionControls } from './useCloudSessionControls.js';
 import { useTranscriptHistory, type TranscriptHistory, type TranscriptHistorySource } from './useTranscriptHistory.js';
 import { forgetFirstPaintGroup, savedCopy, schemaForm, touchFirstPaintGroup, useSavedCopy, workspaceGroup } from './first-paint-cache.js';
@@ -217,7 +217,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   relationAuthority.current = { value: relationValue, editable: relationsEditable };
   const turns = useMemo(() => runtimeTurns(snapshot, conversationId), [snapshot, conversationId]);
   const identity = useMemo(() => RuntimeIdentitySchema.parse(snapshot), [snapshot.projectId, snapshot.workspaceId]);
-  const draft = useWorkspaceDraft(snapshot, connected, async input => {
+  const draft = useWorkspaceDraftHandle(snapshot, connected, async input => {
     const result = await rpcClient.runtime.draft({ ...identity, ...input });
     if (result.status === 'error') throw result.error;
     return result.value;
@@ -424,7 +424,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
         send: async (machineId, name, data) => { const result = await rpcClient.terminals.send({ spaceId, machineId, name, data }); if (result.status === 'error') throw result.error; },
         stop: async (machineId, name) => { const result = await rpcClient.terminals.stop({ spaceId, machineId, name }); if (result.status === 'error') throw result.error; },
       }}
-      renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, providers: reads.providers.value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => draft.onChange(/\S$/u.test(draft.text) ? `${draft.text} ${text}` : `${draft.text}${text}`) : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
+      renderInspector={(onClose, initialView, resourceRequest, openTerminal, guideSection, driveFocus) => props.renderInspector({ snapshot, conversationId, sessionId: value?.sessionId ?? conversationId ?? null, controls: value, providers: reads.providers.value, turns, scope: scope.workspace, workspaces: scope.workspaces, onClose, onAskAgent: ask, onCompose: draft ? text => { const current = draft.snapshot ? draft.snapshot().text : draft.text; draft.onChange(/\S$/u.test(current) ? `${current} ${text}` : `${current}${text}`); } : undefined, onSetRelations: relationsEditable ? setRelations : undefined, initialView, resourceRequest, guideSection, driveFocus, onOpenTerminal: (machineId, name) => { selectTerminalMachine(machineId); openTerminal(name); } })}
       chatter={<LiveChatter projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaces={scope.workspaces.filter(workspace => workspace.closedAt === null).map(({ id, name }) => ({ id, name }))} onOpenWorkspace={props.onSelectWorkspace} />}
       handle={<HandleRequestsMenu projectId={inspection.project.id} projectName={inspection.project.name} workspaceId={identity.workspaceId} workspaceName={scope.workspace.name} />}
       notes={<NotesStrip workspaceId={identity.workspaceId} />}

@@ -8,6 +8,7 @@ import { chatAttachments, withoutChatAttachments } from '@gitspace/protocol-runt
 import type { SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import { verticalSliceFixture } from './App.js';
 import { StandaloneComposer as Composer, type ComposerProps } from './Composer.js';
+import { WorkspaceDraftController } from './workspace-draft.js';
 import { currentDevice } from './device-session.js';
 import type { GitSpaceShellProps, SessionControlsProps } from './GitSpaceShell.js';
 import type { ArtifactUploadClient } from './inspector/artifact-upload.js';
@@ -501,4 +502,51 @@ it("shows no microphone when the project's inference profile turns dictation off
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
   await act(() => composer({}, { ...voiceless, dictation: { models: [{ model: 'transcribe/streaming', label: 'transcribe/streaming', live: true }], refused: [] } }));
   expect(container.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
+});
+
+it('migrates text pasted before workspaceDraft resolves and updates via subscribe/snapshot without re-rendering parent', async () => {
+  let parentRenders = 0;
+  function Shell({ draft }: { draft?: ComposerProps['draft'] }) {
+    parentRenders++;
+    return <Composer workspace={verticalSliceFixture.workspace} draft={draft} running={false} pending={false} onSend={async () => undefined} />;
+  }
+  await act(() => root.render(<Shell />));
+  const ta = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+  const setVal = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+  await act(() => {
+    setVal.call(ta, 'pasted before device resolved');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(ta.value).toBe('pasted before device resolved');
+
+  const controller = new WorkspaceDraftController({
+    deviceId: 'd1',
+    key: 'k1',
+    storage: null,
+    save: async (input) => ({ status: 'saved', draft: { text: input.text, revision: input.expectedRevision + 1, updatedAt: new Date().toISOString(), deviceId: 'd1' } }),
+  });
+  controller.receive({ text: '', revision: 0, updatedAt: null, deviceId: null });
+  const handle = {
+    get text() { return controller.snapshot().text; },
+    get saving() { return controller.snapshot().saving; },
+    get error() { return controller.snapshot().error; },
+    onChange: (text: string) => controller.edit(text),
+    onBlur: () => { void controller.flush(); },
+    capture: () => controller.capture(),
+    accepted: (c: ReturnType<typeof controller.capture>) => controller.accepted(c),
+    subscribe: controller.subscribe,
+    snapshot: controller.snapshot,
+  };
+  await act(() => root.render(<Shell draft={handle} />));
+  expect(controller.snapshot().text).toBe('pasted before device resolved');
+  expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!.value).toBe('pasted before device resolved');
+  const rendersAfterMount = parentRenders;
+  await act(() => {
+    const el = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+    setVal.call(el, 'second large paste');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(controller.snapshot().text).toBe('second large paste');
+  expect(parentRenders).toBe(rendersAfterMount);
+  controller.dispose();
 });
