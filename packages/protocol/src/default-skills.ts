@@ -105,6 +105,8 @@ To change an existing guide, edit one section at a time instead of re-sending th
 
 - HEAD and \`baseCommit\` are the checkout's; the guide's diffs compare against \`baseCommit\`.
 - Every changed file appears in some section's exhibits; leftovers go in one mechanical section.
+- Cover the PR's most impactful changes explicitly in dedicated sections: deploy/config, migrations, auth and isolation checks, routes, money or sensitive user-data paths, and the largest non-test files. If any impactful change is left out, name it explicitly rather than walking only small files and tests.
+- Record concrete testing and preview/staging evidence on the sections they prove, and state plainly what is not verified.
 - Reader order is authoritative.
 - A \`put\` is the whole guide: carry every field you are not changing forward from \`get\`.
 - Only a person approves a guide or accepts a requirement; never claim either.

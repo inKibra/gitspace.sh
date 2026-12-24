@@ -61,14 +61,14 @@ export function automationTurnHooks(storage: DurableObjectStorage, identity: Run
       if (turn.state === 'running') {
         storage.sql.exec('UPDATE workspace_automation_turns SET started=1 WHERE request_id=?', requestId);
         deliver({ ...identity, requestId, state: 'running' });
-      } else if (turn.state === 'ended') deliver({ ...identity, requestId, state: 'ended', outcome: turn.outcome, text: turn.text });
+      } else if (turn.state === 'ended') deliver({ ...identity, requestId, state: 'ended', outcome: turn.outcome, text: turn.text, verdict: turn.verdict ?? null });
     },
     // A question only counts once the watched turn runs: one still pending from an earlier turn is not this turn's.
     published: report => {
       const question = mainQuestion(report.waiting);
       if (!question) return;
       for (const { request_id: requestId } of storage.sql.exec<{ request_id: string }>('SELECT request_id FROM workspace_automation_turns WHERE started=1').toArray()) {
-        deliver({ ...identity, requestId, state: 'ended', outcome: 'asked', text: question.prompt });
+        deliver({ ...identity, requestId, state: 'ended', outcome: 'asked', text: question.prompt, verdict: null });
       }
     },
   };

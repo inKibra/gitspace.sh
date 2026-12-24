@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTOMATION_MAX_QUEUE_MS, type AutomationDraftInput, type AutomationMode } from '@gitspace/protocol/automations-contract';
 import { automationEvent } from '../src/automation-events.js';
 import { automationValue } from '../src/project-automations.js';
+import { SlackApp } from '../src/slack-app.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 
 const MINUTE = 60_000;
@@ -345,5 +346,37 @@ describe('ProjectAutomationsDO', () => {
     await vi.waitFor(async () => expect(await open()).toEqual(failed(second, 'the lockfile is out of date', 2)));
     await end('finished', 'Triaged.');
     await vi.waitFor(async () => expect(await open()).toEqual([]));
+  });
+
+  it('posts the review verdict to Slack when a Review-phase automation run finishes, and not on other phases or outcomes', async () => {
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
+    const posted = vi.spyOn(SlackApp.prototype, 'post').mockResolvedValue(1);
+    const { projectId, workspaceId, automations } = await project();
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+    const automation = automationValue(await automations.create({ projectId, draft: { name: 'Code review', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId, instruction: 'Review the branch.' }, enabled: true }, by: brad }));
+
+    // Code-phase run finishing posts no review verdict.
+    const codeRun = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
+    await runDurableObjectAlarm(automations);
+    await automations.runTurnChanged({ projectId, workspaceId, requestId: `automation:${codeRun.id}`, state: 'ended', outcome: 'finished', text: 'Reviewed.', verdict: 'Ready.' });
+    expect(posted).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'review' }));
+
+    // Review-phase run that asks a person does not post a completed review.
+    await authority.commitWorkspacePhase(workspaceId, 'review');
+    const askedRun = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
+    await runDurableObjectAlarm(automations);
+    await automations.runTurnChanged({ projectId, workspaceId, requestId: `automation:${askedRun.id}`, state: 'ended', outcome: 'asked', text: 'Which branch?', verdict: null });
+    expect(posted).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'review' }));
+
+    // Review-phase run finishing posts the verdict to Slack.
+    const reviewRun = automationValue(await automations.runNow({ projectId, automationId: automation.id, requestedBy: 'Brad' }));
+    await runDurableObjectAlarm(automations);
+    await automations.runTurnChanged({
+      projectId, workspaceId, requestId: `automation:${reviewRun.id}`, state: 'ended', outcome: 'finished',
+      text: 'Found 0 blockers across 4 files…', verdict: 'Ready to merge — no blocking findings.',
+    });
+    await vi.waitFor(() => expect(posted).toHaveBeenCalledWith({
+      kind: 'review', projectId, workspaceId, workspace: 'release-work', subject: null, verdict: 'Ready to merge — no blocking findings.',
+    }));
   });
 });

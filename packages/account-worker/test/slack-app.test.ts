@@ -224,6 +224,41 @@ describe('Slack channels and posts (K1)', () => {
     ]);
   });
 
+  it('posts a completed review with its escaped verdict, workspace link and optional PR link to channels subscribed to review', async () => {
+    const seen = slackApi();
+    const ids = await projects();
+    await install();
+    await vault().setSlackChannel('maya', { channel: '#kitchen-dev', projectIds: [ids.crumb], kinds: ['review'] });
+    await vault().setSlackChannel('maya', { channel: 'kitchen-merges', projectIds: [ids.crumb], kinds: ['phase', 'merged'] });
+    expect(await vault().slackPost({
+      kind: 'review',
+      projectId: ids.crumb,
+      workspaceId: 'ws-review-42',
+      workspace: 'review-pr-42',
+      subject: { label: 'PR #42', url: 'https://github.com/crumb/app/pull/42' },
+      verdict: 'Ready to merge — 0 blockers & <no> nits.',
+    })).toBe(1);
+    expect(await vault().slackPost({
+      kind: 'review',
+      projectId: ids.crumb,
+      workspaceId: null,
+      workspace: 'review-branch',
+      subject: null,
+      verdict: null,
+    })).toBe(1);
+    const workspaceUrl = `${env.ACCOUNT_URL}/?project=${encodeURIComponent(ids.crumb)}&workspace=ws-review-42`;
+    expect(seen.posts).toEqual([
+      {
+        channel: 'C0KITCHEN',
+        text: `*Crumb* · review completed for <${workspaceUrl}|review-pr-42> (<https://github.com/crumb/app/pull/42|PR #42>)\n> Ready to merge — 0 blockers &amp; &lt;no&gt; nits.`,
+      },
+      {
+        channel: 'C0KITCHEN',
+        text: '*Crumb* · review completed for review-branch',
+      },
+    ]);
+  });
+
   it('refuses a channel GitSpace is not in, saying how to invite it', async () => {
     slackApi();
     const ids = await projects();

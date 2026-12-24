@@ -245,7 +245,7 @@ test('an automation run reports its turn to the project\'s automations as it sta
       await f.automate('automation:run-1', 'Run the audit.');
       await f.settle();
       const run = { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, requestId: 'automation:run-1' };
-      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Audit clean.' }]);
+      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Audit clean.', verdict: 'Audit clean.' }]);
       // A retried submission delivers nothing new, and a person's turn is not an automation's.
       await f.automate('automation:run-1', 'Run the audit.');
       f.reply('Done with your edit.');
@@ -271,7 +271,7 @@ test('an automation instruction withdrawn while it waits reports its turn withdr
       held.resolve();
       await f.settle();
       const run = { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, requestId: 'automation:run-2' };
-      expect(f.automationReports).toEqual([{ ...run, state: 'ended', outcome: 'withdrawn', text: 'it was withdrawn before it started' }]);
+      expect(f.automationReports).toEqual([{ ...run, state: 'ended', outcome: 'withdrawn', text: 'it was withdrawn before it started', verdict: null }]);
       expect(f.requests).not.toContain('Fix the failed checks.');
     } finally { held.resolve(); await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
@@ -291,7 +291,7 @@ test('an automation message with no when steers the running turn at its next too
       await f.settle();
       expect(f.requests).toEqual(['Run the tests.', 'Run the audit.']);
       const run = { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, requestId: 'automation:steer' };
-      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Tests pass, and the audit is clean.' }]);
+      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Tests pass, and the audit is clean.', verdict: 'Tests pass, and the audit is clean.' }]);
     } finally { tool.resolve(); await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
@@ -311,7 +311,7 @@ test('an automation message queued with followUp waits for the running turn to e
       await f.settle();
       expect(f.requests).toEqual(['Run the tests.', 'Run the tests.', 'Run the audit.']);
       const run = { projectId: f.identity.projectId, workspaceId: f.identity.workspaceId, requestId: 'automation:queue' };
-      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Audit clean.' }]);
+      expect(f.automationReports).toEqual([{ ...run, state: 'running' }, { ...run, state: 'ended', outcome: 'finished', text: 'Audit clean.', verdict: 'Audit clean.' }]);
     } finally { tool.resolve(); await f.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });

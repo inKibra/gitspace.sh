@@ -1,19 +1,21 @@
 // The team's Slack bot (TEAMS-DESIGN §7, step 13): one Slack app per account. An Admin creates it in Slack from the
 // manifest GitSpace generates, pastes back its client id, client secret and signing secret, then installs it. Channels
-// added to it receive a fixed list of events, each a sentence GitSpace writes; no text an agent wrote is posted.
+// added to it receive a fixed list of events (phase moves, merged pull requests, failed automations) plus opt-in
+// completed review posts carrying the review's extracted verdict line.
 // Mentioned, it answers the asker alone, and sent a direct message, it answers there, with what they can see in
 // GitSpace: a Slack user is that person by the verified email both share, or by a link the person confirmed from the
 // reply's one-time link.
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 
-/** What a channel can receive or opt into: workspace phase moves, merged pull requests, failed automation runs,
+/** What a channel can receive or opt into: workspace phase moves, completed review automations with their verdict, merged pull requests, failed automation runs,
  * explicit workspace updates, Slack ↔ Project Chatter ingestion, and ghost-backed threaded updates (pulse). */
-export const SLACK_POST_KINDS = ['phase', 'merged', 'failed', 'updates', 'chatter', 'pulse'] as const;
+export const SLACK_POST_KINDS = ['phase', 'review', 'merged', 'failed', 'updates', 'chatter', 'pulse'] as const;
 export const SlackPostKindSchema = z.enum(SLACK_POST_KINDS);
 export type SlackPostKind = z.infer<typeof SlackPostKindSchema>;
 export const SLACK_POST_LABEL: Readonly<Record<SlackPostKind, string>> = {
   phase: 'Phase moves',
+  review: 'Completed reviews',
   merged: 'Merged pull requests',
   failed: 'Failed automation runs',
   updates: 'Workspace updates',

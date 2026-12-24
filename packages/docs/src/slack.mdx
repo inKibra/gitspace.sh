@@ -37,9 +37,9 @@ Invite the app to a channel first with `/invite @GitSpace`; GitSpace refuses a c
 
 - the **Channel**;
 - the **Projects** it posts about;
-- the **Posts** it receives: **Phase moves**, **Merged pull requests** and **Failed automation runs**. **Slack → Project Chatter** and **Ghost thread updates** are different: they make GitSpace read the channel, as described below.
+- the **Posts** it receives: **Phase moves**, **Completed reviews**, **Merged pull requests** and **Failed automation runs**. **Slack → Project Chatter** and **Ghost thread updates** are different: they make GitSpace read the channel, as described below.
 
-Phase moves, merged pull requests and failed automation runs are fixed sentences GitSpace writes, such as "*Crumb* · checkout-flow moved into Review". A Slack failure never fails the action it reports.
+Phase moves, merged pull requests and failed automation runs are fixed sentences GitSpace writes, such as "*Crumb* · checkout-flow moved into Review". Completed reviews post when a Review automation finishes and include the review's verdict line so teammates don't have to open GitSpace to read it. A Slack failure never fails the action it reports.
 
 ## Let GitSpace read a channel
 
@@ -90,7 +90,7 @@ When the assistant finds a change that answers your question, such as sending a 
 
 On success the message reads **Done:** and the change. A refusal or failure says why.
 
-A prompt sent to a workspace goes to its main conversation. The thread says **Started** with a link to the workspace, then posts the reply, a failure, or the link where a person must answer.
+A prompt sent to a workspace goes to its main conversation. The thread says **Started** with a link to the workspace, then posts the reply (leading with `*Verdict:*` when the reply ends with an explicit review verdict so long reviews never truncate it), a failure, or the link where a person must answer.
 
 @GitSpace never answers an agent's questions or approves anything for you; you do that in GitSpace. It never puts a secret value in Slack: enter secrets in GitSpace yourself. It doesn't suggest changes that run on a machine.
 

@@ -196,10 +196,21 @@ export function revisionAddendum(from: number | null, n: number, diff: readonly 
   if (new TextEncoder().encode(text).length > REVISION_DIFF_BYTES) return `${head} The change is more than ${REVISION_DIFF_BYTES / 1024} KiB, so it is not shown here: read revision ${n} on the project's Environment page, or ask the person what changed.`;
   return `${head}\n${text || '(no change to the Instructions, machine profiles, browser origins, signed callers or command environment)'}`;
 }
-/** The addendum telling a workspace's agent its phase: a short line, the plan-mode note in Plan, then the phase's
- * section of the project's Instructions when it has one. */
+/** Default guidance for Review-phase workspaces: evidence-first review, optional preview-env verification when missing
+ * and testable, Change Guide coverage, and an explicit commit-tied verdict line. */
+const REVIEW_PHASE_GUIDANCE = [
+  'Review by behaviour evidence, not code size: check testing evidence (and what is unverified), preview/staging evidence, advisory implementation quality (Holistic/Ratcheted/Brittle; non-blocking unless extremely easy to misconfigure, such as flag over-proliferation), Change Guide coverage of impactful changes when a guide exists, and any visible merge blockers. Use word grades only (Good, Acceptable, Fail, No score + reason) and write "Not checked: <reason>" when PR, CI or ticket details are unavailable.',
+  'If the PR has no preview/staging evidence and the scope is testable on a PR preview environment, inspect the repository\'s preview* labels, apply the appropriate combination to spin up a preview, run verification tests against it (directly or via the tester subagent / browser), and record the observed testing evidence in the PR body (never include secrets or real user PII). Report Not checked or Blocked if GitHub write access or preview deployment is unavailable. Never commit code, push, approve or merge.',
+  'End the review with one explicit commit-tied verdict line: `Verdict: <ready to merge | request changes> (<short commit>) — <open findings by severity> · Impl: <Holistic|Ratcheted|Brittle> (advisory) · Evidence: <Good|Acceptable|Fail|No score>`.',
+].join(' ');
+
+/** The addendum telling a workspace's agent its phase: a short line, phase-specific guidance in Plan and Review, then
+ * the phase's section of the project's Instructions when it has one. */
 export function phaseAddendum(phase: 'plan' | 'code' | 'review' | 'ship', section: string | undefined): string {
-  return [`${INSTRUCTION_SLOT_LABEL[phase]}. This workspace is in this phase now; it replaces any earlier phase line.`, phase === 'plan' ? 'This workspace is in plan mode: in general, use it for planning rather than coding.' : '', section].filter(Boolean).join('\n');
+  const guidance = phase === 'plan'
+    ? 'This workspace is in plan mode: in general, use it for planning rather than coding.'
+    : phase === 'review' ? REVIEW_PHASE_GUIDANCE : '';
+  return [`${INSTRUCTION_SLOT_LABEL[phase]}. This workspace is in this phase now; it replaces any earlier phase line.`, guidance, section].filter(Boolean).join('\n');
 }
 
 export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceRuntimeOptions, 'tools' | 'operations'> & { browser: RuntimeBrowserAuthority['manage'] } {

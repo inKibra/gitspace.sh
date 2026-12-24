@@ -188,9 +188,11 @@ export function slackDeviceUser(deviceId: string): { teamId: string; slackUserId
   return match?.[1] === undefined || match[2] === undefined ? null : { teamId: match[1], slackUserId: match[2] };
 }
 
-/** One post: what happened, in a project. Each kind names only GitSpace's records, never message text. */
+/** One post: what happened, in a project. A completed review carries the review's verdict line; every other kind names
+ * only GitSpace's records. */
 export type SlackPost =
   | { kind: 'phase'; projectId: string; workspace: string; workspaceId?: string; to: WorkspacePhase }
+  | { kind: 'review'; projectId: string; workspaceId: string | null; workspace: string; subject?: { label: string; url: string | null } | null; verdict: string | null }
   | { kind: 'merged'; projectId: string; repository: string; number: number }
   | { kind: 'failed'; projectId: string; automation: string };
 /** Layer A: a discrete milestone posted back to any Slack thread subscribed to the workspace or PR. */
@@ -240,6 +242,14 @@ export function escaped(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+/** The workspace's link in Slack mrkdwn when its id is known, else its escaped name. */
+function workspaceLink(accountUrl: string, projectId: string, workspaceId: string | null, workspace: string): string {
+  if (workspaceId === null) return escaped(workspace);
+  const page = new URL('/', accountUrl);
+  page.search = new URLSearchParams({ project: projectId, workspace: workspaceId }).toString();
+  return `<${page.href}|${escaped(workspace)}>`;
+}
+
 /** The sentence a post says, after the project's name. */
 function postText(post: SlackPost, project: string, accountUrl?: string): string {
   const head = `*${escaped(project)}* · `;
@@ -253,6 +263,14 @@ function postText(post: SlackPost, project: string, accountUrl?: string): string
         return `${head}<${escaped(url.href)}|${label}> moved into ${PHASE_LABEL[post.to]}`;
       }
       return `${head}${label} moved into ${PHASE_LABEL[post.to]}`;
+    }
+    case 'review': {
+      const subject = post.subject
+        ? ` (${post.subject.url ? `<${escaped(post.subject.url)}|${escaped(post.subject.label)}>` : escaped(post.subject.label)})`
+        : '';
+      const line = `${head}review completed for ${accountUrl ? workspaceLink(accountUrl, post.projectId, post.workspaceId, post.workspace) : escaped(post.workspace)}${subject}`;
+      const verdict = post.verdict?.trim();
+      return verdict ? `${line}\n${escaped(verdict).split(/\r?\n/u).map((row) => `> ${row}`).join('\n')}` : line;
     }
     case 'merged': return `${head}<https://github.com/${post.repository}/pull/${post.number}|${escaped(post.repository)}#${post.number}> merged`;
     case 'failed': return `${head}automation “${escaped(post.automation)}” failed`;

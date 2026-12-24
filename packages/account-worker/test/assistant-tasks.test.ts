@@ -84,14 +84,15 @@ async function doIt(key: AssistantThreadKey, nonce = crypto.randomUUID()) {
   return requestId;
 }
 
-/** Sets what the thread object reads of a task's run. */
-async function runReads(key: AssistantThreadKey, run: Partial<RuntimeRun> | null): Promise<void> {
+/** Sets what the thread object reads of a task's run and whether its workspace is in Review phase. */
+async function runReads(key: AssistantThreadKey, run: Partial<RuntimeRun> | null, options: { review?: boolean } = {}): Promise<void> {
   await runInDurableObject(await threadObject(key), (instance) => {
     instance.readTaskRun = async (_actor, task) => run === null ? null : { conversationId: 'c-main', requestId: task.requestId, state: 'finished', text: null, question: null, ...run };
+    instance.readTaskReviewPhase = async () => options.review ?? false;
   });
 }
 
-const ended = (requestId: string, outcome: Extract<AutomationTurnReport, { state: 'ended' }>['outcome']): AutomationTurnReport => ({ projectId: 'crumb', workspaceId: 'w-slot-holds', requestId, state: 'ended', outcome, text: null });
+const ended = (requestId: string, outcome: Extract<AutomationTurnReport, { state: 'ended' }>['outcome'], verdict?: string | null): AutomationTurnReport => ({ projectId: 'crumb', workspaceId: 'w-slot-holds', requestId, state: 'ended', outcome, text: null, ...(verdict === undefined ? {} : { verdict }) });
 
 describe('assistant tasks in Slack (A9)', () => {
   it('posts "started" once, to the asker alone with Share, and the outcome once however often the end is reported', async () => {
@@ -208,6 +209,47 @@ describe('assistant tasks in Slack (A9)', () => {
     expect(seen.says).toEqual([]);
     // The client follows its run with MCP Tasks; the thread keeps nothing of it.
     expect(await runInDurableObject(await threadObject(key), (_instance, state) => state.storage.sql.exec('SELECT request_id FROM assistant_tasks').toArray())).toEqual([]);
+  });
+
+  it('leads with *Verdict:* for long reviews (>1500 chars) so the verdict is never truncated, and posts a new reply per re-review round', async () => {
+    const seen = await slack();
+    const key = await thread('C0KITCHEN');
+    const longReview = `### Findings\n${'x'.repeat(1_800)}\n\nVerdict: request changes (a1b2c3d) — 1 blocker, 0 major · Impl: Ratcheted (advisory) · Evidence: Acceptable`;
+    await runReads(key, { state: 'finished', text: longReview }, { review: true });
+    const round1 = await doIt(key);
+    const object = await assistantThread(env, key);
+    await object.runTurnChanged(ended(round1, 'finished', 'request changes (a1b2c3d) — 1 blocker, 0 major · Impl: Ratcheted (advisory) · Evidence: Acceptable'));
+    expect(seen.replies).toHaveLength(2);
+    expect(seen.replies[1]?.text.startsWith('*Verdict:* request changes (a1b2c3d) — 1 blocker, 0 major · Impl: Ratcheted (advisory) · Evidence: Acceptable\n> ')).toBe(true);
+    expect(seen.replies[1]?.text).toContain('…\n<');
+
+    // Re-review after a fix push posts a fresh reply in the thread, preserving round 1.
+    await runReads(key, { state: 'finished', text: 'Re-checked fix.\n\nVerdict: ready to merge (d4e5f6a) — 0 blockers, 0 major · Impl: Holistic (advisory) · Evidence: Good' }, { review: true });
+    const round2 = await doIt(key);
+    await object.runTurnChanged(ended(round2, 'finished', 'ready to merge (d4e5f6a) — 0 blockers, 0 major · Impl: Holistic (advisory) · Evidence: Good'));
+    expect(seen.replies).toHaveLength(4);
+    expect(seen.replies[3]?.text).toContain('*Verdict:* ready to merge (d4e5f6a)');
+  });
+
+  it('notes missing verdicts on review-phase workspaces without inferring one, and falls back to stored verdict if run read fails', async () => {
+    const seen = await slack();
+    const key = await thread('C0KITCHEN');
+    const object = await assistantThread(env, key);
+
+    await runReads(key, { state: 'finished', text: 'Walked through the diff and tests.' }, { review: true });
+    const noVerdict = await doIt(key);
+    await object.runTurnChanged(ended(noVerdict, 'finished'));
+    expect(seen.replies[1]?.text).toContain('The agent finished (no explicit verdict was given):');
+
+    await runReads(key, { state: 'finished', text: '' }, { review: true });
+    const emptyReply = await doIt(key);
+    await object.runTurnChanged(ended(emptyReply, 'finished', null));
+    expect(seen.replies[3]?.text).toContain('The agent finished with no reply (no verdict recorded).');
+
+    await runReads(key, null, { review: true });
+    const fallback = await doIt(key);
+    await object.runTurnChanged(ended(fallback, 'finished', 'ready to merge (f00ba12) — 0 blockers'));
+    expect(seen.replies[5]?.text).toContain('*Verdict:* ready to merge (f00ba12) — 0 blockers');
   });
 });
 

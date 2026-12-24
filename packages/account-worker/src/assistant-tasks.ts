@@ -10,6 +10,7 @@ import { parse } from 'devalue';
 import { z } from 'zod';
 import { RuntimeRunSchema, type RuntimeRun } from '@gitspace/protocol-runtime/session-controls';
 import { runWait } from '@gitspace/protocol-runtime/run-wait';
+import { extractVerdictDetail } from '@gitspace/runtime-workspace-do';
 import { accountObject } from './account-objects.js';
 import { runAssistantCalls, type AssistantActor, type AssistantCall } from './assistant-caller.js';
 import { assistantThread, assistantThreadId, type AssistantTaskActor, type AssistantThreadKey } from './assistant-thread.js';
@@ -23,7 +24,7 @@ export interface AssistantTask { requestId: string; projectId: string; workspace
 export interface AssistantTaskPlace { teamId: string; channelId: string; threadTs: string; principalId: string; slackUserId: string }
 export type AssistantTaskUpdate =
   | { stage: 'started' }
-  | { stage: 'ended'; outcome: 'finished' | 'failed' | 'withdrawn' | 'asked'; run: RuntimeRun | null };
+  | { stage: 'ended'; outcome: 'finished' | 'failed' | 'withdrawn' | 'asked'; run: RuntimeRun | null; verdict?: string | null; review?: boolean };
 
 /** Characters of the agent's reply an outcome quotes. */
 const REPLY_CHARACTERS = 1_500;
@@ -79,10 +80,26 @@ export function assistantTaskText(env: Env, task: AssistantTask, update: Assista
   const { run } = update;
   switch (update.outcome) {
     case 'finished': {
-      const reply = run?.text?.trim();
-      if (!reply) return `The agent finished. ${open} to read its reply.`;
+      const reply = run?.text?.trim() ?? '';
+      const extracted = reply ? extractVerdictDetail(reply) : null;
+      const fallback = !reply && update.review ? update.verdict?.replace(/\s+/gu, ' ').trim() || null : null;
+      const verdict = extracted?.explicit ? extracted.verdict : fallback;
+      if (verdict !== null) {
+        const header = `*Verdict:* ${escaped(verdict)}`;
+        if (!reply) return `${header}\n${open}.`;
+        const cut = reply.length > REPLY_CHARACTERS ? `${reply.slice(0, REPLY_CHARACTERS)}…` : reply;
+        return `${header}\n${escaped(cut).split('\n').map((line) => `> ${line}`).join('\n')}\n${open}.`;
+      }
+      if (!reply) {
+        return update.review
+          ? `The agent finished with no reply (no verdict recorded). ${open}.`
+          : `The agent finished. ${open} to read its reply.`;
+      }
       const cut = reply.length > REPLY_CHARACTERS ? `${reply.slice(0, REPLY_CHARACTERS)}…` : reply;
-      return `The agent finished:\n${escaped(cut).split('\n').map((line) => `> ${line}`).join('\n')}\n${open}.`;
+      const quoted = escaped(cut).split('\n').map((line) => `> ${line}`).join('\n');
+      return update.review
+        ? `The agent finished (no explicit verdict was given):\n${quoted}\n${open}.`
+        : `The agent finished:\n${quoted}\n${open}.`;
     }
     case 'failed': return `The agent's turn failed: ${escaped(run?.text ?? 'no reason was recorded')}. ${open}.`;
     case 'withdrawn': return `The prompt was withdrawn before the agent took it. ${open}.`;

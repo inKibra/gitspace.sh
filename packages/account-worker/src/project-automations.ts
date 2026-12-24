@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { slackPostBestEffort } from './slack-app.js';
 import {
   AUTOMATION_DEFAULT_SETTINGS,
   AUTOMATION_EVENT_ACTIONS,
@@ -210,7 +211,7 @@ type Start = z.infer<typeof StartSchema>;
  * failed, withdrawn before it started, or stopped to ask a person). */
 export const AutomationTurnReportSchema = z.discriminatedUnion('state', [
   z.object({ projectId: z.string(), workspaceId: z.string(), requestId: z.string(), state: z.literal('running') }),
-  z.object({ projectId: z.string(), workspaceId: z.string(), requestId: z.string(), state: z.literal('ended'), outcome: z.enum(['finished', 'failed', 'withdrawn', 'asked']), text: z.string().nullable() }),
+  z.object({ projectId: z.string(), workspaceId: z.string(), requestId: z.string(), state: z.literal('ended'), outcome: z.enum(['finished', 'failed', 'withdrawn', 'asked']), text: z.string().nullable(), verdict: z.string().nullable().optional() }),
 ]);
 export type AutomationTurnReport = z.infer<typeof AutomationTurnReportSchema>;
 
@@ -1379,6 +1380,18 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     } else {
       const end = TURN_END[report.outcome];
       this.finish(run, end.state, end.outcome(report.text), now, end.label);
+      if (report.outcome === 'finished' && run.phase === 'review') {
+        const parsedSubject = run.subject_json === null ? null : AutomationSubjectSchema.parse(JSON.parse(run.subject_json));
+        const subject = parsedSubject === null ? null : { label: automationSubjectName(parsedSubject), url: parsedSubject.url };
+        this.ctx.waitUntil(slackPostBestEffort(this.env, {
+          kind: 'review',
+          projectId,
+          workspaceId: run.workspace_id,
+          workspace: run.target_name,
+          subject,
+          verdict: report.verdict === undefined ? report.text : report.verdict,
+        }));
+      }
     }
     await this.changed(projectId);
   }

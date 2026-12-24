@@ -54,7 +54,7 @@ export const ASSISTANT_THREAD_TABLES = `
   -- what was posted to the Slack thread (posted, and slack_ts of a DM's message, which the end updates).
   CREATE TABLE IF NOT EXISTS assistant_tasks (
     request_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT NOT NULL, actor_json TEXT, at INTEGER NOT NULL,
-    outcome TEXT CHECK (outcome IN ('finished','failed','withdrawn','asked')), ended_at INTEGER,
+    outcome TEXT CHECK (outcome IN ('finished','failed','withdrawn','asked')), verdict TEXT, ended_at INTEGER,
     posted TEXT NOT NULL DEFAULT 'none' CHECK (posted IN ('none','started','ended')), slack_ts TEXT
   );
   -- A thread of Slack's Agents & AI Apps surface (one row, present once Slack said it opened): the channel it is about
@@ -71,7 +71,7 @@ export const AssistantTaskActorSchema = z.object({ surface: z.literal('slack'), 
 export type AssistantTaskActor = z.infer<typeof AssistantTaskActorSchema>;
 const TaskOutcomeSchema = z.enum(['finished', 'failed', 'withdrawn', 'asked']);
 interface TaskRow extends Record<string, SqlStorageValue> {
-  request_id: string; project_id: string; workspace_id: string; actor_json: string | null; outcome: string | null; posted: string; slack_ts: string | null;
+  request_id: string; project_id: string; workspace_id: string; actor_json: string | null; outcome: string | null; verdict: string | null; posted: string; slack_ts: string | null;
 }
 
 /** Delivers a workspace's report on an assistant task's turn to the thread its request id names
@@ -143,10 +143,14 @@ export class AssistantThreadDO extends BudgetedDurableObject {
   /** How a task's run is read when its turn ends; replaced only by tests, which have no workspace runtime. */
   // Loaded on the first read, not at startup: the account worker's startup is near Cloudflare's limit (`GhostDO`).
   readTaskRun: (actor: AssistantTaskActor, task: AssistantTask) => Promise<RuntimeRun | null> = async (actor, task) => (await import('./assistant-tasks.js')).readAssistantTaskRun(this.env, actor, task);
+  /** Whether a task's workspace is in the Review phase; best-effort and replaceable in tests. */
+  readTaskReviewPhase: (task: AssistantTask) => Promise<boolean> = async (task) => (await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${task.projectId}`).getWorkspace(task.workspaceId))?.phase === 'review';
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(ASSISTANT_THREAD_TABLES);
+    const taskColumns = ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(assistant_tasks)').toArray().map((column) => column.name);
+    if (!taskColumns.includes('verdict')) ctx.storage.sql.exec('ALTER TABLE assistant_tasks ADD COLUMN verdict TEXT');
   }
 
   /** Opens the thread for `key`'s asker, starting it on first use, and moves its deadline. Refused when the stored
@@ -328,7 +332,10 @@ export class AssistantThreadDO extends BudgetedDurableObject {
     if (this.row()?.surface !== 'slack') return;
     const sql = this.ctx.storage.sql;
     sql.exec('INSERT OR IGNORE INTO assistant_tasks(request_id, project_id, workspace_id, at) VALUES (?, ?, ?, ?)', report.requestId, report.projectId, report.workspaceId, Date.now());
-    if (report.state === 'ended') sql.exec('UPDATE assistant_tasks SET outcome = ?, ended_at = ? WHERE request_id = ? AND workspace_id = ? AND outcome IS NULL', report.outcome, Date.now(), report.requestId, report.workspaceId);
+    if (report.state === 'ended') {
+      sql.exec('UPDATE assistant_tasks SET outcome = ?, verdict = ?, ended_at = ? WHERE request_id = ? AND workspace_id = ? AND outcome IS NULL',
+        report.outcome, report.verdict ?? null, Date.now(), report.requestId, report.workspaceId);
+    }
     await this.post(report.requestId);
   }
 
@@ -337,7 +344,7 @@ export class AssistantThreadDO extends BudgetedDurableObject {
   private post(requestId: string): Promise<void> {
     const next = this.#posting.then(async () => {
       const sql = this.ctx.storage.sql;
-      const row = sql.exec<TaskRow>('SELECT request_id, project_id, workspace_id, actor_json, outcome, posted, slack_ts FROM assistant_tasks WHERE request_id = ?', requestId).toArray()[0];
+      const row = sql.exec<TaskRow>('SELECT request_id, project_id, workspace_id, actor_json, outcome, verdict, posted, slack_ts FROM assistant_tasks WHERE request_id = ?', requestId).toArray()[0];
       const thread = this.row();
       if (row === undefined || row.actor_json === null || thread === undefined || thread.team_id === null || thread.channel_id === null || thread.thread_ts === null) return;
       const actor = AssistantTaskActorSchema.parse(JSON.parse(row.actor_json));
@@ -353,8 +360,11 @@ export class AssistantThreadDO extends BudgetedDurableObject {
       }
       const outcome = row.outcome === null ? null : TaskOutcomeSchema.parse(row.outcome);
       if (outcome === null || row.posted === 'ended') return;
-      const run = outcome === 'withdrawn' ? null : await this.readTaskRun(actor, task).catch(() => null);
-      await postAssistantTask(this.env, place, task, { stage: 'ended', outcome, run }, slackTs, answer);
+      const [run, review] = await Promise.all([
+        outcome === 'withdrawn' ? null : this.readTaskRun(actor, task).catch(() => null),
+        outcome === 'finished' ? this.readTaskReviewPhase(task).catch(() => false) : false,
+      ]);
+      await postAssistantTask(this.env, place, task, { stage: 'ended', outcome, run, verdict: row.verdict, review }, slackTs, answer);
       sql.exec("UPDATE assistant_tasks SET posted = 'ended' WHERE request_id = ?", requestId);
     });
     this.#posting = next.catch(() => undefined);
