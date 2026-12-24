@@ -3,7 +3,8 @@ import { mkdir, chmod, lstat, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
+import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, WORKSPACE_TMP_ROOT, workspaceTempDir, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
+import { createTrashReaper, discoverDiskCheckouts, killPathsProcesses, moveToTrash } from './checkout-gc.js';
 import { locate, workspacePathOf } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
@@ -104,6 +105,10 @@ export async function createMachineExecutor(options: {
   attachDeadlineMs?: number;
   /** Overrides `PUBLISH_DEADLINE_MS`. */
   publishDeadlineMs?: number;
+  /** When true (shared team machines), immediately retire archived/deleted checkouts even if dirty worktree files remain. */
+  forceRetireArchived?: boolean;
+  /** Override per-workspace temporary directory root (default `/tmp/gitspace`). */
+  workspaceTmpRoot?: string;
 }): Promise<MachineExecutorRuntime> {
   const directory = join(options.environmentRoot, 'executor');
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -112,6 +117,13 @@ export async function createMachineExecutor(options: {
   const credentialHelper = await createArtifactsCredentialHelper(join(directory, 'credentials'), options.cloud);
   const stopping = new AbortController();
   const deadlines = options.assignmentsReadDeadlines ?? ASSIGNMENTS_READ_DEADLINES;
+  const forceRetireArchived = options.forceRetireArchived ?? process.env.GITSPACE_FORCE_RETIRE_ARCHIVED === '1';
+  const spacesRoot = options.managedSpaceRoot ?? join(options.environmentRoot, 'spaces');
+  const workspaceTmpRoot = options.workspaceTmpRoot ?? WORKSPACE_TMP_ROOT;
+  const checkoutTrashRoot = join(dirname(spacesRoot), '.trash');
+  const tmpTrashRoot = join(workspaceTmpRoot, '.trash');
+  const trashReaper = createTrashReaper([checkoutTrashRoot, tmpTrashRoot], { signal: stopping.signal });
+  trashReaper.kick();
   /** The machine's assignments, or one workspace's; a read past its deadline fails naming what it read. */
   const readAssignments = (workspace: WorkspaceIdentity | null) => {
     const ms = workspace ? deadlines.workspace : deadlines.machine;
@@ -853,6 +865,8 @@ export async function createMachineExecutor(options: {
     await browser.closeAttachment(local);
     const current = journal.attachment(local.attachment.attachmentId) ?? local;
     journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'detached', updatedAt: new Date().toISOString() } });
+    // Clear any cached "not retired" timestamp so archiving right after detach removes the checkout immediately.
+    retireAskedAt.delete(local.rootPath);
   };
   /** Why a released checkout stays on disk, or null when everything in each of its repositories reached the cloud: its
    * HEAD, branch, index and files equal its last synced version, no capture of it is unconfirmed, no stash exists, and
@@ -888,8 +902,9 @@ export async function createMachineExecutor(options: {
   const retireAskedAt = new Map<string, number>();
   /** Checkouts being removed; an assignment for one waits for its removal before preparing it again. */
   const removals = new Map<string, Promise<void>>();
-  /** Removes the checkouts this machine was released from whose workspaces are archived or deleted, each only when
-   * nothing in it is unsent. Runs after each assignments read; the first after start covers checkouts released earlier. */
+  /** Removes checkouts (journaled or orphaned on disk) whose workspaces are archived or deleted, plus their isolated
+   * `/tmp/gitspace/<workspaceId>` scratch dir. Kills lingering processes rooted in the checkout first, atomically
+   * moves both dirs into `.trash/`, and lets the load-gated idle reaper trickle-unlink them without spiking IOPS. */
   const retireCheckouts = coalesced(async () => {
     const newest = new Map<string, LocalAttachment>();
     const live = new Set<string>();
@@ -898,26 +913,50 @@ export async function createMachineExecutor(options: {
       else if ((newest.get(local.rootPath)?.attachment.generation ?? -1) < local.attachment.generation) newest.set(local.rootPath, local);
     }
     const now = Date.now();
-    const held: LocalAttachment[] = [];
+    type RetireCandidate = { projectId: string; workspaceId: string; rootPath: string; local: LocalAttachment | null };
+    const candidates = new Map<string, RetireCandidate>();
     for (const [root, local] of newest) {
       if (live.has(root) || lanes.has(root) || now - (retireAskedAt.get(root) ?? 0) < RETIRE_RECHECK_MS) continue;
-      if (await stat(root).then(() => true, () => false)) held.push(local);
+      if (await stat(root).then(() => true, () => false)) {
+        candidates.set(root, { projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, rootPath: root, local });
+      }
     }
+    // Also discover orphaned checkouts on disk that are no longer in the journal (e.g. from older daemon generations).
+    for (const disk of await discoverDiskCheckouts(spacesRoot)) {
+      if (candidates.has(disk.rootPath) || live.has(disk.rootPath) || lanes.has(disk.rootPath)) continue;
+      if (now - (retireAskedAt.get(disk.rootPath) ?? 0) < RETIRE_RECHECK_MS) continue;
+      candidates.set(disk.rootPath, { ...disk, local: null });
+    }
+    const held = [...candidates.values()];
     if (!held.length) return;
     const { retired } = await options.cloud.call('runtime.checkouts.retired', {
-      machineId: options.machineId, checkouts: held.map(({ attachment }) => ({ projectId: attachment.projectId, workspaceId: attachment.workspaceId })),
+      machineId: options.machineId, checkouts: held.map(({ projectId, workspaceId }) => ({ projectId, workspaceId })),
     }, RuntimeRetiredCheckoutsResultSchema, stopping.signal);
-    for (const local of held) retireAskedAt.set(local.rootPath, now);
-    for (const local of held) {
-      if (!retired.includes(local.attachment.workspaceId)) continue;
-      const root = local.rootPath;
-      const reason = await keepReason(local).catch((error: unknown) => `it could not be checked: ${message(error)}`);
-      if (reason) { console.warn('[runtime-retire]', `kept ${root}: ${reason}`); continue; }
+    for (const item of held) retireAskedAt.set(item.rootPath, now);
+    for (const item of held) {
+      if (!retired.includes(item.workspaceId)) continue;
+      const root = item.rootPath;
+      // Always enforce the mount-boundary guard unconditionally (even when forceRetireArchived is true).
+      const [ownStat, parentStat] = await Promise.all([stat(root), stat(dirname(root))]).catch(() => [null, null] as const);
+      if (ownStat && parentStat && ownStat.dev !== parentStat.dev) {
+        console.warn('[runtime-retire]', `kept ${root}: it is a mounted filesystem`);
+        continue;
+      }
+      if (!forceRetireArchived && item.local) {
+        const reason = await keepReason(item.local).catch((error: unknown) => `it could not be checked: ${message(error)}`);
+        if (reason) { console.warn('[runtime-retire]', `kept ${root}: ${reason}`); continue; }
+      }
       // An assignment for this checkout may have arrived while it was checked.
       if (lanes.has(root) || journal.attachments().some(other => other.rootPath === root && other.attachment.state !== 'detached')) continue;
+      const tmpDir = workspaceTempDir(item.workspaceId, workspaceTmpRoot);
       const removal = (async () => {
-        await rm(root, { recursive: true, force: true });
+        const killed = await killPathsProcesses([root, tmpDir], { signal: stopping.signal }).catch(() => []);
+        if (killed.length) console.log('[runtime-retire]', `killed ${killed.length} lingering process(es) in ${root}`);
+        const movedCheckout = await moveToTrash(root, checkoutTrashRoot, item.workspaceId);
+        if (movedCheckout === 'cross-device') await rm(root, { recursive: true, force: true });
         await rmdir(dirname(root)).catch(() => undefined);
+        const movedTmp = await moveToTrash(tmpDir, tmpTrashRoot, item.workspaceId).catch(() => null);
+        if (movedTmp === 'cross-device') await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
         for (const other of journal.attachments()) {
           if (other.rootPath !== root) continue;
           for (const target of checkpointRepositories(other)) {
@@ -928,13 +967,14 @@ export async function createMachineExecutor(options: {
           journal.removeAttachment(other.attachment.attachmentId);
         }
         retireAskedAt.delete(root);
-        console.log('[runtime-retire]', `removed ${root}`);
+        trashReaper.kick();
+        console.log('[runtime-retire]', `retired ${root}`);
       })();
       removals.set(root, removal);
       await removal.finally(() => removals.delete(root));
     }
   });
-  const canonicalPathOf = (attachment: RuntimeAttachment) => join(options.managedSpaceRoot ?? join(options.environmentRoot, 'spaces'), attachment.projectId, attachment.workspaceId);
+  const canonicalPathOf = (attachment: RuntimeAttachment) => join(spacesRoot, attachment.projectId, attachment.workspaceId);
   /** The LFS restore receipts of every repository of the checkout, each path the workspace's; none when no repository
    * has one. */
   const lfsRestoredOf = async (local: LocalAttachment) => {

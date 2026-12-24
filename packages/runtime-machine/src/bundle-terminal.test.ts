@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { runBashCommand, type MachineToolOptions } from './tools.js';
-import { checkoutTerminalEnvironment, workspaceCommandEnvironment } from './command-environment.js';
+import { checkoutTerminalEnvironment, workspaceCommandEnvironment, workspaceTempDir } from './command-environment.js';
 
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
@@ -152,4 +152,15 @@ test('workspaceCommandEnvironment injects Space API and OIDC URLs (preferring lo
     delete process.env.GITSPACE_OIDC_BROKER_URL;
     delete process.env.GITSPACE_OIDC_REQUEST_TOKEN;
   }
+});
+
+test('workspaceCommandEnvironment isolates TMPDIR, TMP, and TEMP per workspace', async () => {
+  const root = await checkout(null);
+  const envA = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-alpha' });
+  const envB = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-beta' });
+  expect(envA.TMPDIR).toBe(workspaceTempDir('ws-alpha'));
+  expect(envA.TMP).toBe(envA.TMPDIR);
+  expect(envA.TEMP).toBe(envA.TMPDIR);
+  expect(envB.TMPDIR).toBe(workspaceTempDir('ws-beta'));
+  expect(envA.TMPDIR).not.toBe(envB.TMPDIR);
 });
