@@ -855,9 +855,19 @@ html.transitioning *::after {
 }
 
 /* Shiki dual-theme: the light/dark colors are inlined per token by shiki;
-   light-dark() picks the active one. */
+   light-dark() picks the active one. Streamdown emits --sdm-c + --shiki-dark
+   (relying on Tailwind `.dark`), so mirror it with light-dark() so system dark
+   mode (color-scheme: light dark, no .dark class on <html>) gets dark tokens. */
 .shiki,
 .shiki span {
   color: light-dark(var(--shiki-light), var(--shiki-dark)) !important;
   background-color: transparent !important;
+}
+
+[data-streamdown="code-block-body"] span[style*="--shiki-dark"] {
+  color: light-dark(var(--sdm-c, inherit), var(--shiki-dark, var(--sdm-c, inherit))) !important;
+}
+
+[data-streamdown="code-block-body"] span[style*="--shiki-dark-bg"] {
+  background-color: light-dark(var(--sdm-tbg, transparent), var(--shiki-dark-bg, var(--sdm-tbg, transparent))) !important;
 }

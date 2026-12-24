@@ -1,7 +1,7 @@
 import { Badge, Button, Card, CardDescription, CardGroup, CardHeader, CardImage, CardMedia, CardTitle, InputField, InputGroup, ScrollArea, Tooltip, type BadgeProps } from '@gitspace/ui';
 import type { ChangeGuideView, EvidenceReference, JournalEntryView } from '@gitspace/protocol';
 import { STAGED_CHOICE_DATA } from '@gitspace/protocol-runtime/session-controls';
-import { Check, File02, Image01, SearchMd } from '@untitledui/icons';
+import { ArrowUpRight, Check, File02, Image01, SearchMd } from '@untitledui/icons';
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { glyph } from '../glyph.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
@@ -20,11 +20,11 @@ function JournalEvidence({ reference, content, status, error, onLoad, onOpen }: 
 }) {
   const runtimeAvailable = useContext(RuntimeAvailability);
   useEffect(() => { if (reference.kind === 'artifact' && status === undefined) void onLoad(reference); }, [reference, status]);
-  if (!runtimeAvailable && reference.kind === 'git') return <Tooltip content={openWorkspaceFirst}><div><Card size="compact"><CardMedia icon={FileGlyph} /><CardHeader><CardTitle className="truncate">{reference.label}</CardTitle><CardDescription>{reference.path} · {shortHash(reference.commitId)} · saved reference</CardDescription></CardHeader></Card></div></Tooltip>;
-  if (reference.kind !== 'artifact') return <Card size="compact" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader><CardTitle className="truncate">{reference.label}</CardTitle><CardDescription className="truncate tabular-nums">{reference.kind === 'git' ? `${reference.path} · ${shortHash(reference.commitId)}` : reference.kind === 'command' ? `${reference.command} · exit ${reference.exitCode}` : `Review thread ${reference.threadId}`}</CardDescription></CardHeader></Card>;
-  if (reference.mediaType?.startsWith('image/')) return <Card size="compact" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}>{content ? <CardImage src={content.previewUrl} alt={reference.label} /> : <CardMedia icon={ImageGlyph} />}<CardHeader><CardTitle className="truncate">{reference.label}</CardTitle>{!content ? <CardDescription>{status === 'error' ? error ?? 'Image failed to load' : `Loading ${reference.label}…`}</CardDescription> : null}</CardHeader></Card>;
-  if ((reference.mediaType === 'text/markdown' || reference.url.endsWith('.md')) && content?.source) return <Card size="compact" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader><CardTitle className="truncate">{reference.label}</CardTitle><CardDescription className="line-clamp-3">{content.source.split('\n').filter(Boolean).slice(0, 4).join(' ')}</CardDescription></CardHeader></Card>;
-  return <Card size="compact" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader><CardTitle className="truncate">{reference.label}</CardTitle><CardDescription className="truncate tabular-nums">{status === 'error' ? error ?? 'Artifact failed to load' : `${reference.mediaType ?? 'artifact'} · generation ${reference.generation}`}</CardDescription></CardHeader></Card>;
+  if (!runtimeAvailable && reference.kind === 'git') return <Tooltip content={openWorkspaceFirst}><div><Card size="compact" className="text-left"><CardMedia icon={FileGlyph} /><CardHeader className="min-w-0 items-start text-left"><CardTitle className="w-full truncate text-left">{reference.label}</CardTitle><CardDescription className="w-full truncate text-left">{reference.path} · {shortHash(reference.commitId)} · saved reference</CardDescription></CardHeader></Card></div></Tooltip>;
+  if (reference.kind !== 'artifact') return <Card size="compact" className="text-left" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader className="min-w-0 items-start text-left"><CardTitle className="w-full truncate text-left">{reference.label}</CardTitle><CardDescription className="w-full truncate text-left tabular-nums">{reference.kind === 'git' ? `${reference.path} · ${shortHash(reference.commitId)}` : reference.kind === 'command' ? `${reference.command} · exit ${reference.exitCode}` : `Review thread ${reference.threadId}`}</CardDescription></CardHeader></Card>;
+  if (reference.mediaType?.startsWith('image/')) return <Card size="compact" className="text-left" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}>{content ? <CardImage src={content.previewUrl} alt={reference.label} /> : <CardMedia icon={ImageGlyph} />}<CardHeader className="min-w-0 items-start text-left"><CardTitle className="w-full truncate text-left">{reference.label}</CardTitle>{!content ? <CardDescription className="w-full truncate text-left">{status === 'error' ? error ?? 'Image failed to load' : `Loading ${reference.label}…`}</CardDescription> : null}</CardHeader></Card>;
+  if ((reference.mediaType === 'text/markdown' || reference.url.endsWith('.md')) && content?.source) return <Card size="compact" className="text-left" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader className="min-w-0 items-start text-left"><CardTitle className="w-full truncate text-left">{reference.label}</CardTitle><CardDescription className="w-full line-clamp-3 text-left">{content.source.split('\n').filter(Boolean).slice(0, 4).join(' ')}</CardDescription></CardHeader></Card>;
+  return <Card size="compact" className="text-left" onClick={() => onOpen(reference)} label={`Open ${reference.label}`}><CardMedia icon={FileGlyph} /><CardHeader className="min-w-0 items-start text-left"><CardTitle className="w-full truncate text-left">{reference.label}</CardTitle><CardDescription className="w-full truncate text-left tabular-nums">{status === 'error' ? error ?? 'Artifact failed to load' : `${reference.mediaType ?? 'artifact'} · generation ${reference.generation}`}</CardDescription></CardHeader></Card>;
 }
 
 /** The newest entries shown first; "Load earlier" adds this many more. */
@@ -48,7 +48,7 @@ function journalMatches(entry: JournalEntryView, filter: JournalFilter): boolean
 /** The workspace's journal as one log, newest first: text search and kind filters narrow it. A decision shows the
  * conversation messages it quotes, the Change Guide section it belongs to, and the decision it replaces or that
  * replaced it. */
-export function JournalSurface({ entries, guide, artifactContent, artifactLoad, artifactErrors, onLoadArtifact, onOpenEvidence, onOpenSection }: {
+export function JournalSurface({ entries, guide, artifactContent, artifactLoad, artifactErrors, onLoadArtifact, onOpenEvidence, onOpenSection, onOpenTranscript }: {
   entries: readonly JournalEntryView[];
   guide: ChangeGuideView | null;
   artifactContent: Readonly<Record<string, InspectorArtifactContent>>;
@@ -57,6 +57,7 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
   onLoadArtifact(reference: ArtifactReference): Promise<void>;
   onOpenEvidence(reference: EvidenceReference): void;
   onOpenSection(sectionId: string): void;
+  onOpenTranscript?(transcriptId: string): void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<JournalFilter>('all');
@@ -73,7 +74,7 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
   }, [entries]);
   /** What a search reads of each entry: its words, the people and quotes it cites, and its guide section's title. */
   const searchText = useMemo(() => new Map(entries.map((entry) => [entry.id, [
-    entry.title, entry.body, entry.outcome ?? '', entry.phase, ...entry.decisions,
+    entry.title, entry.body, entry.outcome ?? '', entry.phase, entry.createdBy, ...entry.decisions,
     ...(entry.citations ?? []).flatMap((citation) => [citation.who, citation.quote]),
     entry.sectionId ? sections.get(entry.sectionId) ?? entry.sectionId : '',
   ].join('\n').toLowerCase()])), [entries, sections]);
@@ -114,6 +115,7 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
             <Badge size="compact" variant="dot" color={kindColor[entry.kind]}>{kindLabel[entry.kind]}</Badge>
             <span>{entry.phase}</span>
+            {entry.createdBy && entry.createdBy !== 'agent' ? <Badge size="compact" color="blue">{entry.createdBy}</Badge> : null}
             {sectionId ? sectionTitle !== undefined
               ? <button type="button" className="hover:text-foreground hover:underline" onClick={() => onOpenSection(sectionId)}>§ {sectionTitle}</button>
               : <span>§ {sectionId}</span> : null}
@@ -132,10 +134,13 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
             ? <button type="button" className="text-foreground hover:underline" onClick={() => reveal(superseded.id)}>{superseded.title}</button>
             : <span className="font-mono">{entry.supersedes}</span>}</p> : null}
           {replaced ? <p className="text-caption text-muted-foreground">Replaced by <button type="button" className="text-foreground hover:underline" onClick={() => reveal(replaced.id)}>{replaced.title}</button></p> : null}
-          {details ? <Button variant="ghost" size="compact" className="self-start" aria-expanded={expanded.has(entry.id)} onClick={() => toggle(entry.id)}>{expanded.has(entry.id) ? 'Hide details' : entry.evidence.length ? `Evidence · ${entry.evidence.length}` : 'Details'}</Button> : null}
+          {details || (onOpenTranscript && entry.phaseRunId) ? <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {details ? <Button variant="ghost" size="compact" aria-expanded={expanded.has(entry.id)} onClick={() => toggle(entry.id)}>{expanded.has(entry.id) ? 'Hide details' : entry.evidence.length ? `Evidence · ${entry.evidence.length}` : 'Details'}</Button> : null}
+            {onOpenTranscript && entry.phaseRunId ? <Button variant="ghost" size="compact" data-journal-open-transcript={entry.phaseRunId} onClick={() => onOpenTranscript(entry.phaseRunId!)}>Open transcript<ArrowUpRight width={12} height={12} strokeWidth={1.6} className="ml-0.5 opacity-70" /></Button> : null}
+          </div> : null}
           {details && expanded.has(entry.id) ? <div className="flex min-w-0 flex-col gap-2">
             {entry.delta ? <div className="flex flex-wrap gap-1"><Badge size="compact"><span className="tabular-nums">{entry.delta.requirementsAdvanced.length}</span>&nbsp;requirements advanced</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.evidenceAdded.length}</span>&nbsp;evidence added</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.workflowNodesChanged.length}</span>&nbsp;workflow changes</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.threadsResolved}</span>&nbsp;threads resolved</Badge></div> : null}
-            {entry.evidence.length ? <CardGroup border="outlined">{entry.evidence.map((reference, index) => <JournalEvidence reference={reference} content={reference.kind === 'artifact' ? artifactContent[artifactId(reference)] ?? null : null} status={reference.kind === 'artifact' ? artifactLoad[artifactId(reference)] : undefined} error={reference.kind === 'artifact' ? artifactErrors[artifactId(reference)] : undefined} onLoad={onLoadArtifact} onOpen={onOpenEvidence} key={`${entry.id}:${index}`} />)}</CardGroup> : null}
+            {entry.evidence.length ? <CardGroup orientation="inline" border="outlined">{entry.evidence.map((reference, index) => <JournalEvidence reference={reference} content={reference.kind === 'artifact' ? artifactContent[artifactId(reference)] ?? null : null} status={reference.kind === 'artifact' ? artifactLoad[artifactId(reference)] : undefined} error={reference.kind === 'artifact' ? artifactErrors[artifactId(reference)] : undefined} onLoad={onLoadArtifact} onOpen={onOpenEvidence} key={`${entry.id}:${index}`} />)}</CardGroup> : null}
           </div> : null}
         </li>;
       })}</ol> : <Placeholder>{entries.length ? 'Nothing in the journal matches.' : 'The journal is empty.'}</Placeholder>}

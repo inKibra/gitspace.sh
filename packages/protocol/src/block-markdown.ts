@@ -169,6 +169,10 @@ function refMarkdown(ref: string, context: Context): string {
   return markdown || `_(block "${ref}")_`;
 }
 
+function bullets(lines: readonly string[]): string {
+  return lines.map((line) => `- ${line}`).join('\n');
+}
+
 const MARKDOWN: Record<keyof typeof components, Draw> = {
   Card: draw(components.Card.props, (props, children) => paragraphs([props.eyebrow, props.title ? bold(props.title) : null, props.description, ...children])),
   Stack: draw(components.Stack.props, (_, children) => paragraphs(children)),
@@ -280,6 +284,12 @@ const MARKDOWN: Record<keyof typeof components, Draw> = {
     const better = metric.after === metric.before ? 'same' : (metric.after < metric.before) === (metric.better === 'lower') ? 'better' : 'worse';
     return [metric.label, amount(metric.before, metric.unit), amount(metric.after, metric.unit), `${percent === null ? '' : `${percent > 0 ? '+' : ''}${round(percent)}% `}(${better})`];
   }), ['left', 'right', 'right', 'right'])),
+  Callout: draw(components.Callout.props, (props) => {
+    const tag = (props.tone ?? 'info').toUpperCase();
+    const head = props.title ? `> **[${tag}] ${props.title}**` : `> **[${tag}]**`;
+    const lines = props.body.split('\n').map((line) => `> ${line}`);
+    return [head, ...lines].join('\n');
+  }),
   LogTable: draw(components.LogTable.props, (props) => paragraphs([
     props.title ? bold(props.title) : null,
     fenced('text', props.lines.map((line) => `${line.highlight ? '> ' : '  '}${[line.at, line.level.toUpperCase(), line.source ? `[${line.source}]` : null, line.text].filter(Boolean).join(' ')}${line.repeat ? ` (×${line.repeat})` : ''}`).join('\n')),
@@ -298,6 +308,112 @@ const MARKDOWN: Record<keyof typeof components, Draw> = {
     props.note,
   ])),
   CheckGrid: draw(components.CheckGrid.props, (props) => paragraphs([props.title ? bold(props.title) : null, table(['', ...props.columns], props.rows.map((row) => [row.label, ...props.columns.map((_, column) => row.cells[column] ?? 'none')]))])),
+  HopRace: draw(components.HopRace.props, (props) => {
+    const unit = props.unit ?? 'ms';
+    return paragraphs([
+      props.title ? bold(props.title) : null,
+      table(
+        ['Lane', 'Hops', `Total (${unit})`, 'Path'],
+        props.lanes.map((lane) => {
+          const total = lane.hops.reduce((sum, hop) => sum + hop.duration, 0);
+          return [lane.label, String(lane.hops.length), `${Math.round(total * 10) / 10} ${unit}`, lane.hops.map((h) => h.label).join(' → ')];
+        }),
+      ),
+      props.targetBudget ? `Target budget: ${props.targetBudget} ${unit}${props.targetLabel ? ` (${props.targetLabel})` : ''}` : null,
+    ]);
+  }),
+  ConfigDiff: draw(components.ConfigDiff.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    ...props.scopes.map((scope) => {
+      const header = `${bold(scope.name)} (${scope.status}${scope.blastRadius ? ` · ${scope.blastRadius}` : ''})`;
+      if (scope.status === 'untouched' && !scope.entries.length) return header;
+      const lines = scope.entries.map((e) => {
+        const val = e.change === 'changed' ? `~~${e.before ?? ''}~~ → \`${e.after ?? ''}\`` : e.change === 'removed' ? `~~${e.before ?? ''}~~` : `\`${e.after ?? e.before ?? ''}\``;
+        return `- ${e.change} \`${e.key}\`: ${val}${e.note ? ` — ${e.note}` : ''}`;
+      });
+      return [header, ...lines].join('\n');
+    }),
+    props.rollback ? `Rollback: \`${props.rollback}\`` : null,
+  ])),
+  SpanWaterfall: draw(components.SpanWaterfall.props, (props) => {
+    const total = props.totalMs ?? Math.max(1, ...props.spans.map((s) => s.startMs + s.durationMs));
+    return paragraphs([
+      props.title ? bold(`${props.title} (${total} ms · ${props.spans.length} spans)`) : bold(`Trace waterfall (${total} ms · ${props.spans.length} spans)`),
+      table(
+        ['Service', 'Operation', 'Start', 'Duration', 'Status'],
+        props.spans.map((s) => [
+          `\`${s.service}\``,
+          `\`${s.operation}\``,
+          `+${s.startMs} ms`,
+          `${s.durationMs} ms`,
+          s.status ?? 'ok',
+        ]),
+        ['left', 'left', 'right', 'right', 'left'],
+      ),
+    ]);
+  }),
+  TimedSequence: draw(components.TimedSequence.props, (props) => {
+    const names = new Map(props.actors.map((a) => [a.id, a.label]));
+    return paragraphs([
+      props.title ? bold(props.title) : null,
+      table(
+        ['#', 'Call', 'Label', 'Timing', 'Change'],
+        props.messages.map((m, i) => [
+          String(i + 1),
+          `${names.get(m.from) ?? m.from} → ${names.get(m.to) ?? m.to}`,
+          `\`${m.label}\``,
+          `+${m.startMs}ms (${m.durationMs}ms)`,
+          m.change ?? 'same',
+        ]),
+        ['right', 'left', 'left', 'right', 'left'],
+      ),
+    ]);
+  }),
+  ArchitectureMap: draw(components.ArchitectureMap.props, (props) => {
+    const names = new Map(props.nodes.map((n) => [n.id, n.label]));
+    return paragraphs([
+      props.title ? bold(props.title) : null,
+      bullets(props.nodes.map((n) => `\`${n.label}\` (${n.kind}${n.status && n.status !== 'same' ? ` · ${n.status}` : ''})${n.summary ? `: ${n.summary}` : ''}`)),
+      props.edges.length > 0 ? bullets(props.edges.map((e) => `${names.get(e.from) ?? e.from} → ${names.get(e.to) ?? e.to}${e.status && e.status !== 'same' ? ` (${e.status})` : ''}`)) : null,
+    ]);
+  }),
+  ApiDiff: draw(components.ApiDiff.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    props.packageName ? `\`${props.packageName}\`${props.filePath ? ` · \`${props.filePath}\`` : ''}` : null,
+    table(
+      ['Export', 'Status', 'Impact', 'Signature'],
+      props.declarations.map((d) => {
+        const sig = d.parts
+          ? d.parts.map((p) => (p.kind === 'removed' ? `~~${p.text}~~` : p.kind === 'added' ? `**+${p.text}**` : p.text)).join('')
+          : d.signature ?? (d.before && d.after ? `~~${d.before}~~ → \`${d.after}\`` : d.after ?? d.before ?? d.name);
+        return [`\`${d.name}\``, d.status, d.breaking ? 'Breaking' : 'Additive', sig];
+      }),
+    ),
+  ])),
+  DepDiff: draw(components.DepDiff.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    bullets(props.nodes.map((n) => {
+      const ver = n.previousVersion && n.version ? `${n.previousVersion} → ${n.version}` : n.version ?? '';
+      return `\`${n.label}\` (${n.kind}${n.status && n.status !== 'same' ? ` · ${n.status}` : ''}${ver ? ` · ${ver}` : ''})`;
+    })),
+  ])),
+  PipelineDag: draw(components.PipelineDag.props, (props) => {
+    const labels = new Map(props.jobs.map((j) => [j.id, j.label]));
+    return paragraphs([
+      props.title ? bold(props.title) : null,
+      bullets(props.jobs.map((j) => {
+        const deps = j.needs && j.needs.length > 0 ? ` ← ${j.needs.map((d) => `\`${labels.get(d) ?? d}\``).join(', ')}` : '';
+        return `\`${j.label}\` (${j.status ?? 'same'}${j.shards ? ` · ${j.shards} shards` : ''})${deps}`;
+      })),
+    ]);
+  }),
+  ServiceWiringDiff: draw(components.ServiceWiringDiff.props, (props) => paragraphs([
+    props.title ? bold(props.title) : null,
+    bullets(props.services.map((s) => {
+      const delta = [...(s.dropped ?? []).map((d) => `−${d}`), ...(s.gained ?? []).map((g) => `+${g}`)].join(' ');
+      return `\`${s.label}\` (${s.lifetime ?? 'scoped'}${s.status && s.status !== 'same' ? ` · ${s.status}` : ''})${delta ? `: ${delta}` : ''}`;
+    })),
+  ])),
   SchemaDiff: draw(components.SchemaDiff.props, (props) => paragraphs([props.title ? bold(props.title) : null, ...props.tables.map((schema) => {
     const facts = [schema.change, schema.renamedFrom ? `renamed from \`${schema.renamedFrom}\`` : null, schema.rows, schema.cost && schema.cost !== 'none' ? `cost: ${schema.cost}` : null].filter(Boolean).join(', ');
     const columns = schema.columns.filter((column) => column.change !== 'same').map((column) => {

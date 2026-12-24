@@ -29,6 +29,8 @@ import { serveArtifactFile } from './artifact-file-url.js';
 import { serveRuntimeImage } from './runtime-images.js';
 import { serveGuideShare } from './guide-shares.js';
 import { serveServiceShareApi } from './service-shares.js';
+import { serveTraceSyncBundle, serveTraceSyncIngest, serveTraceSyncManifest } from './trace-sync.js';
+import { TRACE_SYNC_BUNDLE_PATH, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_MANIFEST_PATH } from '@gitspace/protocol/trace-sync';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
 import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
@@ -5904,6 +5906,12 @@ const worker = {
     if (url.pathname.startsWith('/v1/service-share/')) {
       const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
       return denied ?? serveServiceShareApi(request, env, url);
+    }
+    if (url.pathname === TRACE_SYNC_MANIFEST_PATH) return serveTraceSyncManifest(request, env);
+    if (url.pathname === TRACE_SYNC_BUNDLE_PATH) return serveTraceSyncBundle(request);
+    if (url.pathname === TRACE_SYNC_INGEST_PATH) {
+      const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
+      return denied ?? serveTraceSyncIngest(request, env);
     }
 
     const mcpAccessRoute = /^\/v1\/mcp-access\/(status|create|rotate|disable|regrant)$/u.exec(url.pathname);

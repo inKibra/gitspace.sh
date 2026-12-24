@@ -65,7 +65,8 @@
     "./confirmations": "./src/confirmations.ts",
     "./audit": "./src/audit.ts",
     "./environment-revisions": "./src/environment-revisions.ts",
-    "./credits": "./src/credits.ts"
+    "./credits": "./src/credits.ts",
+    "./trace-sync": "./src/trace-sync.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",

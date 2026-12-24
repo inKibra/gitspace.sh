@@ -29,15 +29,25 @@ function stateAt(props: StateFlowProps, upTo: number): { values: Map<string, Map
   return { values, fresh };
 }
 
+type FlowMode = 'all' | 'before' | 'after';
+
 export function StateFlowView(props: StateFlowProps) {
   const { title, services, steps } = props;
-  const [step, setStep] = useState(-1);
+  const hasBeforeAfter = steps.some(s => s.change === 'removed') && steps.some(s => s.change === 'added');
+  const [mode, setMode] = useState<FlowMode>('all');
+  const visibleSteps = mode === 'before'
+    ? steps.filter(s => s.change !== 'added')
+    : mode === 'after'
+      ? steps.filter(s => s.change !== 'removed')
+      : steps;
+  const [step, setStep] = useState(() => (steps.length > 0 ? 0 : -1));
   const [playing, setPlaying] = useState(false);
   const [arrived, setArrived] = useState(false);
   const frame = useRef<HTMLDivElement>(null);
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const [points, setPoints] = useState<{ from: { x: number; y: number }; to: { x: number; y: number } } | null>(null);
-  const current = step >= 0 ? steps[step] : undefined;
+  const clampedStep = step >= visibleSteps.length ? visibleSteps.length - 1 : step;
+  const current = clampedStep >= 0 ? visibleSteps[clampedStep] : undefined;
   const framePlaying = useContext(SequenceFrame)?.playing ?? null;
 
   useEffect(() => {
@@ -47,11 +57,11 @@ export function StateFlowView(props: StateFlowProps) {
   useEffect(() => {
     if (!playing) return;
     const timer = setTimeout(() => {
-      if (step + 1 >= steps.length) { setPlaying(false); return; }
-      setStep(step + 1);
-    }, step < 0 ? 200 : STEP_MS);
+      if (clampedStep + 1 >= visibleSteps.length) { setPlaying(false); return; }
+      setStep(clampedStep + 1);
+    }, clampedStep < 0 ? 200 : STEP_MS);
     return () => clearTimeout(timer);
-  }, [playing, step, steps.length]);
+  }, [playing, clampedStep, visibleSteps.length]);
 
   // The token starts on the calling service and, a frame later, moves to the called one.
   useLayoutEffect(() => {
@@ -65,10 +75,15 @@ export function StateFlowView(props: StateFlowProps) {
     setPoints({ from: centre(from), to: centre(to) });
     const next = requestAnimationFrame(() => requestAnimationFrame(() => setArrived(true)));
     return () => cancelAnimationFrame(next);
-  }, [current]);
+  }, [current, mode]);
 
-  const { values, fresh } = stateAt(props, step);
-  const children = (parent: string | null) => services.filter(service => (service.parent ?? null) === parent);
+  const { values, fresh } = stateAt({ ...props, steps: visibleSteps }, clampedStep);
+  const visibleServices = mode === 'before'
+    ? services.filter(s => s.change !== 'added')
+    : mode === 'after'
+      ? services.filter(s => s.change !== 'removed')
+      : services;
+  const children = (parent: string | null) => visibleServices.filter(service => (service.parent ?? null) === parent);
   const tone = TONE[current?.change ?? 'same'];
 
   const box = (service: Service): ReactNode => {
@@ -97,27 +112,37 @@ export function StateFlowView(props: StateFlowProps) {
   };
 
   return <figure className="flex flex-col gap-3 rounded-lg bg-surface-1 p-3 shadow-surface-1">
-    {title ? <figcaption className="text-caption text-muted-foreground">{title}</figcaption> : null}
-    <p className="group/item min-h-10 text-caption leading-snug text-foreground/90" {...(current ? commentItem(`steps/${step}`, `step ${step + 1}`) : {})}>
-      {current ? <>{current.change && current.change !== 'same' ? <span className="font-semibold" style={{ color: TONE[current.change] }}>{current.change === 'added' ? 'Added: ' : 'Removed: '}</span> : null}{current.caption} <ItemComment path={`steps/${step}`} label={`step ${step + 1}`} quote={current.caption} /></> : <span className="text-muted-foreground">Press play to walk through it.</span>}
+    {(title || hasBeforeAfter) ? <div className="flex flex-wrap items-center justify-between gap-2">
+      {title ? <figcaption className="text-caption font-medium text-muted-foreground">{title}</figcaption> : <span />}
+      {hasBeforeAfter ? <div className="flex items-center rounded-md bg-surface-2 p-0.5 text-[11px]" role="group" aria-label="Flow comparison mode">
+        {([['before', 'Before (broken)'], ['after', 'After (fixed)'], ['all', 'Diff']] as const).map(([key, label]) => (
+          <button key={key} type="button" onClick={() => { setMode(key); setStep(0); setPlaying(false); }}
+            className={`rounded px-2 py-0.5 font-medium transition-colors ${mode === key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+            {label}
+          </button>
+        ))}
+      </div> : null}
+    </div> : null}
+    <p className="group/item min-h-9 text-caption leading-snug text-foreground/90" {...(current ? commentItem(`steps/${clampedStep}`, `step ${clampedStep + 1}`) : {})}>
+      {current ? <>{current.change && current.change !== 'same' ? <span className="font-semibold" style={{ color: TONE[current.change] }}>{current.change === 'added' ? 'Fixed: ' : 'Broken: '}</span> : null}{current.caption} <ItemComment path={`steps/${clampedStep}`} label={`step ${clampedStep + 1}`} quote={current.caption} /></> : <span className="text-muted-foreground">Press play to walk through it.</span>}
     </p>
     <div className="flex items-center gap-1">
-      <button type="button" aria-label="Restart" className="rounded p-1 text-muted-foreground hover:text-foreground" onClick={() => { setStep(-1); setPlaying(false); }}><RefreshCcw01 width={14} height={14} /></button>
-      <button type="button" aria-label="Previous step" className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40" disabled={step < 0} onClick={() => { setPlaying(false); setStep(step - 1); }}><ChevronLeft width={14} height={14} /></button>
-      <button type="button" aria-label={playing ? 'Pause' : 'Play'} className="flex items-center gap-1 rounded-md px-2 py-0.5 text-caption shadow-[inset_0_0_0_1px_var(--border)] hover:bg-surface-2" onClick={() => { if (!playing && step + 1 >= steps.length) setStep(-1); setPlaying(!playing); }}>
+      <button type="button" aria-label="Restart" className="rounded p-1 text-muted-foreground hover:text-foreground" onClick={() => { setStep(0); setPlaying(false); }}><RefreshCcw01 width={14} height={14} /></button>
+      <button type="button" aria-label="Previous step" className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40" disabled={clampedStep <= 0} onClick={() => { setPlaying(false); setStep(clampedStep - 1); }}><ChevronLeft width={14} height={14} /></button>
+      <button type="button" aria-label={playing ? 'Pause' : 'Play'} className="flex items-center gap-1 rounded-md px-2 py-0.5 text-caption shadow-[inset_0_0_0_1px_var(--border)] hover:bg-surface-2" onClick={() => { if (!playing && clampedStep + 1 >= visibleSteps.length) setStep(-1); setPlaying(!playing); }}>
         {playing ? <PauseCircle width={14} height={14} /> : <PlayCircle width={14} height={14} />}{playing ? 'Pause' : 'Play'}
       </button>
-      <button type="button" aria-label="Next step" className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40" disabled={step + 1 >= steps.length} onClick={() => { setPlaying(false); setStep(step + 1); }}><ChevronRight width={14} height={14} /></button>
-      <span className="ml-2 flex flex-1 gap-1">{steps.map((item, index) => <span key={index} className="h-1 flex-1 rounded-full transition-opacity" style={{ background: TONE[item.change ?? 'same'], opacity: index <= step ? 0.9 : 0.2 }} />)}</span>
-      <span className="ml-2 text-[11px] tabular-nums text-muted-foreground">{Math.max(0, step + 1)} / {steps.length}</span>
+      <button type="button" aria-label="Next step" className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-40" disabled={clampedStep + 1 >= visibleSteps.length} onClick={() => { setPlaying(false); setStep(clampedStep + 1); }}><ChevronRight width={14} height={14} /></button>
+      <span className="ml-2 flex flex-1 gap-1">{visibleSteps.map((item, index) => <button key={index} type="button" aria-label={`Step ${index + 1}`} onClick={() => { setPlaying(false); setStep(index); }} className="h-1.5 flex-1 cursor-pointer rounded-full transition-opacity" style={{ background: TONE[item.change ?? 'same'], opacity: index <= clampedStep ? 0.95 : 0.2 }} />)}</span>
+      <span className="ml-2 text-[11px] tabular-nums text-muted-foreground">{Math.max(0, clampedStep + 1)} / {visibleSteps.length}</span>
     </div>
-    <div ref={frame} className="relative flex flex-col items-center gap-6 py-2">
+    <div ref={frame} className="relative flex flex-row flex-wrap items-start justify-center gap-6 px-2 pb-3 pt-7">
       {points ? <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" aria-hidden>
-        <line x1={points.from.x} y1={points.from.y} x2={points.to.x} y2={points.to.y} stroke={tone} strokeWidth="1.5" strokeDasharray="4 4" opacity="0.7" />
+        <path d={`M ${points.from.x} ${points.from.y} Q ${(points.from.x + points.to.x) / 2} ${Math.min(points.from.y, points.to.y) - 24} ${points.to.x} ${points.to.y}`} fill="none" stroke={tone} strokeWidth="1.75" strokeDasharray="4 4" opacity="0.8" />
       </svg> : null}
       {children(null).map(box)}
-      {points && current ? <span className="pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[11px] font-medium text-white shadow-md transition-all duration-700 ease-in-out motion-reduce:transition-none"
-        style={{ left: arrived ? points.to.x : points.from.x, top: arrived ? points.to.y : points.from.y, background: tone, textDecoration: current.change === 'removed' ? 'line-through' : undefined }}>
+      {points && current ? <span className="pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium text-white shadow-md transition-all duration-700 ease-in-out motion-reduce:transition-none"
+        style={{ left: arrived ? points.to.x : points.from.x, top: (arrived ? points.to.y : points.from.y) - 10, background: tone, textDecoration: current.change === 'removed' ? 'line-through' : undefined }}>
         <span className="size-1.5 rounded-full bg-white/80" />{current.label}
       </span> : null}
     </div>

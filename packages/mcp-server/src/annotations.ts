@@ -1355,6 +1355,16 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": false
   },
+  "inspector.traces.bootstrap": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inspector.traces.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
   "inspector.overview": {
     "readOnlyHint": true,
     "openWorldHint": false

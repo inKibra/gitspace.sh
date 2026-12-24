@@ -63,10 +63,19 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
   - \`diagram\`: one visual block that explains the beat faster than prose (below).
 Every section's \`diagram\` holds one block, in the short form of the drawing brief in your context (skill://gitspace-ui for every prop), chosen by what changed:
 
-- a call path: CallDiff, the calls one request makes before and after (use real types and boundary calls);
-- a request or data path across parts: StateFlow (the state each service holds as a call moves) or FlowMap (areas and the paths between them);
+- codebase or service architecture rewiring: ArchitectureMap (toggleable Isometric 3D ↔ Flat 2D with distinct shapes per kind: app, service, worker, library, data, external — auto-laid out, never send coordinates);
+- a call path: CallDiff (boundary calls & types before/after) or TimedSequence (UML lifelines + aligned span rail, toggleable Isometric 3D ↔ Flat 2D);
+- multi-service latency, retry, or error traces: SpanWaterfall (searchable nested span tree + clickable Span Detail Drawer with Attributes, Events & Logs, and Error & Stack);
+- latency or round-trip speedups: HopRace (continuous ping-pong bouncing-ball comparator; use 1 \`current\` lane + \`targetBudget\` in Plans, 2 lanes Before vs After in Review Guides);
+- public TypeScript/library API changes: ApiDiff (syntax-highlighted hugging pills + inline token diffs + caller migration snippets);
+- workspace or npm dependency updates: DepDiff (toggleable Isometric 3D ↔ Flat 2D, highlights major upgrades);
+- CI / delivery workflow changes: PipelineDag (toggleable Isometric 3D ↔ Flat 2D, auto-layered from \`needs\`);
+- DI / service registration splits: ServiceWiringDiff (toggleable Isometric 3D ↔ Flat 2D; 3D shape encodes singleton/scoped/transient lifetime);
+- environment, Helm, flag, or policy/permission rollouts: ConfigDiff (cross-environment truth matrix with explicit UNTOUCHED scopes + copyable rollback command);
+- a request or data path across parts: StateFlow (state per service per step) or FlowMap;
 - a multi-step process or narrated overview: Sequence (2 to 30 frames with voice captions);
 - logs or incident traces: LogTable (folds repeats and highlights the key lines);
+- highlighted takeaways, risks, or chosen tradeoffs: Callout (info, warning, decision, success, insight);
 - before/after voice calls, screenshots, or recordings: MediaCompare (kind "audio" for A/B call clips, "image" for wipe/side-by-side/onion-skin screenshots, "video" for synced dual playback);
 - multiple screenshots or clips: MediaGallery (grid with click-to-open carousel lightbox);
 - interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered review pins and optional spaceApi bridge);
@@ -112,6 +121,7 @@ To change an existing guide, edit one section at a time instead of re-sending th
 
 ## Hard rules
 
+- **Reviews are read-only by default:** when writing or updating a Review Guide / Change Guide on a PR review workspace, never edit repository files, commit, or push fixes unless someone asks you to fix. Report findings clearly in the guide and chat.
 - HEAD and \`baseCommit\` are the checkout's; the guide's diffs compare against \`baseCommit\`.
 - Every changed file appears in some section's exhibits; leftovers go in one mechanical section.
 - Reader order is authoritative.
@@ -133,7 +143,7 @@ Call the typed space_* tools from a codemode script, as \`tools.<name>(args)\`. 
 - Preserve the revision returned by get; use 0 only to create an absent record. A stale write rejects: reload and reconcile rather than blindly retry.
 - Requirements: keep each one observable and attach evidence by stable reference (a commit, test or bench run, artifact). Only a person accepts a requirement, in the Goal or the Change Guide; never mark one accepted or claim it was.
 
-Plan and todo list: \`propose_plan\` takes steps (id, title, detail, where, requirementIds) and a Markdown summary, and waits for the person's approval. Approval makes them the plan and loads your todo list from them. Your todo list stays yours: \`todo({ from: 'plan' })\` loads or resumes the plan's unfinished steps, \`todo({ items })\` sets any list (a detour, such as a failing check), and an item with \`planStep: '<step id>'\` marks that step done when you complete it. Without an approved plan, todo works as a plain checklist. A new proposal revises the plan; steps with the same id keep their progress.
+Plan and todo list: \`propose_plan\` takes steps (id, title, detail, where, requirementIds) and a Markdown summary, and waits for the person's approval. Use the same visual \`gitspace-ui\` blocks in plan summaries (\`ArchitectureMap\`, \`ConfigDiff\`, \`HopRace\` with one \`current\` lane + \`targetBudget\`, \`SpanWaterfall\` of the baseline trace, \`Callout\`) — and never show fabricated "After" results or post-fix media in a plan before the work runs. Approval makes them the plan and loads your todo list from them. Your todo list stays yours: \`todo({ from: 'plan' })\` loads or resumes the plan's unfinished steps, \`todo({ items })\` sets any list (a detour, such as a failing check), and an item with \`planStep: '<step id>'\` marks that step done when you complete it. Without an approved plan, todo works as a plain checklist. A new proposal revises the plan; steps with the same id keep their progress.
 
 The host supplies projectId and spaceId; never send a foreign project or infer workspace identity from a session id. Changes become the affected agent's instructions at its next turn boundary, without interrupting tools or starting an idle turn. Never claim a human decision or judge result that did not happen.`);
 const SPACE_CHAIN = gitSpaceSkill('space-chain', 'Discover and manage workspaces and their goals within the current project.', `

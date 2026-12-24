@@ -23,6 +23,10 @@ import { BlockQuestionClosed, BlockRefView, BlockStagedAnswer } from './BlockDoc
 import { BudgetView, CallDiffView, CheckGridView, LogTableView, MetricDeltaView, RankView, SchemaDiffView, TimelineView, TradeoffsView, WorkspaceGraphView } from './ExplainViews.js';
 import { ImageView, VideoView } from './MediaBlocks.js';
 import { MediaCompareView, MediaGalleryView } from './RichMediaBlocks.js';
+import { CalloutView } from './CalloutView.js';
+import { SpanWaterfallView, TimedSequenceView } from './ObservabilityViews.js';
+import { ApiDiffView, ArchitectureMapView, DepDiffView, PipelineDagView, ServiceWiringDiffView } from './ProjectionsViews.js';
+import { ConfigDiffView, HopRaceView } from './RaceAndConfigViews.js';
 import { HtmlFrameView, ServiceFrameView } from './InteractiveFrames.js';
 import { RoadmapView } from './RoadmapView.js';
 import { ChangeSetView, CodeExcerptView, CommandRunView, TestReportView } from './SourceViews.js';
@@ -319,6 +323,16 @@ export const BLOCK_COMPONENTS: Components<typeof blockCatalog> = {
   Timeline: ({ props }) => <TimelineView {...props} />,
   Tradeoffs: ({ props }) => <TradeoffsView {...props} />,
   CheckGrid: ({ props }) => <CheckGridView {...props} />,
+  Callout: ({ props }) => <CalloutView {...props} />,
+  HopRace: ({ props }) => <HopRaceView {...props} />,
+  ConfigDiff: ({ props }) => <ConfigDiffView {...props} />,
+  SpanWaterfall: ({ props }) => <SpanWaterfallView {...props} />,
+  TimedSequence: ({ props }) => <TimedSequenceView {...props} />,
+  ArchitectureMap: ({ props }) => <ArchitectureMapView {...props} />,
+  ApiDiff: ({ props }) => <ApiDiffView {...props} />,
+  DepDiff: ({ props }) => <DepDiffView {...props} />,
+  PipelineDag: ({ props }) => <PipelineDagView {...props} />,
+  ServiceWiringDiff: ({ props }) => <ServiceWiringDiffView {...props} />,
   SchemaDiff: ({ props }) => <SchemaDiffView {...props} />,
   WorkspaceGraph: ({ props }) => <WorkspaceGraphView {...props} />,
   Rank: ({ props }) => <RankView {...props} />,

@@ -445,6 +445,216 @@ const components = {
     }),
     description: 'Checks as a grid: suites or jobs by platform, branch or run, each cell pass, fail, running or skipped.',
   },
+  Callout: {
+    props: z.strictObject({
+      tone: z.enum(['info', 'warning', 'decision', 'success', 'insight']).nullish().describe('Visual tone: info (default), warning (risk/caveat), decision (chosen tradeoff), success (verified receipt), insight (key takeaway)'),
+      title: z.string().min(1).max(160).nullish(),
+      body: z.string().min(1).max(2000).describe('Markdown text inside the callout'),
+    }),
+    description: 'Notion-style callout box for transcripts, plans, and Review Guides: tinted container with tone icon, optional heading, and Markdown body — distinct from plain blockquotes.',
+  },
+  HopRace: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      unit: z.enum(['ms', 'seconds']).nullish(),
+      targetBudget: z.number().positive().nullish().describe('Optional deadline/target budget marker (e.g. 13 ms)'),
+      targetLabel: z.string().max(60).nullish(),
+      lanes: z.array(z.strictObject({
+        id: z.string().min(1).max(40),
+        label: z.string().min(1).max(60),
+        tone: z.enum(['before', 'after', 'current', 'target']),
+        nodes: z.array(z.string().min(1).max(28)).min(2).max(6),
+        hops: z.array(z.strictObject({
+          from: z.number().int().min(0).max(5),
+          to: z.number().int().min(0).max(5),
+          label: z.string().min(1).max(48),
+          duration: z.number().positive(),
+        })).min(1).max(16),
+      })).min(1).max(2),
+    }),
+    description: 'Animated shared-clock operation comparator: a ball bounces between nodes on each lane proportional to duration so the reviewer literally watches Before do many slow hops while After finishes in one (use 1 "current" lane + targetBudget in Plans, 2 lanes Before vs After in Review Guides).',
+  },
+  ConfigDiff: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      rollback: z.string().max(160).nullish().describe('One-line revert or rollback command'),
+      scopes: z.array(z.strictObject({
+        name: z.string().min(1).max(60).describe('Environment, tenant, or config plate name (e.g. dev, staging, prod)'),
+        subtitle: z.string().max(80).nullish(),
+        status: z.enum(['changed', 'added', 'removed', 'untouched']),
+        blastRadius: z.string().max(60).nullish(),
+        entries: z.array(z.strictObject({
+          key: z.string().min(1).max(80),
+          change: z.enum(['added', 'removed', 'changed', 'same']),
+          before: z.string().max(120).nullish(),
+          after: z.string().max(120).nullish(),
+          note: z.string().max(140).nullish(),
+        })).max(24),
+      })).min(1).max(8),
+    }),
+    description: 'Cross-environment truth matrix for config, Helm, policy, permission, or feature-flag diffs: environments/tenants as columns, keys as rows, old values struck beside new, explicit UNTOUCHED scopes, blast radius, and one-line rollback.',
+  },
+  SpanWaterfall: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      traceId: z.string().max(80).nullish(),
+      totalMs: z.number().positive().nullish().describe('Total trace duration in ms (inferred from spans when omitted)'),
+      spans: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        parentId: z.string().min(1).max(48).nullish(),
+        service: z.string().min(1).max(40),
+        operation: z.string().min(1).max(120),
+        startMs: z.number().min(0),
+        durationMs: z.number().min(0),
+        status: z.enum(['ok', 'error', 'retry']).nullish(),
+        critical: z.boolean().nullish(),
+        tags: z.record(z.string().min(1).max(60), z.string().max(160)).nullish(),
+        events: z.array(z.strictObject({
+          offsetMs: z.number().min(0),
+          name: z.string().min(1).max(80),
+          level: z.enum(['info', 'warn', 'error']).nullish(),
+          detail: z.string().max(240).nullish(),
+        })).max(16).nullish(),
+        error: z.strictObject({
+          type: z.string().min(1).max(80),
+          message: z.string().min(1).max(320),
+          location: z.string().max(160).nullish(),
+          snippet: z.string().max(320).nullish(),
+          retrySpanId: z.string().max(48).nullish(),
+        }).nullish(),
+      })).min(1).max(80),
+    }),
+    description: 'Searchable multi-service observability span waterfall with service/error/slow/critical-path filters, collapsible span tree, inline event tick markers, and clickable Span Detail Drawer (self vs child timing bar, Attributes, Events & Logs, Error & Stack).',
+  },
+  TimedSequence: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      defaultView: z.enum(['isometric', 'flat']).nullish(),
+      actors: z.array(z.strictObject({
+        id: z.string().min(1).max(40),
+        label: z.string().min(1).max(40),
+        sub: z.string().max(50).nullish(),
+        kind: z.enum(['app', 'service', 'worker', 'data', 'external']).nullish(),
+      })).min(2).max(6),
+      messages: z.array(z.strictObject({
+        from: z.string().min(1).max(40),
+        to: z.string().min(1).max(40),
+        label: z.string().min(1).max(90),
+        startMs: z.number().min(0),
+        durationMs: z.number().min(0),
+        kind: z.enum(['call', 'return']).nullish(),
+        change: z.enum(['same', 'added', 'changed', 'removed']).nullish(),
+        detail: z.string().max(240).nullish(),
+      })).min(1).max(24),
+    }),
+    description: 'Timed UML sequence diagram fused with an aligned observability span rail, toggleable between Isometric 3D (3D actor shapes + extruded activation pillars + animated call beams) and classic Flat 2D.',
+  },
+  ArchitectureMap: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      defaultView: z.enum(['isometric', 'flat']).nullish(),
+      nodes: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        label: z.string().min(1).max(60),
+        kind: z.enum(['app', 'service', 'worker', 'library', 'data', 'external']),
+        version: z.string().max(32).nullish(),
+        status: z.enum(['same', 'added', 'removed', 'modified']).nullish(),
+        path: z.string().max(160).nullish(),
+        summary: z.string().max(220).nullish(),
+      })).min(1).max(24),
+      edges: z.array(z.strictObject({
+        from: z.string().min(1).max(48),
+        to: z.string().min(1).max(48),
+        status: z.enum(['same', 'added', 'removed']).nullish(),
+        label: z.string().max(48).nullish(),
+      })).max(48),
+    }),
+    description: 'Codebase & service architecture diff map toggleable between Isometric 3D (distinct shapes: Screen Slab for app, Server Tower for service, Hex Drum for worker/queue, Stacked Wafer for library, 3D Cylinder for data, Dashed Crate for external) and Flat 2D, with Diff/Before/After and Changes/All filters. Auto-laid out; never send coordinates.',
+  },
+  ApiDiff: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      packageName: z.string().max(80).nullish(),
+      filePath: z.string().max(160).nullish(),
+      declarations: z.array(z.strictObject({
+        name: z.string().min(1).max(80),
+        status: z.enum(['added', 'removed', 'modified']),
+        breaking: z.boolean().nullish(),
+        signature: z.string().max(320).nullish().describe('Full signature for an added or removed export'),
+        parts: z.array(z.strictObject({
+          text: z.string().min(1).max(240),
+          kind: z.enum(['plain', 'removed', 'added']).nullish(),
+        })).min(1).max(24).nullish().describe('Inline token-level diff segments for modified signatures'),
+        before: z.string().max(320).nullish().describe('Alternative shorthand before-signature when parts is omitted'),
+        after: z.string().max(320).nullish().describe('Alternative shorthand after-signature when parts is omitted'),
+        reason: z.string().max(240).nullish(),
+        callSites: z.number().int().min(0).nullish(),
+        migration: z.strictObject({
+          before: z.string().min(1).max(320),
+          after: z.string().min(1).max(320),
+        }).nullish(),
+      })).min(1).max(40),
+    }),
+    description: 'Syntax-highlighted public API & breaking-change diff: hugging pills for added/removed exports, single-line inline token diff highlights for modified signatures, Breaking-only filter, and collapsible caller migration snippets.',
+  },
+  DepDiff: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      defaultView: z.enum(['isometric', 'flat']).nullish(),
+      nodes: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        label: z.string().min(1).max(80),
+        kind: z.enum(['app', 'workspace', 'package']),
+        version: z.string().max(32).nullish(),
+        previousVersion: z.string().max(32).nullish(),
+        status: z.enum(['same', 'added', 'removed', 'upgraded', 'major']).nullish(),
+        dependents: z.number().int().min(0).nullish(),
+      })).min(1).max(24),
+      edges: z.array(z.strictObject({
+        from: z.string().min(1).max(48),
+        to: z.string().min(1).max(48),
+        status: z.enum(['same', 'added', 'removed', 'upgraded']).nullish(),
+      })).max(48),
+    }),
+    description: 'Workspace & package dependency graph diff toggleable between Isometric 3D (Screen Slabs for apps, Wafers for workspace libs, 3D Crates for packages, tall Amber Monolith for major upgrades) and Flat 2D.',
+  },
+  PipelineDag: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      defaultView: z.enum(['isometric', 'flat']).nullish(),
+      jobs: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        label: z.string().min(1).max(60),
+        sub: z.string().max(60).nullish(),
+        status: z.enum(['same', 'added', 'removed', 'modified']).nullish(),
+        shards: z.number().int().min(1).max(32).nullish(),
+        kind: z.enum(['check', 'build', 'test', 'deploy', 'gate']).nullish(),
+        needs: z.array(z.string().min(1).max(48)).max(12).nullish(),
+      })).min(1).max(24),
+    }),
+    description: 'CI / delivery pipeline DAG diff toggleable between Isometric 3D (horizontal stage terrace with shard stacks, deploy drums, gated pedestals) and Flat 2D vertical DAG. Auto-layered from each job\'s `needs`.',
+  },
+  ServiceWiringDiff: {
+    props: z.strictObject({
+      title: z.string().max(120).nullish(),
+      defaultView: z.enum(['isometric', 'flat']).nullish(),
+      services: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        label: z.string().min(1).max(60),
+        iface: z.string().max(60).nullish(),
+        lifetime: z.enum(['singleton', 'scoped', 'transient']).nullish(),
+        status: z.enum(['same', 'added', 'removed', 'modified']).nullish(),
+        dropped: z.array(z.string().min(1).max(60)).max(8).nullish(),
+        gained: z.array(z.string().min(1).max(60)).max(8).nullish(),
+      })).min(1).max(24),
+      edges: z.array(z.strictObject({
+        from: z.string().min(1).max(48),
+        to: z.string().min(1).max(48),
+        status: z.enum(['same', 'added', 'removed']).nullish(),
+      })).max(48),
+    }),
+    description: 'Service / DI registration split diff toggleable between Isometric 3D (3D shape encodes lifetime: floating prism = transient, hex drum = scoped, grounded tower/cylinder = singleton) and Flat 2D with lifetime stripes.',
+  },
   SchemaDiff: {
     props: z.strictObject({
       title: z.string().max(120).nullish(),
@@ -2106,7 +2316,12 @@ Every block has Copy as Markdown beside its expand button: the person gets the b
 
 ## Other components
 - Where numbers came from: a RunTag. Parts of a total: a Chart with kind "stacked".
-- How code or data flows, what a change rewires, an architecture: a FlowMap.
+- How code or data flows, what a change rewires, an architecture: ArchitectureMap (toggleable Isometric 3D ↔ Flat 2D with distinct shapes by package kind) or FlowMap.
+- Multi-service latency & error traces: SpanWaterfall (searchable trace tree + Span Detail Drawer) or TimedSequence (UML lifelines + aligned span rail, Isometric 3D ↔ Flat 2D).
+- Public API breaking changes: ApiDiff (inline token-level syntax-highlighted diffs + migration snippets).
+- Workspace dependencies, CI pipelines, and DI service splits: DepDiff, PipelineDag, and ServiceWiringDiff (each toggleable Isometric 3D ↔ Flat 2D).
+- Environment/policy/flag rollouts and before/after speedups: ConfigDiff (cross-environment truth matrix + rollback) and HopRace (continuous ping-pong bouncing-ball comparator).
+- Highlighted takeaways, risks, and decisions in chat or guides: Callout (info, warning, decision, success, insight).
 - A plan or checks the person goes through: a Checklist.
 - A choice made with a card's own controls: a full-form Card whose button stages the choice (the example below).
 - A spend against a limit: Budget. Log lines: LogTable. Checks by platform or run: CheckGrid. Items the person puts in order: Rank.

@@ -3,7 +3,7 @@
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import { Button, Tooltip, badgeColors } from '@gitspace/ui';
 import { useActions } from '@json-render/react';
-import { ArrowRight, Check, ChevronDown } from '@untitledui/icons';
+import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, PauseCircle, PlayCircle } from '@untitledui/icons';
 import { getSharedHighlighter, type ThemedToken } from '@pierre/diffs';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useDarkScheme } from '../appearance.js';
@@ -41,6 +41,9 @@ export function CallDiffView({ title, language, lines }: Props<'CallDiff'>) {
   const lang = language ?? 'typescript';
   /** Each line's tokens, highlighted together so a construct spanning lines reads right; plain until the grammar loads. */
   const [tokens, setTokens] = useState<ThemedToken[][] | null>(null);
+  const [activeStep, setActiveStep] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+
   useEffect(() => {
     let live = true;
     const theme = dark ? 'github-dark' : 'github-light';
@@ -49,27 +52,61 @@ export function CallDiffView({ title, language, lines }: Props<'CallDiff'>) {
       .catch(() => { if (live) setTokens(null); });
     return () => { live = false; };
   }, [code, lang, dark]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setTimeout(() => {
+      const next = activeStep === null ? 0 : activeStep + 1;
+      if (next >= lines.length) { setPlaying(false); return; }
+      setActiveStep(next);
+    }, activeStep === null ? 150 : 1200);
+    return () => clearTimeout(timer);
+  }, [playing, activeStep, lines.length]);
+
+  const activeLine = activeStep !== null ? lines[activeStep] : undefined;
   return <figure className="overflow-hidden rounded-lg bg-surface-1 shadow-surface-1">
-    {title ? <figcaption className="border-b border-border px-3 py-1.5 text-caption text-muted-foreground">{title}</figcaption> : null}
+    {(title || lines.length > 1) ? <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground">
+      <span>{title ?? 'Call flow'}</span>
+      {lines.length > 1 ? <span className="flex items-center gap-1">
+        <button type="button" aria-label="Previous call step" disabled={activeStep === null || activeStep <= 0} onClick={() => { setPlaying(false); setActiveStep((s) => Math.max(0, (s ?? 1) - 1)); }} className="rounded p-0.5 hover:text-foreground disabled:opacity-30"><ChevronLeft width={13} height={13} /></button>
+        <button type="button" aria-label={playing ? 'Pause call trace' : 'Trace call flow'} onClick={() => { if (!playing && (activeStep === null || activeStep + 1 >= lines.length)) setActiveStep(0); setPlaying(!playing); }} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium shadow-[inset_0_0_0_1px_var(--border)] hover:bg-surface-2 hover:text-foreground">
+          {playing ? <PauseCircle width={12} height={12} /> : <PlayCircle width={12} height={12} />}{playing ? 'Pause' : 'Trace'}
+        </button>
+        <button type="button" aria-label="Next call step" disabled={activeStep !== null && activeStep + 1 >= lines.length} onClick={() => { setPlaying(false); setActiveStep((s) => (s === null ? 0 : Math.min(lines.length - 1, s + 1))); }} className="rounded p-0.5 hover:text-foreground disabled:opacity-30"><ChevronRight width={13} height={13} /></button>
+        {activeStep !== null ? <span className="ml-1 text-[10.5px] tabular-nums">{activeStep + 1}/{lines.length}</span> : null}
+      </span> : null}
+    </figcaption> : null}
+    {activeLine ? <div className="flex items-center gap-2 border-b border-border bg-surface-2/70 px-3 py-1.5 text-caption text-foreground">
+      <span className="inline-block size-2 shrink-0 rounded-full animate-pulse" style={{ background: CHANGE[activeLine.change] ?? badgeColors.blue }} />
+      <span className="font-mono text-[11px] text-muted-foreground">step {(activeStep ?? 0) + 1}</span>
+      <span className="truncate font-medium">{activeLine.note || activeLine.code.trim()}</span>
+    </div> : null}
     <div className="overflow-x-auto py-1 font-mono text-[12px] leading-[22px]">
       {lines.map((line, index) => {
         const tone = CHANGE[line.change];
+        const isCurrent = activeStep === index;
+        const isVisited = activeStep !== null && index < activeStep;
         const guides = Array.from({ length: line.depth }, (_, level) => level + 1 === line.depth ? (guideContinues(lines, index, line.depth) ? '├─' : '└─') : (guideContinues(lines, index, level + 1) ? '│ ' : '  '));
         const lineTokens = tokens?.[index];
-        const row = <div className="flex min-w-max items-center whitespace-pre pr-3" style={{ background: tint(tone, 12), boxShadow: tone ? `inset 2px 0 0 ${tone}` : undefined }}>
-          <span className="w-4 shrink-0 text-center" style={{ color: tone ?? 'var(--muted-foreground)' }}>{line.change === 'added' ? '+' : line.change === 'removed' ? '−' : ''}</span>
+        const activeTone = tone ?? badgeColors.blue;
+        const row = <div className={`flex min-w-max items-center whitespace-pre pr-3 transition-opacity duration-200 ${activeStep !== null && !isCurrent && !isVisited ? 'opacity-45' : ''}`}
+          style={{
+            background: isCurrent ? tint(activeTone, 24) : tint(tone, 12),
+            boxShadow: isCurrent ? `inset 3px 0 0 ${activeTone}` : tone ? `inset 2px 0 0 ${tone}` : undefined,
+          }}>
+          <span className="w-4 shrink-0 text-center" style={{ color: isCurrent ? activeTone : tone ?? 'var(--muted-foreground)' }}>{isCurrent ? '▸' : line.change === 'added' ? '+' : line.change === 'removed' ? '−' : ''}</span>
           <span className="text-muted-foreground/60">{guides.join('')}</span>
           <span className={line.change === 'removed' ? 'opacity-70' : undefined}>
             {lineTokens ? lineTokens.map((token, tokenIndex) => <span key={tokenIndex} style={{ color: token.color, fontStyle: token.fontStyle === 1 ? 'italic' : undefined }}>{token.content}</span>) : <span className="text-foreground">{line.code}</span>}
           </span>
-          {line.note ? <span className="pl-3 text-muted-foreground"># {line.note}</span> : null}
+          {line.note ? <span className={`pl-3 ${isCurrent ? 'font-medium text-foreground' : 'text-muted-foreground'}`}># {line.note}</span> : null}
           {line.path ? <span className="pl-2 text-muted-foreground/70">↗</span> : null}
         </div>;
         // The comment icon stays at the visible right edge while the line scrolls sideways.
-        return <div key={index} className="group/item flex min-w-max items-stretch" {...commentItem(`lines/${index}`, `line ${index + 1}`)}>
+        return <div key={index} className="group/item flex min-w-max items-stretch" onClick={() => { if (!line.path || !open) { setPlaying(false); setActiveStep(index); } }} {...commentItem(`lines/${index}`, `line ${index + 1}`)}>
           {line.path && open
             ? <button type="button" className="block flex-1 cursor-pointer text-left hover:brightness-95" title={line.path} onClick={() => open({ uri: `repo://${line.path}` })}>{row}</button>
-            : <div className="flex-1">{row}</div>}
+            : <div className="flex-1 cursor-pointer">{row}</div>}
           <span className="sticky right-0 flex items-center bg-surface-1 px-1" style={tone ? { boxShadow: `inset 0 0 0 999px ${tint(tone, 12)}` } : undefined}><ItemComment path={`lines/${index}`} label={`line ${index + 1}`} quote={line.code} /></span>
         </div>;
       })}
@@ -302,11 +339,11 @@ export function SchemaDiffView({ title, tables }: Props<'SchemaDiff'>) {
     }),
   ];
   return <figure className="flex flex-col gap-2">
-    <figcaption className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
+    <figcaption className="flex flex-wrap items-center gap-x-3 gap-y-1 pr-28 text-caption">
       {title ? <span className="text-muted-foreground">{title}</span> : null}
       {summary.map((item) => <span key={item.text} className="font-medium tabular-nums" style={{ color: item.tone ?? undefined }}>{item.text}</span>)}
     </figcaption>
-    <div ref={frame} className="relative grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-x-10 gap-y-3">
+    <div ref={frame} className="relative grid grid-cols-[repeat(auto-fit,minmax(min(100%,18.5rem),1fr))] gap-x-8 gap-y-3">
       <svg className="pointer-events-none absolute inset-0 z-10 size-full overflow-visible" aria-hidden>
         <defs><marker id="schema-fk" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><circle cx="4" cy="4" r="3" fill="var(--muted-foreground)" /></marker></defs>
         {links.map((link) => <path key={link.from} d={link.d} fill="none" stroke={link.tone} strokeWidth={focus === link.from ? 2.25 : 1.5} strokeDasharray={focus && focus !== link.from ? '3 4' : undefined} opacity={focus && focus !== link.from ? 0.35 : 0.9} markerEnd="url(#schema-fk)" />)}
@@ -314,14 +351,14 @@ export function SchemaDiffView({ title, tables }: Props<'SchemaDiff'>) {
       {tables.map((table) => {
         const tone = CHANGE[table.change];
         const cost = table.cost ? COST[table.cost] : null;
-        return <div key={table.name} className={`flex flex-col self-start overflow-hidden rounded-lg bg-surface-1 font-mono text-[12px] ${table.change === 'removed' ? 'opacity-70' : ''}`}
+        return <div key={table.name} data-schema-table={table.name} className={`flex min-w-0 flex-col self-start overflow-hidden rounded-lg bg-surface-1 font-mono text-[12px] ${table.change === 'removed' ? 'opacity-70' : ''}`}
           style={{ boxShadow: `inset 0 3px 0 0 ${tone ?? 'var(--border)'}, 0 1px 2px rgb(0 0 0 / 0.08), 0 0 0 1px var(--border)` }}>
           <div className="flex flex-col gap-0.5 border-b border-border px-3 py-1.5">
-            <span className="flex items-baseline justify-between gap-2">
-              <span className="flex items-baseline gap-1.5">
-                {table.renamedFrom ? <span className="text-muted-foreground line-through">{table.renamedFrom}</span> : null}
-                {table.renamedFrom ? <span className="text-muted-foreground">→</span> : null}
-                <span className={`font-semibold text-foreground ${table.change === 'removed' ? 'line-through' : ''}`}>{table.name}</span>
+            <span className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                {table.renamedFrom ? <span className="break-words text-muted-foreground line-through">{table.renamedFrom}</span> : null}
+                {table.renamedFrom ? <span className="shrink-0 text-muted-foreground">→</span> : null}
+                <span className={`break-words font-semibold text-foreground ${table.change === 'removed' ? 'line-through' : ''}`}>{table.name}</span>
               </span>
               <span className="shrink-0 font-sans text-[11px] text-muted-foreground">{table.rows ?? ''}{table.change !== 'same' ? <span className="font-medium" style={{ color: tone ?? undefined }}> · {table.change}</span> : null}</span>
             </span>
@@ -329,25 +366,27 @@ export function SchemaDiffView({ title, tables }: Props<'SchemaDiff'>) {
           </div>
           {table.columns.map((column) => {
             const id = `${table.name}.${column.name}`;
-            return <div key={column.name} ref={(element) => { if (element) rows.current.set(id, element); else rows.current.delete(id); }}
-              className="flex items-center gap-1.5 px-2 py-[3px]" style={{ background: tint(CHANGE[column.change], 12) }} title={column.note ?? undefined}
+            return <div key={column.name} data-schema-column={column.name} ref={(element) => { if (element) rows.current.set(id, element); else rows.current.delete(id); }}
+              className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 px-2 py-[4px]" style={{ background: tint(CHANGE[column.change], 12) }} title={column.note ?? undefined}
               onMouseEnter={() => setFocus(column.references ? id : null)} onMouseLeave={() => setFocus(null)}>
-              <Marker change={column.change} />
-              {column.key ? <span className="rounded px-1 font-sans text-[9.5px] font-semibold" style={{ color: badgeColors.amber, background: tint(badgeColors.amber, 16) }}>{column.key === 'primary' ? 'PK' : 'UQ'}</span> : null}
-              {column.renamedFrom ? <><span className="text-muted-foreground line-through">{column.renamedFrom}</span><span className="text-muted-foreground">→</span></> : null}
-              <span className={`text-foreground ${column.change === 'removed' ? 'line-through opacity-70' : ''} ${column.note ? 'underline decoration-dotted decoration-muted-foreground/60 underline-offset-2' : ''}`}>{column.name}</span>
-              {column.references ? <span className="truncate font-sans text-[10.5px]" style={{ color: badgeColors.violet }}>→ {column.references}</span> : null}
-              <span className="ml-auto flex shrink-0 items-baseline gap-1">
-                {column.typeFrom ? <><span className="text-muted-foreground line-through">{column.typeFrom}</span><span className="text-muted-foreground">→</span></> : null}
-                <span style={{ color: column.typeFrom ? badgeColors.amber : 'var(--muted-foreground)' }}>{column.type}{column.nullable ? '?' : ''}</span>
+              <span className="flex max-w-full shrink-0 items-baseline gap-1.5">
+                <Marker change={column.change} />
+                {column.key ? <span className="shrink-0 rounded px-1 font-sans text-[9.5px] font-semibold" style={{ color: badgeColors.amber, background: tint(badgeColors.amber, 16) }}>{column.key === 'primary' ? 'PK' : 'UQ'}</span> : null}
+                {column.renamedFrom ? <><span className="whitespace-nowrap text-muted-foreground line-through">{column.renamedFrom}</span><span className="shrink-0 text-muted-foreground">→</span></> : null}
+                <span className={`whitespace-nowrap text-foreground ${column.change === 'removed' ? 'line-through opacity-70' : ''} ${column.note ? 'underline decoration-dotted decoration-muted-foreground/60 underline-offset-2' : ''}`}>{column.name}</span>
+                {column.references ? <span className="truncate font-sans text-[10.5px]" style={{ color: badgeColors.violet }}>→ {column.references}</span> : null}
+              </span>
+              <span className="ml-auto flex min-w-0 max-w-full flex-wrap items-baseline justify-end gap-x-1 pl-4 text-right leading-snug">
+                {column.typeFrom ? <><span className="break-words text-muted-foreground line-through">{column.typeFrom}</span><span className="shrink-0 text-muted-foreground">→</span></> : null}
+                <span className="break-words" style={{ color: column.typeFrom ? badgeColors.amber : 'var(--muted-foreground)' }}>{column.type}{column.nullable ? '?' : ''}</span>
               </span>
             </div>;
           })}
           {table.indexes?.length ? <div className="flex flex-col border-t border-dashed border-border py-0.5">
-            {table.indexes.map((index) => <div key={index.name} className="flex items-center gap-1.5 px-2 py-[2px] text-[11px]" style={{ background: tint(CHANGE[index.change], 10) }}>
+            {table.indexes.map((index) => <div key={index.name} className="flex min-w-0 items-baseline gap-1.5 px-2 py-[3px] text-[11px]" style={{ background: tint(CHANGE[index.change], 10) }}>
               <Marker change={index.change} />
-              <span className={`text-muted-foreground ${index.change === 'removed' ? 'line-through' : ''}`}>{index.unique ? 'unique ' : ''}index</span>
-              <span className={`truncate text-foreground/85 ${index.change === 'removed' ? 'line-through' : ''}`}>({index.columns.join(', ')})</span>
+              <span className={`shrink-0 text-muted-foreground ${index.change === 'removed' ? 'line-through' : ''}`}>{index.unique ? 'unique ' : ''}index</span>
+              <span className={`min-w-0 break-words text-foreground/85 ${index.change === 'removed' ? 'line-through' : ''}`}>({index.columns.join(', ')})</span>
             </div>)}
           </div> : null}
         </div>;

@@ -141,7 +141,7 @@ describe('gitspace-ui blocks in Markdown', () => {
     expect(container.textContent).not.toContain('could not be drawn');
     await render(<GitSpaceMarkdown>{fence('gitspace-ui CalDiff', JSON.stringify({ lines }))}</GitSpaceMarkdown>);
     await waitFor(() => container.textContent?.includes('could not be drawn') ?? false);
-    expect(container.textContent).toContain('the closest are CallDiff, Diff, Card');
+    expect(container.textContent).toContain('the closest are CallDiff, Diff, ApiDiff');
   });
 
   it('marks a block the agent corrected, with what was wrong in its tooltip, and only that block', async () => {
@@ -346,5 +346,144 @@ describe('Copy as Markdown', () => {
     await render(<GitSpaceMarkdown>{fence('svg', '<svg viewBox="0 0 10 10"><title>Request path</title><rect width="10" height="10" fill="currentColor"/></svg>')}</GitSpaceMarkdown>);
     await waitFor(() => container.querySelector('[data-gitspace-block="svg"] svg') !== null);
     expect(await copy()).toBe('(diagram) Request path');
+  });
+
+  it('renders SchemaDiff long type diffs without shrinking column names or clipping', async () => {
+    const schema = {
+      title: 'Order checkout wire contract changes',
+      tables: [{
+        name: 'CheckoutOutcomeRequest',
+        change: 'changed',
+        columns: [{
+          name: 'wording_confirmed',
+          typeFrom: 'boolean (required for yes/send)',
+          type: 'boolean (optional, flag-guarded)',
+          change: 'changed',
+        }],
+      }],
+    };
+    await render(<GitSpaceMarkdown>{fence('gitspace-ui SchemaDiff', JSON.stringify(schema))}</GitSpaceMarkdown>);
+    await waitFor(() => container.querySelector('[data-schema-column="wording_confirmed"]') !== null);
+    const row = container.querySelector('[data-schema-column="wording_confirmed"]')!;
+    expect(row.className).toContain('flex-wrap');
+    const [identity, typeBox] = [...row.children];
+    expect(identity?.className).toContain('shrink-0');
+    expect(identity?.textContent).toContain('wording_confirmed');
+    expect(typeBox?.className).not.toContain('shrink-0');
+    expect(typeBox?.className).toContain('flex-wrap');
+    expect(typeBox?.textContent).toContain('boolean (optional');
+  });
+
+  it('renders Callout, upgraded HopRace (ping-pong), and ConfigDiff (truth matrix)', async () => {
+    const md = [
+      fence('gitspace-ui Callout', JSON.stringify({ tone: 'decision', title: 'Keep retry copy', body: 'Signed off on `#1288`.' })),
+      fence('gitspace-ui HopRace', JSON.stringify({
+        title: 'Paste latency',
+        unit: 'ms',
+        lanes: [
+          { id: 'b', label: 'Before', tone: 'before', nodes: ['Textarea', 'Shell'], hops: [{ from: 0, to: 1, label: 're-render', duration: 270 }] },
+          { id: 'a', label: 'After', tone: 'after', nodes: ['Textarea', 'Store'], hops: [{ from: 0, to: 1, label: 'local edit', duration: 5 }] },
+        ],
+      })),
+      fence('gitspace-ui ConfigDiff', JSON.stringify({
+        title: 'Flag rollout',
+        rollback: 'git revert abc123',
+        scopes: [
+          { name: 'dev', status: 'changed', blastRadius: '2 regions', entries: [{ key: 'CACHE_MODE', change: 'changed', before: 'memory', after: 'redis' }] },
+          { name: 'prod', status: 'untouched', entries: [] },
+        ],
+      })),
+    ].join('\n\n');
+    await render(<GitSpaceMarkdown>{md}</GitSpaceMarkdown>);
+    await waitFor(() => container.querySelector('[data-block-type="ConfigDiff"]') !== null);
+    expect(container.textContent).not.toContain('could not be drawn');
+    expect(container.textContent).toContain('Keep retry copy');
+    expect(container.textContent).toContain('54× faster');
+    expect(container.textContent).toContain('CACHE_MODE');
+    expect(container.textContent).toContain('Untouched');
+    expect(container.textContent).toContain('git revert abc123');
+  });
+
+  it('renders SpanWaterfall with search filtering and clickable Span Detail Drawer', async () => {
+    const spec = {
+      title: 'Checkout trace',
+      traceId: 'tr_8841',
+      spans: [
+        { id: 's1', service: 'edge', operation: 'http.request.handle', startMs: 0, durationMs: 283, status: 'ok', critical: true, tags: { region: 'us-west' } },
+        {
+          id: 's2',
+          parentId: 's1',
+          service: 'ledger',
+          operation: 'POST /orders',
+          startMs: 92,
+          durationMs: 48,
+          status: 'error',
+          tags: { http_status: '504', dedupe_key: 'order_123' },
+          events: [{ offsetMs: 48, name: 'http.gateway_timeout', level: 'error', detail: '504 Gateway Timeout' }],
+          error: { type: 'UpstreamTimeoutError', message: 'Ledger timed out', location: 'retry.route.ts:44' },
+        },
+      ],
+    };
+    await render(<GitSpaceMarkdown>{fence('gitspace-ui SpanWaterfall', JSON.stringify(spec))}</GitSpaceMarkdown>);
+    await waitFor(() => container.querySelector('[data-block-type="SpanWaterfall"]') !== null);
+    expect(container.textContent).not.toContain('could not be drawn');
+    expect(container.textContent).toContain('POST /orders');
+    expect(container.querySelector('[data-span-detail-drawer]')?.textContent).toContain('order_123');
+    await click('Error & Stack (1)');
+    expect(container.querySelector('[data-span-detail-drawer]')?.textContent).toContain('UpstreamTimeoutError');
+    await click('Events & Logs (1)');
+    expect(container.querySelector('[data-span-detail-drawer]')?.textContent).toContain('http.gateway_timeout');
+  });
+
+  it('renders Isometric↔Flat TimedSequence, ArchitectureMap, ApiDiff, DepDiff, PipelineDag, and ServiceWiringDiff', async () => {
+    const md = [
+      fence('gitspace-ui TimedSequence', JSON.stringify({
+        title: 'Transfer sequence',
+        actors: [{ id: 'a', label: 'Caller', kind: 'app' }, { id: 'b', label: 'Core', kind: 'data' }],
+        messages: [{ from: 'a', to: 'b', label: 'POST /transfers', startMs: 10, durationMs: 90, change: 'added', detail: 'Idempotent transfer' }],
+      })),
+      fence('gitspace-ui ArchitectureMap', JSON.stringify({
+        title: 'Queue split',
+        nodes: [{ id: 'gw', label: '@shelf/api-gateway', kind: 'service', status: 'modified' }, { id: 'q', label: '@shelf/queue', kind: 'worker', status: 'added' }],
+        edges: [{ from: 'gw', to: 'q', status: 'added' }],
+      })),
+      fence('gitspace-ui ApiDiff', JSON.stringify({
+        title: 'Payments API',
+        packageName: '@shelf/payments',
+        declarations: [
+          { name: 'isDeclined', status: 'removed', breaking: true, signature: 'isDeclined(error: unknown): boolean', migration: { before: 'isDeclined(e)', after: 'failureCode(e) === "declined"' } },
+          { name: 'charge', status: 'modified', breaking: false, before: 'charge(id: string): Promise<void>', after: 'charge(id: string, signal?: AbortSignal): Promise<void>' },
+        ],
+      })),
+      fence('gitspace-ui DepDiff', JSON.stringify({
+        title: 'React 19',
+        nodes: [{ id: 'app', label: '@shelf/storefront', kind: 'app' }, { id: 'r', label: 'react', kind: 'package', previousVersion: '18.3.1', version: '19.2.4', status: 'major' }],
+        edges: [{ from: 'app', to: 'r', status: 'upgraded' }],
+      })),
+      fence('gitspace-ui PipelineDag', JSON.stringify({
+        title: 'CI split',
+        jobs: [{ id: 'b', label: 'fast-build', kind: 'build' }, { id: 't', label: 'test-sharded', kind: 'test', status: 'added', shards: 8, needs: ['b'] }],
+      })),
+      fence('gitspace-ui ServiceWiringDiff', JSON.stringify({
+        title: 'Router split',
+        services: [{ id: 'h', label: 'CheckoutHandler', lifetime: 'transient', status: 'modified', dropped: ['ILegacy'], gained: ['IOrderService'] }, { id: 'br', label: 'OrderService', lifetime: 'scoped', status: 'added' }],
+        edges: [{ from: 'h', to: 'br', status: 'added' }],
+      })),
+    ].join('\n\n');
+    await render(<GitSpaceMarkdown>{md}</GitSpaceMarkdown>);
+    await waitFor(() => container.querySelector('[data-block-type="ServiceWiringDiff"]') !== null);
+    expect(container.textContent).not.toContain('could not be drawn');
+    expect(container.textContent).toContain('Transfer sequence');
+    expect(container.textContent).toContain('@shelf/queue');
+    expect(container.textContent).toContain('isDeclined');
+    expect(container.textContent).toContain('AbortSignal');
+    expect(container.textContent).toContain('18.3.1 → 19.2.4');
+    expect(container.textContent).toContain('test-sharded');
+    expect(container.textContent).toContain('OrderService');
+    // Toggle Isometric 3D -> Flat 2D on ArchitectureMap and verify clean redraw
+    const flatBtn = container.querySelector('[data-block-type="ArchitectureMap"] button:nth-of-type(2)') as HTMLButtonElement | null;
+    expect(flatBtn?.textContent).toBe('Flat 2D');
+    await act(async () => { flatBtn?.click(); });
+    expect(container.querySelector('[data-block-type="ArchitectureMap"]')?.textContent).toContain('View: Flat 2D');
   });
 });
