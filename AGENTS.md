@@ -30,6 +30,13 @@ This account release flow governs tenant source deployments.
   source workspace, release, targets, and observed result. A successful build
   or accepted launch is not proof that the tenant runs the new code.
 
+## Keep GitSpace tenant- and company-agnostic
+
+`gitspace.sh` is a multi-tenant product. Never hardcode any single company's or repository's workflow, review rubric, PR label convention, environment naming, or internal tooling into GitSpace's built-in agents, default skills, phase addenda, or worker prompts.
+
+- Put **generic, reusable primitives** in `gitspace.sh` (e.g. `slack_post`, per-project review instructions, project skills, automations, generic hooks).
+- Put **company- or repo-specific policy** (PR review rubrics, evidence checklists, preview-label rules, Slack channel conventions, internal URLs) in that project's own **Project Skills**, **Project Environment instructions**, or **Project Automations** — never in `gitspace.sh`.
+
 ## Platform and tenant split
 
 Accounts upgrade their own GitSpace through releases; anything in the platform (`packages/platform`, the platform
