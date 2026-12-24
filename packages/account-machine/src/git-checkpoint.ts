@@ -288,8 +288,8 @@ export async function restoreGitIntermediateCheckpoint(input: {
   }
   await runGit(input.repositoryPath, ['read-tree', '--reset', '-u', input.checkpoint.worktreeCommit], { env: { GIT_LFS_SKIP_SMUDGE: '1' }, signal });
   await runGit(input.repositoryPath, ['read-tree', input.checkpoint.indexCommit], { signal });
-  await checkoutGitLfs(input.repositoryPath, input.checkpoint.worktreeCommit, undefined, signal);
-  await gitLfsRestoreReceipt(input.repositoryPath, await restoredGitLfsPaths(input.repositoryPath, input.checkpoint.worktreeCommit, input.checkpoint.lfs, signal));
+  const leftAsPointers = await checkoutGitLfs(input.repositoryPath, input.checkpoint.worktreeCommit, undefined, signal);
+  await gitLfsRestoreReceipt(input.repositoryPath, await restoredGitLfsPaths(input.repositoryPath, input.checkpoint.worktreeCommit, input.checkpoint.lfs, signal, leftAsPointers));
   await saveGitCacheBase(input.repositoryPath, await completeGitCheckpoint(input.repositoryPath, input.checkpoint, signal));
 }
 

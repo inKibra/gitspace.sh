@@ -1082,7 +1082,13 @@ export async function createMachineExecutor(options: {
                 }
               }
               await hydrateGitLfs(path, [repoSource.commit], restore?.lfs, await lfs?.read(grant, target), signal);
-              await checkoutGitLfs(path, repoSource.commit, undefined, signal);
+              const leftAsPointers = await checkoutGitLfs(path, repoSource.commit, undefined, signal);
+              if (leftAsPointers.length > 0) {
+                const existing = await gitLfsRestoreReceipt(path, 'read') ?? [];
+                const merged = new Map(existing.map(item => [item.path, item]));
+                for (const pointerPath of leftAsPointers) merged.set(pointerPath, { path: pointerPath, outcome: 'pointer' });
+                await gitLfsRestoreReceipt(path, [...merged.values()].sort((a, b) => a.path.localeCompare(b.path)));
+              }
             },
             submoduleEnvironment: (path: string) => options.originEnvironment(grant, { repo: target.repo, root: path }),
             originCache: originCachePath(options.environmentRoot, attachment.projectId, extraRepoId(grant, target)),
