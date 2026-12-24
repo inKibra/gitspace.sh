@@ -108,12 +108,22 @@ it('publishes heldBack transitions even when sanitized trees are identical', asy
   expect(held.indexTree).toBe(clean.indexTree); expect(held.worktreeTree).toBe(clean.worktreeTree); expect(publications).toEqual([clean, held]);
 });
 
-it('hydrates R2 on handoff and rejects missing objects before changing the target checkout', async () => {
+it('leaves missing objects as pointers without aborting restore, never captures left pointers as changes, and hydrates when R2 is available', async () => {
   const f = fixture(); writeFileSync(join(f.root, 'asset.bin'), 'held edit'); const checkpoint = await f.capture(1);
   const target = mkdtempSync(join(tmpdir(), 'gitspace-lfs-target-')); roots.push(target); git(target, 'init', '-b', 'untouched');
   git(target, 'fetch', f.root, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
-  await expect(restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint, branch: 'main', lfs: { ...f.lfs, store: { has: async () => false, get: async () => null } } })).rejects.toThrow('Missing Git LFS object');
-  expect(git(target, 'symbolic-ref', 'HEAD')).toBe('refs/heads/untouched'); expect(existsSync(join(target, 'asset.bin'))).toBe(false);
+  const emptyLfs = { ...f.lfs, store: { has: async () => false, get: async () => null, put: async () => { throw new Error('must not upload pointer bytes'); } } };
+  await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint, branch: 'main', lfs: emptyLfs });
+  expect(git(target, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
+  expect(readFileSync(join(target, 'asset.bin'), 'utf8')).toBe(f.base.text);
+  expect(JSON.parse(readFileSync(join(target, '.git/gitspace-lfs-restored.json'), 'utf8'))).toEqual([{ path: 'asset.bin', outcome: 'pointer' }]);
+
+  // Capturing after a restore that left a pointer must not treat that pointer as modified, held back, or uploadable content.
+  const recaptured = await createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'space', revision: 2, lfs: emptyLfs });
+  expect(recaptured.worktreeTree).toBe(checkpoint.worktreeTree);
+  expect(recaptured.lfs?.heldBack).toEqual([]);
+
+  // Restoring again once R2 has the object hydrates it to real bytes and reports committed.
   await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint, branch: 'main', lfs: f.lfs });
   expect(readFileSync(join(target, '.git/lfs/objects', f.base.object.oid.slice(0, 2), f.base.object.oid.slice(2, 4), f.base.object.oid))).toEqual(Buffer.from(f.base.bytes));
   expect(await restoredGitLfsPaths(target, checkpoint.worktreeCommit, checkpoint.lfs)).toEqual([{ path: 'asset.bin', outcome: 'committed' }]);
