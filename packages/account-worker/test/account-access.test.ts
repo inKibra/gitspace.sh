@@ -106,9 +106,13 @@ it('keeps signed machine lifecycle mutations scoped and unable to self-approve e
   expect((await space.getLifecycleState(spaceIdentity)).approvals).toEqual([]);
   const foreign = await request('project.environment.get', { projectId, spaceId: 'another-project-workspace' });
   expect(await foreign.json()).toMatchObject({ status: 'error' });
-  const saved = await request('project.environment.mutate', { projectId, spaceId, input: { op: 'value', scope: 'global', name: 'REGION', value: 'west' } });
-  expect(await saved.json()).toMatchObject({ status: 'ok', value: { values: { global: { REGION: 'west' } } } });
-  expect(await env.USER_PROJECTS.getByName(fixture.userId).getEnvironmentValues()).toEqual({ REGION: 'west' });
+  await env.USER_PROJECTS.getByName(fixture.userId).setEnvironmentValue('REGION', 'west');
+  for (const scope of ['global', 'project', 'workspace']) {
+    const refused = await request('project.environment.mutate', { projectId, spaceId, input: { op: 'value', scope, name: 'REGION', value: 'east' } });
+    expect(await refused.json(), scope).toMatchObject({ status: 'error' });
+  }
+  const read = await request('project.environment.get', { projectId, spaceId });
+  expect(await read.json()).toMatchObject({ status: 'ok', value: { values: { global: { REGION: 'west' }, project: {}, workspace: {} } } });
   await env.FLEET_CATALOG.getByName(fixture.userId).putMachine({ id: 'machine', label: 'Machine', kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: '/rpc', notes: '', lifecycleRevision: 1, operationId: null, error: null });
   const stale = await request('project.environment.mutate', { projectId, spaceId, input: { op: 'claim', runId: 'stale', phase: 'workspace/materialize', profile: 'base', executionHashes: [], generation: 99, rerun: false } });
   expect(await stale.json()).toMatchObject({ status: 'error' });

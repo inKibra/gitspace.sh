@@ -2275,6 +2275,26 @@ describe('the account policy by account role', () => {
     expect((await skillIn(admin, 'personal', 'space-chain')).revision).toBe(1);
   });
 
+  it('lets Owners and Admins set and delete a team value, which every project inherits, and refuses a Member, a project\'s Lead included', async () => {
+    const owner = await account();
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin');
+    const lead = await person('member');
+    const projects = env.USER_PROJECTS.getByName(owner.userId);
+    await projects.putProjectMember({ projectId, principalId: lead.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: owner.userId });
+    expect(parse((await call(admin, 'configuration.values.put', { scope: 'global', name: 'REGION', value: 'west' })).text)).toMatchObject({ status: 'ok', value: { global: { REGION: 'west' } } });
+    const forbidden = refusal('Your team role (Member) can\'t manage team secrets');
+    for (const target of [{}, { projectId }]) {
+      expect(await call(lead, 'configuration.values.put', { scope: 'global', ...target, name: 'REGION', value: 'east' })).toEqual(forbidden);
+      expect(await call(lead, 'configuration.values.delete', { scope: 'global', ...target, name: 'REGION' })).toEqual(forbidden);
+    }
+    expect(await call(lead, 'environment.putValue', { spaceId, scope: 'global', name: 'REGION', value: 'east' })).toEqual(forbidden);
+    expect(await call(lead, 'environment.deleteValue', { spaceId, scope: 'global', name: 'REGION' })).toEqual(forbidden);
+    expect(await projects.getEnvironmentValues()).toEqual({ REGION: 'west' });
+    // The project's own value stays its Lead's.
+    expect(parse((await call(lead, 'configuration.values.put', { scope: 'project', projectId, name: 'REGION', value: 'north' })).text)).toMatchObject({ status: 'ok', value: { project: { REGION: 'north' } } });
+  });
+
   it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and the team still signs in subscriptions', async () => {
     const owner = await account();
     const member = await person('member');

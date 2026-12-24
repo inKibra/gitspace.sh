@@ -6858,14 +6858,9 @@ const worker = {
                   machineOnline: machine?.state === 'online' && machine.desiredState === 'online',
                   attachment,
                 });
-                if (input.op === 'value' && input.scope === 'global') {
-                  await projects.setEnvironmentValue(input.name, input.value);
-                  state = await space.getLifecycleState(identity);
-                } else {
-                  const result = await space.mutateLifecycleState(identity, input, { machineId: body.machineId, actorId: body.machineId, kind: 'machine', lifecycleControl: false, ...(input.op === 'claim' && input.attachment && attachment ? { attachment: input.attachment } : {}) });
-                  if (result.status === 'error') return Response.json({ status: 'error', error: result.failure }, { status: 409 });
-                  state = result.state;
-                }
+                const result = await space.mutateLifecycleState(identity, input, { machineId: body.machineId, actorId: body.machineId, kind: 'machine', lifecycleControl: false, ...(input.op === 'claim' && input.attachment && attachment ? { attachment: input.attachment } : {}) });
+                if (result.status === 'error') return Response.json({ status: 'error', error: result.failure }, { status: 409 });
+                state = result.state;
               }
               state.values.global = await projects.getEnvironmentValues();
               value = state;

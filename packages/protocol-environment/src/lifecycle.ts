@@ -71,11 +71,14 @@ export function skippedInteractiveScriptLine(script: string): string {
   return `skipped: ${script} needs a terminal; run setup from a terminal to execute it`;
 }
 
+/** What a machine may change in an environment's lifecycle state: it claims and reports runs. Approvals, interrupting a
+ * run and environment values are people's, whose role the account checks; a machine's key names no person. */
 export function authorizeLifecycleMachineMutation(input: LifecycleMutation, facts: {
   machineId: string; projectId: string; machineOnline: boolean;
   attachment?: { attachmentId: string; generation: number; machineId: string; projectId: string; workspaceId: string; state: string } | null;
 }): void {
   if (input.op === 'approval' || input.op === 'interrupt') throw new EnvironmentError('PermissionDenied', 'Execution approval and interrupting a run require account lifecycle control');
+  if (input.op === 'value') throw new EnvironmentError('PermissionDenied', 'A machine does not set environment values; a person sets them in GitSpace');
   if (input.op !== 'claim') return;
   if (!facts.machineOnline) throw new EnvironmentError('RunnerUnavailable', 'Lifecycle execution requires an online authorized machine', { machineId: facts.machineId });
   if (input.attachment) {

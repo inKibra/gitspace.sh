@@ -933,6 +933,13 @@ const MachineInput = z.object({ machineId: z.string() });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
 const ScriptScopeInput = z.object({ scope: z.enum(['team', 'project', 'personal']) });
 const SkillScopeInput = z.object({ scope: skillListScopeSchema });
+const TeamValueInput = z.object({ scope: z.literal('global') });
+/** The calls that change an environment value: a project's or a workspace's by the table's project action, the team's
+ * (`scope: 'global'`), which every project inherits, by Owners and Admins (`account.credentials`). A team value names no
+ * project, so no project action would be checked. */
+const VALUE_PROCEDURES: Readonly<Record<string, true>> = {
+  'configuration.values.put': true, 'configuration.values.delete': true, 'environment.putValue': true, 'environment.deleteValue': true,
+} satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 /** The script procedures whose policy is their input scope's (`SCRIPT_SCOPE_POLICY`). */
 const SCRIPT_SCOPE_PROCEDURES: Readonly<Record<string, true>> = {
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.revoke': true, 'scripts.edit': true,
@@ -980,6 +987,7 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
     return parsed.data.change?.kind === 'shellForbidden' ? SECRET_RULE_POLICY.shellForbidden : SECRET_RULE_POLICY[parsed.data.scope].set;
   }
   if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
+  if (Object.hasOwn(VALUE_PROCEDURES, path) && TeamValueInput.safeParse(input).success) return { account: 'account.credentials' };
   if (path === 'skills.list' || path === 'skills.update') {
     const parsed = SkillScopeInput.safeParse(input);
     if (parsed.success) return SKILL_SCOPE_POLICY[parsed.data.scope][path === 'skills.list' ? 'list' : 'update'];
