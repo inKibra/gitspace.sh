@@ -243,6 +243,8 @@ export interface GitSpaceShellProps {
   onOpenSettings?: (page?: SettingsPageId) => void;
   onNavigateView?: (view: AppView) => void;
   skills?: readonly SkillView[];
+  /** Opens the Inspector docked beside the conversation on first render. */
+  defaultInspectorOpen?: boolean;
   /** `guideSection`: open the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
   renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | undefined, resource: ResourceRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }) => ReactNode;
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
@@ -938,7 +940,7 @@ export function GitSpaceShell(props: GitSpaceShellProps) {
   return <Toasts><StackToasts><Shell {...props} /></StackToasts></Toasts>;
 }
 
-function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
+function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent, turns, transcript, history, transport, runtimeSummary, machines = [], onSend, draft, artifactUpload, sessionCommand, resolveResourceFile, sessionControls, controlsError, onRetryControls, onRetryAgent, onContinueAgent, onSetWorkspacePhase, onUpdateBase, projectOperation, sendPending = false, sendError, onSelectWorkspace, onSelectProject, onArchiveWorkspace, onCreateProject, onCreateWorkspace, onOpenSettings, onNavigateView, terminals, skills, defaultInspectorOpen = false, renderInspector, renderEnvironmentStatus, chatter, handle: handleMenu, notes, noteBar, providers, deployment, access }: GitSpaceShellProps) {
   const accountSidebar = useContext(AccountSidebarContext);
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
@@ -948,7 +950,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const linked = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search);
   const capturing = linked?.has('capture') ?? false;
   const environmentLinked = linked?.get('panel') === 'environment';
-  const [inspectorOpen, setInspectorOpen] = useState(capturing || environmentLinked);
+  const [inspectorOpen, setInspectorOpen] = useState(capturing || environmentLinked || defaultInspectorOpen);
   /** The Inspector in the conversation's place, its tab strip on top; Escape or "Back to conversation" returns. */
   const [inspectorFull, setInspectorFull] = useState(false);
   const [inspectorSection, setInspectorSection] = useState<'environment' | 'browser' | 'goal' | undefined>(capturing ? 'browser' : environmentLinked ? 'environment' : undefined);

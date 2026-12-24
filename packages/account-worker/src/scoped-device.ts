@@ -112,6 +112,14 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'inspector.availability': spaceTarget,
   'inspector.overview': spaceIdTarget,
   'inspector.journal.list': spaceIdTarget,
+  'inspector.traces.list': workspaceTarget,
+  'inspector.traces.bootstrap': (input) => {
+    if (!input || typeof input !== 'object') return null;
+    const rec = input as { projectId?: unknown; workspaceId?: unknown };
+    const projects = typeof rec.projectId === 'string' ? [rec.projectId] : [];
+    const workspaces = typeof rec.workspaceId === 'string' ? [rec.workspaceId] : [];
+    return projects.length || workspaces.length ? { projects, workspaces } : null;
+  },
   'inspector.review.list': spaceIdTarget,
   'inspector.guide.get': spaceIdTarget,
   'inspector.guide.diff': spaceIdTarget,

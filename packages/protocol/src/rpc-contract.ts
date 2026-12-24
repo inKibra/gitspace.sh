@@ -98,6 +98,12 @@ import { SkillListScopeCodec, SkillUpdateCodec, SkillViewCodec } from './skills-
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
 import { CreditsViewSchema } from './credits.js';
 import {
+  listSyncedTracesInputSchema,
+  syncedTraceRecordSchema,
+  traceBootstrapInputSchema,
+  traceBootstrapOutputSchema,
+} from './trace-sync.js';
+import {
   ComposioPluginAuthorizationViewCodec,
   ComposioPluginCatalogViewCodec,
   ComposioPluginToolViewCodec,
@@ -3871,6 +3877,20 @@ export const inspectorJournalContract = gitspaceRpc
   .errors(inspectorReadErrors)
   .query();
 
+export const inspectorTracesBootstrapContract = gitspaceRpc
+  .procedure()
+  .input(runtimeWire(traceBootstrapInputSchema, 'gitspace/trace-bootstrap-input/v1'))
+  .output(runtimeWire(traceBootstrapOutputSchema, 'gitspace/trace-bootstrap-output/v1'))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+export const inspectorTracesListContract = gitspaceRpc
+  .procedure()
+  .input(runtimeWire(listSyncedTracesInputSchema, 'gitspace/list-synced-traces-input/v1'))
+  .output(runtimeWire(z.array(syncedTraceRecordSchema), 'gitspace/synced-trace-records/v1'))
+  .errors(inspectorReadErrors)
+  .query();
+
 export const inspectorReviewThreadsContract = gitspaceRpc
   .procedure()
   .input(inspectorSpaceRequestCodec)
@@ -4673,6 +4693,10 @@ export const gitspaceContract = gitspaceRpc.contract({
       startPhase: inspectorStartJournalPhaseContract,
       endPhase: inspectorEndJournalPhaseContract,
       append: inspectorAppendJournalEntryContract,
+    },
+    traces: {
+      bootstrap: inspectorTracesBootstrapContract,
+      list: inspectorTracesListContract,
     },
     guide: {
       put: inspectorPutChangeGuideContract,

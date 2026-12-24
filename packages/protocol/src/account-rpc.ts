@@ -315,6 +315,8 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'inspector.journal.startPhase': 'cloud',
   'inspector.journal.endPhase': 'cloud',
   'inspector.journal.append': 'cloud',
+  'inspector.traces.bootstrap': 'cloud',
+  'inspector.traces.list': 'cloud',
   'inspector.guide.put': 'cloud',
   'inspector.guide.putSection': 'cloud',
   'inspector.guide.removeSection': 'cloud',

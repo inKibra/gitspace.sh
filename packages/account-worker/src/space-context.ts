@@ -74,6 +74,7 @@ import {
   type WorkflowView,
 } from '@gitspace/protocol/inspector-contract';
 import { extractBlocks, mapBlockColours, validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
+import { syncedTraceRecordSchema, type SyncedTraceRecord } from '@gitspace/protocol/trace-sync';
 import { BOARD_JOURNAL_ENTRIES, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import type { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
@@ -835,6 +836,82 @@ export class SpaceContextDO extends BudgetedDurableObject {
       ALTER TABLE inspector_guide_reviewer_state ADD COLUMN state_commits TEXT;
       INSERT INTO _inspector_schema_migrations (version, applied_at) VALUES (6, datetime('now'));
     `));
+    if (version < 7) this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(`
+      CREATE TABLE inspector_synced_traces (
+        trace_id TEXT PRIMARY KEY,
+        anchor_kind TEXT NOT NULL CHECK (anchor_kind IN ('commit', 'note')),
+        anchor_key TEXT NOT NULL,
+        source_cli TEXT NOT NULL,
+        author_id TEXT NOT NULL,
+        journal_entry_id TEXT,
+        value_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX inspector_synced_traces_by_anchor ON inspector_synced_traces (anchor_kind, anchor_key, created_at);
+      INSERT INTO _inspector_schema_migrations (version, applied_at) VALUES (7, datetime('now'));
+    `));
+  }
+
+  async putSyncedTrace(identity: InspectorIdentity, raw: SyncedTraceRecord): Promise<SyncedTraceRecord> {
+    const id = this.requireIdentity(identity);
+    const record = syncedTraceRecordSchema.parse({ ...raw, projectId: id.projectId, spaceId: id.spaceId });
+    const anchorKey = record.anchor.kind === 'commit' ? record.anchor.sha : record.anchor.noteId;
+    const journalEntryId = record.journalEntryId ?? `trace-${record.id}`;
+    const shortLabel = record.anchor.kind === 'commit' ? `Commit ${record.anchor.sha.slice(0, 7)} · ${record.anchor.message}` : `Note · ${record.anchor.label}`;
+    const scrubNote = `${record.turns.length} turn${record.turns.length === 1 ? '' : 's'} synced (${record.scrubReceipt.scrubbedCount} scrubbed, ${record.scrubReceipt.droppedFileReads} file reads omitted)`;
+    const existing = this.ctx.storage.sql.exec<{ journal_entry_id: string | null }>(
+      'SELECT journal_entry_id FROM inspector_synced_traces WHERE trace_id = ?',
+      record.id,
+    ).toArray()[0];
+
+    let storedJournalId = existing?.journal_entry_id ?? null;
+    if (!storedJournalId) {
+      const entry = this.appendJournalEntry({
+        ...id,
+        id: journalEntryId,
+        kind: 'narrative',
+        phase: 'code',
+        title: shortLabel.slice(0, 200),
+        body: `Synced from **${record.authorLabel}** (${record.authProof}). ${scrubNote}.`,
+        outcome: record.turns.at(-1)?.assistant?.slice(0, 280) ?? null,
+        decisions: [],
+        evidence: [],
+        createdBy: `${record.authorId}:${record.sourceCli}`.replace(/[^A-Za-z0-9._:-]/gu, '-'),
+      });
+      // Link phase_run_id to record.id so JournalSurface renders the direct "Open transcript ↗" action
+      this.ctx.storage.sql.exec('UPDATE inspector_journal_entries SET phase_run_id = ? WHERE entry_id = ?', record.id, entry.id);
+      storedJournalId = entry.id;
+    }
+
+    const stored: SyncedTraceRecord = { ...record, journalEntryId: storedJournalId };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO inspector_synced_traces (trace_id, anchor_kind, anchor_key, source_cli, author_id, journal_entry_id, value_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(trace_id) DO UPDATE SET value_json = excluded.value_json, journal_entry_id = excluded.journal_entry_id, created_at = excluded.created_at`,
+      stored.id,
+      stored.anchor.kind,
+      anchorKey,
+      stored.sourceCli,
+      stored.authorId,
+      stored.journalEntryId,
+      JSON.stringify(stored),
+      stored.createdAt,
+    );
+    this.bump();
+    return stored;
+  }
+
+  async listSyncedTraces(identity: InspectorIdentity, commitSha?: string): Promise<SyncedTraceRecord[]> {
+    this.requireIdentity(identity);
+    const rows = commitSha
+      ? this.ctx.storage.sql.exec<{ value_json: string }>(
+        "SELECT value_json FROM inspector_synced_traces WHERE anchor_kind = 'commit' AND anchor_key LIKE ? ORDER BY created_at ASC",
+        `${commitSha}%`,
+      ).toArray()
+      : this.ctx.storage.sql.exec<{ value_json: string }>(
+        'SELECT value_json FROM inspector_synced_traces ORDER BY created_at ASC',
+      ).toArray();
+    return rows.map((row) => parseJson(syncedTraceRecordSchema, row.value_json));
   }
 
   private migrateToSecond(version: number): void {

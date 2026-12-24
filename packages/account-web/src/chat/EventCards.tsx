@@ -2,7 +2,7 @@ import type { TranscriptItem, WorkspaceReportBlock } from '@gitspace/blocks';
 import { automationEventCount, type AutomationMessage, type AutomationMessageEvent } from '@gitspace/protocol/automations-contract';
 import { Button, badgeColors, useShape } from '@gitspace/ui';
 import { ArrowUpRight, ChevronDown, ChevronRight, Globe02, MessageChatCircle, MessageQuestionCircle, Server01, Terminal, Users01, Zap } from '@untitledui/icons';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useState, type CSSProperties, type ReactNode } from 'react';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { automationsUrl, navigateProductUrl, setProductRoute } from '../routes.js';
 import { JsonTree } from './JsonTree.js';
@@ -197,6 +197,74 @@ function AutomationEventRow({ event }: { event: AutomationMessageEvent }) {
     </span>
     {event.text ? <FoldedMarkdown text={event.text} /> : null}
   </li>;
+}
+
+export interface OutsideSyncNotice {
+  transcriptId: string;
+  anchorKind: 'commit' | 'note';
+  anchorLabel: string;
+  author: string;
+  tool: string;
+  summary: string;
+  tone?: 'blue' | 'violet' | 'green' | 'amber';
+}
+
+const OUTSIDE_SYNC_PREFIX = '<!--gitspace:outside-sync:';
+const OUTSIDE_SYNC_SUFFIX = '-->';
+
+export const OutsideJournalOpenContext = createContext<((journalEntryId: string) => void) | null>(null);
+
+export function formatOutsideSyncNotice(notice: OutsideSyncNotice): string {
+  return `${OUTSIDE_SYNC_PREFIX}${JSON.stringify(notice)}${OUTSIDE_SYNC_SUFFIX}`;
+}
+
+export function parseOutsideSyncNotice(text: string): OutsideSyncNotice | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(OUTSIDE_SYNC_PREFIX) || !trimmed.endsWith(OUTSIDE_SYNC_SUFFIX)) return null;
+  try {
+    const parsed = JSON.parse(trimmed.slice(OUTSIDE_SYNC_PREFIX.length, -OUTSIDE_SYNC_SUFFIX.length)) as Partial<OutsideSyncNotice>;
+    if (typeof parsed.author !== 'string' || typeof parsed.tool !== 'string' || typeof parsed.summary !== 'string') return null;
+    return {
+      transcriptId: typeof parsed.transcriptId === 'string' ? parsed.transcriptId : '',
+      anchorKind: parsed.anchorKind === 'note' ? 'note' : 'commit',
+      anchorLabel: typeof parsed.anchorLabel === 'string' ? parsed.anchorLabel : '',
+      author: parsed.author,
+      tool: parsed.tool,
+      summary: parsed.summary,
+      tone: parsed.tone,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Single-line passive breadcrumb (same visual weight as WorkspaceReportRow) anchored to a git commit or note. */
+export function OutsideSyncRow({ notice, at }: { notice: OutsideSyncNotice; at?: string }) {
+  const openTranscript = useContext(OutsideJournalOpenContext);
+  const color = badgeColors[notice.tone ?? 'blue'];
+  return <div className="min-w-0 text-caption text-muted-foreground" data-outside-sync={notice.transcriptId}>
+    <div className="flex min-h-6 min-w-0 items-center gap-2">
+      <span className="status-dot" style={{ color }} aria-hidden />
+      <span className="shrink-0 font-medium text-foreground">{notice.author} ({notice.tool})</span>
+      {notice.anchorLabel ? (
+        <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground">
+          {notice.anchorKind === 'commit' ? notice.anchorLabel : `note · ${notice.anchorLabel}`}
+        </span>
+      ) : null}
+      <span className="min-w-0 truncate">{notice.summary}</span>
+      {openTranscript ? (
+        <button
+          type="button"
+          data-open-transcript={notice.transcriptId}
+          className="inline-flex shrink-0 items-center gap-0.5 text-primary hover:underline"
+          onClick={() => openTranscript(notice.transcriptId)}
+        >
+          Open transcript<ArrowUpRight width={11} height={11} strokeWidth={1.6} />
+        </button>
+      ) : null}
+      <ItemTime at={at} className="ml-auto shrink-0" />
+    </div>
+  </div>;
 }
 
 const AUTOMATION_SOURCE_TAG: Record<AutomationMessage['source'], string> = {

@@ -36,7 +36,7 @@ import { JournalSurface } from './JournalSurface.js';
 import { OpenFilesLayout, OpenFilesStrip, closeInStrip, fromRepository, openInStrip, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
 import { entitySection } from '../comments/document-notes.js';
 
-export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'issues' | 'usage' | 'guide' | 'journal';
+export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
   sessionId: string | null;
   report: SessionUsageReport | null;
@@ -77,6 +77,14 @@ export interface InspectorProps {
   threads: readonly ReviewThreadView[];
   services: readonly ServiceView[];
   runtimeServices?: ReactNode;
+  /** Optional Workspace Mail surface and badge count. */
+  mail?: ReactNode;
+  mailCount?: number;
+  /** Optional synced commit/note transcript viewer shown inside the Journal tab (keeping the Inspector tab bar mounted). */
+  journalTranscript?: ReactNode;
+  onOpenJournalTranscript?(transcriptId: string): void;
+  /** Forces the Inspector to focus Journal when triggered from outside (e.g. Main Chat commit breadcrumb). */
+  journalFocusSerial?: number;
   /** The workspace's issue topics in Chatter and the actions on them. */
   issues?: IssuesViewProps;
   subagents: readonly (ExecutionBlock | RuntimeSideAgentBlock)[];
@@ -139,6 +147,7 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
   { id: 'artifacts', label: 'Drive' },
   { id: 'browser', label: 'Browser' },
   { id: 'services', label: 'Services' },
+  { id: 'mail', label: 'Mail' },
   { id: 'environment', label: 'Environment' },
   { id: 'agents', label: 'Agent setup' },
   { id: 'subagents', label: 'Subagents' },
@@ -146,7 +155,6 @@ const permanentTabs: ReadonlyArray<{ id: InspectorPermanentView; label: string }
   { id: 'issues', label: 'Issues' },
   { id: 'journal', label: 'Journal' },
 ];
-const agentSetupTabIndex = permanentTabs.findIndex((tab) => tab.id === 'agents');
 /** Files and Drive stay mounted once opened, hidden while another tab shows or a file replaces their browser: the
  * tree's open folders, the drive's folder, filter and sort, and both scroll positions survive opening a file. */
 const keptMounted: Partial<Record<InspectorPermanentView, true>> = { files: true, artifacts: true };
@@ -192,6 +200,7 @@ export function Inspector(props: InspectorProps) {
   const [view, setView] = useState<InspectorPermanentView>(props.initialView ?? 'goal');
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
   useEffect(() => { if (props.initialView) setView(props.initialView); }, [props.initialView]);
+  useEffect(() => { if (props.journalFocusSerial) setView('journal'); }, [props.journalFocusSerial]);
   const [opened, setOpened] = useState<ReadonlySet<InspectorPermanentView>>(() => new Set());
   useEffect(() => { if (keptMounted[view]) setOpened((current) => current.has(view) ? current : new Set([...current, view])); }, [view]);
   const [openFiles, setOpenFiles] = useState<OpenFiles>({ items: [], active: null, viewing: false });
@@ -366,7 +375,8 @@ export function Inspector(props: InspectorProps) {
     void loadArtifact(reference);
   }, [props.driveFocus?.serial, artifacts]);
   const chooseMode = (mode: RepositoryMode): void => { if (!activeDocument || activeDocument.kind !== 'file') return; setFileModes((current) => ({ ...current, [activeDocument.id]: mode })); if (mode === 'current') props.onRequestRepositoryFile(activeDocument.target, mode); else props.onRequestRepositoryDiff(activeDocument.target, mode); };
-  const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
+  const visibleTabs = useMemo(() => permanentTabs.filter((tab) => tab.id !== 'mail' || props.mail !== undefined), [props.mail]);
+  const counts: Partial<Record<InspectorPermanentView, number>> = { browser: props.browserCount || undefined, subagents: props.subagents.length, files: props.repositoryEntries.filter((entry) => entry.kind === 'file' && entry.status !== 'clean').length, artifacts: artifacts.length, services: props.runtimeServices === undefined ? props.services.length : undefined, mail: props.mailCount || undefined, issues: props.issues ? openIssueCount(props.issues.issues) : undefined };
   for (const tab of permanentTabs) if (props.sectionErrors?.[tab.id] && !props.sectionErrors[tab.id]!.retained) delete counts[tab.id];
   useToasts(props.loading || props.error ? [] : permanentTabs.map((tab): Toast | null => {
     const failure = props.sectionErrors?.[tab.id];
@@ -486,6 +496,7 @@ export function Inspector(props: InspectorProps) {
         }}
       /> : <Padded><EmptyState icon={ic(Archive, 22)} title="Drive unavailable" description="This view has no drive to show." /></Padded>);
       case 'services': return props.runtimeServices ?? <ServicesSurface services={props.services} onOpenTerminal={(name) => props.onOpenServiceTerminal?.(name)} onStart={props.onStartService} onStop={props.onStopService} />;
+      case 'mail': return props.mail ?? null;
       case 'issues': return props.issues ? <IssuesView {...props.issues} /> : <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Issues unavailable" description="This view has no workspace issues to show." /></Padded>;
       case 'usage': return <UsageView sessionId={props.usage.sessionId} report={props.usage.report} status={props.usage.status} error={props.usage.error} onLoad={props.usage.load} onRefresh={props.usage.refresh} providerUsage={props.usage.providerUsage} />;
       case 'guide': return <><ChangeGuideSurface
@@ -521,15 +532,18 @@ export function Inspector(props: InspectorProps) {
         revisions={props.guideRevisions}
         focusSection={guideFocus}
       />{threadPanel}</>;
-      default: return <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} /></div>;
+      default: return props.journalTranscript
+        ? <div className="flex min-h-0 flex-1 flex-col">{props.journalTranscript}</div>
+        : <div className={full ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col' : 'flex min-h-0 flex-1 flex-col'}><JournalSurface entries={props.journalEntries} guide={props.overview.changeGuide} artifactContent={artifactContent} artifactLoad={artifactLoad} artifactErrors={artifactErrors} onLoadArtifact={loadArtifact} onOpenEvidence={openEvidence} onOpenSection={openGuideSection} onOpenTranscript={props.onOpenJournalTranscript} /></div>;
     }
   };
-  const tabIndex = permanentTabs.findIndex((tab) => tab.id === view);
-  const viewLabel = permanentTabs[tabIndex]?.label ?? 'this tab';
+  const tabIndex = visibleTabs.findIndex((tab) => tab.id === view);
+  const visibleAgentSetupTabIndex = visibleTabs.findIndex((tab) => tab.id === 'agents');
+  const viewLabel = visibleTabs[tabIndex]?.label ?? 'this tab';
   let body: ReactNode;
   if (props.loading) body = <div className="flex flex-1 items-center justify-center p-6"><ThinkingIndicator aria-label="Loading Inspector authority state…" /></div>;
   else if (props.error) body = <Padded><EmptyState icon={ic(AlertCircle, 22)} title="Inspector could not load" description={props.error} /></Padded>;
-  else body = permanentTabs.map((tab, index) => {
+  else body = visibleTabs.map((tab, index) => {
     if (tab.id === 'agents') return null;
     const kept = keptMounted[tab.id] === true;
     if (kept && tab.id !== view && !opened.has(tab.id)) return null;
@@ -542,8 +556,8 @@ export function Inspector(props: InspectorProps) {
     {!runtimeAvailable ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
     {props.waitingScripts?.length ? <WaitingScripts scripts={props.waitingScripts} /> : null}
     <div ref={tabStrip} className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-2">
-      <TabsSubtle idPrefix="inspectorTabs" size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = permanentTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
-        {permanentTabs.map((tab, index) => !runtimeAvailable && runtimeViews[tab.id]
+      <TabsSubtle idPrefix="inspectorTabs" size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = visibleTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
+        {visibleTabs.map((tab, index) => !runtimeAvailable && runtimeViews[tab.id]
           ? <Tooltip content={openWorkspaceFirst} key={tab.id}><span><Button variant="ghost" size="compact" role="tab" aria-selected={false} disabled>{tab.label}</Button></span></Tooltip>
           : <TabsSubtleItem index={index} label={counts[tab.id] === undefined ? tab.label : `${tab.label} · ${counts[tab.id]}`} key={tab.id} />)}
       </TabsSubtle>
@@ -553,7 +567,7 @@ export function Inspector(props: InspectorProps) {
       {props.onClose && !full ? <Button variant="ghost" size="icon-compact" type="button" aria-label="Close Inspector" onClick={() => { if (!agentSetupDirty || window.confirm('Close Inspector and discard unsaved agent definition edits?')) props.onClose?.(); }}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </div>
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
-      <div role="tabpanel" id={`inspectorTabs-panel-${agentSetupTabIndex}`} aria-labelledby={`inspectorTabs-tab-${agentSetupTabIndex}`} hidden={view !== 'agents'} className={view === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      <div role="tabpanel" id={`inspectorTabs-panel-${visibleAgentSetupTabIndex}`} aria-labelledby={`inspectorTabs-tab-${visibleAgentSetupTabIndex}`} hidden={view !== 'agents'} className={view === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         {runtimeAvailable ? <AgentSetupView key={props.agentSetup.sessionId} state={props.agentSetup} onDirtyChange={setAgentSetupDirty} /> : <Padded><EmptyState title="Live workspace unavailable" description={openWorkspaceFirst} /></Padded>}
       </div>
       {view !== 'agents' ? body : null}

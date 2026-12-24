@@ -319,7 +319,7 @@ describe('Short-form blocks', () => {
   });
 
   it('refuses an unknown component with the closest names, and an unknown option', () => {
-    expect(validateMarkdownBlocks(`${fence}gitspace-ui CalDiff\n{}\n${fence}`)).toEqual([{ path: 'block 1', message: 'unknown component "CalDiff" in the fence\'s info string; the closest are CallDiff, Diff, Card' }]);
+    expect(validateMarkdownBlocks(`${fence}gitspace-ui CalDiff\n{}\n${fence}`)).toEqual([{ path: 'block 1', message: 'unknown component "CalDiff" in the fence\'s info string; the closest are CallDiff, Diff, ApiDiff' }]);
     expect(validateMarkdownBlocks(`${fence}gitspace-ui Stats required\n{"tiles":[]}\n${fence}`)).toEqual([{ path: 'block 1', message: 'unknown option "required" in the fence\'s info string; after the component it takes id=<id>, ask or ask=required' }]);
   });
 

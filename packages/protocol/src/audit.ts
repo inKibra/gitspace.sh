@@ -471,6 +471,8 @@ export const PROCEDURE_AUDIT = {
   'inspector.journal.startPhase': setting,
   'inspector.journal.endPhase': setting,
   'inspector.journal.append': setting,
+  'inspector.traces.bootstrap': resource,
+  'inspector.traces.list': null,
   'inspector.guide.put': setting,
   'inspector.guide.putSection': setting,
   'inspector.guide.removeSection': setting,

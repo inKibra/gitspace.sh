@@ -15,7 +15,7 @@ import { glyph } from '../glyph.js';
 import { MediaPins } from '../resource-files.js';
 import { AskBlockView, AskSecureInputCall, AskTakeoverCall, EnvironmentCall, McpElicitationCall } from './AskCards.js';
 import { GhostAskCall } from '../ghost/GhostAskCall.js';
-import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, PERMISSION_BADGE, WorkspaceReportRow } from './EventCards.js';
+import { AutomationCard, CompactionRow, EventCard, Notice, NoticeRow, OutsideSyncRow, parseOutsideSyncNotice, PERMISSION_BADGE, WorkspaceReportRow } from './EventCards.js';
 import { Execution, SideAgents } from './ExecutionCard.js';
 import { MessageAttachments, MessageFiles, RichContent, userMessageMarkdown } from './RichContent.js';
 import { ToolCall } from './ToolCall.js';
@@ -92,6 +92,8 @@ function FillSecretCall({ block, state, onStateChange }: { block: ToolCallBlock 
 export function TranscriptItemView({ item, active, onAnswer, state, onStateChange, renderExecutionHistory }: { item: TranscriptItem; active: boolean; onAnswer?: TurnTranscriptProps['onAnswer']; renderExecutionHistory?: ExecutionHistoryRenderer } & ItemInteractionProps) {
   switch (item.type) {
     case 'message': {
+      const outsideSync = item.role === 'user' ? parseOutsideSyncNotice(item.text) : null;
+      if (outsideSync) return <OutsideSyncRow notice={outsideSync} at={item.at} />;
       const automation = item.role === 'user' ? parseAutomationMessage(item.text) : null;
       if (automation) return <AutomationCard message={automation} delivery="turn" at={item.at} />;
       // A sent message names the tabs its pasted share links connected, the captures it mentions (the summaries the

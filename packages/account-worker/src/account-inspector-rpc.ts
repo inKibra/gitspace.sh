@@ -25,6 +25,8 @@ import {
   inspectorRevokeArtifactShareContract,
   inspectorOverviewContract,
   inspectorJournalContract,
+  inspectorTracesBootstrapContract,
+  inspectorTracesListContract,
   inspectorReviewThreadsContract,
   inspectorPutGoalContract,
   inspectorAttachRequirementEvidenceContract,
@@ -61,6 +63,7 @@ import { InspectorConflictError, InspectorStateError } from './space-context.js'
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
+import { createTraceBootstrap } from './trace-sync.js';
 import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, guideState, reviewAnchorContextOf, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
 import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
@@ -788,6 +791,24 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'read Inspector repository diff', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  const bootstrapTraces = server.implement(inspectorTracesBootstrapContract).handler(async ({ input, errors }) => {
+    try {
+      const device = await currentDevice();
+      const authorLabel = device?.label || principalId;
+      return ok(await createTraceBootstrap(env, { authorId: principalId, authorLabel }, input));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'Inspector bootstrapTraces', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const listTraces = server.implement(inspectorTracesListContract).handler(async ({ input, errors }) => {
+    try {
+      const source = await visibleContext(input.workspaceId, input.projectId);
+      return ok(await source.context.listSyncedTraces(source.identity, input.commitSha));
+    } catch (error) {
+      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
+      return err(errors.OperationFailed({ operation: 'Inspector listTraces', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
   return {
     view, transcript, transcriptPage, transcriptContent, availability, overview,
     goal: { put: putGoal, attachEvidence },
@@ -795,6 +816,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     workflow: { put: putWorkflow, waiveGate },
     rubric: { put: putRubric, appendJudgment },
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
+    traces: { bootstrap: bootstrapTraces, list: listTraces },
     guide: {
       put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },

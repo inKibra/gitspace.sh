@@ -739,6 +739,8 @@ export const PROCEDURE_POLICY = {
   'inspector.journal.startPhase': drive,
   'inspector.journal.endPhase': drive,
   'inspector.journal.append': drive,
+  'inspector.traces.bootstrap': visible,
+  'inspector.traces.list': visible,
   'inspector.guide.put': drive,
   'inspector.guide.putSection': drive,
   'inspector.guide.removeSection': drive,

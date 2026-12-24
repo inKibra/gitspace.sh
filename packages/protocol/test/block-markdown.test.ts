@@ -106,6 +106,107 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
   },
   Image: { spec: one('Image', { src: 'drive://workspace/shot.png', alt: 'The board', caption: 'After the fix' }), holds: ['![The board](drive://workspace/shot.png)', '_After the fix_'] },
   Video: { spec: one('Video', { src: 'capture:run-1', alt: 'The replay' }), holds: ['[Video: The replay](capture:run-1)'] },
+  Callout: {
+    spec: one('Callout', { tone: 'warning', title: 'Staging untouched', body: 'Only `dev` changes in this rollout.' }),
+    holds: ['> **[WARNING] Staging untouched**', '> Only `dev` changes in this rollout.'],
+  },
+  HopRace: {
+    spec: one('HopRace', {
+      title: 'Paste latency',
+      unit: 'ms',
+      targetBudget: 13,
+      targetLabel: 'Hex window',
+      lanes: [
+        { id: 'before', label: 'Before', tone: 'before', nodes: ['Textarea', 'Shell'], hops: [{ from: 0, to: 1, label: 're-render', duration: 270 }] },
+        { id: 'after', label: 'After', tone: 'after', nodes: ['Textarea', 'Store'], hops: [{ from: 0, to: 1, label: 'local edit', duration: 5.3 }] },
+      ],
+    }),
+    holds: ['**Paste latency**', '| Before | 1 | 270 ms | re-render |', '| After | 1 | 5.3 ms | local edit |', 'Target budget: 13 ms (Hex window)'],
+  },
+  ConfigDiff: {
+    spec: one('ConfigDiff', {
+      title: 'Cache rollout',
+      rollback: 'git revert abc123',
+      scopes: [
+        { name: 'dev', status: 'changed', blastRadius: '2 regions', entries: [{ key: 'CACHE_MODE', change: 'changed', before: 'memory', after: 'redis' }] },
+        { name: 'prod', status: 'untouched', entries: [] },
+      ],
+    }),
+    holds: ['**Cache rollout**', '**dev** (changed · 2 regions)', '~~memory~~ → `redis`', '**prod** (untouched)', 'Rollback: `git revert abc123`'],
+  },
+  SpanWaterfall: {
+    spec: one('SpanWaterfall', {
+      title: 'Checkout trace',
+      traceId: 'tr_123',
+      spans: [
+        { id: 's1', service: 'edge', operation: 'http.request.handle', startMs: 0, durationMs: 283, status: 'ok', critical: true },
+        { id: 's2', parentId: 's1', service: 'ledger', operation: 'POST /orders', startMs: 92, durationMs: 48, status: 'error', tags: { http_status: '504' } },
+      ],
+    }),
+    holds: ['**Checkout trace (283 ms · 2 spans)**', '| `edge` | `http.request.handle` | +0 ms | 283 ms | ok |', '| `ledger` | `POST /orders` | +92 ms | 48 ms | error |'],
+  },
+  TimedSequence: {
+    spec: one('TimedSequence', {
+      title: 'Order request',
+      actors: [{ id: 'edge', label: 'API Gateway', kind: 'service' }, { id: 'ledger', label: 'Order Ledger', kind: 'data' }],
+      messages: [{ from: 'edge', to: 'ledger', label: 'POST /orders', startMs: 42, durationMs: 118, change: 'added' }],
+    }),
+    holds: ['**Order request**', 'API Gateway → Order Ledger', '`POST /orders`', '+42ms (118ms)'],
+  },
+  ArchitectureMap: {
+    spec: one('ArchitectureMap', {
+      title: 'Async payment queue split',
+      nodes: [
+        { id: 'gw', label: '@shelf/api-gateway', kind: 'service', status: 'modified' },
+        { id: 'q', label: '@shelf/queue', kind: 'worker', status: 'added', summary: 'Typed payment queue' },
+      ],
+      edges: [{ from: 'gw', to: 'q', status: 'added' }],
+    }),
+    holds: ['**Async payment queue split**', '`@shelf/queue` (worker · added): Typed payment queue', '@shelf/api-gateway → @shelf/queue (added)'],
+  },
+  ApiDiff: {
+    spec: one('ApiDiff', {
+      title: 'Payments exports',
+      packageName: '@shelf/payments',
+      declarations: [
+        { name: 'isDeclined', status: 'removed', breaking: true, signature: 'isDeclined(error: unknown): boolean' },
+        { name: 'charge', status: 'modified', breaking: false, parts: [{ text: 'charge(id: string' }, { text: ', signal?: AbortSignal', kind: 'added' }, { text: '): Promise<void>' }] },
+      ],
+    }),
+    holds: ['**Payments exports**', '`@shelf/payments`', '| `isDeclined` | removed | Breaking |', '**+, signal?: AbortSignal**'],
+  },
+  DepDiff: {
+    spec: one('DepDiff', {
+      title: 'React 19 upgrade',
+      nodes: [
+        { id: 'web', label: '@shelf/storefront', kind: 'app', version: '1.0.0' },
+        { id: 'react', label: 'react', kind: 'package', previousVersion: '18.3.1', version: '19.2.4', status: 'major' },
+      ],
+      edges: [{ from: 'web', to: 'react', status: 'upgraded' }],
+    }),
+    holds: ['**React 19 upgrade**', '`react` (package · major · 18.3.1 → 19.2.4)'],
+  },
+  PipelineDag: {
+    spec: one('PipelineDag', {
+      title: 'CI rollout split',
+      jobs: [
+        { id: 'build', label: 'fast-build', kind: 'build' },
+        { id: 'test', label: 'test-sharded', kind: 'test', status: 'added', shards: 8, needs: ['build'] },
+      ],
+    }),
+    holds: ['**CI rollout split**', '`test-sharded` (added · 8 shards) ← `fast-build`'],
+  },
+  ServiceWiringDiff: {
+    spec: one('ServiceWiringDiff', {
+      title: 'Order router split',
+      services: [
+        { id: 'ctrl', label: 'CheckoutHandler', lifetime: 'transient', status: 'modified', dropped: ['ILegacyRouter'], gained: ['IOrderService'] },
+        { id: 'svc', label: 'OrderService', lifetime: 'scoped', status: 'added' },
+      ],
+      edges: [{ from: 'ctrl', to: 'svc', status: 'added' }],
+    }),
+    holds: ['**Order router split**', '`CheckoutHandler` (transient · modified): −ILegacyRouter +IOrderService', '`OrderService` (scoped · added)'],
+  },
   MediaCompare: {
     spec: one('MediaCompare', { kind: 'audio', title: 'Patient call', before: { src: 'drive://workspace/before.wav', label: 'Before' }, after: { src: 'drive://workspace/after.wav', label: 'After' } }),
     holds: ['**Patient call**', '**Before** (audio): drive://workspace/before.wav', '**After** (audio): drive://workspace/after.wav'],
