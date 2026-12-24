@@ -948,7 +948,16 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         const seen = await tx.doc(CacheNoticesDoc);
         const key = `${attachmentId}:${generation}`;
         if (seen.seen[key]) return;
-        const text = `LFS handoff to ${attachment.machineId}:\n${attachment.lfsRestored!.map(item => `${item.path}: ${item.outcome === 'committed' ? 'restored committed content' : 'omitted'}`).join('\n')}\nHeld-back local changes remain on the previous machine.`;
+        const handoff = attachment.lfsRestored!.filter(item => item.outcome !== 'pointer');
+        const pointers = attachment.lfsRestored!.filter(item => item.outcome === 'pointer');
+        const parts: string[] = [];
+        if (handoff.length > 0) {
+          parts.push(`LFS handoff to ${attachment.machineId}:\n${handoff.map(item => `${item.path}: ${item.outcome === 'committed' ? 'restored committed content' : 'omitted'}`).join('\n')}\nHeld-back local changes remain on the previous machine.`);
+        }
+        if (pointers.length > 0) {
+          parts.push(`LFS warning on ${attachment.machineId}: ${pointers.length} LFS ${pointers.length === 1 ? 'object' : 'objects'} could not be downloaded and ${pointers.length === 1 ? 'was' : 'were'} left as ${pointers.length === 1 ? 'a pointer file' : 'pointer files'}:\n${pointers.map(item => `- ${item.path}`).join('\n')}`);
+        }
+        const text = parts.join('\n\n');
         await tx.appendEntry(runtime.root.id, { kind: 'gitspace.lfs-restored', model: [{ role: 'user', content: text, timestamp: Date.now() }] });
         seen.seen[key] = true;
       }, BACKGROUND_CONTEXT);
