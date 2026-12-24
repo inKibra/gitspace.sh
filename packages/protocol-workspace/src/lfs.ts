@@ -20,7 +20,7 @@ export const GitLfsHeldBackSchema = z.object({
 export type GitLfsHeldBack = z.infer<typeof GitLfsHeldBackSchema>;
 export const GitLfsRestoredSchema = z.object({
   path: GitLfsHeldBackSchema.shape.path,
-  outcome: z.enum(['committed', 'omitted']),
+  outcome: z.enum(['committed', 'omitted', 'pointer']),
 });
 export type GitLfsRestored = z.infer<typeof GitLfsRestoredSchema>;
 export const GitLfsSnapshotSchema = z.object({

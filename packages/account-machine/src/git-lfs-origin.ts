@@ -45,6 +45,43 @@ async function endpointHeaders(root: string, endpoint: URL, headers: Headers, gi
   return extra;
 }
 
+/** Derives an anonymous HTTPS Git LFS endpoint from `locationOrigin` or `remote.origin.url` and an optional `.lfsconfig`
+ * at `ref`. Normalizes SSH-form GitHub-style origins (`git@host:path` or `ssh://git@host/path`) to HTTPS. Returns null
+ * for non-HTTPS origins (such as `file://` or `http://`) or URLs carrying embedded credentials, query, or fragment. */
+export async function anonymousLfsEndpoint(root: string, ref: string | undefined, locationOrigin: string | undefined, git: Git): Promise<string | null> {
+  let rawOrigin = locationOrigin?.trim() ?? '';
+  if (!rawOrigin) {
+    try { rawOrigin = decode(await git(root, ['config', '--get', 'remote.origin.url'])); }
+    catch { return null; }
+  }
+  if (!rawOrigin) return null;
+  const normalized = rawOrigin
+    .replace(/^git@([^/:]+):/u, 'https://$1/')
+    .replace(/^ssh:\/\/(?:[^@/:]+@)?([^/:]+)(?::\d+)?\//u, 'https://$1/');
+  let origin: URL;
+  try { origin = new URL(normalized); } catch { return null; }
+  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash) return null;
+  let endpoint = `${origin.href.replace(/\/$/u, '').replace(/\.git$/u, '')}.git/info/lfs`;
+  if (ref) {
+    try {
+      const configured = decode(await git(root, ['config', '--blob', `${ref}:.lfsconfig`, '--get', 'lfs.url']));
+      if (configured) endpoint = new URL(configured, origin).href;
+    } catch { /* No .lfsconfig or no lfs.url in ref. */ }
+  }
+  let validated: URL;
+  try { validated = new URL(endpoint); } catch { return null; }
+  if (validated.protocol !== 'https:' || validated.username || validated.password || validated.search || validated.hash) return null;
+  return validated.href;
+}
+
+/** Downloads one LFS object anonymously over HTTPS (no origin credentials, never follows redirects). */
+export async function downloadAnonymousObject(endpoint: string, object: GitLfsObject, signal?: AbortSignal, fetcher?: typeof fetch): Promise<AsyncIterable<Uint8Array>> {
+  const timeout = timeoutSignal(Math.max(30_000, object.size / 1_000), `Downloading Git LFS object ${object.oid} (${object.size} bytes) anonymously took too long`);
+  const bytes = await downloadGitLfsObject({ endpoint, object, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, fetcher });
+  if (!bytes) throw new Error('Anonymous HTTPS LFS download unavailable');
+  return bytes;
+}
+
 export async function downloadQueryObject(root: string, endpoint: string, object: GitLfsObject, git: Git, environment: Record<string, string>): Promise<AsyncIterable<Uint8Array>> {
   const url = new URL(endpoint);
   const headers = new Headers();
