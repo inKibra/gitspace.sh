@@ -4,7 +4,7 @@
  * - Workspace-level singleton Hosted Mini-APIs (`space_api`, `onRequest` + `onTimer`)
  *
  * Hard invariant: NO isolate nesting. A Codemode Unit's isolate only ever sees leaf capabilities
- * (`judge`, `completion`, `webSearch`, `generateImage`, `artifacts`, `github`, `state`, `timer`)
+ * (`judge`, `completion`, `webSearch`, `generateImage`, `artifacts`, `github`, `board`, `state`, `timer`)
  * and never `codemode`, `space_automations`, `space_api`, `bash`, repo writes, or raw network `fetch`.
  */
 import { z } from 'zod';
@@ -49,6 +49,9 @@ export const CodemodeAllowSchema = z.object({
     .describe('Read-only GitHub PR/check/commit helpers (prSnapshot, listCommits, listCheckRuns).'),
   workspaces: z.enum(['none', 'wake', 'manage-phase-and-wake']).default('none')
     .describe('Declarative workspace actions an automation reducer may return (none, wake/notice/start, or also setPhase).'),
+  /** Left out when not granted: `codemodeVersionHash` covers this object, and a grant approved without it keeps its hash. */
+  board: z.enum(['none', 'read']).optional()
+    .describe('Automations only: ctx.board() reads the project\'s own board rows (projectId, project, workspaceId, name, phase, state, stateText, waitingOn, since). Off unless read.'),
 }).strict();
 export type CodemodeAllow = z.infer<typeof CodemodeAllowSchema>;
 export type CodemodeAllowInput = z.input<typeof CodemodeAllowSchema>;
@@ -456,6 +459,7 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*read\b/u, 'ctx.artifacts.read', allow.artifacts === 'read' || allow.artifacts === 'read-write', 'allow.artifacts = "read" or "read-write"');
   checkCtx(/\bctx\s*\.\s*artifacts\s*\.\s*write\b/u, 'ctx.artifacts.write', allow.artifacts === 'read-write', 'allow.artifacts = "read-write"');
   checkCtx(/\bctx\s*\.\s*github\b/u, 'ctx.github', allow.github === 'read', 'allow.github = "read"');
+  checkCtx(/\bctx\s*\.\s*board\b/u, 'ctx.board', allow.board === 'read', 'allow.board = "read"');
 
   return {
     ok: violations.length === 0,

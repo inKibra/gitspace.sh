@@ -172,6 +172,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "bots.secretRequests.list": { "readOnlyHint": true, "openWorldHint": false },
   "bots.secretRequests.decide": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "board": { "readOnlyHint": true, "openWorldHint": false },
+  "waitFor": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.list": { "readOnlyHint": true, "openWorldHint": false },
   "needsYou.clear": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "projects.members.list": { "readOnlyHint": true, "openWorldHint": false },

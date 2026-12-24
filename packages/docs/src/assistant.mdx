@@ -53,6 +53,25 @@ GitSpace no longer creates API clients. MCP clients are the way in for people, a
 
 `asOf` is when the board was read: a client reads it again before acting on an earlier read. Archived workspaces are counted per project and not listed, and project agents are not on the board. A page has up to 30 workspaces; pass `nextOffset` as `offset` for the next.
 
+## Tell me when
+
+`gitspace_wait_for` lets a client ask once and be told when something happens on the board. GitSpace does the watching, so a state that lasts a second is not missed. It needs only read permission.
+
+| `until` | It happens when |
+| --- | --- |
+| `{ "kind": "state", "states": ["question"] }` | a workspace is in one of these states |
+| `{ "kind": "phase", "phases": ["review"] }` | a workspace is in one of these phases (`code` is Work) |
+| `{ "kind": "needsYou" }` | a workspace needs you |
+| `{ "kind": "change" }` | anything changes: a state, a phase, what a workspace waits on, or one joining or leaving the board |
+| `{ "kind": "script", "script": "…" }` | your function `(before, now) => …` returns `true`, or `{ happened: true, message }` |
+| left out | never: you hear what changed when the time is up |
+
+`projectId` and `workspaceIds` narrow what is watched. `all: true` waits until every watched workspace meets the state, phase or need. `timeoutSeconds` is 600 unless you give it, and at most a day; for something you always want to know, make an automation that starts on the board.
+
+The answer's `outcome` is `happened` (with `already: true` when it was so as you asked), `time is up`, `script failed` or `cancelled`, with each workspace that changed `before` and `now`. A client that supports MCP Tasks gets a task. Any other call waits up to 25 seconds and then answers `still waiting` with a `handle`: call again with only the `handle`. Nothing that happens between the calls is lost. Pass `cancel: true` with the `handle` to stop. You can have 20 waits open.
+
+A script reads the board rows you can see and nothing else, and has 2 seconds. It cannot reach the network, a model or a secret.
+
 ## Ask the assistant
 
 The assistant answers questions about your work in GitSpace: what is waiting on you, how a workspace or project is going, where your pull requests stand, and why something looks the way it does. It sees only what you can see.

@@ -57,7 +57,10 @@ import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { cloudResourceId, projectRepositories, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { profileModelRoles } from '@gitspace/runtime-core/inference';
 import { z } from 'zod';
+import { describeBoardCondition, type BoardRow } from '@gitspace/protocol/board-watch';
 import { AutomationEventSchema, automationEventName, automationMessageEvent, describeAutomationEvent, foldsIntoComments, globMatches, triggerMatches, watchedEvent, type AutomationEvent } from './automation-events.js';
+import { workspaceUrl } from './board-rows.js';
+import type { BoardAutomation, BoardFiring } from './board-watches.js';
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -99,6 +102,10 @@ const FEEDBACK_EVENTS: Readonly<Record<string, true>> = { pull_request_review: t
  * GitHub App, so what any of them authored is never delivered to a workspace: it may be an agent's own post. */
 const OWN_ACCOUNT_SKIP = 'Skipped: posted from a GitHub account agents post as';
 const OWN_APP_SKIP = 'Skipped: posted by this team\'s GitHub App, which agents post as';
+/** A change of a workspace on the board this soon after an automation's run there ended is that run's doing. */
+const BOARD_CAUSE_MS = 60_000;
+/** What a wake by the board may do, per automation and workspace: a webhook's limits (`deliverWebhook`). */
+const BOARD_WAKE_LIMITS = { maxHopDepth: 1, cooldownMs: 30_000, maxPerHour: 20, maxUnattendedStreak: 5 };
 const MAX_NAME = 120;
 const MAX_INSTRUCTION = 16_000;
 /** Recorded deliveries a test without a chosen one reads, and the matching ones it shows. */
@@ -143,7 +150,7 @@ export const AutomationRunRecordSchema = z.object({
   projectId: z.string(),
   automationId: z.string(),
   automationName: z.string(),
-  trigger: z.enum(['schedule', 'manual', 'github', 'label', 'timer']),
+  trigger: z.enum(['schedule', 'manual', 'github', 'label', 'timer', 'webhook', 'board']),
   event: z.string().nullable().default(null),
   subject: AutomationSubjectSchema.nullable().default(null),
   state: z.enum(['queued', 'running', 'finished', 'skipped', 'failed']),
@@ -320,6 +327,7 @@ function checkDraft(draft: AutomationDraftInput): AutomationDraft {
   if (new Set(conditions.map(condition => condition.kind)).size !== conditions.length) refuse('conditions', 'Use each condition once');
   const action = AutomationActionSchema.parse(draft.action);
   const event = trigger.kind === 'github' || trigger.kind === 'label';
+  if (trigger.kind === 'board' && (action.kind === 'sendToLinked' || action.kind === 'startWorkspace')) refuse('action.kind', 'A change of the board names no pull request, issue or branch: message an agent, or run a script');
   if (action.kind === 'sendToLinked' && !event) refuse('action.kind', 'Sending to the linked workspace needs a GitHub event or label: a schedule, manual run or watched repository has no pull request or issue');
   if (action.kind === 'startWorkspace' && !event && trigger.kind !== 'watch' && trigger.kind !== 'webhook') refuse('action.kind', 'Starting a workspace needs a GitHub event, a label, a watched repository or a webhook: a schedule or manual run starts none');
   if (action.kind === 'startWorkspace' && action.mode === null && trigger.kind !== 'label') refuse('action.mode', 'Choose the mode the workspace starts in; only a label trigger starts in the label\'s mode');
@@ -456,7 +464,7 @@ interface RunRow extends Record<string, SqlStorageValue> {
   id: string;
   automation_id: string;
   automation_name: string;
-  trigger: 'schedule' | 'manual' | 'github' | 'label' | 'timer';
+  trigger: 'schedule' | 'manual' | 'github' | 'label' | 'timer' | 'webhook' | 'board';
   kind: RunKind;
   /** `pull_request.opened`; null for a schedule or manual run. */
   event: string | null;
@@ -544,6 +552,7 @@ type Firing =
   | { trigger: 'schedule'; scheduledFor: number }
   | { trigger: 'manual'; requestedBy: string }
   | { trigger: 'webhook'; deliveryId: string; eventName: string; bodyText: string; authKind: string }
+  | { trigger: 'board'; workspace: BoardRow; came: string }
   | { trigger: 'event'; event: AutomationEvent; replayedBy: string | null };
 /** The workspace an event's subject reaches, and how. */
 interface LinkedTarget { workspaceId: string; name: string; source: AutomationLinkSource; detail: string }
@@ -635,7 +644,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           id TEXT PRIMARY KEY,
           automation_id TEXT NOT NULL,
           automation_name TEXT NOT NULL,
-          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook')),
+          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook', 'board')),
           kind TEXT NOT NULL CHECK (kind IN ('message', 'start', 'notice')),
           event TEXT,
           subject_json TEXT,
@@ -765,7 +774,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (recorded.length > 0 && !recorded.includes(column)) sql.exec(`ALTER TABLE automation_runs ADD COLUMN ${column} ${type}`);
     }
     const runTableSql = sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='table' AND name='automation_runs'").toArray()[0]?.sql ?? '';
-    if (runTableSql && !runTableSql.includes("'webhook'")) {
+    // A runs table that refuses a trigger of today, `webhook` or `board`, is written again.
+    if (runTableSql && !runTableSql.includes("'board'")) {
       this.ctx.storage.transactionSync(() => sql.exec(`
         DROP INDEX IF EXISTS automation_runs_automation;
         DROP INDEX IF EXISTS automation_runs_state;
@@ -774,7 +784,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           id TEXT PRIMARY KEY,
           automation_id TEXT NOT NULL,
           automation_name TEXT NOT NULL,
-          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook')),
+          trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'github', 'label', 'timer', 'webhook', 'board')),
           kind TEXT NOT NULL CHECK (kind IN ('message', 'start', 'notice')),
           event TEXT,
           subject_json TEXT,
@@ -852,7 +862,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const draft = checkDraft(input.draft);
-      const id = this.save({ id: null, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: null, enabledBy: input.by });
+      const id = this.save({ id: null, draft, targetName: await this.targetName(projectId, draft), proposal: null, createdBy: 'person', defaultKey: null, enabledBy: input.by });
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(id));
     });
@@ -864,7 +874,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const projectId = this.ensureProject(input.projectId);
       const current = this.requiredAutomation(input.automationId);
       const draft = checkDraft(input.draft);
-      this.save({ id: input.automationId, draft, targetName: await this.targetName(projectId, draft.action), proposal: null, createdBy: 'person', defaultKey: current.default_key, enabledBy: input.by });
+      this.save({ id: input.automationId, draft, targetName: await this.targetName(projectId, draft), proposal: null, createdBy: 'person', defaultKey: current.default_key, enabledBy: input.by });
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(input.automationId));
     });
@@ -877,9 +887,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const projectId = this.ensureProject(input.projectId);
       const current = input.automationId === undefined ? null : this.requiredAutomation(input.automationId);
       const draft = checkDraft({ ...input.draft, enabled: false });
-      const targetName = await this.targetName(projectId, draft.action);
+      const targetName = await this.targetName(projectId, draft);
       const now = Date.now();
-      const tested = draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' ? dryRun(draft, targetName, 'a person', now).results
+      const tested = draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' || draft.trigger.kind === 'board' ? dryRun(draft, targetName, 'a person', now).results
         : [...(await this.eventTest(projectId, { ...draft, targetName, id: '' }, null).catch((error: unknown) => ({ results: [{ label: 'Recorded events', result: `Not tested: ${errorMessage(error)}`, runs: false }] }))).results];
       const proposal = { conversationId: input.conversationId, asked: input.asked, reason: input.reason, tested, proposedAt: now };
       const id = this.save({ id: input.automationId ?? null, draft, targetName, proposal, createdBy: 'projectAgent', defaultKey: current?.default_key ?? null, enabledBy: null });
@@ -936,6 +946,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       if (row.proposal_json !== null) refuse('proposal', 'Approve this automation before it runs');
       const automation = this.automation(row);
       if (automation.trigger.kind === 'github' || automation.trigger.kind === 'label' || automation.trigger.kind === 'webhook') refuse('trigger', automation.trigger.kind === 'webhook' ? 'This automation runs on inbound HTTP POST webhooks to its webhook endpoint' : 'This automation runs on GitHub events: test it with a past event, then choose Run it');
+      if (automation.trigger.kind === 'board') refuse('trigger', 'This automation runs when a workspace comes to what it watches for on the board');
       const active = this.activeRun(automation.id);
       if (active) throw new AutomationRefusal({ kind: 'alreadyRunning', automationId: automation.id, runId: active.id });
       const now = Date.now();
@@ -1245,8 +1256,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const draft = checkDraft(input.draft);
-      const targetName = await this.targetName(projectId, draft.action);
-      if (draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual') return { ...dryRun(draft, targetName, input.requestedBy, Date.now()), checks: [] };
+      const targetName = await this.targetName(projectId, draft);
+      if (draft.trigger.kind === 'schedule' || draft.trigger.kind === 'manual' || draft.trigger.kind === 'board') return { ...dryRun(draft, targetName, input.requestedBy, Date.now()), checks: [] };
       return this.eventTest(projectId, { ...draft, targetName, id: '' }, draft.trigger.kind === 'watch' ? null : input.deliveryId ?? null);
     });
   }
@@ -1840,16 +1851,17 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     const first = firing.trigger === 'schedule' ? `Scheduled for ${utcLabel(scheduledFor)}`
       : firing.trigger === 'manual' ? `Started by ${firing.requestedBy}`
         : firing.trigger === 'webhook' ? `Webhook received (${firing.eventName}, ${firing.authKind}, delivery ${firing.deliveryId.slice(0, 16)})`
+        : firing.trigger === 'board' ? `On the board: ${firing.workspace.name} ${firing.came}`
           : firing.replayedBy === null ? 'Delivery received' : `Run it by ${firing.replayedBy} on ${events.length > 1 ? `${events.length} events received from` : 'a delivery received'} ${utcLabel(firing.event.receivedAt)}`;
     const today = this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE automation_id=? AND created_at >= ? AND state != 'skipped'", automation.id, utcDay(now));
-    const skippedFor = plan.ended === null && firing.trigger !== 'event' && firing.trigger !== 'webhook' && this.activeRun(automation.id) ? 'Skipped: its previous run is still working'
+    const skippedFor = plan.ended === null && firing.trigger !== 'event' && firing.trigger !== 'webhook' && firing.trigger !== 'board' && this.activeRun(automation.id) ? 'Skipped: its previous run is still working'
       : plan.ended === null && today >= this.settings().dailyRunCap ? 'Skipped: daily run cap' : null;
     const ended: RunPlan['ended'] = plan.ended ?? (skippedFor === null ? null : { state: 'skipped', outcome: skippedFor });
     const subject = event?.subjects[0];
     const waiting = batch !== null && subject ? `Waiting for more events on ${automationSubjectName(subject)}: delivered 90 s after the latest, at most 10 minutes after this one` : 'Queued';
     const labels = [first, ...plan.timeline, ended?.outcome ?? waiting];
     const timeline: Timeline = labels.map(label => ({ at: now, label }));
-    const trigger = firing.trigger === 'webhook' ? 'webhook'
+    const trigger = firing.trigger === 'webhook' || firing.trigger === 'board' ? firing.trigger
       : event === null ? (firing.trigger === 'schedule' ? 'schedule' : 'manual')
         : automation.trigger.kind === 'label' ? 'label' : 'github';
     const message = event !== null && ended === null && automation.action.kind !== 'codemode' ? eventMessage(id, automation, events, null) : plan.message;
@@ -1857,7 +1869,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec(`
       INSERT INTO automation_runs(id, automation_id, automation_name, trigger, kind, event, subject_json, event_json, checks_json, start_json, state, workspace_id, target_name, message, outcome, timeline_json, scheduled_for, created_at, finished_at, phase, skip_reason, batch_key, events_json, deliver_at, when_busy, head_sha)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, id, automation.id, automation.name, trigger, plan.kind, firing.trigger === 'webhook' ? firing.eventName : event === null ? null : automationEventName(event), subject ? JSON.stringify(subject) : null,
+    `, id, automation.id, automation.name, trigger, plan.kind, firing.trigger === 'webhook' ? firing.eventName : firing.trigger === 'board' ? `${firing.workspace.name} ${firing.came}` : event === null ? null : automationEventName(event), subject ? JSON.stringify(subject) : null,
     event === null ? null : JSON.stringify(event), JSON.stringify(plan.checks), plan.start === null ? null : JSON.stringify(plan.start), ended?.state ?? 'queued',
     plan.ended === null || plan.phase !== null ? plan.workspaceId : null, plan.targetName, message, ended?.outcome ?? null, JSON.stringify(timeline),
     scheduledFor, now, ended === null ? null : now, plan.phase, ended?.skipReason ?? null,
@@ -1971,8 +1983,14 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   }
 
   /** The name runs show for an action's target; a named workspace must be an active workspace of the project, and a
-   * started workspace's model role one its inference profile offers. */
-  private async targetName(projectId: string, action: AutomationAction): Promise<string> {
+   * started workspace's model role one its inference profile offers. The workspaces a `board` trigger names must be the
+   * project's too. */
+  private async targetName(projectId: string, { action, trigger }: AutomationDraft): Promise<string> {
+    if (trigger.kind === 'board' && trigger.workspaceIds !== null) {
+      const known = new Set((await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).listWorkspaces()).filter(workspace => workspace.kind === 'worktree').map(workspace => workspace.id));
+      const unknown = trigger.workspaceIds.filter(id => !known.has(id));
+      if (unknown.length > 0) refuse('trigger.workspaceIds', `${unknown.join(', ')} ${unknown.length === 1 ? 'is not a workspace' : 'are not workspaces'} of this project`);
+    }
     switch (action.kind) {
       case 'messageProjectAgent': return 'the project agent';
       case 'startWorkspace': {
@@ -2124,6 +2142,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
    * overview reads only those), and open tabs refetch. */
   private async changed(projectId: string): Promise<void> {
     this.syncWatches();
+    await this.syncBoard(projectId);
     await this.reschedule();
     const now = Date.now();
     const day = utcDay(now);
@@ -2140,6 +2159,91 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs }); }
     catch (error) { console.error(JSON.stringify({ event: 'automation_summary_unsent', projectId, error: errorMessage(error) })); }
     await notifyBrowsers(this.env, [{ ...accountLiveKey('automations'), version: now }]);
+  }
+
+  /** The board automations the account index was last sent; null until this object sent any. */
+  private boardSent: string | null = null;
+  /** Tells the account index, which receives every workspace's changes, which automations here start on the board. */
+  private async syncBoard(projectId: string): Promise<void> {
+    const automations = this.rows<AutomationRow>("SELECT * FROM automations WHERE enabled=1 AND proposal_json IS NULL AND json_extract(trigger_json, '$.kind')='board' ORDER BY id").flatMap((row): BoardAutomation[] => {
+      const { trigger } = this.automation(row);
+      return trigger.kind === 'board' ? [{ automationId: row.id, trigger }] : [];
+    });
+    const sent = JSON.stringify(automations);
+    if (sent === this.boardSent) return;
+    try {
+      await acrossRelease(async () => { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setBoardAutomations(projectId, automations); });
+      this.boardSent = sent;
+    } catch (error) { console.error(JSON.stringify({ event: 'board_automations_unset', projectId, error: errorMessage(error) })); }
+  }
+
+  /** Workspaces came to what `board` automations here watch for (`BoardWatches`). Taken one at a time with the GitHub
+   * deliveries, so a run one change starts is recorded before the change it causes is read. */
+  async boardChanged(input: { projectId: string; firings: readonly BoardFiring[] }): Promise<void> {
+    const taken = this.receiving.then(async () => {
+      const projectId = this.ensureProject(input.projectId);
+      for (const { automationId, workspace, at } of input.firings) {
+        const row = this.rows<AutomationRow>('SELECT * FROM automations WHERE id=? AND enabled=1 AND proposal_json IS NULL', automationId)[0];
+        const automation = row ? this.automation(row) : null;
+        if (automation?.trigger.kind !== 'board') continue;
+        const came = describeBoardCondition(automation.trigger.on.kind === 'state' ? { kind: 'state', states: [workspace.state] } : { kind: 'phase', phases: workspace.phase === null ? [] : [workspace.phase] });
+        const plan = await this.boardPlan(projectId, automation, workspace, came, at).then(planned => this.reach(projectId, automation, planned)).catch((error: unknown) => failedPlan(`Failed: ${errorMessage(error)}`));
+        this.ctx.storage.transactionSync(() => this.recordRun(automation, { trigger: 'board', workspace, came }, plan, Date.now()));
+      }
+      await this.changed(projectId);
+    });
+    this.receiving = taken.catch(() => undefined);
+    return taken;
+  }
+
+  /** What a `board` automation does about `workspace`. It never starts on what its own run did there, nor on what a run
+   * the board started did (a second hop), and a wake is held to the loop guard's limits, counted per workspace. */
+  private async boardPlan(projectId: string, automation: Automation, workspace: BoardRow, came: string, at: number): Promise<RunPlan> {
+    const cause = await this.boardCause(automation.id, workspace.workspaceId, at);
+    if (cause?.automationId === automation.id) return failedPlan(`Skipped: its own run is why ${workspace.name} ${came}`, 'skipped');
+    const admit = () => this.boardWake(automation.id, workspace.workspaceId, cause === null ? 0 : cause.board ? 2 : 1);
+    if (automation.action.kind === 'codemode') {
+      return this.runCodemodeAutomationStep(projectId, automation, 'board', { kind: 'board', workspace, at }, workspace.workspaceId, null, null, false, [], [], admit);
+    }
+    const refused = await admit();
+    if (refused !== null) return failedPlan(refused, 'skipped');
+    const instruction = renderAutomationInstruction(automation.action.instruction, {
+      'automation.name': automation.name, 'workspace.name': workspace.name, 'workspace.id': workspace.workspaceId, 'workspace.url': workspaceUrl(this.env, projectId, workspace.workspaceId),
+      'workspace.state': workspace.stateText, 'workspace.phase': workspace.phase === null ? '' : MODE_LABEL[workspace.phase], 'workspace.waiting_on': workspace.waitingOn?.title ?? '',
+    });
+    return {
+      ...failedPlan(''), ended: null, workspaceId: automation.action.kind === 'messageWorkspace' ? automation.action.workspaceId : projectId, targetName: automation.targetName,
+      message: `Automation "${automation.name}" (on the board: ${workspace.name} ${came}):\n\n${instruction}`,
+    };
+  }
+
+  /** Workspaces an automation's script moved to another phase, by workspace: the run that did is recorded only after. */
+  private readonly movedBy = new Map<string, { automationId: string; board: boolean; at: number }>();
+  /** The automation whose run brought a workspace to its state at `at`: one working there, or that ended there less than
+   * a minute before, with no person prompting since it began. `automationId`'s own run is named before another's.
+   * `board`: that run was itself started by the board. */
+  private async boardCause(automationId: string, workspaceId: string, at: number): Promise<{ automationId: string; board: boolean } | null> {
+    const moved = this.movedBy.get(workspaceId);
+    if (moved && at - moved.at < BOARD_CAUSE_MS) return moved;
+    const run = this.rows<RunRow>(`SELECT * FROM automation_runs WHERE workspace_id=? AND kind != 'notice' AND state IN ('running', 'finished', 'failed') AND created_at <= ? AND (finished_at IS NULL OR finished_at >= ?)
+      ORDER BY automation_id=? DESC, created_at DESC LIMIT 1`, workspaceId, at, at - BOARD_CAUSE_MS, automationId)[0];
+    if (!run) return null;
+    const prompted = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).recentPrompters(run.started_at ?? run.created_at);
+    return prompted.length > 0 ? null : { automationId: run.automation_id, board: run.trigger === 'board' };
+  }
+
+  /** Counts a wake by `workspaceId`'s change against the loop guard; answers why it may not wake, or null. The guard's
+   * stop after wakes no person attended ends once a person has prompted that workspace since. */
+  private async boardWake(automationId: string, workspaceId: string, hopDepth: number): Promise<string | null> {
+    let guard = this.codemodeState.checkAndRecordWake(automationId, workspaceId, { ...BOARD_WAKE_LIMITS, hopDepth, now: Date.now() });
+    if (!guard.allowed && guard.code === 'CIRCUIT_BREAKER_TRIPPED') {
+      const prompted = await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${workspaceId}`).recentPrompters(this.codemodeState.lastWakeAt(automationId, workspaceId));
+      if (prompted.length > 0) {
+        this.codemodeState.recordHumanInteraction(automationId, workspaceId);
+        guard = this.codemodeState.checkAndRecordWake(automationId, workspaceId, { ...BOARD_WAKE_LIMITS, hopDepth, now: Date.now() });
+      }
+    }
+    return guard.allowed ? null : `Loop guard (${guard.code}): ${guard.message}`;
   }
 
   /** Runs holding a slot: their agent works, or their workspace is being started. */
@@ -2372,6 +2476,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           return suites;
         },
       },
+      board: async () => acrossRelease(async () => accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).projectBoard(projectId)),
     };
   }
 
@@ -2384,7 +2489,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   private async runCodemodeAutomationStep(
     projectId: string,
     automation: Automation,
-    trigger: 'github' | 'schedule' | 'manual' | 'timer',
+    trigger: 'github' | 'schedule' | 'manual' | 'timer' | 'board',
     input: unknown,
     defaultChannel: string,
     linked: LinkedTarget | null,
@@ -2392,6 +2497,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     dryRun: boolean,
     checks: AutomationCheck[] = [],
     timeline: string[] = [],
+    /** Asked before a returned action is carried out; its word is why not, or null. */
+    admit?: () => Promise<string | null>,
   ): Promise<RunPlan> {
     if (automation.action.kind !== 'codemode') return failedPlan('Internal: expected codemode action');
     const actionConfig = automation.action;
@@ -2483,6 +2590,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const label = timerKey ? `Debounced (${timerKey}): ${summary}` : `Skipped: ${summary}`;
       return { ...failedPlan(label, 'skipped'), checks, timeline: [...timeline, label] };
     }
+    const refused = dryRun ? null : await admit?.() ?? null;
+    if (refused !== null) return { ...failedPlan(refused, 'skipped'), checks, timeline: [...timeline, summary, refused] };
 
     return this.planFromCodemodeAction(projectId, automation, step.action, linked, event, dryRun, summary, checks, [...timeline, summary]);
   }
@@ -2546,6 +2655,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (!targetId) return { ...failedPlan('Skipped: setPhase has no target workspace', 'skipped'), checks, timeline };
         const targetLabel = linked?.workspaceId === targetId ? linked.name : targetId;
         if (!dryRun) {
+          this.movedBy.set(targetId, { automationId: automation.id, board: automation.trigger.kind === 'board', at: Date.now() });
           await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${targetId}`).setWorkspacePhase({ projectId, workspaceId: targetId }, action.phase);
         }
         const outcome = dryRun ? `Would move ${targetLabel} to ${MODE_LABEL[action.phase]} (${summary})` : `Moved ${targetLabel} to ${MODE_LABEL[action.phase]} (${summary})`;
@@ -2988,6 +3098,10 @@ function dryRun(draft: AutomationDraft, targetName: string, requestedBy: string,
   const render = (v: Record<string, string>) => draft.action.kind === 'codemode'
     ? (draft.action.explanation?.summary ?? draft.action.code)
     : renderAutomationInstruction(draft.action.instruction, v);
+  if (draft.trigger.kind === 'board') {
+    const watched = draft.trigger.workspaceIds === null ? 'a workspace' : `one of ${draft.trigger.workspaceIds.length} named workspaces`;
+    return { results: [{ label: 'Board', result: `Runs each time ${watched} comes to where it ${describeBoardCondition(draft.trigger.on)}`, runs: false }], instruction: render(values) };
+  }
   if (draft.trigger.kind !== 'schedule') {
     return { results: [{ label: 'Manual', result: 'Runs only when someone starts it', runs: false }], instruction: render(values) };
   }

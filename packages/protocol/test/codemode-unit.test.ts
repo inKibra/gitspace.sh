@@ -88,6 +88,16 @@ describe('codemode-unit static analyzer & contract', () => {
     expect(h1.startsWith('sha256:')).toBe(true);
   });
 
+  test('the board capability is off unless granted, needs its grant, and leaves the hash of a script approved before it as it was', async () => {
+    const code = 'export default () => ({ action: null });';
+    const before = CodemodeAllowSchema.parse({ models: 'judge' });
+    expect(await codemodeVersionHash({ code, allow: before, maxModelCalls: 4, timeoutMs: 15_000 })).toBe('sha256:2db6b4140bed0e09e2d9b974d5cabc75a5187d9a27d0962f50eec135bd89d4af');
+    expect(await codemodeVersionHash({ code, allow: { ...before, board: 'read' }, maxModelCalls: 4, timeoutMs: 15_000 })).not.toBe('sha256:2db6b4140bed0e09e2d9b974d5cabc75a5187d9a27d0962f50eec135bd89d4af');
+    const reads = 'export async function onEvent(event, state, ctx) { return { state: await ctx.board() }; }';
+    expect(analyzeCodemodeScript(reads, before).violations.map(violation => violation.message)).toEqual(['Script calls ctx.board without declaring allow.board = "read" in allow.']);
+    expect(analyzeCodemodeScript(reads, { ...before, board: 'read' })).toMatchObject({ ok: true, usedCapabilities: ['ctx.board'] });
+  });
+
   test('codemodeActionPermitted enforces allow.workspaces tiers and forbids automated setPhase to ship', () => {
     const none = CodemodeAllowSchema.parse({ workspaces: 'none' });
     const wake = CodemodeAllowSchema.parse({ workspaces: 'wake' });

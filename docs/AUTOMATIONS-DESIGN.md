@@ -99,6 +99,35 @@ A **watch** trigger runs an automation when a repository publishes something: `{
 
   `docs/TENANT-RELEASES-DESIGN.md` §5 has the release side.
 
+## 4b. Starting on the board (built 2026-12-24)
+
+A **board** trigger runs an automation when a workspace of the project comes to something on the board:
+`{ kind: 'board', on, workspaceIds }`.
+
+- **`on`**: one of the board's states (`{ kind: 'state', states }`, in the words of `WORKSPACE_STATES`) or phases
+  (`{ kind: 'phase', phases }`). It is the condition `gitspace_wait_for` waits for (`protocol` `board-watch.ts`): a wait
+  is for once, an automation is for every time.
+- **`workspaceIds`**: which workspaces, at most 50; null for any of the project's.
+- **Once per arrival.** The object that receives every workspace's status and phase (`UserProjectIndexDO`) keeps, per
+  automation, which workspaces meet its trigger. A workspace that newly does starts it; one that stays, asks another
+  question or sends another message does not. What met it when it was switched on does not start it.
+- **Actions:** message the project agent, message one workspace, or a script (`onEvent` gets `{ kind: 'board', workspace,
+  at }`, its channel is the workspace). There is no pull request, issue or branch to start a workspace for or send to.
+  Instructions may name `{{workspace.name}}`, `{{workspace.id}}`, `{{workspace.url}}`, `{{workspace.state}}`,
+  `{{workspace.phase}}` and `{{workspace.waiting_on}}`.
+- **Loops.** A change is a run's doing when that run is working in the workspace, or ended there less than a minute
+  before, and no person has prompted the workspace since it began; so is a phase its script moved it to. An automation
+  never starts on its own run's doing. A change caused by a run the board started is a second hop and is refused by the
+  loop guard. Every other wake counts against a webhook's limits, per automation and workspace: 30 s apart, 20 an hour,
+  five in a row with no person prompting that workspace (their next prompt clears it). Each refusal is a skipped run that
+  says which.
+- **Trust and approval** are unchanged: the event is the team's own, and an automation the project agent makes is
+  Proposed until a person switches it on.
+
+A script may read the board whatever starts it: `allow.board: 'read'` gives it `ctx.board()`, the open workspaces of its
+own project (id, name, phase, state, what each waits on, since when) and of no other. It is off unless granted and is
+shown on the approval card. A workspace's Space API cannot have it, since that answers whoever may call it.
+
 ## 5. Trust
 
 Outsiders' text must not reach an agent that has write tools, secrets or your machine.

@@ -6,6 +6,7 @@ import { RuntimeRunSchema, type RuntimeRun } from '@gitspace/protocol-runtime/se
 import { SECURE_INPUT_CHOICES } from '@gitspace/protocol-runtime/secure-input';
 import { personDecides, SECURE_INPUT_KIND_NAMES } from '@gitspace/protocol-runtime/run-wait';
 import { MCP_ELICITATION_CHOICES, RuntimeMcpElicitationContentSchema, mcpElicitationIssues, type RuntimeMcpElicitationQuestion } from '@gitspace/protocol-runtime/mcp-elicitation';
+import { OperationFailure } from './rpc-result.js';
 
 /** Where a task's result names the GitSpace run it reports. */
 export const RUN_META_KEY = 'sh.gitspace/run';
@@ -15,14 +16,16 @@ const POLL_WORKING_MS = 5_000;
 /** Polling while a person answers in GitSpace: people answer in minutes, not seconds. */
 const POLL_PERSON_MS = 15_000;
 
-/** The tool calls that start agent work a task can follow: a prompt, and `runtime.submit`. */
-export type RunStart = 'runtime.session' | 'runtime.submit';
+/** The tool calls a task can follow: those that start agent work, a prompt and `runtime.submit`, and a new wait on the
+ * board. */
+export type TaskStart = 'runtime.session' | 'runtime.submit' | 'waitFor';
 type Execute = (path: string, raw: unknown, signal: AbortSignal) => Promise<Record<string, unknown>>;
 export interface GitSpaceTasks {
-  /** Whether this tool call starts a run a task follows. */
-  starts(path: string, raw: unknown): path is RunStart;
-  /** Starts the run, as the ordinary call would, and returns its task (`CreateTaskResult`). */
-  start(path: RunStart, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
+  /** Whether this tool call starts something a task follows. */
+  starts(path: string, raw: unknown): path is TaskStart;
+  /** Makes the call as the ordinary one would, and returns its task (`CreateTaskResult`); a wait answered at once returns
+   * its ordinary result. */
+  start(path: TaskStart, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
   /** Registers `tasks/get`, `tasks/update` and `tasks/cancel` on a 2026-07-28 request's server. */
   register(server: Server): void;
 }
@@ -38,6 +41,16 @@ const HandleSchema = z.object({
   projectId: z.string(), workspaceId: z.string(), conversationId: z.string(), requestId: z.string(), createdAt: z.iso.datetime(), cursor: z.number().int().nonnegative().optional(),
 }).strict();
 type Handle = z.infer<typeof HandleSchema>;
+/** A task id of a wait on the board (`waitFor`): the wait's own handle, and when its time is up. */
+const WaitHandleSchema = z.object({ v: z.literal(1), user: z.string(), device: z.string(), tool: z.literal('waitFor'), wait: z.string(), until: z.iso.datetime(), createdAt: z.iso.datetime() }).strict();
+type WaitHandle = z.infer<typeof WaitHandleSchema>;
+/** A call that starts a wait: one given a handle goes on with its own, as an ordinary call. */
+const NewWaitSchema = z.looseObject({ handle: z.undefined().optional() });
+const WaitReadSchema = z.object({ result: z.object({ outcome: z.string(), handle: z.string().optional(), until: z.string() }) });
+/** The refusals of a wait that is over for this caller. */
+const WaitOverSchema = z.object({ _tag: z.enum(['gitspace/wait-not-found', 'gitspace/project-not-found']) });
+/** How long GitSpace keeps a wait's unread answer after its time is up. */
+const WAIT_KEPT_MS = 24 * 60 * 60 * 1000;
 const StartSchema = z.object({ projectId: z.string(), workspaceId: z.string() });
 const PromptSchema = z.object({ command: z.looseObject({ type: z.literal('prompt'), requestId: z.string().optional() }) });
 const SubmittedSchema = z.object({ result: z.object({ cursor: z.number().int().nonnegative(), conversationId: z.string() }) });
@@ -84,24 +97,29 @@ export function elicitationModes(ctx: ServerContext): { form: boolean; url: bool
   return { form: modes.data.form !== undefined || !url, url };
 }
 
+/** How long a wait's task is kept, and how often to read it: every 5 seconds near its end or when it is short. */
+function waitTimes(createdAt: string, until: string): { ttlMs: number; pollIntervalMs: number } {
+  return { ttlMs: Date.parse(until) + WAIT_KEPT_MS - Date.parse(createdAt), pollIntervalMs: Date.parse(until) - Date.now() > 10 * 60_000 ? POLL_PERSON_MS : POLL_WORKING_MS };
+}
+
 export function createGitSpaceTasks(options: { key: string; capabilities: readonly string[]; execute: Execute }): GitSpaceTasks {
   const caller = decodeApiKey(options.key);
   const encoder = new TextEncoder();
   const signingKey = crypto.subtle.importKey('raw', encoder.encode(options.key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 
-  async function mint(handle: Handle): Promise<string> {
+  async function mint(handle: Handle | WaitHandle): Promise<string> {
     const payload = deviceProtocolBase64.encode(encoder.encode(JSON.stringify(handle)));
     const signature = new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey, encoder.encode(payload)));
     return `${payload}.${deviceProtocolBase64.encode(signature)}`;
   }
   /** The handle a task id names, when this caller minted it: the signature verifies only under the key that minted it,
    * so another caller's id, or a forged one, is not found. */
-  async function verify(taskId: string): Promise<Handle> {
+  async function verify(taskId: string): Promise<Handle | WaitHandle> {
     const [payload, signature, extra] = taskId.split('.');
-    let handle: Handle | undefined;
+    let handle: Handle | WaitHandle | undefined;
     try {
       if (payload && signature && extra === undefined && await crypto.subtle.verify('HMAC', await signingKey, new Uint8Array(deviceProtocolBase64.decode(signature)), encoder.encode(payload))) {
-        handle = HandleSchema.parse(JSON.parse(new TextDecoder().decode(deviceProtocolBase64.decode(payload))));
+        handle = z.discriminatedUnion('tool', [HandleSchema, WaitHandleSchema]).parse(JSON.parse(new TextDecoder().decode(deviceProtocolBase64.decode(payload))));
       }
     } catch { handle = undefined; }
     if (!handle) throw new ProtocolError(ProtocolErrorCode.InvalidParams, NOT_FOUND);
@@ -125,6 +143,27 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
     const read = RunReadSchema.parse(value);
     if (read.result.run.state === 'missing') throw new ProtocolError(ProtocolErrorCode.InvalidParams, NOT_FOUND);
     return { value, run: read.result.run, working: read.result.control.todos.flatMap(list => list.tasks).find(task => task.status === 'in_progress')?.content };
+  }
+  /** A wait as its handle finds it, or null once it is over: cancelled, its answer read a while ago, or about a project
+   * its caller left. */
+  async function readWait(handle: WaitHandle, command: { callSeconds: number } | { cancel: true }, signal: AbortSignal) {
+    try {
+      const value = await options.execute('waitFor', { handle: handle.wait, ...command }, signal);
+      return { value, answer: WaitReadSchema.parse(value).result };
+    } catch (error) {
+      if (error instanceof ProtocolError) throw error;
+      if (error instanceof OperationFailure && WaitOverSchema.safeParse(error.detail).success) return null;
+      throw new ProtocolError(ProtocolErrorCode.InternalError, 'GitSpace could not read the wait this task follows');
+    }
+  }
+  /** The `DetailedTask` of a wait: working until it has its answer, which is the tool's own result. */
+  async function detailedWait(taskId: string, handle: WaitHandle, signal: AbortSignal): Promise<DetailedTaskV2> {
+    const read = await readWait(handle, { callSeconds: 0 }, signal);
+    const task = { taskId, createdAt: handle.createdAt, lastUpdatedAt: new Date().toISOString(), ...waitTimes(handle.createdAt, handle.until) };
+    if (!read) return { ...task, status: 'cancelled', statusMessage: 'This wait is over: it was cancelled, its answer was read, or you no longer see its project.' };
+    if (read.answer.outcome === 'still waiting') return { ...task, status: 'working', statusMessage: `Watching the board until ${handle.until}.` };
+    const result = CallToolResultV2Schema.parse({ resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(read.value) }], structuredContent: read.value });
+    return { ...task, status: 'completed', statusMessage: read.answer.outcome, result };
   }
   /** Whether this caller may answer `run`'s question through a form: a plain question, a grant that decides as the
    * person, and a client that takes form elicitations on this request. A secure-input request never is: its value is
@@ -270,12 +309,22 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
   }
 
   return {
-    starts(path, raw): path is RunStart {
+    starts(path, raw): path is TaskStart {
+      if (path === 'waitFor') return NewWaitSchema.safeParse(raw ?? {}).success;
       return path === 'runtime.submit' || (path === 'runtime.session' && PromptSchema.safeParse(raw).success);
     },
     async start(path, raw, signal) {
-      const identity = StartSchema.parse(raw);
       if (!caller) throw new Error('The MCP access key cannot be read');
+      if (path === 'waitFor') {
+        const value = await options.execute(path, { ...NewWaitSchema.parse(raw ?? {}), callSeconds: 0 }, signal);
+        const { handle: wait, until } = WaitReadSchema.parse(value).result;
+        // Answered as it was asked: there is nothing to follow.
+        if (wait === undefined) return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
+        const createdAt = new Date().toISOString();
+        const created: CreateTaskResultV2 = { resultType: 'task', taskId: await mint({ v: 1, user: caller.userId, device: caller.deviceId, tool: path, wait, until, createdAt }), status: 'working', statusMessage: `Watching the board until ${until}.`, createdAt, lastUpdatedAt: createdAt, ...waitTimes(createdAt, until) };
+        return { content: [], ...created };
+      }
+      const identity = StartSchema.parse(raw);
       let requestId: string;
       let input: unknown = raw;
       if (path === 'runtime.session') {
@@ -297,12 +346,15 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
     register(server) {
       server.setRequestHandler('tasks/get', { params: GetTaskRequestV2Schema.shape.params, result: GetTaskResultV2Schema }, async (params, ctx) => {
         requireTasks(ctx);
-        return { ...await detailed(params.taskId, await verify(params.taskId), ctx), ...COMPLETE };
+        const handle = await verify(params.taskId);
+        return { ...handle.tool === 'waitFor' ? await detailedWait(params.taskId, handle, ctx.mcpReq.signal) : await detailed(params.taskId, handle, ctx), ...COMPLETE };
       });
       // `inputResponses` arrive lifted out of the params (`ctx.mcpReq.inputResponses`).
       server.setRequestHandler('tasks/update', { params: UpdateParamsSchema, result: UpdateTaskResultV2Schema }, async (params, ctx) => {
         requireTasks(ctx);
         const handle = await verify(params.taskId);
+        // A wait asks its client nothing.
+        if (handle.tool === 'waitFor') return COMPLETE;
         const { run } = await readRun(handle, ctx.mcpReq.signal);
         const question = run.state === 'waiting' ? run.question : null;
         if (!question) return COMPLETE;
@@ -347,6 +399,10 @@ export function createGitSpaceTasks(options: { key: string; capabilities: readon
       server.setRequestHandler('tasks/cancel', { params: CancelTaskRequestV2Schema.shape.params, result: CancelTaskResultV2Schema }, async (params, ctx) => {
         requireTasks(ctx);
         const handle = await verify(params.taskId);
+        if (handle.tool === 'waitFor') {
+          await readWait(handle, { cancel: true }, ctx.mcpReq.signal);
+          return COMPLETE;
+        }
         const { run } = await readRun(handle, ctx.mcpReq.signal);
         // A run that ended is left alone: stopping now would stop whatever the conversation runs next.
         if (run.state !== 'queued' && run.state !== 'running' && run.state !== 'waiting') return COMPLETE;

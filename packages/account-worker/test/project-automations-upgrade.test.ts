@@ -61,7 +61,7 @@ function previousRuns(): Array<Record<typeof COLUMNS[number], string | number>> 
   }));
 }
 
-it('rebuilds a runs table written before webhook triggers once, keeping every run, column, order and index', async () => {
+it.each([['timer and webhook', ''], ['board', ", 'timer', 'webhook'"]])('rebuilds a runs table written before %s triggers once, keeping every run, column, order and index', async (_before, since) => {
   const automations = env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:project-${crypto.randomUUID()}`);
   const runs = previousRuns();
   const read = (state: DurableObjectState) => ({
@@ -72,14 +72,14 @@ it('rebuilds a runs table written before webhook triggers once, keeping every ru
   const before = await runInDurableObject(automations, (_instance, state) => {
     const sql = state.storage.sql;
     sql.exec('DROP TABLE automation_runs');
-    sql.exec(PREVIOUS_RUNS_SCHEMA);
+    sql.exec(PREVIOUS_RUNS_SCHEMA.replace("'label')", `'label'${since})`));
     const insert = `INSERT INTO automation_runs(${COLUMNS.join(', ')}) VALUES(${COLUMNS.map(() => '?').join(', ')})`;
     for (const [index, run] of runs.entries()) {
       if (index % 3 === 1) sql.exec(insert, ...COLUMNS.map(column => column === 'id' ? `deleted-${index}` : run[column]));
       sql.exec(insert, ...COLUMNS.map(column => run[column]));
     }
     sql.exec("DELETE FROM automation_runs WHERE id LIKE 'deleted-%'");
-    expect(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='automation_runs'").one().sql).not.toContain('webhook');
+    expect(sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name='automation_runs'").one().sql).not.toContain("'board'");
     return read(state);
   });
   expect(before.rows).toHaveLength(STATES.length * TRIGGERS.length);
@@ -91,19 +91,19 @@ it('rebuilds a runs table written before webhook triggers once, keeping every ru
     await runInDurableObject(env.PROJECT_AUTOMATIONS.get(automations.id), (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
     return runInDurableObject(env.PROJECT_AUTOMATIONS.get(automations.id), (_instance, state) => read(state));
   };
-  // First open: every run and column is there, in the order it was written, under a table that takes webhook runs.
+  // First open: every run and column is there, in the order it was written, under a table that takes board runs.
   const upgraded = await reopen();
   expect(withoutRowid(upgraded.rows)).toEqual(runs);
   expect(upgraded.schema.map(entry => entry.name)).toEqual(['automation_runs', 'automation_runs_automation', 'automation_runs_batch', 'automation_runs_state']);
-  expect(upgraded.schema[0]!.sql).toContain("'timer', 'webhook'");
+  expect(upgraded.schema[0]!.sql).toContain("'timer', 'webhook', 'board'");
   // The rebuild numbered the rows again from 1: the gaps the previous table had are gone.
   expect(before.rows.map(row => row.rowid)).not.toEqual(runs.map((_run, index) => index + 1));
   expect(upgraded.rows.map(row => row.rowid)).toEqual(runs.map((_run, index) => index + 1));
 
-  // A webhook run is stored, and a run is deleted, leaving a gap a second rebuild would close.
+  // A board run is stored, and a run is deleted, leaving a gap a second rebuild would close.
   const stub = env.PROJECT_AUTOMATIONS.get(automations.id);
   await runInDurableObject(stub, (_instance, state) => {
-    state.storage.sql.exec(`INSERT INTO automation_runs(${COLUMNS.join(', ')}) VALUES(${COLUMNS.map(() => '?').join(', ')})`, ...COLUMNS.map(column => column === 'id' ? 'run-webhook' : column === 'trigger' ? 'webhook' : runs[0]![column]));
+    state.storage.sql.exec(`INSERT INTO automation_runs(${COLUMNS.join(', ')}) VALUES(${COLUMNS.map(() => '?').join(', ')})`, ...COLUMNS.map(column => column === 'id' ? 'run-board' : column === 'trigger' ? 'board' : runs[0]![column]));
     state.storage.sql.exec('DELETE FROM automation_runs WHERE id=?', runs[2]!.id);
   });
   const settled = await runInDurableObject(stub, (_instance, state) => read(state));

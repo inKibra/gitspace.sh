@@ -20,6 +20,7 @@ import { AgentFailureSchema, AgentIncidentChangeSchema, type AgentFailure, type 
 import { SpaceAuthorityRecordSchema, StackMoveSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackMove, type StackRestack, type WaitingItem, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { SponsorDecisionInputSchema, SponsorRequestViewSchema } from './bots.js';
+import { WAIT_CALL_SECONDS, WAIT_MAX_SECONDS, WaitUntilSchema, type WaitUntil } from './board-watch.js';
 import type { DeviceScope } from './device-grant.js';
 import { CloudImageChoiceCodec, CloudImageSelectionCodec, CloudImageStateCodec } from './cloud-image.js';
 import { StreamCursorCodec, streamCodec } from './stream-codec.js';
@@ -195,6 +196,15 @@ export const rpcErrors = defineErrors('gitspace', {
   mcpInvalid: {
     data: wire.object({ field: wire.string, message: wire.string }),
     httpStatus: 400,
+  },
+  /** A wait's handle names none of the caller's waits: it was cancelled, its answer was read, or it lapsed. */
+  waitNotFound: {
+    data: wire.object({ handle: wire.string }),
+    httpStatus: 404,
+  },
+  waitRefused: {
+    data: wire.object({ message: wire.string }),
+    httpStatus: 409,
   },
 });
 
@@ -2685,6 +2695,51 @@ export const boardContract = gitspaceRpc
   .output(BoardCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
+const WaitUntilCodec = wire.serializable((value): value is WaitUntil => WaitUntilSchema.safeParse(value).success, { id: 'gitspace/wait-until/v1', jsonSchema: WaitUntilSchema });
+/** A workspace at one moment of a wait, in the board's words. */
+const WaitSideCodec = wire.object({
+  state: wire.enum(WORKSPACE_STATES), stateText: wire.string, phase: wire.nullable(WorkspacePhaseCodec), needsYou: wire.boolean,
+  waitingOn: wire.optional(wire.object({ kind: wire.string, title: wire.string, more: wire.optional(wire.integer({ min: 1 })) })),
+});
+/**
+ * What a wait answers. `outcome`: `happened` (the condition held at `asOf`; `already` when it did as the call was made),
+ * `time is up` (at `asOf`), `still waiting` (`handle` continues it, and nothing that happens in between is lost),
+ * `script failed` (`error`), or `cancelled`. `message` is the script's. `workspaces`: those that met the condition
+ * (`met`), then every other one that changed from the call (`before`; null: not on the board) to `asOf` (`now`; null:
+ * gone from it), with the states it passed through `between`; at most thirty, `moreWorkspaces` the rest. None while it
+ * still waits.
+ */
+export const WaitAnswerCodec = wire.object({
+  outcome: wire.enum(['happened', 'time is up', 'still waiting', 'script failed', 'cancelled']),
+  already: wire.optional(wire.boolean),
+  handle: wire.optional(wire.string),
+  message: wire.optional(wire.string),
+  error: wire.optional(wire.string),
+  asked: wire.string,
+  until: wire.string,
+  asOf: wire.string,
+  workspaces: wire.array(wire.object({
+    projectId: wire.string, workspaceId: wire.string, name: wire.string, met: wire.boolean,
+    before: wire.nullable(WaitSideCodec), now: wire.nullable(WaitSideCodec), between: wire.optional(wire.array(wire.string)), url: wire.string,
+  })),
+  moreWorkspaces: boardCount,
+});
+export type WaitAnswer = InputOf<typeof WaitAnswerCodec>;
+/**
+ * Waits for the board: a new wait (what to watch, `until`, how long), or one given its `handle` (to go on with it, or to
+ * `cancel` it). GitSpace watches, as rows change; the call itself holds at most `callSeconds`. It acts on nothing, so
+ * it is a query.
+ */
+export const waitForContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    projectId: wire.optional(wire.string), workspaceIds: wire.optional(wire.array(wire.string)), until: wire.optional(WaitUntilCodec), all: wire.optional(wire.boolean),
+    timeoutSeconds: wire.optional(wire.integer({ min: 1, max: WAIT_MAX_SECONDS })), callSeconds: wire.optional(wire.integer({ min: 0, max: WAIT_CALL_SECONDS })),
+    handle: wire.optional(wire.string), cancel: wire.optional(wire.boolean),
+  }))
+  .output(WaitAnswerCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, WorkspaceNotFound: rpcErrors.workspaceNotFound, WaitNotFound: rpcErrors.waitNotFound, WaitRefused: rpcErrors.waitRefused, OperationFailed: rpcErrors.operationFailed })
+  .query();
 /** A person's place in a project. Owners lead every project without a row: `joinedVia: 'owner'`, no `addedBy`. */
 export const ProjectMemberCodec = wire.object({
   principalId: wire.string,
@@ -4404,6 +4459,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
+  waitFor: waitForContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },

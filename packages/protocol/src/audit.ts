@@ -267,6 +267,7 @@ export const PROCEDURE_AUDIT = {
   'bots.secretRequests.list': null,
   'bots.secretRequests.decide': handler('bot'),
   'board': null,
+  'waitFor': null,
   'needsYou.list': null,
   'needsYou.clear': own,
   'projects.members.list': null,

@@ -219,6 +219,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     expect(proposed.enabled).toBe(false);
     expect(proposed.proposal?.versionHash).toBe(await codemodeVersionHash({ ...draft, allow: draft.allow, maxModelCalls: 4, timeoutMs: 10_000 }));
     await expect(api.approve({ versionHash: 'sha256:wrong', approvedBy: 'maya' })).rejects.toThrow('mismatch');
+    await expect(api.propose({ draft: { ...draft, allow: { ...draft.allow, board: 'read' } }, proposedBy: 'workspace:labs-maya-orders', reason: 'Read the board' })).rejects.toThrow('allow.board is an automation\'s');
     const approved = await api.approve({ versionHash: proposed.proposal!.versionHash, approvedBy: 'maya' });
     // 3. ES256 OIDC JWT mint, JWKS verification, audience isolation, jti revocation, and key rotation
     const issuer = 'https://studio.crumbco.example';

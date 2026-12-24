@@ -3,6 +3,8 @@ import { Trash01 } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { AUTOMATION_EVENT_ACTIONS, AUTOMATION_EVENT_LABEL, AUTOMATION_GITHUB_EVENTS, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, automationAuthorEvents, automationConditionKinds, automationErrors, automationFields, describeAutomationSchedule, nextAutomationRunAt, parseAutomationSchedule, unknownAutomationPlaceholders, type AutomationAction, type AutomationCondition, type AutomationDraft, type AutomationGitHub, type AutomationMode, type AutomationRunView, type AutomationTest, type AutomationTrigger, type AutomationTriggerKind, type AutomationWatchEvery, type AutomationWatchOn, type AutomationView } from '@gitspace/protocol/automations-contract';
+import { describeBoardCondition, type BoardCondition } from '@gitspace/protocol/board-watch';
+import { WORKSPACE_STATES, WORKSPACE_STATE_TEXT, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
 import { analyzeCodemodeScript, type CodemodeAllow } from '@gitspace/protocol/codemode-unit';
 import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
@@ -15,9 +17,10 @@ import { type AutomationWorkspace } from './AutomationsPage.js';
 import { Field, TextInput, options } from './automation-fields.js';
 import { ACTION_LABEL, type ActionKind, type AuthorCondition, BUSY_OPTIONS, CONDITION_LABEL, DEFAULT_ROLE, DELIVERY_OPTIONS, EVENT_NOUN, type EventChoice, type FilterCondition, LABEL_MODE, MINUTES, MODE_LABEL, NEW_AUTOMATION_CRON, NEW_EVENT, PHASE_ACTIONS, PRESET_LABEL, PlayGlyph, PlusGlyph, RECENT_EVENTS, RECORDED_EVENT_LIMIT, SCHEDULE_PRESETS, type ScheduleChoice, TRIGGER_ACTIONS, TRIGGER_KINDS, TRIGGER_NOUN, TRIGGER_OPTION_LABEL, TestGlyph, WATCH_EVERY, WATCH_NOUN, WATCH_ONS, WEEKDAYS, conditionPhrase, formatUtc, missingValues, newCondition, phasesLabel, scheduleChoice, scheduleCron, settle, subjectNoun, twoDigits } from './automation-formatters.js';
 
-type EditorField = 'name' | 'cron' | 'events' | 'conditions' | 'action' | 'mode' | 'role' | 'workspace' | 'instruction';
+type EditorField = 'name' | 'cron' | 'events' | 'board' | 'conditions' | 'action' | 'mode' | 'role' | 'workspace' | 'instruction';
 /** The `field` an `automationInvalid` error names, mapped to the editor control that shows it. */
 const INVALID_FIELD: Record<string, EditorField> = {
+  'trigger.workspaceIds': 'board',
   name: 'name', 'trigger.cron': 'cron', 'trigger.events': 'events', conditions: 'conditions', 'action.kind': 'action', 'action.mode': 'mode', 'action.role': 'role', 'action.workspaceId': 'workspace', 'action.instruction': 'instruction',
 };
 
@@ -47,6 +50,12 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const [webhookAuth, setWebhookAuth] = useState<'hmac-sha256' | 'oidc-or-hmac'>(webhookSource?.auth ?? 'hmac-sha256');
   const [webhookSecretName, setWebhookSecretName] = useState(webhookSource?.secretName ?? '');
   const [webhookSignatureHeader, setWebhookSignatureHeader] = useState(webhookSource?.signatureHeader ?? 'x-gitspace-signature-256');
+  const boardSource = source?.trigger.kind === 'board' ? source.trigger : null;
+  const [boardKind, setBoardKind] = useState<BoardCondition['kind']>(boardSource?.on.kind ?? 'state');
+  const [boardStates, setBoardStates] = useState<readonly BoardState[]>(boardSource?.on.kind === 'state' ? boardSource.on.states : ['question']);
+  const [boardPhases, setBoardPhases] = useState<readonly AutomationMode[]>(boardSource?.on.kind === 'phase' ? boardSource.on.phases : ['review']);
+  /** The workspaces it watches; null: every one. */
+  const [boardWorkspaces, setBoardWorkspaces] = useState<readonly string[] | null>(boardSource?.workspaceIds ?? null);
   const [conditions, setConditions] = useState<readonly AutomationCondition[]>(source?.conditions ?? []);
   const [actionKind, setActionKind] = useState<ActionKind>(source?.action.kind ?? (TRIGGER_ACTIONS[initialTrigger].includes('startWorkspace') ? 'startWorkspace' : 'messageProjectAgent'));
   const [mode, setMode] = useState<AutomationMode | null>(source?.action.kind === 'startWorkspace' ? source.action.mode : initialTrigger === 'label' ? null : 'review');
@@ -100,9 +109,11 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const cron = scheduleCron(schedule);
   const parsed = triggerKind === 'schedule' ? parseAutomationSchedule(cron) : null;
   const cronError = parsed && 'error' in parsed ? parsed.error : null;
+  const boardCondition: BoardCondition = boardKind === 'state' ? { kind: 'state', states: [...boardStates] } : { kind: 'phase', phases: [...boardPhases] };
   const trigger: AutomationTrigger = triggerKind === 'github' ? { kind: 'github', events: events.map(entry => ({ event: entry.event, actions: [...entry.actions] })) }
     : triggerKind === 'watch' ? { kind: 'watch', repository: watchRepository.trim() || null, on: watchOn, every: watchEvery }
     : triggerKind === 'webhook' ? { kind: 'webhook', auth: webhookAuth, ...(webhookSecretName.trim() ? { secretName: webhookSecretName.trim() } : {}), signatureHeader: webhookSignatureHeader.trim() || 'x-gitspace-signature-256' }
+    : triggerKind === 'board' ? { kind: 'board', on: boardCondition, workspaceIds: boardWorkspaces === null ? null : [...boardWorkspaces] }
     : triggerKind === 'label' ? { kind: 'label' } : triggerKind === 'schedule' ? { kind: 'schedule', cron } : { kind: 'manual' };
   const offered = automationConditionKinds(trigger);
   // Conditions the chosen events do not offer stay out of the draft.
@@ -127,12 +138,16 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const codemodeAnalysis = actionKind === 'codemode' ? analyzeCodemodeScript(codemodeCode, codemodeAllow) : null;
   const missingActions = triggerKind === 'github' ? events.filter(entry => AUTOMATION_EVENT_ACTIONS[entry.event].length > 0 && entry.actions.length === 0) : [];
   const emptyConditions = shownConditions.filter(missingValues);
-  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || (triggerKind === 'webhook' && webhookAuth === 'hmac-sha256' && !webhookSecretName.trim()) || (actionKind === 'messageWorkspace' && !workspaceId) || (actionKind === 'codemode' ? !codemodeCode.trim() || !(codemodeAnalysis?.ok ?? false) : !instruction.trim() || unknown.length > 0);
+  const boardMissing = triggerKind !== 'board' ? null
+    : (boardKind === 'state' ? boardStates : boardPhases).length === 0 ? `Choose at least one ${boardKind}.`
+      : boardWorkspaces?.length === 0 ? 'Choose at least one workspace, or watch every workspace.' : null;
+  const incomplete = !draft.name || cronError !== null || missingActions.length > 0 || emptyConditions.length > 0 || boardMissing !== null || (triggerKind === 'webhook' && webhookAuth === 'hmac-sha256' && !webhookSecretName.trim()) || (actionKind === 'messageWorkspace' && !workspaceId) || (actionKind === 'codemode' ? !codemodeCode.trim() || !(codemodeAnalysis?.ok ?? false) : !instruction.trim() || unknown.length > 0);
   const errors: Partial<Record<EditorField, string>> = {};
   if (attempted && !draft.name) errors.name = 'Name the automation.';
   if (cronError) errors.cron = cronError;
   if (attempted && missingActions.length) errors.events = `Choose at least one action for ${missingActions.map(entry => AUTOMATION_EVENT_LABEL[entry.event].toLowerCase()).join(' and ')}.`;
   if (attempted && actionKind === 'messageWorkspace' && !workspaceId) errors.workspace = 'Choose the workspace to message.';
+  if (attempted && boardMissing) errors.board = boardMissing;
   if (unknown.length) errors.instruction = `${unknown.map(path => `{{${path}}}`).join(', ')} ${unknown.length === 1 ? 'is not a field' : 'are not fields'} of ${TRIGGER_NOUN[triggerKind]}. Insert a field to see the ones it has.`;
   else if (attempted && !instruction.trim()) errors.instruction = 'Write what the agent should do.';
   if (failure?.key === key && failure.field) errors[failure.field] = failure.message;
@@ -323,6 +338,30 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
             {source ? <> Endpoint: <span className="font-mono">POST /api/projects/{projectId}/webhooks/{source.id}</span></> : ' Save to get the webhook URL.'}
           </p>
         </div> : null}
+        {triggerKind === 'board' ? <>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Starts when it"><Select value={boardKind} onValueChange={value => { if (value === 'state' || value === 'phase') setBoardKind(value); }}>
+              <SelectTrigger aria-label="Starts when it" />{options([{ value: 'state', label: 'Reaches a state' }, { value: 'phase', label: 'Moves to a phase' }])}
+            </Select></Field>
+            <Field label="Watches"><Select value={boardWorkspaces === null ? 'any' : 'chosen'} onValueChange={value => setBoardWorkspaces(value === 'any' ? null : [])}>
+              <SelectTrigger aria-label="Watches" />{options([{ value: 'any', label: 'Every workspace' }, { value: 'chosen', label: 'Only chosen workspaces' }])}
+            </Select></Field>
+          </div>
+          {boardKind === 'state'
+            ? <div role="group" aria-label="States" className="flex flex-wrap gap-1.5">{WORKSPACE_STATES.map(state => <Button key={state} size="compact" type="button" aria-pressed={boardStates.includes(state)}
+              variant={boardStates.includes(state) ? 'primary' : 'secondary'} onClick={() => setBoardStates(current => WORKSPACE_STATES.filter(entry => entry === state ? !current.includes(entry) : current.includes(entry)))}>{WORKSPACE_STATE_TEXT[state]}</Button>)}</div>
+            : <div role="group" aria-label="Phases it moves to" className="flex flex-wrap gap-1.5">{AUTOMATION_MODES.map(phase => <Button key={phase} size="compact" type="button" aria-pressed={boardPhases.includes(phase)}
+              variant={boardPhases.includes(phase) ? 'primary' : 'secondary'} onClick={() => setBoardPhases(current => AUTOMATION_MODES.filter(entry => entry === phase ? !current.includes(entry) : current.includes(entry)))}>{MODE_LABEL[phase]}</Button>)}</div>}
+          {boardWorkspaces === null ? null : <div role="group" aria-label="Watched workspaces" className="flex flex-wrap gap-1.5">
+            {workspaces.filter(workspace => workspace.active || boardWorkspaces.includes(workspace.id)).map(workspace => <Button key={workspace.id} size="compact" type="button" aria-pressed={boardWorkspaces.includes(workspace.id)} variant={boardWorkspaces.includes(workspace.id) ? 'primary' : 'secondary'}
+              onClick={() => setBoardWorkspaces(current => current?.includes(workspace.id) ? current.filter(id => id !== workspace.id) : [...current ?? [], workspace.id])}>{workspace.name}</Button>)}
+          </div>}
+          {errors.board ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{errors.board}</p> : null}
+          <p aria-label="Board readback" className="text-caption text-muted-foreground">
+            {boardMissing ? null : <><span className="font-medium text-foreground">Runs each time {boardWorkspaces === null ? 'a workspace' : 'one of them'} comes to where it {describeBoardCondition(boardCondition)}.</span> </>}
+            What is there already when you switch it on does not start it, and neither does what its own run brings about.
+          </p>
+        </> : null}
         {triggerKind === 'manual' ? <p className="text-caption text-muted-foreground">It runs only when you choose Run now on its card.</p> : null}
         {triggerKind === 'schedule' ? errors.cron
           ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{errors.cron}</p>
@@ -414,6 +453,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
             <Switch label="Web search" checked={codemodeAllow.webSearch} onToggle={() => setCodemodeAllow(c => ({ ...c, webSearch: !c.webSearch }))} />
             <Switch label="Web fetch" checked={codemodeAllow.webFetch} onToggle={() => setCodemodeAllow(c => ({ ...c, webFetch: !c.webFetch }))} />
             <Switch label="Generate image" checked={codemodeAllow.generateImage} onToggle={() => setCodemodeAllow(c => ({ ...c, generateImage: !c.generateImage }))} />
+            <Switch label="Read the board" checked={codemodeAllow.board === 'read'} onToggle={() => setCodemodeAllow(({ board, ...others }) => board === 'read' ? others : { ...others, board: 'read' })} />
             <label className="flex items-center gap-1.5 text-caption text-muted-foreground">Max LLM calls
               <input type="number" min={0} max={16} value={codemodeMaxCalls} onChange={e => setCodemodeMaxCalls(Math.max(0, Math.min(16, Number(e.target.value) || 0)))} className="w-16 rounded border border-border bg-surface-2 px-2 py-0.5 font-mono text-caption text-foreground" />
             </label>

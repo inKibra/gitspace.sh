@@ -106,6 +106,11 @@ describe('tenant MCP authority boundary', () => {
       const read = await value.client.callTool({ name: 'gitspace_configuration_values_get', arguments: {} });
       expect(read.isError).not.toBe(true);
       expect(JSON.stringify(read)).toContain('verified');
+      // A wait goes on with its handle, and ends when its time is up.
+      const asked = await value.client.callTool({ name: 'gitspace_wait_for', arguments: { until: { kind: 'state', states: ['failed'] }, timeoutSeconds: 2, callSeconds: 0 } });
+      expect(asked.structuredContent).toMatchObject({ result: { outcome: 'still waiting', handle: expect.any(String) } });
+      const { result: { handle } } = z.object({ result: z.object({ handle: z.string() }) }).parse(asked.structuredContent);
+      expect((await value.client.callTool({ name: 'gitspace_wait_for', arguments: { handle } })).structuredContent).toMatchObject({ result: { outcome: 'time is up', workspaces: [] } });
       const revoked = await value.vault.revokeDeviceGrant(value.deviceId);
       expect(revoked.status).toBe('ok');
       const response = await worker.fetch(value.request(), value.configured);

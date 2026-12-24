@@ -155,6 +155,7 @@ function validateSpaceApiDraft(raw: SpaceApiDraftInput): SpaceApiDraft {
   if (!analysis.ok) {
     throw new Error(analysis.violations.map(v => v.message).join(' '));
   }
+  if (draft.allow.board === 'read') throw new Error('allow.board is an automation\'s: a Space API answers whoever may call it, and the board is not theirs');
   return draft;
 }
 

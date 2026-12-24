@@ -2,6 +2,7 @@ import { Badge, Button, Card, CardAction, CardContent, CardDescription, CardFoot
 import { ChevronDown, ChevronRight, DotsHorizontal, Edit03, MessageChatCircle, XClose } from '@untitledui/icons';
 import { useState, type ReactElement, type ReactNode } from 'react';
 import { AUTOMATION_EVENT_LABEL, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, describeAutomationSchedule, type AutomationException, type AutomationMode, type AutomationView } from '@gitspace/protocol/automations-contract';
+import { describeBoardCondition } from '@gitspace/protocol/board-watch';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
 import { formatRelativeTime } from '../relative-time.js';
 import { useResultQuery } from 'result-rpc/react';
@@ -13,7 +14,7 @@ import { type AutomationsProject } from './AutomationsPage.js';
 import { Row } from './automation-fields.js';
 import { DeleteGlyph, EditGlyph, MODE_COLOR, MODE_LABEL, OFF_NOTE, PHASE_ACTIONS, PlayGlyph, TestGlyph, formatUtc, phasesLabel, subjectNoun, workspaceLabel } from './automation-formatters.js';
 
-function triggerReadback(automation: AutomationView, now: number): ReactNode {
+function triggerReadback(automation: AutomationView, project: AutomationsProject | undefined, now: number): ReactNode {
   const { trigger } = automation;
   switch (trigger.kind) {
     case 'manual': return <>Manual only: runs when you choose <strong className="font-semibold">Run now</strong></>;
@@ -21,6 +22,7 @@ function triggerReadback(automation: AutomationView, now: number): ReactNode {
     case 'github': return <>GitHub · {trigger.events.map((entry, index) => <span key={entry.event}>{index === 0 ? '' : ' · '}{AUTOMATION_EVENT_LABEL[entry.event].toLowerCase()}{entry.actions.length ? <> <CodeList values={entry.actions} last=", " /></> : null}</span>)}</>;
     case 'watch': return <>{AUTOMATION_WATCH_LABEL[trigger.on]} of <Code>{trigger.repository ?? 'this project\'s repository (its upstream for a fork)'}</Code> · checked {AUTOMATION_WATCH_EVERY_LABEL[trigger.every].toLowerCase()} unless the GitHub App delivers it</>;
     case 'webhook': return <>Webhook · <Code>POST /api/projects/{automation.projectId}/webhooks/{automation.id}</Code> · {trigger.auth === 'oidc-or-hmac' ? 'HMAC-SHA256 or ES256 OIDC' : `HMAC-SHA256 (${trigger.secretName ?? 'unset'})`}</>;
+    case 'board': return <>Board · {trigger.workspaceIds === null ? 'a workspace' : <CodeList values={trigger.workspaceIds.map(id => workspaceLabel(project, automation.projectId, id))} last=" or " />} comes to where it {describeBoardCondition(trigger.on)}</>;
     case 'schedule': {
       const next = automation.enabled && automation.proposal === null ? automation.nextRunAt : null;
       const described = describeAutomationSchedule(trigger.cron);
@@ -154,7 +156,7 @@ export function AutomationCard({ automation, exceptions, index, project, bot, bu
     </CardHeader>
     <CardContent>
       <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-4 gap-y-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
-        <Row label="When">{triggerReadback(automation, now)}</Row>
+        <Row label="When">{triggerReadback(automation, project, now)}</Row>
         <Row label="Only if"><span className="flex flex-col gap-1.5">
           {automation.conditions.length ? <span className="flex flex-wrap gap-x-1.5">{automation.conditions.map((condition, at) => <span key={condition.kind}>{at > 0 ? '· ' : ''}<ConditionReadback condition={condition} bot={bot} /></span>)}</span>
             : phased ? null : <span className="text-muted-foreground">Always</span>}

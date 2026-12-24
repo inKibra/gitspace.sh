@@ -2,6 +2,7 @@ import { defineErrors, type InputOf } from 'result-rpc';
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 import { CodemodeAllowSchema, CodemodeExplanationSchema, CODEMODE_CODE_MAX_BYTES } from './codemode-unit.js';
+import { BOARD_WATCH_WORKSPACES_MAX, BoardConditionSchema } from './board-watch.js';
 
 /** A queued run older than this is skipped ("Skipped: waited more than a day for a slot"). */
 export const AUTOMATION_MAX_QUEUE_MS = 24 * 60 * 60_000;
@@ -307,6 +308,8 @@ export const AutomationTriggerSchema = z.discriminatedUnion('kind', [
     secretName: z.string().min(1).max(120).optional().describe('Project secret name in Secrets & values used to verify HMAC-SHA256 signatures (required when auth is hmac-sha256).'),
     signatureHeader: z.string().min(1).max(80).default('x-gitspace-signature-256').describe('HTTP header carrying the HMAC-SHA256 signature (e.g. x-gitspace-signature-256, x-hub-signature-256, x-slack-signature).'),
   }).strict(),
+  /** A workspace of the project coming to meet the condition on the board; `workspaceIds` null: any of them. */
+  z.object({ kind: z.literal('board').describe('When a workspace of the project reaches a state or moves to a phase.'), on: BoardConditionSchema, workspaceIds: z.array(z.string().min(1).max(200)).min(1).max(BOARD_WATCH_WORKSPACES_MAX).nullable().describe('Which workspaces; null for any.') }).strict(),
 ]).describe('What starts the automation.');
 export type AutomationTrigger = z.infer<typeof AutomationTriggerSchema>;
 export type AutomationTriggerKind = AutomationTrigger['kind'];
@@ -463,6 +466,11 @@ export const AUTOMATION_WATCH_FIELDS: Record<AutomationWatchOn, readonly Automat
   tag: [{ path: 'tag.name', label: 'Tag' }, { path: 'tag.commit', label: 'Tagged commit' }, { path: 'tag.url', label: 'Tag link' }],
   deployment: [{ path: 'deployment.environment', label: 'Environment' }, { path: 'deployment.state', label: 'State' }, { path: 'deployment.sha', label: 'Commit' }, { path: 'deployment.ref', label: 'Ref' }, { path: 'deployment.url', label: 'Deployment link' }, { path: 'deployment.creator', label: 'Created by' }],
 };
+/** Fields an instruction may name of the workspace that started a `board` automation. */
+const BOARD_FIELDS: readonly AutomationField[] = [
+  { path: 'workspace.name', label: 'Workspace' }, { path: 'workspace.id', label: 'Workspace id' }, { path: 'workspace.url', label: 'Workspace link' },
+  { path: 'workspace.state', label: 'State' }, { path: 'workspace.phase', label: 'Phase' }, { path: 'workspace.waiting_on', label: 'What it waits on' },
+];
 
 /** The fields a trigger provides: for several events, those every one of them has. */
 export function automationFields(trigger: AutomationTrigger): readonly AutomationField[] {
@@ -477,6 +485,7 @@ export function automationFields(trigger: AutomationTrigger): readonly Automatio
       { path: 'webhook.event', label: 'Webhook event' },
       { path: 'webhook.body', label: 'Webhook payload' },
     ];
+    case 'board': return [NAME_FIELD, ...BOARD_FIELDS];
     case 'github': {
       const [first, ...rest] = trigger.events;
       const shared = first ? AUTOMATION_EVENT_FIELDS[first.event].filter(field => rest.every(entry => AUTOMATION_EVENT_FIELDS[entry.event].some(other => other.path === field.path))) : [];
@@ -659,8 +668,9 @@ export const AutomationRunViewCodec = wire.object({
   projectId: wire.string,
   automationId: wire.string,
   automationName: wire.string,
-  trigger: wire.enum(['schedule', 'manual', 'github', 'label', 'timer', 'webhook']),
-  /** The GitHub event and action, `pull_request.opened`; null for a schedule or manual run. */
+  trigger: wire.enum(['schedule', 'manual', 'github', 'label', 'timer', 'webhook', 'board']),
+  /** The GitHub event and action, `pull_request.opened`; for the board, the workspace and what it came to; null for a
+   * schedule or manual run. */
   event: wire.nullable(wire.string),
   subject: wire.nullable(AutomationSubjectCodec),
   state: AutomationRunStateCodec,

@@ -437,6 +437,11 @@ export class CodemodeStateStore {
     }
   }
 
+  /** When a channel last woke anything, in epoch milliseconds; 0 when it never did. */
+  lastWakeAt(unitId: string, channel: string): number {
+    return this.storage.sql.exec<{ last_wake_at: number }>('SELECT last_wake_at FROM codemode_loop_guard WHERE unit_id=? AND channel=?', unitId, channel.slice(0, CODEMODE_CHANNEL_MAX)).toArray()[0]?.last_wake_at ?? 0;
+  }
+
   /** Records a webhook delivery key over a sliding window (default 5 minutes); returns true if already seen (duplicate). */
   checkAndRecordWebhookDedupe(unitId: string, dedupeKey: string, now: number, windowMs = 5 * 60 * 1000): boolean {
     this.storage.sql.exec('DELETE FROM codemode_webhook_dedupe WHERE seen_at < ?', now - windowMs);
@@ -467,6 +472,8 @@ export interface CodemodeHostServices {
     listCommits(number?: number): Promise<unknown>;
     listCheckRuns(ref?: string): Promise<unknown>;
   };
+  /** The project's own board rows (`BoardRow`), as `ctx.board()` reads them. */
+  board?(): Promise<unknown>;
 }
 
 export interface ExecuteCodemodeUnitInput {
@@ -485,6 +492,8 @@ export interface ExecuteCodemodeUnitInput {
   };
   readonly services: CodemodeHostServices;
   readonly signal?: AbortSignal;
+  /** The isolate's processor time; ten seconds unless given. */
+  readonly cpuMs?: number;
 }
 
 export type ExecuteCodemodeUnitResult =
@@ -658,6 +667,14 @@ export async function executeCodemodeUnit(params: ExecuteCodemodeUnitInput): Pro
         return params.services.github.listCheckRuns(typeof arg === 'string' ? arg : undefined);
       });
     }
+
+    board() {
+      return runCap('ctx.board', 'project board', false, async () => {
+        if (allow.board !== 'read') throw new Error('ctx.board is not granted by allow.board');
+        if (!params.services.board) throw new Error('This script has no board to read');
+        return params.services.board();
+      });
+    }
   }
 
   const hostCaps = new HostCapabilities();
@@ -704,6 +721,7 @@ export default class Sandbox extends WorkerEntrypoint {
         listCommits: num => unwrap(cap.github('listCommits', num)),
         listCheckRuns: ref => unwrap(cap.github('listCheckRuns', ref)),
       }),
+      board: () => unwrap(cap.board()),
     });
     const fn = typeof mod[entry] === 'function' ? mod[entry] : typeof mod.default === 'function' ? mod.default : null;
     if (!fn) {
@@ -725,7 +743,7 @@ export default class Sandbox extends WorkerEntrypoint {
 }`,
       },
       globalOutbound: null,
-      limits: { cpuMs: 10_000, subRequests: MAX_CAPABILITY_CALLS },
+      limits: { cpuMs: params.cpuMs ?? 10_000, subRequests: MAX_CAPABILITY_CALLS },
     });
 
     type SandboxEntrypoint = WorkerEntrypoint & {

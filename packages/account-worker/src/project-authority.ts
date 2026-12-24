@@ -47,6 +47,8 @@ import { behindOrigin } from './cloud-stack-status.js';
 import { GUIDE_SHARE_MAX_BYTES, guideShareRecordSchema, type GuideShareRecord } from './guide-shares.js';
 import { AutomationRunRecordSchema, automationRunView, utcDay, type AutomationRunRecord } from './project-automations.js';
 import type { AutomationProjectSummary, AutomationRunView } from '@gitspace/protocol/automations-contract';
+import type { BoardRow } from '@gitspace/protocol/board-watch';
+import { BoardWatches, type BoardAutomation, type WaitCaller, type WaitReply, type WaitRequest } from './board-watches.js';
 import { z } from 'zod';
 import { WorkspaceJournalLinesSchema, type WorkspaceJournalLine } from '@gitspace/protocol-runtime';
 import { BudgetedDurableObject } from './storage-quarantine.js';
@@ -534,9 +536,20 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   private hydration: Promise<void> | null = null;
   private committing = false;
   private readonly socketDeliveries = new WeakMap<WebSocket, Promise<void>>();
+  /** What waits for the board and starts on it: looked at whenever a row of it changes. */
+  private readonly watches: BoardWatches;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.directory = new AccountDirectoryProjection(ctx.storage);
+    this.watches = new BoardWatches(ctx, env, () => {
+      const directory = this.directory.snapshot(this.list());
+      const rows = this.statusRows();
+      return (viewer) => {
+        const view = this.directoryView(viewer);
+        const shown = view.projects;
+        return { directory: visibleDirectory(directory, view), rows: shown === null ? rows : rows.filter((row) => shown.has(row.projectId)) };
+      };
+    });
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS user_projects(
@@ -598,6 +611,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       // One-time: the directory was once a stored change log replayed by cursor, redelivered by alarm.
       this.ctx.storage.sql.exec('DROP TABLE IF EXISTS app_changes; DROP TABLE IF EXISTS app_change_heads');
       if (await this.ctx.storage.getAlarm() !== null) await this.ctx.storage.deleteAlarm();
+      this.watches.init();
     });
   }
 
@@ -911,6 +925,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const since = activityChanged ? new Date().toISOString() : stored?.since ?? null;
     this.ctx.storage.sql.exec('INSERT INTO workspace_statuses(workspace_id,project_id,summary,waiting_json,plan_step_json,since,last_reply,last_reply_source,status_cursor,preview) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id) DO UPDATE SET project_id=excluded.project_id,summary=excluded.summary,waiting_json=excluded.waiting_json,plan_step_json=excluded.plan_step_json,since=excluded.since,last_reply=excluded.last_reply,last_reply_source=excluded.last_reply_source,status_cursor=excluded.status_cursor,preview=excluded.preview', workspaceId, projectId, summary, waiting, planStep, since, lastReply, source, cursor, preview);
     if (!shown) this.sendStatus(workspaceId);
+    if (activityChanged) this.watches.changed();
   }
 
   /** A workspace's goal as its goal record last reported it (null: it has none): the board's cards show it with the
@@ -928,6 +943,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
    * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). */
   private sendHolders(workspaceId: string): void {
     this.sendStatus(workspaceId);
+    this.watches.changed();
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
   }
 
@@ -1288,6 +1304,30 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return { directory: visibleDirectory(await this.directorySnapshot(), view), rows: this.visibleStatusRows(view) };
   }
 
+  /** Starts a wait on the board (`waitFor`) and holds for its answer. */
+  async openWait(caller: WaitCaller, request: WaitRequest): Promise<WaitReply> {
+    await this.hydrateDirectory();
+    return this.watches.open(caller, request);
+  }
+  /** Holds for the answer of a wait of the caller's. */
+  async holdWait(handle: string, caller: WaitCaller, callSeconds: number): Promise<WaitReply> {
+    await this.hydrateDirectory();
+    return this.watches.hold(handle, caller, callSeconds);
+  }
+  cancelWait(handle: string, viewer: ProjectViewer): WaitReply {
+    return this.watches.cancel(handle, viewer.principalId);
+  }
+  /** The automations of a project that start on the board, as its automations object last had them. */
+  async setBoardAutomations(projectId: string, automations: readonly BoardAutomation[]): Promise<void> {
+    await this.hydrateDirectory();
+    this.watches.setAutomations(projectId, automations);
+  }
+  /** One project's open workspaces, as an automation's script reads them (`ctx.board()`). */
+  async projectBoard(projectId: string): Promise<BoardRow[]> {
+    await this.hydrateDirectory();
+    return this.watches.projectRows(projectId);
+  }
+
   private async hydrateDirectory(): Promise<void> {
     if (this.directory.hydrated()) return;
     if (!this.hydration) {
@@ -1487,6 +1527,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     }
     // A socket admitted under an earlier attachment version is closed, never sent to.
     if (changed) for (const socket of earlier) this.ctx.waitUntil(this.sendDirectory(socket, []));
+    this.watches.changed();
   }
 
   /** Sends to one socket in order, after checking its device grant is still current; a revoked grant ends the socket. */
@@ -1635,6 +1676,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM workspace_journals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_goals WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM board_triggers WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
     const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',

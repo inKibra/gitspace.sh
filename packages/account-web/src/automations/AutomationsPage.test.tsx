@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { AUTOMATION_DEFAULT_SETTINGS, automationErrors, parseAutomationSchedule, type AutomationException, type AutomationLinkView, type AutomationRecordedEvent, type AutomationRunView, type AutomationSettings, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { Toasts } from '../toasts.js';
 import { AutomationsPage, type AutomationWorkspace } from './AutomationsPage.js';
@@ -385,6 +386,59 @@ it('shows the phases of each automation that reaches a workspace, and saves the 
   expect(rpc.update).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'mentions', draft: {
     name: 'Mentions', trigger: linked.trigger, conditions: [], action: linked.action, enabled: true,
   } });
+});
+
+it('saves an automation that starts on the board, shows it on its card and edits it', async () => {
+  rpc.create.mockResolvedValue({ status: 'ok', value: linked });
+  rpc.update.mockResolvedValue({ status: 'ok', value: linked });
+  await renderProject([]);
+  await act(() => button('New automation').click());
+  await choose('Trigger', 'Workspace on the board');
+  await type(field('input[aria-label="Name"]'), 'Questions');
+  await type(field<HTMLTextAreaElement>('textarea[aria-label="Instruction"]'), 'Answer {{workspace.waiting_on}} in {{workspace.name}}.');
+  await toggleAction('States', 'failed');
+  expect(field('[aria-label="Board readback"]').textContent).toContain('Runs each time a workspace comes to where it is waiting for an answer or failed.');
+  await choose('Watches', 'Only chosen workspaces');
+  await act(async () => button('Create automation').click());
+  expect(rpc.create).not.toHaveBeenCalled();
+  expect(alerts()).toContain('Choose at least one workspace, or watch every workspace.');
+  await toggleAction('Watched workspaces', 'session-recovery');
+  await act(async () => button('Create automation').click());
+  const trigger = { kind: 'board' as const, on: { kind: 'state' as const, states: ['question' as const, 'failed' as const] }, workspaceIds: ['ws-recovery'] };
+  const action = { kind: 'messageProjectAgent' as const, instruction: 'Answer {{workspace.waiting_on}} in {{workspace.name}}.', when: 'steer' as const };
+  expect(rpc.create).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', draft: { name: 'Questions', trigger, conditions: [], action, enabled: true } });
+
+  await renderProject([{ ...linked, id: 'questions', name: 'Questions', trigger, action }]);
+  expect(container.textContent).toContain('Board · session-recovery comes to where it is waiting for an answer or failed');
+  await menu(field('[aria-label="Actions for Questions"]'), 'Edit');
+  await choose('Starts when it', 'Moves to a phase');
+  await toggleAction('Phases it moves to', 'Ship');
+  await choose('Watches', 'Every workspace');
+  await act(async () => button('Save changes').click());
+  expect(rpc.update).toHaveBeenLastCalledWith({ projectId: 'project', automationId: 'questions', draft: { name: 'Questions', trigger: { kind: 'board', on: { kind: 'phase', phases: ['review', 'ship'] }, workspaceIds: null }, conditions: [], action, enabled: true } });
+});
+
+it('grants a script the board only when switched on, and says so on the approval card', async () => {
+  rpc.create.mockResolvedValue({ status: 'ok', value: proposed });
+  const script: AutomationView = { ...proposed, action: { kind: 'codemode', code: 'export async function onEvent(event, state, ctx) { await ctx.board(); return {}; }', allow: { models: 'none', webSearch: false, webFetch: false, generateImage: false, artifacts: 'none', github: 'none', workspaces: 'wake', board: 'read' }, maxModelCalls: 0, timeoutMs: 5_000 } };
+  await renderProject([script]);
+  expect(container.textContent).toContain('board: read');
+  await act(() => button('New automation').click());
+  await choose('Trigger', 'Schedule');
+  await choose('Action', 'Run stateful codemode reducer');
+  await type(field('input[aria-label="Name"]'), 'Digest');
+  const granted = () => z.object({ draft: z.object({ action: z.object({ allow: z.object({ board: z.string().optional() }) }) }) }).parse(rpc.create.mock.lastCall?.[0]).draft.action.allow.board;
+  await act(async () => button('Create automation').click());
+  expect(granted()).toBeUndefined();
+  await act(() => button('New automation').click());
+  await choose('Trigger', 'Schedule');
+  await choose('Action', 'Run stateful codemode reducer');
+  await type(field('input[aria-label="Name"]'), 'Digest');
+  const board = [...document.body.querySelectorAll<HTMLElement>('[role="switch"][aria-labelledby]')].find(element => document.getElementById(element.getAttribute('aria-labelledby') ?? '')?.textContent === 'Read the board');
+  if (!board) throw new Error('No switch Read the board');
+  await act(() => board.click());
+  await act(async () => button('Create automation').click());
+  expect(granted()).toBe('read');
 });
 
 it('records a workspace\'s exception when a cell leaves the automation\'s phases, and removes it when the cell returns', async () => {
