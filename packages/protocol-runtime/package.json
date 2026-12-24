@@ -23,7 +23,8 @@
     "./comments": "./src/comments.ts",
     "./secure-input": "./src/secure-input.ts",
     "./mcp-elicitation": "./src/mcp-elicitation.ts",
-    "./run-wait": "./src/run-wait.ts"
+    "./run-wait": "./src/run-wait.ts",
+    "./workspace-board": "./src/workspace-board.ts"
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.test.json",

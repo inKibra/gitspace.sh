@@ -29,6 +29,11 @@ export function botHandleRefusal(handle: string, taken: readonly string[]): stri
   return null;
 }
 
+/** Each bot among the account's `people` to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
+export function botSponsors(people: readonly { principalId: string; bot: { sponsor: { principalId: string } | null } | null }[]): Map<string, string | null> {
+  return new Map(people.flatMap((person): Array<[string, string | null]> => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]]));
+}
+
 /** The handle a bot's name suggests: "Release bot" → "release-bot", "Deps" → "deps-bot"; '' for a name with no
  * letters or digits. */
 export function handleFor(name: string): string {

@@ -11,11 +11,11 @@ export type WorkspaceBoardRow = {
   lifecycle: string;
   /** Null until the workspace first reported. */
   status: WorkspaceStatusSummary | null;
-  /** The main conversation's oldest unanswered question or approval. */
+  /** The oldest unanswered question or approval of its main conversation, else of a subagent (`askedItem`). */
   waitingOn: WorkspaceQuestionHead | null;
   /** Every pull request linked to it, newest link first (see `BoardPullRequest`). */
   pullRequests: BoardPullRequest[];
-  /** When its activity (working, waiting on a person, idle, failed) or what it waits on last changed. */
+  /** When its state (`workspaceState`) or what it waits on last changed. */
   since: string | null;
   /** Its main agent's latest message, as the workspace last reported it. */
   lastReply: string | null;
@@ -44,31 +44,52 @@ export const BOARD_JOURNAL_ENTRIES = 3;
 export const WorkspaceJournalLinesSchema = z.array(z.object({ kind: z.string().max(64), title: z.string().max(200), at: z.iso.datetime() }).strict()).max(BOARD_JOURNAL_ENTRIES);
 export type WorkspaceJournalLine = z.infer<typeof WorkspaceJournalLinesSchema>[number];
 
+/** What a workspace's agents are doing and whom it waits on: the one set of states written for agents, the assistant,
+ * Slack and MCP clients. */
+export const WORKSPACE_STATES = ['working', 'person_turn', 'question', 'approval', 'conflict', 'failed', 'not_started'] as const;
+export type BoardState = typeof WORKSPACE_STATES[number];
+/** Each state in words. `person_turn`: the agent finished its turn and asked nothing, so a person is next. */
+export const WORKSPACE_STATE_TEXT: Readonly<Record<BoardState, string>> = {
+  working: 'working',
+  person_turn: 'a person\'s turn (the agent finished)',
+  question: 'waiting for an answer',
+  approval: 'waiting for an approval',
+  conflict: 'sync conflicts to resolve',
+  failed: 'failed',
+  not_started: 'nothing has run yet',
+};
+/** The states in words, as instructions and tool descriptions list them. */
+export const WORKSPACE_STATES_LISTED = WORKSPACE_STATES.map(state => WORKSPACE_STATE_TEXT[state]).join(', ');
+
+/** The state a workspace's stored status says; `asked` is the kind of the question it waits on (`askedItem`). A row
+ * stored without its open items, orange with no conflicts, waits on an answer. */
+export function workspaceState(status: WorkspaceStatusSummary | null, asked: WorkspaceQuestionHead['kind'] | null): BoardState {
+  if (!status) return 'not_started';
+  switch (status.primaryColor) {
+    case 'green': return 'working';
+    case 'blue': return 'person_turn';
+    case 'orange': return asked === 'approval' ? 'approval' : asked === null && status.sync.conflicts > 0 ? 'conflict' : 'question';
+    case 'red': return 'failed';
+    case 'dim': return 'not_started';
+  }
+}
+
 /** Characters of a waited-on prompt a board line carries. */
 const PROMPT_CHARACTERS = 120;
 /** Characters of the latest message a board line carries. */
 const REPLY_CHARACTERS = 200;
 
-/** What the workspace's agents are doing: working, waiting on a person (and on what), idle or failed. A cut question
- * says how long it is and that `space_workspace questions` reads it whole. */
+/** The workspace's state in words, with the question or approval it waits on. A cut question says how long it is and
+ * that `space_workspace questions` reads it whole. */
 export function workspaceActivity(row: Pick<WorkspaceBoardRow, 'status' | 'waitingOn' | 'workspaceId'>): string {
-  if (!row.status) return 'no status yet';
-  switch (row.status.primaryColor) {
-    case 'red': return 'failed';
-    case 'green': return 'working';
-    case 'orange': {
-      if (row.waitingOn) {
-        const prompt = row.waitingOn.prompt.replace(/\s+/gu, ' ').trim();
-        const whole = row.waitingOn.characters ?? prompt.length;
-        const cut = prompt.length > PROMPT_CHARACTERS || whole > prompt.length
-          ? `"${prompt.slice(0, PROMPT_CHARACTERS)}…" (${Math.min(PROMPT_CHARACTERS, prompt.length)} of ${whole.toLocaleString('en-US')} characters; whole: space_workspace questions { workspaceId: "${row.workspaceId}" })`
-          : `"${prompt}"`;
-        return `waiting on a person ${row.waitingOn.kind === 'approval' ? 'to approve' : 'to answer'} ${cut}`;
-      }
-      return row.status.sync.conflicts > 0 ? 'waiting on a person to resolve sync conflicts' : 'waiting on a person';
-    }
-    case 'blue': case 'dim': return 'idle';
-  }
+  const state = workspaceState(row.status, row.waitingOn?.kind ?? null);
+  if (!row.waitingOn || (state !== 'question' && state !== 'approval')) return WORKSPACE_STATE_TEXT[state];
+  const prompt = row.waitingOn.prompt.replace(/\s+/gu, ' ').trim();
+  const whole = row.waitingOn.characters ?? prompt.length;
+  const cut = prompt.length > PROMPT_CHARACTERS || whole > prompt.length
+    ? `"${prompt.slice(0, PROMPT_CHARACTERS)}…" (${Math.min(PROMPT_CHARACTERS, prompt.length)} of ${whole.toLocaleString('en-US')} characters; whole: space_workspace questions { workspaceId: "${row.workspaceId}" })`
+    : `"${prompt}"`;
+  return `${WORKSPACE_STATE_TEXT[state]}: ${cut}`;
 }
 
 /** `HH:MM` UTC on the day of `at`, `MM-DD HH:MM` on another day. */

@@ -178,6 +178,8 @@ export const ChatterPostCodec = wire.object({
   /** The topic as this post's author wrote it. */
   topic: wire.string,
   author: ChatterAuthorCodec,
+  /** The MCP client's label when a person's post was written through one; null otherwise, and in posts stored before it. */
+  via: wire.nullable(wire.string),
   /** A workspace author's phase when it posted; null for anyone else. */
   phase: wire.nullable(wire.string),
   kind: wire.enum(CHATTER_KINDS),
@@ -312,9 +314,14 @@ export const ChatterHearingsCodec = wire.object({
 });
 export type ChatterHearings = InputOf<typeof ChatterHearingsCodec>;
 
+/** How a person's post names its author: with the MCP client it came through, "Maya via Claude Code". */
+export function chatterPersonName(post: Pick<ChatterPost, 'author' | 'via'>): string {
+  return post.via === null ? post.author.name : `${post.author.name} via ${post.via}`;
+}
+
 /** How a post's author reads in a digest line: a workspace's phase, a person, the project agent, or GitSpace. */
 function digestAuthor(post: ChatterPost): string {
-  if (post.author.kind === 'person') return `${post.author.name} (person, ${post.kind})`;
+  if (post.author.kind === 'person') return `${chatterPersonName(post)} (person, ${post.kind})`;
   if (post.author.kind === 'project') return `the project agent (${post.kind})`;
   if (post.author.kind === 'gitspace') return `GitSpace for ${post.author.name} (${post.kind})`;
   return `${post.author.name} (${post.phase ?? 'workspace'}, ${post.kind})`;

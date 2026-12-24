@@ -1172,13 +1172,13 @@ test('space_workspace list and board give every workspace\'s status in one read 
     try {
       const listed = z.array(z.object({ id: z.string(), name: z.string(), status: z.unknown() })).parse(JSON.parse(text(await invoke('space_workspace', { method: 'list' }))));
       expect(listed.find(item => item.id === 'billing')?.status).toEqual({
-        activity: 'waiting on a person to answer "Which bucket should exports go to?"', waitingOn: { kind: 'ask', prompt: 'Which bucket should exports go to?', characters: 34 }, pullRequests: [{ number: 42, state: null, checks: null }], since: expect.any(String),
+        activity: 'waiting for an answer: "Which bucket should exports go to?"', waitingOn: { kind: 'ask', prompt: 'Which bucket should exports go to?', characters: 34 }, pullRequests: [{ number: 42, state: null, checks: null }], since: expect.any(String),
         lastReply: '"Exports are ready; which bucket?…" (32 of 900 characters; whole: tools.history_read({ workspaceId: "billing", conversationId: "1", offset: 7168, limit: 1, textOnly: true }))', journal: [{ kind: 'decision', title: 'Exports go to the archive bucket', at: expect.any(String) }],
       });
       expect(listed.find(item => item.id === 'search')?.status).toMatchObject({ activity: 'working', waitingOn: null, pullRequests: [] });
       const board = text(await invoke('space_workspace', { method: 'board' }));
       expect(board).toMatch(/^Workspace board, .+ UTC \(2 workspaces\):\n/u);
-      expect(board).toMatch(/\n- Billing export \(billing\) · code · waiting on a person to answer "Which bucket should exports go to\?" · PR #42 · since \d\d:\d\d\n {2}last message: "Exports are ready; which bucket\?…" \(32 of 900 characters; whole: tools\.history_read\(\{ workspaceId: "billing", conversationId: "1", offset: 7168, limit: 1, textOnly: true \}\)\)\n {2}journal: decision "Exports go to the archive bucket" \(\d\d:\d\d\)\n/u);
+      expect(board).toMatch(/\n- Billing export \(billing\) · code · waiting for an answer: "Which bucket should exports go to\?" · PR #42 · since \d\d:\d\d\n {2}last message: "Exports are ready; which bucket\?…" \(32 of 900 characters; whole: tools\.history_read\(\{ workspaceId: "billing", conversationId: "1", offset: 7168, limit: 1, textOnly: true \}\)\)\n {2}journal: decision "Exports go to the archive bucket" \(\d\d:\d\d\)\n/u);
       expect(board).toMatch(/\n- Search index \(search\) · plan · working · since \d\d:\d\d$/u);
       // The project agent's turns read the same rows.
       expect((await services.tools.projectBoard?.())?.map(row => row.name)).toEqual(['Billing export', 'Search index']);
@@ -1456,6 +1456,8 @@ test('an agent\'s chatter_post lands under its workspace; a hand-off is returned
     const read = z.object({ topics: z.array(z.object({ topic: z.string(), posts: z.number(), state: z.string().nullable() })), posts: z.array(z.object({ author: z.string(), text: z.string() })) }).parse(JSON.parse(text(await invoke('chatter_read', { issue: true }))));
     expect(read.topics).toEqual([{ topic: 'bun test hangs on the watcher · bash', posts: 2, state: 'open' }]);
     expect(read.posts[0]).toEqual({ author: 'Parser', text: 'The schema has no invoice column yet.' });
+    await env.PROJECT_CHATTER.getByName(`${env.ACCOUNT_ID}:${projectId}`).post({ projectId, id: 'person', topic: 'invoice column', kind: 'status', text: 'Adding it now.', author: { kind: 'person', id: 'p-maya', name: 'Maya' }, via: 'Claude Code' });
+    expect(z.object({ posts: z.array(z.object({ author: z.string() })) }).parse(JSON.parse(text(await invoke('chatter_read', { topic: 'invoice column' })))).posts[0]).toEqual({ author: 'Maya via Claude Code (person)' });
   });
 });
 

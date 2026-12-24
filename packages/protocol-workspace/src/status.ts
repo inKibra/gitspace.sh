@@ -9,10 +9,12 @@ const count = z.number().int().nonnegative();
 /** The one status summary of a workspace. Its workspace object computes it from live state, publishes it in the
  * `gitspace.status` document and stores it where listings read it; every surface shows it as is. */
 export const WorkspaceStatusSummarySchema = z.object({
-  /** Red when an agent failed; orange when an approval or a sync conflict needs a person; green while a task runs;
-   * blue when the agents wait for the user; dim when nothing was reported. */
+  /** Red when an agent failed; orange when a question, an approval or a sync conflict needs a person; green while a task
+   * runs; blue when the agents finished and it is a person's turn; dim when nothing was reported. `workspaceState`
+   * (`@gitspace/protocol-runtime`) names what each says. */
   primaryColor: WorkspaceStatusColorSchema,
-  /** Agents by state: green has a live task, blue waits for the user, orange waits for an approval, red failed. */
+  /** Agents by state: green has a live task, blue finished its turn, orange waits for an answer or an approval, red
+   * failed. */
   agents: z.object({ green: count, blue: count, orange: count, red: count }),
   machines: z.object({ attached: count, online: count, ready: count }),
   /** Conflicted paths in the cloud working copy, and machines whose sync reports a problem. */
@@ -78,15 +80,27 @@ export const emptyWaiting: WorkspaceWaiting = { items: [], more: 0 };
  * 200 characters, and the whole prompt's length. */
 export type WorkspaceQuestionHead = { kind: 'ask' | 'approval'; prompt: string; characters: number };
 
-/** The main conversation's oldest open question or approval: what a watched or automated turn ended on, and what the
- * project agent's board says the workspace waits on. */
+/** An open question or approval of one of the workspace's conversations. */
+export type AskedItem = Exclude<Extract<WaitingItem, { conversation: unknown }>, { kind: 'failed' }>;
+function isAsked(item: WaitingItem): item is AskedItem {
+  return 'conversation' in item && item.kind !== 'failed';
+}
+
+/** The open question or approval a workspace waits on: the main conversation's oldest, else a subagent's. */
+export function askedItem(waiting: WorkspaceWaiting): AskedItem | null {
+  const asked = waiting.items.filter(isAsked);
+  return asked.find(item => item.conversation.agent === null) ?? asked[0] ?? null;
+}
+
+export function questionHead(item: AskedItem): WorkspaceQuestionHead {
+  const approval = item.kind === 'plan' || item.kind === 'approval' || item.kind === 'lifecycle-approval' || item.kind === 'script';
+  return { kind: approval ? 'approval' : 'ask', prompt: item.title, characters: item.characters };
+}
+
+/** The main conversation's oldest open question or approval: what a watched or automated turn ended on. */
 export function mainQuestion(waiting: WorkspaceWaiting): WorkspaceQuestionHead | null {
-  for (const item of waiting.items) {
-    if (!('conversation' in item) || item.conversation.agent !== null || item.kind === 'failed') continue;
-    const approval = item.kind === 'plan' || item.kind === 'approval' || item.kind === 'lifecycle-approval' || item.kind === 'script';
-    return { kind: approval ? 'approval' : 'ask', prompt: item.title, characters: item.characters };
-  }
-  return null;
+  const asked = askedItem(waiting);
+  return asked?.conversation.agent === null ? questionHead(asked) : null;
 }
 
 /** The step of the main conversation's plan in effect being worked on: 1-based, of `count`, its title cut to 80. */

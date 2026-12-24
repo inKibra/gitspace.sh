@@ -39,7 +39,7 @@ function topic(key: string, display: string, posts: number, state: ChatterTopic[
 }
 
 function post(offset: number, topicKey: string, text: string, kind: ChatterKind = 'status', author: ChatterEvent['author'] = ada): ChatterPost {
-  return { type: 'post', offset, id: `post-${offset}`, at, topicKey, topic: topicKey, author, phase: null, kind, text, spot: null, link: null };
+  return { type: 'post', offset, id: `post-${offset}`, at, topicKey, topic: topicKey, author, via: null, phase: null, kind, text, spot: null, link: null };
 }
 
 const topics = [topic('bun test hang', 'bun test hang', 2, 'open'), topic('sqlite 2 mb cap', 'SQLite 2 MB cap', 2)];
@@ -73,6 +73,12 @@ async function type(input: HTMLInputElement, value: string) {
 }
 
 const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+
+it('says which MCP client a person’s post came through, and nothing for one from the web app', async () => {
+  await open({ state: mergeChatter(EMPTY_CHATTER, [{ ...post(1, 'bun test hang', 'Found it.'), via: 'Claude Code' }, post(2, 'bun test hang', 'Thanks.')], topics, { cursor: 2 }) });
+  expect(document.querySelector('[data-post="post-1"]')?.textContent).toContain('Adavia Claude Code');
+  expect(document.querySelector('[data-post="post-2"]')?.textContent).not.toContain('via');
+});
 
 it('groups posts under their topic, the most recently active topic last', async () => {
   await open();

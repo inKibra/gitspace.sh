@@ -57,6 +57,7 @@ import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
+import { boardCloudProcedures } from './account-board-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
@@ -597,6 +598,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite),
+    ...boardCloudProcedures(env, viewer, scope),
     ...needsYouCloudProcedures(env, userId, viewer),
     scripts: scriptCloudProcedures(env, userId, viewer, through, confirmation),
     ...auditCloudProcedures(env, userId, { principalId, accountRole }),

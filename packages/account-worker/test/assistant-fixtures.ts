@@ -7,7 +7,7 @@ import { parse, stringify } from 'devalue';
 import { http, HttpResponse } from 'msw';
 import { expect } from 'vitest';
 import { z } from 'zod';
-import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability } from '@gitspace/protocol';
+import { createDeviceBinding, credentialProtocolBase64, signDeviceInvite, signRpcRequest, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
 import { browser } from './fixtures/passkeys.js';
 import { network } from './network.js';
 import { actAs } from './principals.js';
@@ -24,13 +24,13 @@ export const PROMPTING: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.
 /** An MCP client's device and the person it acts for. */
 export interface TestClient { principalId: string; deviceId: string; key: Uint8Array }
 
-/** An MCP client's device, granted `capabilities` over the whole account, acting for a new Member; the vault is
- * bootstrapped first (`browser`). */
-export async function client(capabilities: DeviceCapability[] = PROMPTING): Promise<TestClient> {
+/** An MCP client's device, granted `capabilities` over `scope` (the whole account by default), acting for a new Member;
+ * the vault is bootstrapped first (`browser`). */
+export async function client(capabilities: DeviceCapability[] = PROMPTING, scope: DeviceScope = { kind: 'user' }): Promise<TestClient> {
   await browser();
   const principalId = `p-member-${crypto.randomUUID()}`;
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope: { kind: 'user' }, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL }, tenantRootPrivateKey);
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'client', label: 'Claude Code', scope, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: env.ACCOUNT_URL }, tenantRootPrivateKey);
   const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Claude Code', boundAt: Date.now(), signingPrivateKey: key });
   expect(await vault().enrollDevice({ invite, binding })).toMatchObject({ status: 'ok' });
   await actAs(binding.deviceId, principalId, 'member');

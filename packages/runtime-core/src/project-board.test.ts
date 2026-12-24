@@ -70,7 +70,7 @@ test('the first turn carries the full board, a later one only what changed, and 
   const f = await fixture();
   try {
     const [first] = await f.turn('Which workspaces need me?');
-    expect(text(first!.messages.at(-1))).toMatch(/^Workspace board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Billing export \(billing\) · code · idle · since 17:00\n- Search index \(search\) · code · working · since 17:00$/u);
+    expect(text(first!.messages.at(-1))).toMatch(/^Workspace board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Billing export \(billing\) · code · a person's turn \(the agent finished\) · since 17:00\n- Search index \(search\) · code · working · since 17:00$/u);
     expect(instructions(first)).toContain(JSON.stringify(PROJECT_BOARD_INSTRUCTION).slice(1, -1));
 
     f.board.rows = [row('billing', 'Billing export', { phase: 'plan', status: colored('orange'), waitingOn: { kind: 'ask', prompt: 'Which bucket?', characters: 13 }, since: today.replace('T17:00', 'T18:50') }), f.board.rows[1]!, row('onboarding', 'Onboarding')];
@@ -79,8 +79,8 @@ test('the first turn carries the full board, a later one only what changed, and 
     expect(second!.messages.slice(0, first!.messages.length)).toEqual(first!.messages);
     const changes = text(second!.messages.at(-1));
     expect(changes).toMatch(/^Workspace board changes since \d\d:\d\d \(now .+ UTC\); each line replaces that workspace's line:\n/u);
-    expect(changes).toContain('- Billing export (billing) · plan · waiting on a person to answer "Which bucket?" · since 18:50');
-    expect(changes).toContain('- New: Onboarding (onboarding) · code · idle · since 17:00');
+    expect(changes).toContain('- Billing export (billing) · plan · waiting for an answer: "Which bucket?" · since 18:50');
+    expect(changes).toContain('- New: Onboarding (onboarding) · code · a person\'s turn (the agent finished) · since 17:00');
     expect(changes).not.toContain('Search index');
     expect(instructions(second)).toBe(instructions(first));
 
@@ -173,14 +173,14 @@ test('a stack\'s head starts its turns with its stack board, its members with th
     f.board.rows = [row('ledger', 'Ledger', { stack: { on: 'Billing export', position: { behind: 3, baseRewritten: false, parentMerged: false } } }), row('invoices', 'Invoices', { stack: { on: 'Ledger', position: { behind: 0, baseRewritten: true, parentMerged: false } } })];
     const [first] = await f.turn('How is my stack?');
     // The board, then what it is: the instruction comes with the head's first board.
-    expect(text(first!.messages.at(-2))).toMatch(/^Stack board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Ledger \(ledger\) · on Billing export · 3 behind · code · idle · since 17:00\n- Invoices \(invoices\) · on Ledger · base rewritten · code · idle · since 17:00$/u);
+    expect(text(first!.messages.at(-2))).toMatch(/^Stack board, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \(2 workspaces\):\n- Ledger \(ledger\) · on Billing export · 3 behind · code · a person's turn \(the agent finished\) · since 17:00\n- Invoices \(invoices\) · on Ledger · base rewritten · code · a person's turn \(the agent finished\) · since 17:00$/u);
     expect(told(first)).toBe(1);
     expect(instructions(first)).not.toContain(JSON.stringify(PROJECT_BOARD_INSTRUCTION).slice(1, -1));
     expect(instructions(first)).not.toContain(JSON.stringify(STACK_BOARD_INSTRUCTION).slice(1, -1));
 
     f.board.rows = [f.board.rows[0]!, row('invoices', 'Invoices', { stack: { on: 'Ledger', position: { behind: 2, baseRewritten: false, parentMerged: true } } })];
     const [second] = await f.turn('And now?');
-    expect(text(second!.messages.at(-1))).toMatch(/^Stack board changes since \d\d:\d\d \(now .+ UTC\); each line replaces that workspace's line:\n- Invoices \(invoices\) · on Ledger · 2 behind · parent merged · code · idle · since 17:00$/u);
+    expect(text(second!.messages.at(-1))).toMatch(/^Stack board changes since \d\d:\d\d \(now .+ UTC\); each line replaces that workspace's line:\n- Invoices \(invoices\) · on Ledger · 2 behind · parent merged · code · a person's turn \(the agent finished\) · since 17:00$/u);
     expect(told(second)).toBe(1);
 
     // Unstacked or merged: no board, and the head is told once that it has none.

@@ -266,6 +266,7 @@ export const PROCEDURE_AUDIT = {
   // A sponsor's decision writes its own `secret.sponsor.approve|deny` row, naming the passkey that confirmed an approval.
   'bots.secretRequests.list': null,
   'bots.secretRequests.decide': handler('bot'),
+  'board': null,
   'needsYou.list': null,
   'needsYou.clear': own,
   'projects.members.list': null,

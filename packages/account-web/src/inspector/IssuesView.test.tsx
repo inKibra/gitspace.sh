@@ -11,7 +11,7 @@ const topic = (key: string, extra: Partial<ChatterTopic> = {}): ChatterTopic => 
   state: 'open', stateBy: 'Parser', stateAt: at, fixedIn: null, repeats: 0, filed: null, marked: null, sameAs: null, ...extra,
 });
 const post = (topicKey: string, text: string): ChatterPost => ({
-  type: 'post', offset: 1, id: `post-${topicKey}`, at, topicKey, topic: topicKey, author: { kind: 'workspace', id: 'workspace-a', name: 'Parser' }, phase: 'code', kind: 'tooling', text,
+  type: 'post', offset: 1, id: `post-${topicKey}`, at, topicKey, topic: topicKey, author: { kind: 'workspace', id: 'workspace-a', name: 'Parser' }, via: null, phase: 'code', kind: 'tooling', text,
   spot: { tool: 'proc', reference: 'history://workspace-a/main#12', machine: 'm-1' }, link: null,
 });
 

@@ -7,6 +7,7 @@ import { parse, stringify } from 'devalue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ChatterListener, DigestDecide } from '../src/chatter-digest.js';
+import { ProjectChatterDO } from '../src/project-chatter.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
@@ -35,15 +36,15 @@ async function project() {
   return projectId;
 }
 
-/** A device enrolled with `scope`, and a signed single-call RPC carrying its device ID. */
-async function device(scope: DeviceScope, capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt']) {
+/** A device enrolled with `scope` (an MCP client, or a browser), and a signed single-call RPC carrying its device ID. */
+async function device(scope: DeviceScope, capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write', 'session.prompt'], kind: 'client' | 'browser' = 'client') {
   const userId = env.ACCOUNT_ID;
   const vault = env.CREDENTIALS.getByName(userId);
   await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
   await env.USER_SETTINGS.getByName(userId).setHandle('bootstrap', 0, env.TENANT_ID);
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const invite = signDeviceInvite({ version: 1, userId, inviteId: crypto.randomUUID(), kind: 'client', label: null, scope, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
-  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: 'Client', boundAt: Date.now(), signingPrivateKey: key });
+  const invite = signDeviceInvite({ version: 1, userId, inviteId: crypto.randomUUID(), kind, label: null, scope, capabilities, canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://api.gitspace.sh' }, tenantRootPrivateKey);
+  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId: crypto.randomUUID(), signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label: kind === 'client' ? 'Client' : 'Browser', boundAt: Date.now(), signingPrivateKey: key });
   const enrolled = await vault.enrollDevice({ invite, binding });
   if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
   return Object.assign(async (path: string, input: unknown): Promise<unknown> => {
@@ -149,6 +150,19 @@ describe('ProjectChatterDO', () => {
     await post('paging', 'post 5');
     expect(await object.watch({ after: newest.cursor })).toMatchObject({ events: [{ text: 'post 5' }], more: false });
   });
+
+  it('opens posts stored before they named their client, with none, and keeps the client of a new one', async () => {
+    const { projectId, object, post } = chatter();
+    await post('rye loaf', 'Proof it overnight.');
+    await runInDurableObject(object, async (_instance, state) => {
+      // The table as the release before made it.
+      state.storage.sql.exec('ALTER TABLE chatter_events DROP COLUMN author_client');
+      const upgraded = new ProjectChatterDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      await upgraded.post({ projectId, id: 'new', topic: 'rye loaf', kind: 'status', text: 'Eight hours.', author: person, via: 'Claude Code' });
+      expect((await upgraded.watch({})).events).toMatchObject([{ text: 'Proof it overnight.', via: null }, { text: 'Eight hours.', via: 'Claude Code' }]);
+    });
+  });
 });
 
 describe('chatter RPC', () => {
@@ -160,6 +174,14 @@ describe('chatter RPC', () => {
     expect(await rpc('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { events: [{ text: 'Changelog moved to docs/.' }], topics: [{ key: 'release notes', posts: 1 }] } });
     expect(await rpc('chatter.topics', { projectId, query: 'release' })).toMatchObject({ status: 'ok', value: { topics: [{ key: 'release notes' }] } });
     expect(notices.mock.calls.flatMap(([sent]) => sent)).toContainEqual(expect.objectContaining(projectLiveKey(projectId, 'chatter')));
+  });
+
+  it('names the MCP client a person’s post came through, and none for one from the web app', async () => {
+    const projectId = await project();
+    const [client, browser] = [await device({ kind: 'project', projectId }), await device({ kind: 'user' }, undefined, 'browser')];
+    expect(await client('chatter.post', { projectId, id: 'from-client', topic: 'rye loaf', kind: 'status', text: 'Proof it overnight.' })).toMatchObject({ status: 'ok', value: { post: { via: 'Client' } } });
+    expect(await browser('chatter.post', { projectId, id: 'from-web', topic: 'rye loaf', kind: 'status', text: 'Will do.' })).toMatchObject({ status: 'ok', value: { post: { via: null } } });
+    expect(await browser('chatter.watch', { projectId })).toMatchObject({ status: 'ok', value: { events: [{ id: 'from-client', via: 'Client' }, { id: 'from-web', via: null }] } });
   });
 
   it('refuses another project\'s Chatter to a project-scoped grant, and any Chatter to a workspace-scoped one', async () => {

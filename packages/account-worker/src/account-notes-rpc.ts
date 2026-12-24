@@ -12,7 +12,7 @@ import {
   replyWorkspaceNoteContract, takeBackWorkspaceNoteContract, type WorkspaceHandle, type WorkspaceNote,
 } from '@gitspace/protocol/rpc-contract';
 import { accountObject } from './account-objects.js';
-import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
+import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
 
@@ -34,12 +34,11 @@ export function notesCloudProcedures(env: Env, userId: string, deviceId: string,
     if (handle === null) throw new NoteWorkspaceMissing(workspaceId);
     return { handle, identity: { projectId: handle.projectId, workspaceId }, authority: accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`) };
   };
-  /** The MCP client the caller acts through, by its device label (Q-A8); null for a browser. */
+  /** The MCP client the caller acts through (`clientLabel`); null for a browser. */
   const via = async (): Promise<string | null> => {
     const view = await deviceAuthority(env).current();
     if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-    const device = view.device(deviceId, Date.now());
-    return device?.kind === 'client' ? device.label : null;
+    return clientLabel(view.device(deviceId, Date.now()));
   };
   const workspaceName = async (handle: WorkspaceHandle): Promise<string> =>
     (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;

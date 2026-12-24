@@ -8,7 +8,7 @@ import {
 } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
+import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import { acrossRelease } from './release-worker.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
@@ -19,7 +19,7 @@ class ChatterProjectMissing extends Error {}
 /** A project's Chatter for people (docs/CHATTER-DESIGN.md §7–8). The account RPC admits `chatter.*` for project-scoped
  * and several-projects devices; here the device's scope must reach the call's project, and the principal must be in
  * it (an Owner is in every project). A post reaches agents' context, so it needs `session.prompt` beside `rpc.write`.
- * Posts, topic actions and filed issues name the principal the device acts as. */
+ * Posts, topic actions and filed issues name the principal the device acts as; a post also names its MCP client. */
 export function chatterCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer) {
   const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
@@ -61,9 +61,9 @@ export function chatterCloudProcedures(env: Env, userId: string, deviceId: strin
   });
   const post = server.implement(chatterPostContract).handler(async ({ input, errors }) => {
     try {
-      const { object } = await chatter(input.projectId, ['rpc.write', 'session.prompt']);
+      const { object, device } = await chatter(input.projectId, ['rpc.write', 'session.prompt']);
       const author = await person();
-      const outcome = await acrossRelease(async () => await object.post({ projectId: input.projectId, id: input.id, topic: input.topic, kind: input.kind, text: input.text, author }));
+      const outcome = await acrossRelease(async () => await object.post({ projectId: input.projectId, id: input.id, topic: input.topic, kind: input.kind, text: input.text, author, via: clientLabel(device) }));
       if (outcome.status === 'ok') return ok(outcome.value);
       return err(errors.ChatterInvalid({ field: outcome.failure.field, message: outcome.failure.message }));
     } catch (error) {

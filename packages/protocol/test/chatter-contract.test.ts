@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { normalizeChatterTool, normalizeChatterTopic, runtimeFailureChatterTopic, similarChatterTopic, suggestChatterTopic, toolingChatterTopic } from '../src/chatter-contract.js';
+import { chatterDigestText, normalizeChatterTool, normalizeChatterTopic, runtimeFailureChatterTopic, similarChatterTopic, suggestChatterTopic, toolingChatterTopic, type ChatterPost } from '../src/chatter-contract.js';
 import { scopeAllowsProject } from '../src/device-grant.js';
 
 describe('Chatter topics', () => {
@@ -34,6 +34,14 @@ describe('scopeAllowsProject', () => {
     expect(scopeAllowsProject({ kind: 'projects', projectIds: ['a', 'b'] }, 'b')).toBe(true);
     expect(scopeAllowsProject({ kind: 'projects', projectIds: ['a', 'b'] }, 'c')).toBe(false);
     expect(scopeAllowsProject({ kind: 'workspace', workspaceId: 'a' }, 'a')).toBe(false);
+  });
+});
+
+describe('a digest', () => {
+  it('names the MCP client a person\'s post came through, and only then', () => {
+    const post = (offset: number, via: string | null): ChatterPost => ({ type: 'post', offset, id: `p-${offset}`, at: new Date('2026-12-01T10:00:00Z'), topicKey: 'rye loaf', topic: 'rye loaf', author: { kind: 'person', id: 'p-maya', name: 'Maya' }, via, phase: null, kind: 'status', text: 'Proofed.', spot: null, link: null });
+    const digest = chatterDigestText({ entries: [post(1, 'Claude Code'), post(2, null)].map(entry => ({ post: entry, heard: { offset: entry.offset, via: 'newest', reason: '', strong: false } })), others: 0, otherTopics: 0, during: false });
+    expect(digest?.split('\n').slice(-2)).toEqual(['  10:00 Maya via Claude Code (person, status): Proofed.', '  10:00 Maya (person, status): Proofed.']);
   });
 });
 

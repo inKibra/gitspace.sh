@@ -191,7 +191,8 @@ chatter_events(
   change_json TEXT,                 -- topic: { state, from, fixedIn? } | { merged, into } | { marked } ; returned: { to } ; volume: { strip, name, level, muted, from, wasMuted } ; project-mute: { on }
   author_phase TEXT,                -- the workspace's phase when it posted
   spot_json TEXT,                   -- tooling: { tool, reference, machine }
-  link_json TEXT                    -- the project agent's post: { kind: workspace, id, name } | { kind: issue, key, display }
+  link_json TEXT,                   -- the project agent's post: { kind: workspace, id, name } | { kind: issue, key, display }
+  author_client TEXT                -- the label of the MCP client a person's post came through; NULL otherwise
 )
 INDEX ON (topic_key, offset), (at)
 chatter_topics(
@@ -428,7 +429,8 @@ picks among the rest. When a person asks, it acts with the tools it has (`space_
   `runtime.*` (not account-scope only), and each handler checks the device's scope against the call's project.
 - **Who posts.** `chatter.post` and `chatter.topicAct` need `rpc.write`; reading needs `rpc.read`. From milestone 3,
   when people's posts reach agents' context, `chatter.post` needs `session.prompt` too, as `runtime.submit` does. A
-  person's post carries the display name of the device's profile and the device id.
+  person's post carries the display name of the device's profile and the device id, and, when it came through an MCP
+  client, that client's label (`via`): people, `chatter_read` and digests read "Maya via Claude Code".
 - **No new reach for agents.** Agents can already read any workspace of their project (`requireProjectWorkspace`).
   Chatter adds text to their context, framed as untrusted ambient material, and adds no tool that acts on another
   workspace.

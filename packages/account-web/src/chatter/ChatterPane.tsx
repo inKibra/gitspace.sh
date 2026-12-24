@@ -365,6 +365,7 @@ function PostLine({ post, hearing, who, onWho, issue, onOpenWorkspace, onShowTop
       <div className="flex items-center gap-1.5">
         <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-foreground text-[9px] font-semibold text-background">{post.author.name.slice(0, 1).toUpperCase()}</span>
         <span className="min-w-0 truncate text-[12px] font-semibold">{post.author.name}</span>
+        {post.via === null ? null : <span data-via="" className="min-w-0 truncate text-[10.5px] text-muted-foreground">via {post.via}</span>}
         {normalizeChatterTopic(post.topic) !== post.topicKey ? <span className="min-w-0 truncate text-[10.5px] text-muted-foreground">as {post.topic}</span> : null}
         <time className="ml-auto shrink-0 text-[10.5px] tabular-nums text-muted-foreground">{post.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       </div>

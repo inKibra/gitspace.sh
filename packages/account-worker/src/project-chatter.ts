@@ -26,6 +26,8 @@ interface EventRow extends Record<string, SqlStorageValue> {
   author_kind: string;
   author_id: string;
   author_name: string;
+  /** The MCP client's label a person's post came through. */
+  author_client: string | null;
   kind: string | null;
   text: string | null;
   change_json: string | null;
@@ -129,6 +131,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     kind: z.enum(CHATTER_KINDS),
     text: z.string(),
     author: ChatterAuthorSchema,
+    via: z.string().nullable().default(null),
     phase: z.string().nullable().default(null),
     spot: ChatterSpotSchema.nullable().default(null),
     link: ChatterLinkSchema.nullable().default(null),
@@ -160,7 +163,8 @@ export class ProjectChatterDO extends BudgetedDurableObject {
             change_json TEXT,
             author_phase TEXT,
             spot_json TEXT,
-            link_json TEXT
+            link_json TEXT,
+            author_client TEXT
           );
           CREATE INDEX IF NOT EXISTS chatter_events_topic ON chatter_events(topic_key, seq);
           CREATE INDEX IF NOT EXISTS chatter_events_at ON chatter_events(at);
@@ -205,6 +209,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
         }
         if (!this.rows<{ name: string }>('PRAGMA table_info(chatter_topics)').some(column => column.name === 'repeats')) sql.exec('ALTER TABLE chatter_topics ADD COLUMN repeats INTEGER NOT NULL DEFAULT 0');
         if (!this.rows<{ name: string }>('PRAGMA table_info(chatter_events)').some(column => column.name === 'link_json')) sql.exec('ALTER TABLE chatter_events ADD COLUMN link_json TEXT');
+        if (!this.rows<{ name: string }>('PRAGMA table_info(chatter_events)').some(column => column.name === 'author_client')) sql.exec('ALTER TABLE chatter_events ADD COLUMN author_client TEXT');
         if (!this.rows<{ name: string }>('PRAGMA table_info(chatter_topics)').some(column => column.name === 'marked_json')) sql.exec('ALTER TABLE chatter_topics ADD COLUMN marked_json TEXT');
         // Topics from before the sameness check count as compared, so its first build asks only about new ones.
         if (!this.rows<{ name: string }>('PRAGMA table_info(chatter_topics)').some(column => column.name === 'same_checked')) sql.exec('ALTER TABLE chatter_topics ADD COLUMN same_checked INTEGER NOT NULL DEFAULT 0; UPDATE chatter_topics SET same_checked = 1');
@@ -244,11 +249,12 @@ export class ProjectChatterDO extends BudgetedDurableObject {
   /**
    * A post under its topic. A retry with the same `id` returns the first post. A new topic gets the closest active
    * topic as `similar`. A tooling post opens its topic as an issue, or reopens it when resolved or dismissed (a fresh
-   * report means the failure came back); any other post leaves the state alone. `phase` is a workspace author's phase,
-   * `spot` a tooling post's tool, reference and machine. `link` is what the project agent's post links: a workspace (its
-   * caller checked it is the project's) or an issue topic, which must be one here and is linked by its key after a merge.
+   * report means the failure came back); any other post leaves the state alone. `via` is the MCP client a person's post
+   * came through, `phase` a workspace author's phase, `spot` a tooling post's tool, reference and machine. `link` is what
+   * the project agent's post links: a workspace (its caller checked it is the project's) or an issue topic, which must be
+   * one here and is linked by its key after a merge.
    */
-  async post(raw: { projectId: string; id: string; topic: string; kind: ChatterKind; text: string; author: ChatterAuthor; phase?: string | null; spot?: ChatterSpot | null; link?: ChatterLink | null }): Promise<ChatterOutcome<ChatterPostResult, ChatterInvalid>> {
+  async post(raw: { projectId: string; id: string; topic: string; kind: ChatterKind; text: string; author: ChatterAuthor; via?: string | null; phase?: string | null; spot?: ChatterSpot | null; link?: ChatterLink | null }): Promise<ChatterOutcome<ChatterPostResult, ChatterInvalid>> {
     const fold = await attributedPrincipals(this.env);
     const input = this.postSchema.parse(raw);
     const written = this.rows<EventRow>("SELECT * FROM chatter_events WHERE id = ? AND type = 'post'", input.id)[0];
@@ -278,7 +284,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const similar = existing ? null : similarChatterTopic(key, this.active(now, CHATTER_ACTIVE_TOPICS));
     const opens = input.kind === 'tooling' && existing?.state !== 'open';
     const seq = this.ctx.storage.transactionSync(() => {
-      const posted = this.insert({ id: input.id, at, type: 'post', topicKey: key, topic: display, author: input.author, kind: input.kind, text, change: null, phase: input.phase, spot: input.spot, link });
+      const posted = this.insert({ id: input.id, at, type: 'post', topicKey: key, topic: display, author: input.author, via: input.via, kind: input.kind, text, change: null, phase: input.phase, spot: input.spot, link });
       if (existing) {
         this.ctx.storage.sql.exec('UPDATE chatter_topics SET last_at = ?, posts = posts + 1, participants_json = ? WHERE key = ?',
           at, JSON.stringify(this.joined(this.participants(existing, fold), input.author, 1, at, fold)), key);
@@ -830,11 +836,11 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     return { status: 'ok', value: { topic: this.topicView(topic, fold), line: view.type === 'topic' ? view : null } };
   }
 
-  private insert(event: { id: string; at: string; type: ChatterEvent['type']; topicKey: string; topic: string; author: ChatterAuthor; kind: ChatterKind | null; text: string | null; change: ChatterChange | VolumeChange | { on: boolean } | null; phase: string | null; spot: ChatterSpot | null; to?: string; link?: ChatterLink | null }): number {
+  private insert(event: { id: string; at: string; type: ChatterEvent['type']; topicKey: string; topic: string; author: ChatterAuthor; via?: string | null; kind: ChatterKind | null; text: string | null; change: ChatterChange | VolumeChange | { on: boolean } | null; phase: string | null; spot: ChatterSpot | null; to?: string; link?: ChatterLink | null }): number {
     const change = event.to !== undefined ? { to: event.to } : event.change;
     return this.ctx.storage.sql.exec<{ seq: number }>(
-      'INSERT INTO chatter_events(id, at, type, topic_key, topic, author_kind, author_id, author_name, kind, text, change_json, author_phase, spot_json, link_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq',
-      event.id, event.at, event.type, event.topicKey, event.topic, event.author.kind, event.author.id, event.author.name, event.kind, event.text,
+      'INSERT INTO chatter_events(id, at, type, topic_key, topic, author_kind, author_id, author_name, author_client, kind, text, change_json, author_phase, spot_json, link_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq',
+      event.id, event.at, event.type, event.topicKey, event.topic, event.author.kind, event.author.id, event.author.name, event.via ?? null, event.kind, event.text,
       change === null ? null : JSON.stringify(change), event.phase, event.spot === null ? null : JSON.stringify(event.spot), event.link ? JSON.stringify(event.link) : null,
     ).one().seq;
   }
@@ -901,7 +907,7 @@ export class ProjectChatterDO extends BudgetedDurableObject {
     const at = new Date(row.at);
     if (row.type === 'post') {
       return {
-        type: 'post', offset: row.seq, id: row.id, at, topicKey: row.topic_key, topic: row.topic, author, phase: row.author_phase, kind: z.enum(CHATTER_KINDS).parse(row.kind), text: row.text ?? '',
+        type: 'post', offset: row.seq, id: row.id, at, topicKey: row.topic_key, topic: row.topic, author, via: row.author_client, phase: row.author_phase, kind: z.enum(CHATTER_KINDS).parse(row.kind), text: row.text ?? '',
         spot: row.spot_json === null ? null : ChatterSpotSchema.parse(JSON.parse(row.spot_json)), link: row.link_json === null ? null : ChatterLinkSchema.parse(JSON.parse(row.link_json)),
       };
     }

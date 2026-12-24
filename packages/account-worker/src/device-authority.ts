@@ -487,6 +487,11 @@ export function deviceAuthority(env: Env): DeviceAuthorityCache {
   return shared;
 }
 
+/** The MCP client a device is, by its label (Q-A8), as notes, prompts and Chatter posts keep it; null for a browser. */
+export function clientLabel(device: VerifiedDevice | null): string | null {
+  return device?.kind === 'client' ? device.label : null;
+}
+
 /** Called by the vault after it changes a credential; other isolates converge within one refresh. */
 export function invalidateDeviceAuthority(): void {
   shared?.invalidate();

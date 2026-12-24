@@ -99,8 +99,10 @@ The consolidated decision record + build blueprint. Companion to `AGENT-SURFACES
 
 ## 2. Product / UX decisions (from the mock-vs-real conflict audit)
 
-1. **Color = runtime status, never phase.** `red` error · `orange` permission · `blue`
-   waiting/idle · `green` working · `dim` idle. Phase is positional (column), no color.
+1. **Color = runtime status, never phase.** `red` failed · `orange` a question, an approval or sync conflicts ·
+   `blue` the agent finished, a person's turn · `green` working · `dim` nothing has run yet. The words written for
+   agents, the assistant, Slack and MCP clients are one table (`WORKSPACE_STATE_TEXT`, `protocol-runtime`
+   `workspace-board.ts`). Phase is positional (column), no color.
 2. **Phases are surface *modes* that gate abilities** (divergence from today): **plan** =
    spec (no repo edits); **code** = the *only* repo-edit mode, unlocks edit + workflows;
    **review** = diffs/review lens; **ship** = crons run, harvest/rating.

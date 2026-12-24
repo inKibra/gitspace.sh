@@ -2,7 +2,7 @@ import { defineDoc, type ConversationId, type Harness } from '@earendil-works/pi
 import type { Context } from '@earendil-works/chord/context';
 import { boundedReplay } from './documents.js';
 import type { Message, UserMessage } from '@earendil-works/pi-ai';
-import { workspaceBoard, workspaceBoardChanges, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
+import { WORKSPACE_STATES_LISTED, workspaceBoard, workspaceBoardChanges, type WorkspaceBoardRow } from '@gitspace/protocol-runtime';
 
 /** Characters of board changes a conversation may get after its last full board; a change that would pass it comes as a
  * full board instead, so the current state never depends on a long replay. */
@@ -10,7 +10,7 @@ export const BOARD_CHANGES_CHARACTERS = 2_000;
 
 /** The project agent's instruction about its board. It is the same on every turn: what changes goes into the
  * conversation, never into the instructions, whose every change would invalidate the prompt cache. */
-export const PROJECT_BOARD_INSTRUCTION = 'Workspace board: your turns carry this project\'s workspaces, one line each (phase; working, waiting on a person and on what, idle or failed; pull request; since when). A full board comes on your first turn, after a compaction and now and then; later turns carry only the lines that changed since your previous turn. The latest full board plus the changes after it is the current state; workspace statuses earlier in this conversation are history. space_workspace board reads the full board now. When the board or a space_workspace read fails, tell the person you could not read the current state and why; never answer from memory instead.';
+export const PROJECT_BOARD_INSTRUCTION = `Workspace board: your turns carry this project's workspaces, one line each: phase; state (${WORKSPACE_STATES_LISTED}), with the question or approval it waits on; pull request; since when. A full board comes on your first turn, after a compaction and now and then; later turns carry only the lines that changed since your previous turn. The latest full board plus the changes after it is the current state; workspace statuses earlier in this conversation are history. space_workspace board reads the full board now. When the board or a space_workspace read fails, tell the person you could not read the current state and why; never answer from memory instead.`;
 
 /** A stack head's instruction about its stack board, in its instructions only while it heads a stack (its board doc
  * holds members), so it changes only when the workspace becomes or stops being a head. */

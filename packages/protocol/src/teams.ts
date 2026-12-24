@@ -836,6 +836,8 @@ export const PROCEDURE_POLICY = {
   // A bot's sponsor lists and decides its requests to use its own secrets: the handler checks the caller is the sponsor.
   'bots.secretRequests.list': personal,
   'bots.secretRequests.decide': personal,
+  // The board holds the projects the caller sees and nothing of any other.
+  'board': personal,
   // The handler reads who each Needs-you row is for; notices cleared are the caller's own.
   'needsYou.list': personal,
   'needsYou.clear': personal,

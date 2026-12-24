@@ -9,6 +9,7 @@
 // and the answer says so. The thread keeps its subject and the answers GitSpace wrote, never the question.
 import { z } from 'zod';
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import { botSponsors } from '@gitspace/protocol/bots';
 import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
 import { accountObject } from './account-objects.js';
 import { needsYouFor } from './account-needs-you-rpc.js';
@@ -20,6 +21,7 @@ import type { AssistantSuggested } from './assistant-agent.js';
 import { profileDecider, type DigestDecide } from './chatter-digest.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
+import { openWorktree } from './workspace-board.js';
 
 /** Characters of the question the Decisions service reads. */
 const QUESTION_CHARACTERS = 500;
@@ -135,10 +137,10 @@ async function readRecords(env: Env, viewer: ProjectViewer): Promise<Records> {
   const [{ directory, rows }, needs, people] = await Promise.all([
     accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).viewerDirectory(viewer), needsYouFor(env, env.ACCOUNT_ID, viewer), accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople(),
   ]);
-  const sponsors = new Map(people.flatMap((person): Array<[string, string | null]> => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]]));
+  const sponsors = botSponsors(people);
   const projects = directory.projects.filter((project) => project.archivedAt === null && project.lifecycle !== 'deleting');
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
-  const workspaces = directory.workspaces.filter((workspace) => projectNames.has(workspace.projectId) && workspace.kind === 'worktree' && !['archiving', 'archived', 'deleting'].includes(workspace.lifecycle));
+  const workspaces = directory.workspaces.filter((workspace) => projectNames.has(workspace.projectId) && openWorktree(workspace));
   const now = Date.now();
   const waiting = rows.flatMap((row): Waiting[] => {
     const role = projects.find((project) => project.id === row.projectId)?.viewerRole;

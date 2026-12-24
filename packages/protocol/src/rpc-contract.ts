@@ -5,6 +5,7 @@ import {
   RuntimeWatchEventsSchema, RuntimeActionResultSchema,
 } from '@gitspace/protocol-runtime';
 import { COMMENT_NOTE_MAX, CommentAnchorSchema, type CommentAnchor } from '@gitspace/protocol-runtime/comments';
+import { WORKSPACE_STATES } from '@gitspace/protocol-runtime/workspace-board';
 import { RuntimeSessionInputSchema, RuntimeSessionResultSchema, AgentDefinitionDiagnosticSchema } from '@gitspace/protocol-runtime/session-controls';
 import { RuntimeAttachmentReadyResultSchema, RuntimeCacheAttachmentRequestInputSchema, RuntimeAttachmentDetachRequestInputSchema } from '@gitspace/protocol-runtime/attachment-controls';
 import { RuntimeDraftSaveInputSchema, WorkspaceDraftSaveResultSchema } from '@gitspace/protocol-runtime/draft';
@@ -16,7 +17,7 @@ import {
   type AgentHealthState, type AgentLifecycleState, type AgentSessionRenderState, type SessionActivity,
 } from '@gitspace/protocol-agent';
 import { AgentFailureSchema, AgentIncidentChangeSchema, type AgentFailure, type AgentIncidentChange } from '@gitspace/protocol-agent';
-import { SpaceAuthorityRecordSchema, StackMoveSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackMove, type StackRestack, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
+import { SpaceAuthorityRecordSchema, StackMoveSchema, StackRestackSchema, WorkspaceFailureSchema, WorkspaceRelationsSchema, WorkspacePhaseSchema, WorkspaceStatusSummarySchema, type SpaceAuthorityRecord, type StackMove, type StackRestack, type WaitingItem, type WorkspaceFailure, type WorkspaceRelations, type WorkspacePhase, type WorkspaceStatusSummary } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
 import { SponsorDecisionInputSchema, SponsorRequestViewSchema } from './bots.js';
 import type { DeviceScope } from './device-grant.js';
@@ -2624,6 +2625,66 @@ export const clearNeedsYouNoticesContract = gitspaceRpc
   .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** The kinds of open item a board row waits on (`WaitingItemSchema`). */
+const BOARD_WAITING_KINDS = ['ask', 'plan', 'approval', 'lifecycle-approval', 'script', 'takeover', 'secure-input', 'mcp-elicitation', 'failed', 'setup-failed', 'conflict'] as const satisfies readonly WaitingItem['kind'][];
+/**
+ * One open workspace of the board. `lifecycle` only when it is not active. `state` in words is `stateText`
+ * (`WORKSPACE_STATE_TEXT`). `needsYou`: an open item is addressed to the caller, or they hold it and it waits on a
+ * person or failed. `waitingOn`: the open item its state names, else its oldest; `characters` is the whole title's
+ * length when `title` is cut, `more` how many other items are open. `since`: when its state or what it waits on last
+ * changed, null when not known. `heldBy`: its holders' names, none when it is free. `step`: its plan's step being
+ * worked on. `lastMessage`: its main agent's, one line; `cutTo` is the characters shown when it is cut. `pullRequests`:
+ * open and draft ones first, at most five, `morePullRequests` the rest, with their state as last read from GitHub (null
+ * until then); absent when they could not be read.
+ */
+export const BoardWorkspaceCodec = wire.object({
+  projectId: wire.string,
+  workspaceId: wire.string,
+  name: wire.string,
+  phase: wire.nullable(WorkspacePhaseCodec),
+  lifecycle: wire.optional(wire.string),
+  state: wire.enum(WORKSPACE_STATES),
+  stateText: wire.string,
+  needsYou: wire.boolean,
+  waitingOn: wire.optional(wire.object({ kind: wire.enum(BOARD_WAITING_KINDS), title: wire.string, characters: wire.optional(wire.integer({ min: 0 })), more: wire.optional(wire.integer({ min: 1 })) })),
+  since: wire.nullable(wire.string),
+  heldBy: wire.array(wire.string),
+  goal: wire.optional(wire.string),
+  step: wire.optional(wire.object({ index: wire.integer({ min: 1 }), count: wire.integer({ min: 1 }), title: wire.string })),
+  lastMessage: wire.optional(wire.object({ text: wire.string, cutTo: wire.optional(wire.integer({ min: 1 })) })),
+  stackedOn: wire.optional(wire.object({ workspaceId: wire.string, name: wire.string })),
+  pullRequests: wire.optional(wire.array(wire.object({
+    number: wire.integer({ min: 0 }), repository: wire.optional(wire.string),
+    state: wire.nullable(wire.enum(['open', 'draft', 'merged', 'closed'])), checks: wire.nullable(wire.enum(['passing', 'failing', 'pending', 'none'])),
+  }))),
+  morePullRequests: wire.optional(wire.integer({ min: 1 })),
+  url: wire.string,
+});
+export type BoardWorkspace = InputOf<typeof BoardWorkspaceCodec>;
+const boardCount = wire.integer({ min: 0 });
+/** The board: `asOf` is when it was read. `open`, `needsYou` and `totals` (by `state`) count every open workspace it
+ * covers, on this page or not. `projects`: the projects it covers, those with the most open workspaces first, at most
+ * fifty, `moreProjects` the rest. `workspaces`: one page (at most 30, fewer when their texts are long), those needing the
+ * caller first, then the latest change first; `nextOffset` reads the next page, null on the last. */
+export const BoardCodec = wire.object({
+  asOf: wire.string,
+  open: boardCount,
+  needsYou: boardCount,
+  totals: wire.object({ working: boardCount, person_turn: boardCount, question: boardCount, approval: boardCount, conflict: boardCount, failed: boardCount, not_started: boardCount }),
+  projects: wire.array(wire.object({ projectId: wire.string, name: wire.string, open: boardCount, archived: boardCount })),
+  moreProjects: boardCount,
+  nextOffset: wire.nullable(wire.integer({ min: 1 })),
+  workspaces: wire.array(BoardWorkspaceCodec),
+});
+export type Board = InputOf<typeof BoardCodec>;
+/** Every open workspace the caller sees, in one project (`projectId`, an archived one too) or in all their active ones,
+ * from stored rows: no workspace is opened. */
+export const boardContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.optional(wire.string), offset: wire.optional(boardCount) }))
+  .output(BoardCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
 /** A person's place in a project. Owners lead every project without a row: `joinedVia: 'owner'`, no `addedBy`. */
 export const ProjectMemberCodec = wire.object({
   principalId: wire.string,
@@ -4342,6 +4403,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
   people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
+  board: boardContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },

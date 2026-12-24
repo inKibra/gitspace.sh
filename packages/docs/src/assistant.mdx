@@ -33,9 +33,25 @@ Choose **Add connection**, give it a **Label**, and pick its permissions, projec
 
 **Settings › MCP clients** lists only your own clients, with their projects, permissions and expiry. **Edit** changes what a client may do: narrowing needs nothing, widening needs your passkey. **Revoke** (OAuth apps) or **Disable** (clients configured by hand) ends it. Owners and Admins revoke anyone's client from that person's page under **People**.
 
-A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.
+A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. What it posts in Chatter shows your name and the client's ("Maya via Claude Code"). An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.
 
 GitSpace no longer creates API clients. MCP clients are the way in for people, and bot sign-ins for scripts and services. See [Legacy API clients](/teams#legacy-api-clients).
+
+## Read the board
+
+`gitspace_board` gives a client every open workspace you can see in one read, without opening any. It needs only read permission. Pass `projectId` for one project. Each workspace has its state, what it waits on and since when, who holds it, its goal and plan step, its agent's last message, what it is stacked on, its pull requests and its address. The workspaces that need you come first.
+
+| `state` | In words |
+| --- | --- |
+| `working` | working |
+| `person_turn` | a person's turn (the agent finished) |
+| `question` | waiting for an answer |
+| `approval` | waiting for an approval |
+| `conflict` | sync conflicts to resolve |
+| `failed` | failed |
+| `not_started` | nothing has run yet |
+
+`asOf` is when the board was read: a client reads it again before acting on an earlier read. Archived workspaces are counted per project and not listed, and project agents are not on the board. A page has up to 30 workspaces; pass `nextOffset` as `offset` for the next.
 
 ## Ask the assistant
 

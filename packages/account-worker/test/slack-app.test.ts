@@ -631,7 +631,7 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     const bodies = await teamModel('overview');
     await mention('U0MAYA', 'WS 45', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Crumb* · ws-45: Work, idle');
+    expect(seen.posts[0]?.text).toBe('*Crumb* · ws-45: Work, nothing has run yet');
     await mention('U0MAYA', '', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
     expect(seen.replies[0]?.text).toBe('Nothing is waiting on you in GitSpace.');
@@ -658,13 +658,13 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'oven', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Ledger* · oven: Work, idle');
+    expect(seen.posts[0]?.text).toBe('*Ledger* · oven: Work, nothing has run yet');
 
     await index.releaseHandle({ workspaceId: ledger.get('oven') ?? '', principalId: maya });
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'oven', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('*Crumb* · oven: Work, idle');
+    expect(seen.posts[1]?.text).toBe('*Crumb* · oven: Work, nothing has run yet');
     expect(bodies).toEqual([]);
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
@@ -680,12 +680,12 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await teamModel('project');
     await mention('U0MAYA', 'how is the project going?', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('• *Crumb* · oven: Work, idle');
+    expect(seen.posts[0]?.text).toBe('• *Crumb* · oven: Work, nothing has run yet');
 
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb, ids.ledger], kinds: ['phase'] });
     await mention('U0MAYA', 'how is the project going?', { ts: '100.2' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Work, idle)\n• *Ledger*: ledger-close (Work, idle)');
+    expect(seen.posts[1]?.text).toBe('Your projects:\n• *Crumb*: oven (Work, nothing has run yet)\n• *Ledger*: ledger-close (Work, nothing has run yet)');
   });
 
   it('keeps a thread’s subject for its follow-ups over the channel’s project, and stores no question', async () => {
@@ -693,16 +693,16 @@ describe('@GitSpace finds what a question is about (A2)', () => {
     await vault().setSlackChannel('maya', { channel: 'kitchen-dev', projectIds: [ids.crumb], kinds: ['phase'] });
     await mention('U0MAYA', 'ledger-close', { ts: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(1), { timeout: 10_000 });
-    expect(seen.posts[0]?.text).toBe('*Ledger* · ledger-close: Work, idle');
+    expect(seen.posts[0]?.text).toBe('*Ledger* · ledger-close: Work, nothing has run yet');
     const bodies = await teamModel('workspace');
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.2', threadTs: '100.1' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(2), { timeout: 10_000 });
-    expect(seen.posts[1]?.text).toBe('*Ledger* · ledger-close: Work, idle');
+    expect(seen.posts[1]?.text).toBe('*Ledger* · ledger-close: Work, nothing has run yet');
     expect(bodies).toHaveLength(1);
     // A new thread in the channel starts from the channel's project.
     await mention('U0MAYA', 'and how is it going now?', { ts: '100.3' });
     await vi.waitFor(() => expect(seen.posts).toHaveLength(3), { timeout: 10_000 });
-    expect(seen.posts[2]?.text).toBe('• *Crumb* · oven: Work, idle');
+    expect(seen.posts[2]?.text).toBe('• *Crumb* · oven: Work, nothing has run yet');
 
     const thread = await threadObject({ surface: 'slack', teamId: 'T0CRUMB', channelId: 'C0KITCHEN', threadTs: '100.1', principalId: maya });
     const stored = await runInDurableObject(thread, (_instance, state) => JSON.stringify(state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'assistant_%'").toArray()

@@ -2,7 +2,8 @@
 // each written here from GitSpace's records, in Slack's mrkdwn or in Markdown over MCP. No model writes any of it.
 import type { AccountDirectorySnapshot, WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { NeedsYouItem } from '@gitspace/protocol/rpc-contract';
-import { PHASE_LABEL, type WaitingItem, type WorkspaceStatusColor } from '@gitspace/protocol-workspace';
+import { WORKSPACE_STATE_TEXT, workspaceState } from '@gitspace/protocol-runtime/workspace-board';
+import { askedItem, emptyWaiting, PHASE_LABEL, questionHead, type WaitingItem } from '@gitspace/protocol-workspace';
 import type { AssistantSubject } from './assistant-thread.js';
 import { escaped } from './slack-app.js';
 
@@ -20,10 +21,6 @@ export const MARKDOWN_FORMAT: AnswerFormat = { text: (value) => value, bold: (va
 const ITEM_LABEL: Readonly<Record<WaitingItem['kind'], string>> = {
   ask: 'question', plan: 'plan to review', approval: 'approval', 'lifecycle-approval': 'scripts to approve', takeover: 'takeover',
   'secure-input': 'value to enter', 'mcp-elicitation': 'MCP request', script: 'script to approve', failed: 'failed', 'setup-failed': 'setup failed', conflict: 'conflict',
-};
-/** What a workspace's status color says its agents are doing (`WorkspaceStatusSummarySchema`). */
-const STATE_LABEL: Readonly<Record<WorkspaceStatusColor, string>> = {
-  green: 'working', blue: 'waiting for a person', orange: 'waiting for an approval', red: 'failed', dim: 'idle',
 };
 
 /** One open item addressed to the asker, in a live project. */
@@ -92,11 +89,12 @@ export class FixedAnswer {
     return `${this.place(workspace?.projectId ?? '', workspaceId)}: ${this.state(workspaceId)}${waiting === 0 ? '' : ` · ${waiting} waiting on you`}`;
   }
 
-  /** A workspace's phase and what its agents are doing. */
+  /** A workspace's phase and its state (`workspaceState`). */
   private state(workspaceId: string): string {
     const phase = this.workspaces.find((candidate) => candidate.id === workspaceId)?.phase ?? null;
-    const color = this.rows.find((row) => row.workspaceId === workspaceId)?.status.primaryColor ?? 'dim';
-    return `${phase === null ? 'no phase' : PHASE_LABEL[phase]}, ${STATE_LABEL[color]}`;
+    const row = this.rows.find((candidate) => candidate.workspaceId === workspaceId);
+    const asked = askedItem(row?.waiting ?? emptyWaiting);
+    return `${phase === null ? 'no phase' : PHASE_LABEL[phase]}, ${WORKSPACE_STATE_TEXT[workspaceState(row?.status ?? null, asked && questionHead(asked).kind)]}`;
   }
 
   /** "*Crumb* · slot-holds"; a project's own workspace is the project alone. */

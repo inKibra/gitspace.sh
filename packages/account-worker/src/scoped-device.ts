@@ -174,8 +174,8 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
 };
-/** List procedures whose handler filters its answer by the device's scope (`project.list`: `scopeAllowsProject`). */
-const FILTERED_LISTS: Readonly<Record<string, true>> = { 'project.list': true };
+/** List procedures whose handler filters its answer by the device's scope (`scopeAllowsProject`). */
+const FILTERED_LISTS: Readonly<Record<string, true>> = { 'project.list': true, 'board': true };
 
 /** Whether a project-scoped device may be admitted to `path` before its targets are checked. */
 export function scopedProcedure(path: string): boolean {

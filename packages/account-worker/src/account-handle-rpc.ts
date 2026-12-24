@@ -12,7 +12,7 @@ import {
   askWorkspaceHandleContract, assignWorkspaceHandleContract, claimWorkspaceHandleContract, decideWorkspaceHandleContract, HANDLE_REQUEST_NOTE_MAX,
   readWorkspaceHandleContract, releaseWorkspaceHandleContract, takeOverWorkspaceHandleContract, type WorkspaceHandle,
 } from '@gitspace/protocol/rpc-contract';
-import { handleDeciders } from '@gitspace/protocol/bots';
+import { botSponsors, handleDeciders } from '@gitspace/protocol/bots';
 import { whyHandle, type HandleAttempt, type HandleChange, type HandleHolder } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
@@ -35,9 +35,7 @@ export function handleCloudProcedures(env: Env, userId: string, viewer: ProjectV
   };
   const workspaceName = async (handle: WorkspaceHandle): Promise<string> =>
     (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
-  /** Each bot on the account to its sponsor, null while it is blocked. */
-  const sponsors = async (): Promise<Map<string, string | null>> =>
-    new Map((await vault.teamPeople()).flatMap((person) => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]]));
+  const sponsors = async (): Promise<Map<string, string | null>> => botSponsors(await vault.teamPeople());
   /** The workspace as notices name it. */
   const noticed = async (handle: WorkspaceHandle) => ({ workspaceId: handle.workspaceId, name: await workspaceName(handle), projectId: handle.projectId });
   /** Notifies an already-started workspace conversation when its handle holders change (best effort). */
