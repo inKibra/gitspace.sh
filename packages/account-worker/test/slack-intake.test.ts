@@ -159,6 +159,7 @@ describe('@GitSpace in direct messages, channels and group DMs (A5)', () => {
     expect(seen.replies[0]).toMatchObject({ channel: 'C0KITCHEN', user: 'U0MAYA', text: 'Nothing is waiting on you in GitSpace.' });
     expect(seen.posts[0]).toMatchObject({ channel: 'C0KITCHEN', threadTs: '310.1', text: 'I sent what is waiting on you privately above (DM me anytime for private conversations).' });
     expect(actions(seen.posts[0]?.blocks)).not.toContain('gs.share');
+    await vi.waitFor(() => expect(seen.reactions).toHaveLength(3), { timeout: 5_000 });
     expect(seen.reactions).toEqual([
       { op: 'add', channel: 'C0KITCHEN', timestamp: '310.1', name: 'eyes' },
       { op: 'remove', channel: 'C0KITCHEN', timestamp: '310.1', name: 'eyes' },
