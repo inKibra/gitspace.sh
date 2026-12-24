@@ -3,7 +3,7 @@
 // alone (`inheritEnv: false`) except the hub terminal, whose supervisor adds the rest of the machine's environment
 // beneath it: that is a person's interactive shell, and their own tools (`SSH_AUTH_SOCK`) belong there. Lifecycle scripts
 // keep their own wider environment and add only `machinePlatformEnvironment`.
-import { readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
@@ -83,13 +83,28 @@ export function spaceApiCommandEnvironment(
   };
 }
 
+/** Root directory under `/tmp` holding per-workspace temporary directories (`TMPDIR`/`TMP`/`TEMP`).
+ * Lives inside `/tmp` so existing `/tmp` path authorization and Landlock rules apply unchanged. */
+export const WORKSPACE_TMP_ROOT = process.platform === 'darwin' ? '/private/tmp/gitspace' : '/tmp/gitspace';
+
+/** Returns the isolated temporary directory path for one workspace under `tmpRoot`. */
+export function workspaceTempDir(workspaceId: string, tmpRoot = WORKSPACE_TMP_ROOT): string {
+  const safe = workspaceId.replace(/[^A-Za-z0-9._-]+/gu, '_').slice(0, 128) || 'workspace';
+  return join(tmpRoot, safe);
+}
+
 /** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`),
- * `GITSPACE_PROJECT_ID` (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL`
- * is set, and the machine's platform (`machinePlatformEnvironment`), with the project's command environment applied
- * (`checkoutTerminalEnvironment`). */
-export function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
+ * per-workspace `TMPDIR`/`TMP`/`TEMP` under `/tmp/gitspace/<workspaceId>`, `GITSPACE_PROJECT_ID` (with a project),
+ * `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's platform
+ * (`machinePlatformEnvironment`), with the project's command environment applied (`checkoutTerminalEnvironment`). */
+export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
+  const tmpDir = workspaceTempDir(scope.workspaceId);
+  await mkdir(tmpDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
   return checkoutTerminalEnvironment(scope.roots, scope.revision, {
     ...inheritedCommandEnvironment(),
+    TMPDIR: tmpDir,
+    TMP: tmpDir,
+    TEMP: tmpDir,
     ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }),
     GITSPACE_WORKSPACE_ID: scope.workspaceId,
     ...spaceApiCommandEnvironment(scope.workspaceId),
