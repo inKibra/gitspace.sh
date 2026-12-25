@@ -133,6 +133,14 @@ describe('account-worker trace-sync (real Miniflare env + SpaceContextDO SQLite 
     expect(saved.journal[0]?.phaseRunId).toBe('commit-e3a91c2');
     expect(saved.journal[0]?.createdBy).toBe('u-alice:claude-code');
 
+    // A workspace of an earlier release has no traces table: it starts, keeps its Journal and takes a trace.
+    const upgraded = await runInDurableObject(stub, async (_context: SpaceContextDO, state) => {
+      state.storage.sql.exec('DROP TABLE inspector_synced_traces; DELETE FROM _inspector_schema_migrations WHERE version >= 7');
+      const restarted = new SpaceContextDO(state, env);
+      return { traces: await restarted.listSyncedTraces(identity), journal: restarted.listJournal(identity), next: await restarted.putSyncedTrace(identity, { ...commitRecord, id: 'commit-next', journalEntryId: null }) };
+    });
+    expect(upgraded).toMatchObject({ traces: [], journal: [{ id: 'trace-commit-e3a91c2' }], next: { id: 'commit-next' } });
+
     // Main Chat breadcrumb formatter emits the OutsideSyncRow payload for both commit and note anchors
     const commitNotice = formatSyncedTraceNotice(commitRecord);
     expect(commitNotice.startsWith('<!--gitspace:outside-sync:')).toBe(true);

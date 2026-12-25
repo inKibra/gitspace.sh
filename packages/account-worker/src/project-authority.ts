@@ -1727,11 +1727,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     ).toArray().map(row => row.workspace_id);
   }
 
+  /** Stars a workspace for a person, or takes the star back; one the directory does not place takes none. */
   setWorkspaceStar(principalId: string, workspaceId: string, starred: boolean): string[] {
     if (starred) {
       this.ctx.storage.sql.exec(
-        'INSERT INTO workspace_stars(principal_id, workspace_id, starred_at) VALUES(?, ?, ?) ON CONFLICT(principal_id, workspace_id) DO UPDATE SET starred_at=excluded.starred_at',
-        principalId, workspaceId, Date.now(),
+        'INSERT INTO workspace_stars(principal_id, workspace_id, starred_at) SELECT ?, workspace_id, ? FROM workspace_projects WHERE workspace_id=? ON CONFLICT(principal_id, workspace_id) DO UPDATE SET starred_at=excluded.starred_at',
+        principalId, Date.now(), workspaceId,
       );
     } else {
       this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE principal_id=? AND workspace_id=?', principalId, workspaceId);
