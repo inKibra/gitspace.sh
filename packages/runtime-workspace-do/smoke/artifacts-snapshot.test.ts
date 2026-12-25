@@ -74,9 +74,12 @@ test('bounded snapshot push preserves HEAD/index, executable/symlink/LFS bytes a
   try {
     const binary = new Uint8Array([0, 255, 128, 10]);
     const input = { repository: 'fixture', workspaceId: 'workspace', previous: f.previous, mutations: [{ path: 'script', content: binary }, { path: 'new/file', content: binary }] };
-    const result = await writeArtifactsSnapshot(f.repo, input, f.request);
+    // Told what it makes before anything can move the ref.
+    const planned: { checkpoint: RuntimeGitCheckpoint; minted: number }[] = [];
+    const result = await writeArtifactsSnapshot(f.repo, { ...input, planned: value => { planned.push({ checkpoint: value, minted: f.credentials().minted }); } }, f.request);
     if (result.isErr()) throw result.error;
     const checkpoint = result.value;
+    expect(planned).toEqual([{ checkpoint, minted: 0 }]);
     expect(checkpoint.headCommit).toBe(f.previous.headCommit);
     expect(checkpoint.indexCommit).toBe(f.previous.indexCommit);
     expect(checkpoint.indexTree).toBe(f.previous.indexTree);

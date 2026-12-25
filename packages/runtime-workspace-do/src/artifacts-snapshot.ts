@@ -6,7 +6,7 @@ import { artifactsPushRefusal, collectBytes, sameGitLfsSnapshot, smallerArtifact
 
 export type RuntimeGitCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 export type SnapshotMutation = { path: string; content: Uint8Array | null; mode?: string; oid?: string; type?: 'blob' | 'commit' };
-export type WriteSnapshotInput = { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; mutations: SnapshotMutation[]; /** Edit-history message for the tool change; absent for merges and system snapshots. */ message?: string; signal?: AbortSignal; machine?: RuntimeGitCheckpoint; indexMutations?: SnapshotMutation[]; trackedMutations?: SnapshotMutation[]; conflicts?: string[]; forcePublication?: boolean; /** Called with each step's name as it ends; the caller times the steps. */ mark?: (step: string) => void; /** Commits and trees earlier writes read or published, read here before the repository. */ objects?: SnapshotObjects; /** The result's trees, already in the repository: a machine
+export type WriteSnapshotInput = { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; mutations: SnapshotMutation[]; /** Edit-history message for the tool change; absent for merges and system snapshots. */ message?: string; signal?: AbortSignal; machine?: RuntimeGitCheckpoint; indexMutations?: SnapshotMutation[]; trackedMutations?: SnapshotMutation[]; conflicts?: string[]; forcePublication?: boolean; /** Called with each step's name as it ends; the caller times the steps. */ mark?: (step: string) => void; /** Told the result just before the checkpoint ref moves to it, so a caller that stops then can still say what it is. */ planned?: (checkpoint: RuntimeGitCheckpoint) => void; /** Commits and trees earlier writes read or published, read here before the repository. */ objects?: SnapshotObjects; /** The result's trees, already in the repository: a machine
  * publication onto an unchanged cloud adopts the machine's trees instead of rebuilding them from mutations. */ adopt?: { worktreeTree: string; indexTree: string; trackedTree: string } };
 type SnapshotCommit = Pick<ArtifactsCommitMetadata, 'treeHash' | 'committedAt'>;
 const SnapshotTreeSchema = z.array(z.object({ name: z.string(), mode: z.string(), hash: z.string(), type: z.enum(['tree', 'blob', 'symlink', 'gitlink', 'exec']) }));
@@ -805,6 +805,8 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
     // First-machine imports still promote a machine ref to the cloud-owned ref.
     const workspaceRefs = [`refs/gitspace/spaces/${input.workspaceId}/checkpoints`, `refs/gitspace/spaces/${input.workspaceId}/runtime/checkpoints`];
     const checkpointRef = workspaceRefs.includes(previous.checkpointRef) ? previous.checkpointRef : workspaceRefs[0]!;
+    const result = RuntimeGitCheckpointSchema.parse({ ...(input.machine ?? previous), checkpointRef, indexCommit, indexTree, trackedWorktreeCommit, worktreeCommit, worktreeTree, conflicts });
+    input.planned?.(result);
     const [info, token] = await Promise.all([repo.info(), repo.createToken('write', 60)]);
     input.mark?.('token');
     try { await publishSnapshotPack({ remote: info.remote, auth: { kind: 'bearer', token: token.plaintext }, ref: checkpointRef, previous: previous.worktreeCommit, commit: worktreeCommit, pack: packed.packfile, signal: input.signal, onPublicationState: state => { certainty = state; } }, request); input.mark?.('receivePack'); }
@@ -814,6 +816,6 @@ export async function writeArtifactsSnapshot(repo: Pick<ArtifactsRepo, 'readComm
       input.objects.keepCommit(trackedWorktreeCommit, { treeHash: trackedTree, committedAt: identity.timestamp });
       input.objects.keepCommit(worktreeCommit, { treeHash: worktreeTree, committedAt: identity.timestamp });
     }
-    return RuntimeGitCheckpointSchema.parse({ ...(input.machine ?? previous), checkpointRef, indexCommit, indexTree, trackedWorktreeCommit, worktreeCommit, worktreeTree, conflicts });
+    return result;
   }, catch: error => new ArtifactsSnapshotError({ operation: 'writeSnapshot', certainty, message: error instanceof Error ? error.message : String(error) }) });
 }

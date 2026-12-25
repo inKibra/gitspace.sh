@@ -193,7 +193,7 @@ export class ArtifactsCodeStore {
     finally { await disposeArtifactsRepository(repo); input.mark?.('dispose'); }
   }
 
-  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean }) {
+  async mergeSnapshot(input: { repository: string; workspaceId: string; previous: RuntimeGitCheckpoint; base: RuntimeGitCheckpoint; machine: RuntimeGitCheckpoint; forcePublication?: boolean } & Pick<WriteSnapshotInput, 'planned'>) {
     const opened = await Result.tryPromise({ try: () => this.binding.get(repositorySchema.parse(input.repository)), catch: error => new ArtifactsSnapshotError({ operation: 'openRepository', certainty: 'not-published', message: String(error) }) });
     if (opened.isErr()) return opened;
     const repo = opened.value;

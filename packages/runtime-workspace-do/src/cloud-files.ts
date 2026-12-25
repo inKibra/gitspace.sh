@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { TaggedError } from 'better-result';
+import { Result, TaggedError } from 'better-result';
 import { applyTextEdits, canonicalJson, RuntimeGitCheckpointSchema, RuntimeToolResultSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeFindArgumentsSchema, ApplyPatchArgumentsSchema, prepareV4APatch, WorkspaceStateSchema, type RuntimeToolResult, type WorkspaceState } from '@gitspace/protocol-runtime';
 import { collectBytes, GitLfsSnapshotSchema, parseGitLfsPointer, sameGitLfsSnapshot, type GitLfsConfirmedObject, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AttachmentStore } from './attachments.js';
-import type { ArtifactsCodeStore } from './artifacts.js';
+import type { ArtifactsCodeStore, ArtifactsSnapshotError } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
 import { artifactsRepositoryOf, locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
@@ -17,12 +17,16 @@ const PathSchema = z.object({ path: z.string().min(1) });
 type Checkpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 type Invocation = z.infer<typeof InvocationSchema>;
 /** `conflicts`: the conflict list the write leaves, when it settles one no file holds (HEAD). `previous` is the
- * checkpoint of the repository written, `repoId` its key (`repositoryKey`), absent for the first. */
-const PendingSchema = z.object({ input: InvocationSchema, previous: RuntimeGitCheckpointSchema, mutations: z.array(z.object({ path: z.string(), content: z.string().nullable() })), conflicts: z.array(z.string()).optional(), repoId: z.string().optional() });
+ * checkpoint of the repository written, `repoId` its key (`repositoryKey`), absent for the first. `planned`: every
+ * checkpoint an attempt was about to move the ref to; more than one when another release planned it differently. */
+const PendingSchema = z.object({ input: InvocationSchema, previous: RuntimeGitCheckpointSchema, mutations: z.array(z.object({ path: z.string(), content: z.string().nullable() })), conflicts: z.array(z.string()).optional(), repoId: z.string().optional(), planned: z.array(RuntimeGitCheckpointSchema).optional() });
 /** `repoId` names the repository whose HEAD conflict is settled, the first when absent. */
 const ResolveHeadArgumentsSchema = z.object({ repoId: z.string().optional() });
-/** `repoId`: the repository key (`repositoryKey`) of a repository other than the first. */
-const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string(), repoId: z.string().optional() });
+/** `repoId`: the repository key (`repositoryKey`) of a repository other than the first. `planned`: as a cloud write's. */
+const MachinePendingSchema = z.object({ checkpoint: RuntimeGitCheckpointSchema, previous: z.string().nullable(), current: RuntimeGitCheckpointSchema.nullable(), base: RuntimeGitCheckpointSchema.nullable(), machineId: z.string(), repoId: z.string().optional(), planned: z.array(RuntimeGitCheckpointSchema).optional() });
+/** The base-branch updates that were about to move the first repository's ref from the snapshot `from`. */
+const BASE_UPDATES = 'runtime.base-updates';
+const BaseUpdatesSchema = z.array(z.object({ from: z.string(), checkpoint: RuntimeGitCheckpointSchema }));
 const RetentionCheckpointSchema = RuntimeGitCheckpointSchema.extend({ publicationId: z.string().optional(), acceptedPublicationIds: z.array(z.string()).optional() });
 const CLOUD_FILE_READ_LIMIT = 8 * 1024 * 1024;
 const LFS_POINTER_LIMIT = 1024;
@@ -215,7 +219,9 @@ export class CloudFileStore {
     }
     return null;
   }
-  /** A base-branch change runs in the same queue as cloud edits and cache publications. */
+  /** A base-branch change runs in the same queue as cloud edits and cache publications. It is recorded before the ref
+   * moves: the ref then holds a commit of the branch, which nothing else says is this workspace's
+   * (`reconcileAdvancedRef`). */
   changeBranch<T>(input: {
     checkpoint: Checkpoint;
     validate(current: Checkpoint): Promise<void>;
@@ -228,17 +234,23 @@ export class CloudFileStore {
       if (!current) throw new Error('Base workspace has no committed checkout');
       await input.validate(current);
       await input.prepare(current);
+      const earlier = BaseUpdatesSchema.parse(await this.storage.get(BASE_UPDATES) ?? []).filter(update => update.from === current.worktreeCommit && update.checkpoint.worktreeCommit !== input.checkpoint.worktreeCommit);
+      await this.storage.put(BASE_UPDATES, [...earlier, { from: current.worktreeCommit, checkpoint: input.checkpoint }]);
       await input.publish(current);
-      if (checkpointIdentity(current) !== checkpointIdentity(input.checkpoint)) this.storage.transactionSync(() => {
-        this.recordCommit(input.checkpoint, current.worktreeCommit, '');
-        this.enqueueRetention(input.checkpoint, current, '');
-        this.store(this.firstRepository(), input.checkpoint);
-        this.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(input.checkpoint));
-      });
+      if (checkpointIdentity(current) !== checkpointIdentity(input.checkpoint)) this.adoptBase(input.checkpoint, current);
+      await this.storage.delete(BASE_UPDATES);
       await this.flushRetention();
       const result = await input.commit();
       this.publish();
       return result;
+    });
+  }
+  private adoptBase(checkpoint: Checkpoint, current: Checkpoint): void {
+    this.storage.transactionSync(() => {
+      this.recordCommit(checkpoint, current.worktreeCommit, '');
+      this.enqueueRetention(checkpoint, current, '');
+      this.store(this.firstRepository(), checkpoint);
+      this.storage.sql.exec('UPDATE runtime_code_snapshot SET checkpoint=? WHERE singleton=1', JSON.stringify(checkpoint));
     });
   }
   /** Explicit source initialization for file execution and attachment admission; snapshot stays read-only. The first
@@ -317,14 +329,42 @@ export class CloudFileStore {
     const match = /Snapshot conflict: checkpoint ref has advanced \(([^;]+) is at ([0-9a-f]{40}); this write starts from ([0-9a-f]{40}) and publishes ([0-9a-f]{40})\)/u.exec(message);
     return match ? { ref: match[1]!, old: match[2]!, previous: match[3]!, commit: match[4]! } : null;
   }
-  /** Heals a two-store split-brain where a prior DO publication advanced `checkpointRef` in Artifacts to `advancedOid`
-   * and then threw before committing `runtime_code_snapshot` in DO SQLite (specs/checkpoint-publication.qnt).
-   * Rule 1: drain any other pending cloud/machine publication for this repository first (deterministic replay hits
-   * `old === commit` idempotency).
-   * Rule 2: if no pending row matched, verify via `readCommit` that `advancedOid` is a GitSpace-authored checkpoint
+  /** Keeps on a pending publication's row what it is about to move the ref to. The storage is written before the push
+   * leaves the object, so a row never lacks the commit its ref holds. */
+  private notePlanned(table: 'runtime_cloud_files' | 'runtime_machine_publications', id: string, checkpoint: Checkpoint): void {
+    const row = this.storage.sql.exec<{ pending: string | null }>(`SELECT pending FROM ${table} WHERE id=?`, id).toArray()[0];
+    if (!row?.pending) return;
+    const pending = z.looseObject({ planned: z.array(RuntimeGitCheckpointSchema).optional() }).parse(JSON.parse(row.pending));
+    if (pending.planned?.some(known => known.worktreeCommit === checkpoint.worktreeCommit)) return;
+    this.storage.sql.exec(`UPDATE ${table} SET pending=? WHERE id=?`, JSON.stringify({ ...pending, planned: [...pending.planned ?? [], checkpoint] }), id);
+  }
+  /** `outcome`, unless it was refused because the ref already holds what an earlier attempt of the same publication
+   * planned: that attempt published it. */
+  private published(outcome: Result<Checkpoint, ArtifactsSnapshotError>, planned: readonly Checkpoint[] | undefined): Result<Checkpoint, ArtifactsSnapshotError> {
+    if (outcome.isOk()) return outcome;
+    const holds = this.parseAdvancedCheckpointConflict(outcome.error.message)?.old;
+    const landed = planned?.find(checkpoint => checkpoint.worktreeCommit === holds);
+    return landed ? Result.ok(landed) : outcome;
+  }
+  /** Heals a two-store split-brain where something this workspace did advanced `checkpointRef` in Artifacts to
+   * `advancedOid` and stopped before committing `runtime_code_snapshot` in DO SQLite (specs/checkpoint-publication.qnt).
+   * Rule 0: a base-branch update recorded the checkpoint it was moving to; that one is adopted.
+   * Rule 1: drain any other pending cloud/machine publication for this repository (its replay hits `old === commit`, or
+   * finds the commit among those it planned).
+   * Rule 2: if neither says what `advancedOid` is, verify via `readCommit` that it is a GitSpace-authored checkpoint
    * commit (`checkpoint@gitspace.invalid`) whose first-parent chain reaches `expectedPrevious.worktreeCommit`, then
-   * adopt it into DO SQLite; refuse foreign/disjoint refs so unrelated history is never clobbered. */
+   * adopt it into DO SQLite, with the branch, HEAD and conflicts recorded here; refuse foreign/disjoint refs so
+   * unrelated history is never clobbered. */
   private async reconcileAdvancedRef(repo: WorkspaceRepository, key: string, expectedPrevious: Checkpoint, advancedOid: string, skip?: { kind: 'cloud' | 'machine'; id: string }): Promise<Checkpoint | null> {
+    const update = key ? undefined : BaseUpdatesSchema.parse(await this.storage.get(BASE_UPDATES) ?? []).find(({ from, checkpoint }) => from === expectedPrevious.worktreeCommit && checkpoint.worktreeCommit === advancedOid);
+    const latest = this.checkpointOf(repo);
+    if (update && latest?.worktreeCommit === expectedPrevious.worktreeCommit) {
+      this.adoptBase(update.checkpoint, latest);
+      await this.storage.delete(BASE_UPDATES);
+      console.log(JSON.stringify({ event: 'base_update_finished', workspaceId: this.workspaceId, from: expectedPrevious.worktreeCommit, to: advancedOid }));
+      this.publish();
+      return update.checkpoint;
+    }
     // Rule 1a: drain pending cloud writes for this repository.
     for (const row of this.storage.sql.exec<{ id: string; pending: string }>('SELECT id,pending FROM runtime_cloud_files WHERE pending IS NOT NULL').toArray()) {
       if (skip?.kind === 'cloud' && skip.id === row.id) continue;
@@ -485,7 +525,7 @@ export class CloudFileStore {
     const { checkpoint, previous, current, base, machineId } = pending;
     const key = pending.repoId ?? '';
     const repo = this.repositoryOf(key || undefined);
-    const merged = await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null });
+    const merged = this.published(await this.code.mergeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous: current ?? checkpoint, base: base ?? checkpoint, machine: checkpoint, forcePublication: current === null, planned: next => this.notePlanned('runtime_machine_publications', id, next) }), pending.planned);
     // The step is named in the message: the provider's own errors ("An internal error occurred.") do not say which call failed.
     if (merged.isErr()) {
       const message = `${merged.error.operation}: ${merged.error.message}`;
@@ -703,7 +743,7 @@ export class CloudFileStore {
     const supplied = input.tool === 'write' ? RuntimeWriteArgumentsSchema.parse(input.args).message : input.tool === 'edit' ? RuntimeEditArgumentsSchema.parse(input.args).message : input.tool === 'apply_patch' ? ApplyPatchArgumentsSchema.parse(input.args).message : input.tool === 'resolve_head' ? 'Resolve the HEAD conflict: keep the cloud\'s branch head' : undefined;
     const changed = [...new Set(pending.mutations.map(mutation => mutation.path))];
     const subject = supplied ?? `${input.tool} ${changed.length <= 3 ? changed.join(', ') : `${changed.slice(0, 3).join(', ')} and ${changed.length - 3} more`}`;
-    const written = await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`) });
+    const written = this.published(await this.code.writeSnapshot({ repository: artifactsRepositoryOf(this.repositories(), this.workspaceId, repo.repoId), workspaceId: this.workspaceId, previous, message: `${subject}\n\nGitSpace-Tool: ${input.tool}\n`, mutations: pending.mutations.map(mutation => ({ path: mutation.path, content: mutation.content === null ? null : new TextEncoder().encode(mutation.content) })), ...(pending.conflicts ? { conflicts: pending.conflicts } : {}), mark: step => mark(`write.${step}`), planned: next => this.notePlanned('runtime_cloud_files', input.attemptId, next) }), pending.planned);
     if (written.isErr()) {
       if (written.error.certainty === 'unknown') throw new CloudPublicationUncertain({ attemptId: input.attemptId, message: written.error.message });
       if (allowReconcile) {
