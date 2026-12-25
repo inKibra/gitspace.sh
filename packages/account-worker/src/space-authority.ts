@@ -1372,8 +1372,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const runtime = await this.getRuntime(input);
     const deviceId = actor.deviceId ?? undefined;
     await this.emitPrompterNotice(runtime, input, input.requestId, actor);
+    const submit = async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId);
     const { result, audit } = await recordPrompt(this.ctx.storage, runtime, { requestId: input.requestId, text: input.text, steer: input.whenBusy === 'steer', actor, projectId: input.projectId, workspaceId: input.workspaceId },
-      async () => runtime.submit({ ...input, text: await withCaptureSummaries(input.text, workspaceDrive(this.env, input), this.ctx.storage) }, deviceId));
+      input.requestId.startsWith(ASSISTANT_REQUEST_PREFIX) ? () => submitWatchedTurn(this.ctx.storage, runtime, input.requestId, submit) : submit);
     this.auditPrompt(audit, input);
     return result;
   }

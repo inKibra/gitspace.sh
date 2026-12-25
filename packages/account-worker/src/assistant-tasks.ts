@@ -28,9 +28,23 @@ export type AssistantTaskUpdate =
 /** Characters of the agent's reply an outcome quotes. */
 const REPLY_CHARACTERS = 1_500;
 
-/** A prompt to the workspace's main conversation (no `conversationId`): only its turns are reported. */
-const PromptCallSchema = z.looseObject({ conversationId: z.undefined().optional(), command: z.looseObject({ type: z.literal('prompt') }) });
-const StartedCallSchema = z.object({ projectId: z.string(), workspaceId: z.string(), conversationId: z.undefined().optional(), command: z.object({ type: z.literal('prompt'), requestId: z.string().startsWith(ASSISTANT_REQUEST_PREFIX) }) });
+/** The procedures that send a workspace a prompt. */
+export const PROMPT_PATHS = ['runtime.session', 'runtime.submit'] as const;
+const mainConversation = { projectId: z.string(), workspaceId: z.string(), conversationId: z.undefined().optional() };
+const SessionPromptSchema = z.looseObject({ ...mainConversation, command: z.looseObject({ type: z.literal('prompt'), requestId: z.string().optional() }) });
+const SubmitPromptSchema = z.looseObject({ ...mainConversation, requestId: z.string().optional() });
+
+/** `call` when it prompts a workspace's main conversation (no `conversationId`; `suggest_change` refuses any other), the
+ * one whose turns are reported: where it goes, and the same call under another request id. Null for any other call. */
+export function assistantPrompt(call: AssistantCall): { projectId: string; workspaceId: string; requestId: string | undefined; as(requestId: string): AssistantCall } | null {
+  if (call.path === 'runtime.session') {
+    const { data } = SessionPromptSchema.safeParse(call.input);
+    return data ? { projectId: data.projectId, workspaceId: data.workspaceId, requestId: data.command.requestId, as: (requestId) => ({ path: call.path, input: { ...data, command: { ...data.command, requestId } } }) } : null;
+  }
+  const data = call.path === 'runtime.submit' ? SubmitPromptSchema.safeParse(call.input).data : undefined;
+  return data ? { projectId: data.projectId, workspaceId: data.workspaceId, requestId: data.requestId, as: (requestId) => ({ path: call.path, input: { ...data, requestId } }) } : null;
+}
+
 const AnsweredSchema = z.object({ status: z.literal('ok'), value: z.object({ run: RuntimeRunSchema }) });
 
 /** The request id of suggestion `nonce`'s prompt in the thread `threadId`. */
@@ -38,22 +52,20 @@ export function assistantTaskRequestId(threadId: string, nonce: string): string 
   return `${ASSISTANT_REQUEST_PREFIX}${threadId}:${nonce}`;
 }
 
-/** Suggestion `nonce`'s call as Do it makes it: a prompt to the main conversation (`runtime.session`, command `prompt`,
- * no `conversationId`; `suggest_change` refuses any other) gets the task's request id, so its workspace watches its
- * turn; any other call is returned as it is, and posts no "Started". */
+/** Suggestion `nonce`'s call as Do it makes it: a prompt to the main conversation (`assistantPrompt`) gets the task's
+ * request id, so its workspace watches its turn; any other call is returned as it is, and posts no "Started". */
 export async function assistantTaskCall(key: AssistantThreadKey, nonce: string, call: AssistantCall): Promise<AssistantCall> {
-  const prompt = call.path === 'runtime.session' ? PromptCallSchema.safeParse(call.input) : undefined;
-  if (!prompt?.success) return call;
-  return { path: call.path, input: { ...prompt.data, command: { ...prompt.data.command, requestId: assistantTaskRequestId(await assistantThreadId(key), nonce) } } };
+  const prompt = assistantPrompt(call);
+  return prompt === null ? call : prompt.as(assistantTaskRequestId(await assistantThreadId(key), nonce));
 }
 
 /** After `call` (from `assistantTaskCall`) was answered: a task prompt is kept by the asker's Slack thread, which posts
  * that it started. Any other call, or a thread that is not in Slack, posts nothing. */
 export async function assistantTaskStarted(env: Env, input: { key: AssistantThreadKey; actor: AssistantActor; call: AssistantCall }): Promise<void> {
   const { key, actor, call } = input;
-  const started = call.path === 'runtime.session' ? StartedCallSchema.safeParse(call.input) : undefined;
-  if (!started?.success || key.surface !== 'slack' || actor.surface !== 'slack') return;
-  const task: AssistantTask = { requestId: started.data.command.requestId, projectId: started.data.projectId, workspaceId: started.data.workspaceId };
+  const prompt = assistantPrompt(call);
+  if (!prompt?.requestId?.startsWith(ASSISTANT_REQUEST_PREFIX) || key.surface !== 'slack' || actor.surface !== 'slack') return;
+  const task: AssistantTask = { requestId: prompt.requestId, projectId: prompt.projectId, workspaceId: prompt.workspaceId };
   await (await assistantThread(env, key)).taskStarted(key.principalId, actor, task);
 }
 

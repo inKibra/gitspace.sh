@@ -249,22 +249,36 @@ describe('assistant.ask (A11)', () => {
     expect(model).toEqual({ decisions: 0, agent: [] });
   });
 
-  it('gives a suggested prompt to a workspace\'s main conversation its task\'s request id and reference, and refuses one to another conversation (A9)', async () => {
+  it('gives a suggested prompt to a workspace\'s main conversation its task\'s request id and reference, whichever tool sends it, and refuses one to another conversation (A9)', async () => {
     const maya = await client();
     const { projectId } = await project(maya.principalId);
-    const prompt = { projectId, workspaceId: 'w-slot-holds', command: { type: 'prompt', text: 'Fix the slot-hold test' } };
+    const place = { projectId, workspaceId: 'w-slot-holds' }, text = 'Fix the slot-hold test';
+    const calls = [
+      { tool: 'gitspace_runtime_session', arguments: { ...place, command: { type: 'prompt', text } } },
+      { tool: 'gitspace_workspace_prompt', arguments: { ...place, requestId: 'made-up', text } },
+    ];
     const model = await teamModel('other', [
-      () => ({ calls: [
-        { name: 'suggest_change', arguments: { tool: 'gitspace_runtime_session', arguments: { ...prompt, conversationId: 'c-side' }, why: 'A side conversation.' } },
-        { name: 'suggest_change', arguments: { tool: 'gitspace_runtime_session', arguments: prompt, why: 'It fixes the test.' } },
-      ] }),
+      () => ({ calls: calls.flatMap((call) => [
+        { name: 'suggest_change', arguments: { ...call, arguments: { ...call.arguments, conversationId: 'c-side' }, why: 'A side conversation.' } },
+        { name: 'suggest_change', arguments: { ...call, why: 'It fixes the test.' } },
+      ]) }),
       () => ({ text: 'I suggested a prompt.' }),
     ]);
     const answered = await rpc(maya, 'assistant.ask', { question: 'get the slot-hold test fixed', thread: 'fix-tests' });
     const { suggestions } = z.object({ status: z.literal('ok'), value: z.object({ suggestions: z.array(z.object({ tool: z.string(), arguments: z.record(z.string(), z.unknown()), task: z.unknown() })) }) }).parse(answered.body).value;
-    expect(toolResults(model.agent[1] ?? '').join('')).toContain('The assistant sends prompts to a workspace\'s main conversation only, whose outcome it reports: suggest gitspace_runtime_session without conversationId.');
-    const nonce = await runInDurableObject(await threadObject(mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions').one().nonce);
-    const requestId = `assistant:${await assistantThreadId(mcpKey(maya, 'fix-tests'))}:${nonce}`;
-    expect(suggestions).toEqual([{ tool: 'gitspace_runtime_session', arguments: { ...prompt, command: { ...prompt.command, requestId } }, task: { projectId, workspaceId: 'w-slot-holds', requestId } }]);
+    for (const { tool } of calls) expect(toolResults(model.agent[1] ?? '').join('')).toContain(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
+    const nonces = await runInDurableObject(await threadObject(mcpKey(maya, 'fix-tests')), (_instance, state) => state.storage.sql.exec<{ nonce: string }>('SELECT nonce FROM assistant_suggestions ORDER BY rowid').toArray().map((row) => row.nonce));
+    const threadId = await assistantThreadId(mcpKey(maya, 'fix-tests'));
+    const [session, submit] = nonces.map((nonce) => `assistant:${threadId}:${nonce}`);
+    expect(suggestions).toEqual([
+      { tool: 'gitspace_runtime_session', arguments: { ...place, command: { type: 'prompt', text, requestId: session } }, task: { ...place, requestId: session } },
+      { tool: 'gitspace_workspace_prompt', arguments: { ...place, text, requestId: submit }, task: { ...place, requestId: submit } },
+    ]);
+  });
+
+  it('asks a ghost only for a client that may spend inference', async () => {
+    const reader = await client(['rpc.read', 'rpc.write']);
+    const { projectId } = await project(reader.principalId);
+    expect(await rpc(reader, 'ghost.ask', { projectId, question: 'Why the slot hold?' })).toMatchObject({ status: 403, body: { error: { code: 'RPC_FORBIDDEN' } } });
   });
 });

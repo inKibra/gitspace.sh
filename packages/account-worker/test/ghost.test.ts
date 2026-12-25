@@ -147,8 +147,8 @@ describe('a ghost of one session', () => {
     expect(read).toContain('The archive bucket: uploads is public.');
     expect(read).not.toContain('launch is on Friday');
     expect(reads.mock.calls.every(([raw]) => z.object({ conversationId: z.literal('main') }).safeParse(raw).success)).toBe(true);
-    // Its tools are the three reads and nothing else.
-    expect(contexts[0]!.tools?.map(tool => tool.name)).toEqual(['history_search', 'history_read', 'read']);
+    // Its tools are the reads of its own workspace and nothing else.
+    expect(contexts[0]!.tools?.map(tool => tool.name)).toEqual(['history_search', 'history_read', 'read', 'journal_read', 'traces_read']);
   });
 
   test('reads its transcript with the arguments models send: numbers or numeric strings, a page or one event', async () => {
@@ -181,6 +181,8 @@ describe('a ghost of one session', () => {
       history_search: ['cursor', 'query'],
       history_read: ['before', 'contentLimit', 'contentOffset', 'fromEnd', 'limit', 'mode', 'offset', 'ordinal', 'role', 'textOnly'],
       read: ['limit', 'offset', 'path'],
+      journal_read: ['limit', 'phase'],
+      traces_read: ['commitSha', 'traceId'],
     });
   });
 
@@ -259,14 +261,14 @@ describe('a ghost of one session', () => {
     expect(contexts[0]!.messages[0]).toMatchObject({ role: 'user', content: 'About entry #2: Why did the agent do this?' });
   });
 
-  test('it has exactly its three read tools: a chatter_read call finds no tool, and a [chatter:N] it writes stays text', async () => {
+  test('it has exactly its read tools: a chatter_read call finds no tool, and a [chatter:N] it writes stays text', async () => {
     const { identity } = await fixture();
     transcripts();
     const { model, contexts } = scripted([() => reply([call('chatter', 'chatter_read', {})], 'toolUse'), () => reply([{ type: 'text', text: 'I can only read the transcript [chatter:2].' }], 'stop')]);
     const { answer } = await ghost(identity, model);
 
     expect(await answer('What did it post?')).toMatchObject({ parts: ['I can only read the transcript [chatter:2].'] });
-    expect(contexts[0]!.tools?.map(tool => tool.name)).toEqual(['history_search', 'history_read', 'read']);
+    expect(contexts[0]!.tools?.map(tool => tool.name)).toEqual(['history_search', 'history_read', 'read', 'journal_read', 'traces_read']);
     expect(toolText(contexts[1]!)).toContain('This ghost has no chatter_read tool');
   });
 

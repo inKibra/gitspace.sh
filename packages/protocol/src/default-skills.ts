@@ -79,7 +79,7 @@ Every section's \`diagram\` holds one block, in the short form of the drawing br
 - highlighted takeaways, risks, or chosen tradeoffs: Callout (info, warning, decision, success, insight);
 - before/after voice calls, screenshots, or recordings: MediaCompare (kind "audio" for A/B call clips, "image" for wipe/side-by-side/onion-skin screenshots, "video" for synced dual playback);
 - multiple screenshots or clips: MediaGallery (grid with click-to-open carousel lightbox);
-- interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered review pins and optional spaceApi bridge);
+- interactive HTML prototypes or simulators: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered review pins);
 - live workspace web apps to demo: ServiceFrame (embedded service frame with inline Start service button);
 - counts or before/after numbers: MetricDelta (before → after) or Chart;
 - many files by kind: a ChangeSet; take \`props\` from \`tools.blocks({ op: 'changeSet' })\`, keep the section's files, and group them by kind (tests deleted, tests rewritten, production code);
@@ -321,7 +321,7 @@ GitSpace workspaces are autonomous engineering environments with their own cloud
 - **Transfer the real context first**:
   - If you made local commits: run \`inspector.traces.bootstrap\` once to install commit-anchored trace sync so every commit pushes its scrubbed transcript to the workspace Journal & Main Chat.
   - If you are handing off a conversation or design discussion with no commits yet: call \`inspector.traces.attach\` with the relevant turns so the workspace agent, its Ghost, and human reviewers see the full rationale verbatim (server-scrubbed for secrets).
-- **Then send a concise direction prompt** (\`workspace.prompt\`): state the desired outcome, non-negotiable constraints, what context is attached (trace/Drive/PR), and the expected checkpoint (e.g. "inspect the codebase, propose a plan, stop for approval"). Let the workspace figure out the implementation plan.
+- **Then send a concise direction prompt** (\`gitspace_workspace_prompt\`): state the desired outcome, non-negotiable constraints, what context is attached (trace/Drive/PR), and the expected checkpoint (e.g. "inspect the codebase, propose a plan, stop for approval"). Let the workspace figure out the implementation plan.
 
 ## 3. Delegate repo & PR lifecycle to the workspace
 

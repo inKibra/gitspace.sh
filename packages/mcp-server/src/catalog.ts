@@ -124,6 +124,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'audit.export': 'a bulk export',
   'waitFor': 'a wait longer than an answer may take',
   'inspector.transcriptContent': 'full conversation row content',
+  'inspector.traces.get': 'a whole transcript synced from outside',
   'inspector.repository.file': 'file content',
   'inspector.resources.readPage': 'resource content',
   'inspector.artifacts.readPage': 'artifact content',

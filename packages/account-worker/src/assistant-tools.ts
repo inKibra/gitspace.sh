@@ -145,6 +145,7 @@ const AnsweredSchema = z.discriminatedUnion('status', [z.object({ status: z.lite
 /** A prompt that names a conversation: its workspace reports only the main conversation's turns (`automation-turns.ts`),
  * so the assistant could not follow it (`assistant-tasks.ts`). */
 const ConversationPromptSchema = z.object({ conversationId: z.string(), command: z.object({ type: z.literal('prompt') }) });
+const ConversationSubmitSchema = z.object({ conversationId: z.string() });
 
 /** Why the assistant never suggests `entry`, whatever its arguments, or null when it may: it is not the assistant
  * itself, changes something, runs in the cloud and does not decide as the person. `suggest_change`'s other checks read
@@ -414,7 +415,7 @@ export function createAssistantTools(input: { env: Env; actor: AssistantActor; p
     const normalized = normalizeToolInput(entry.path, args, representation.inputSchema);
     let decoded: unknown;
     try { decoded = representation.decodeInput(normalized); } catch { return refuse(`These arguments do not match ${tool}'s inputSchema.`); }
-    if (entry.path === 'runtime.session' && ConversationPromptSchema.safeParse(decoded).success) return refuse(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
+    if (entry.path === 'runtime.session' ? ConversationPromptSchema.safeParse(decoded).success : entry.path === 'runtime.submit' && ConversationSubmitSchema.safeParse(decoded).success) return refuse(`The assistant sends prompts to a workspace's main conversation only, whose outcome it reports: suggest ${tool} without conversationId.`);
     if (requiresOperatorDecision(entry.path, decoded)) return refuse(`${tool} decides as the person: they do it in GitSpace.`);
     if (!toolAllowed(grant, entry.path, decoded)) return refuse(`The asker's ${actor.surface === 'mcp' ? 'connection' : 'Slack account'} may not make this change.`);
     if (inputSecrets(entry.path, decoded).length > 0) return refuse(`${tool} carries a secret value, which a suggestion never holds: the asker enters it in GitSpace themselves.`);

@@ -151,7 +151,7 @@ Do not retry a mutation automatically after an ambiguous timeout. Query its stat
 
 ## Capability matrix
 
-Each dotted path below is an RPC identifier. MCP tool names use prefix `gitspace_`, replace dots with underscores, and convert camelCase to snake_case: `workspace.setPhase` becomes `gitspace_workspace_set_phase`. The full-capability catalog contains 193 tools: the 205 contract procedures minus five excluded OAuth procedures, the browser-only protected terminal stream, and six finite streams (`transcript`, `subagents.transcript`, `inspector.transcript`, `inspector.repository.tree`, `inspector.artifacts.read`, `inspector.resources.read`) that MCP serves only through their page tools. Discovery filters tools by the backing grant, and execution checks authority again. There is no generic method dispatcher or unrestricted eval tool.
+Each dotted path below is an RPC identifier. MCP tool names use prefix `gitspace_`, replace dots with underscores, and convert camelCase to snake_case: `workspace.setRelations` becomes `gitspace_workspace_set_relations`. One is named otherwise: `runtime.submit` is `gitspace_workspace_prompt`. The full-capability catalog contains 193 tools: the 205 contract procedures minus five excluded OAuth procedures, the browser-only protected terminal stream, and six finite streams (`transcript`, `subagents.transcript`, `inspector.transcript`, `inspector.repository.tree`, `inspector.artifacts.read`, `inspector.resources.read`) that MCP serves only through their page tools. Discovery filters tools by the backing grant, and execution checks authority again. There is no generic method dispatcher or unrestricted eval tool.
 
 Every exposed operation has a reviewed entry in the [annotation table](../packages/mcp-server/src/annotations.ts) and an explicit description in the [tool guidance catalog](../packages/mcp-server/src/descriptions.ts); the server throws rather than registering a tool without either, so there is no fallback annotation. Descriptions explain purpose, returned data, distinctions from related tools, and relevant effects or follow-up reads. Resource templates describe how to encode input and continue content reads. Shared server instructions explain result envelopes, permission filtering, and completion semantics; they do not replace operation-specific guidance.
 
@@ -455,7 +455,8 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 | `inspector.artifacts.uploadAbort` | `rpc.write` | F | T | T | F | Tool | Discards an uncommitted upload's staged bytes; a committed or unknown upload reports `aborted: false`. |
 | `inspector.workflow.waiveGate`<br>`inspector.rubric.appendJudgment`<br>`inspector.guide.setApproval` | `rpc.write` + `account.admin` for clients; `setApproval` also `operator.decide` | F | F | F | F | Provenance | The server derives actor/reviewer identity from the verified device. Client decisions are recorded as client decisions. Agent code mode cannot claim human approval; recording a judgment does not execute its command or model. |
 | `inspector.artifacts.shares.create` | `rpc.write` | F | F | F | F | Tool | Creates a disclosure capability for stored content. Non-destructive does not mean safe to auto-approve; require explicit sharing authority and expiry. |
-| `inspector.traces.list` | `rpc.read` | T | - | - | F | Tool | Transcripts synced to a workspace from outside, by commit or note, each with what was scrubbed. |
+| `inspector.traces.list` | `rpc.read` | T | - | - | F | Tool | The newest 100 transcripts synced to a workspace from outside, by commit or note, each with what was scrubbed, without their text. |
+| `inspector.traces.get` | `rpc.read` | T | - | - | F | Tool | One synced transcript whole, by its ID, its Journal entry or its commit. The assistant never gets it. |
 | `inspector.traces.bootstrap` | `rpc.write` | F | F | F | F | Tool | Claim workspaces. Mints a token and the files a local agent installs to sync its transcripts by commit. Each push is checked for the connection that minted it, its person, their projects and role as they are then; revoking the connection ends the token. |
 | `inspector.traces.attach` | `rpc.write` | F | F | F | F | Tool | Claim workspaces. Writes a scrubbed transcript under a note into the workspace's Journal and a notice into its main conversation, without its handle. Someone else's note is refused; your own is replaced. |
 
@@ -463,7 +464,7 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
-| `ghost.ask` | `rpc.read` | T | - | - | F | Tool | Asks a read-only Ghost about one workspace; its answer cites the conversation, Drive, Journal and synced traces. A follow-up names the `ghostId`, which only the same person may continue, on the same workspace. |
+| `ghost.ask` | `session.prompt` | T | - | - | F | Tool | Asks a read-only Ghost about one workspace, which spends inference; its answer cites the conversation, Drive, Journal and synced traces. A follow-up names the `ghostId`, which only the same person may continue, on the same workspace. |
 
 ### mail
 

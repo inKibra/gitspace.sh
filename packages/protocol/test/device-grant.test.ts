@@ -94,6 +94,7 @@ describe('device grants', () => {
     expect(requiredCapability('runtime.submit', 'mutation')).toBe('session.prompt');
     expect(requiredCapability('runtime.cancel', 'mutation')).toBe('session.prompt');
     expect(requiredCapability('runtime.answer', 'mutation')).toBe('session.prompt');
+    expect(requiredCapability('ghost.ask', 'query')).toBe('session.prompt');
     expect(requiredCapability('runtime.session', 'mutation')).toBe('rpc.read');
     expect(requiredCapability('machine.destroy', 'mutation')).toBe('fleet.control');
     expect(requiredCapability('terminals.events', 'subscription')).toBe('rpc.read');

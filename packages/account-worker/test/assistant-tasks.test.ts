@@ -16,8 +16,10 @@ import { assistantTaskCall, assistantTaskStarted } from '../src/assistant-tasks.
 import { AssistantThreadDO, assistantThread, assistantThreadId, type AssistantThreadKey } from '../src/assistant-thread.js';
 import { automationTurnHooks, submitWatchedTurn, type AutomationTurnHooks } from '../src/automation-turns.js';
 import type { AutomationTurnReport } from '../src/project-automations.js';
+import type { SpaceAuthorityDO } from '../src/space-authority.js';
 import { createWorkspaceMetadataTables } from '../src/workspace-metadata.js';
-import { threadObject } from './assistant-fixtures.js';
+import { project, threadObject } from './assistant-fixtures.js';
+import { workspaces } from './board-fixtures.js';
 import { network } from './network.js';
 
 const API = 'https://slack.com/api';
@@ -189,14 +191,21 @@ describe('assistant tasks in Slack (A9)', () => {
     ]);
   });
 
-  it('leaves a prompt to another conversation unwatched and posts no "Started" for it', async () => {
+  it.each([
+    { path: 'runtime.session', input: { projectId: 'crumb', workspaceId: 'w-slot-holds', command: { type: 'prompt', text: 'Fix the slot-hold test' } } },
+    { path: 'runtime.submit', input: { projectId: 'crumb', workspaceId: 'w-slot-holds', text: 'Fix the slot-hold test' } },
+  ])('follows a $path prompt to the main conversation, and leaves one to another conversation unwatched, with no "Started"', async ({ path, input }) => {
     const seen = await slack();
     const key = await thread('C0KITCHEN');
-    const input = { projectId: 'crumb', workspaceId: 'w-slot-holds', conversationId: 'c-side', command: { type: 'prompt', text: 'Fix the slot-hold test' } };
-    const call = await assistantTaskCall(key, crypto.randomUUID(), { path: 'runtime.session', input });
-    expect(call).toEqual({ path: 'runtime.session', input });
-    await assistantTaskStarted(env, { key, actor: maya, call });
+    const side = { path, input: { ...input, conversationId: 'c-side' } };
+    expect(await assistantTaskCall(key, crypto.randomUUID(), side)).toEqual(side);
+    await assistantTaskStarted(env, { key, actor: maya, call: side });
     expect(seen.replies).toEqual([]);
+    const call = await assistantTaskCall(key, 'n1', { path, input });
+    const requestId = `assistant:${await assistantThreadId(key)}:n1`;
+    expect(call.input).toMatchObject(path === 'runtime.submit' ? { requestId } : { command: { requestId } });
+    await assistantTaskStarted(env, { key, actor: maya, call });
+    expect(seen.replies.map((reply) => reply.text)).toEqual([expect.stringContaining('Started')]);
   });
 
   it('posts nothing for a report to an MCP thread', async () => {
@@ -248,6 +257,19 @@ describe('the workspace watch of assistant tasks (A9)', () => {
       ]);
       expect(storage.sql.exec('SELECT request_id FROM workspace_automation_turns').toArray()).toEqual([{ request_id: 'person-prompt-1' }]);
     });
+  });
+
+  it('a workspace watches the assistant’s prompt whichever call brings it, and no person’s', async () => {
+    const { projectId } = await project(`p-maya-${crypto.randomUUID()}`);
+    const workspaceId = (await workspaces(projectId, ['oven']))('oven');
+    const watched = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`), async (instance: SpaceAuthorityDO, state) => {
+      Object.defineProperty(instance, 'getRuntime', { configurable: true, value: async () => ({ turn: async () => null, submit: async () => ({}), session: async () => ({}) }) });
+      const by = { principalId: 'p-maya', via: null, deviceId: null };
+      for (const requestId of ['assistant:t1:submitted', 'person-1']) await instance.runtimeSubmit({ projectId, workspaceId, requestId, text: 'Bake at noon' }, by);
+      for (const requestId of ['assistant:t1:prompted', 'person-2']) await instance.runtimeSession({ projectId, workspaceId, command: { type: 'prompt', requestId, text: 'Bake at noon' } }, { canApprove: false, by });
+      return state.storage.sql.exec<{ request_id: string }>('SELECT request_id FROM workspace_automation_turns ORDER BY request_id').toArray().map((row) => row.request_id);
+    });
+    expect(watched).toEqual(['assistant:t1:prompted', 'assistant:t1:submitted']);
   });
 
   it('starts an assistant thread object that already holds the earlier tables', async () => {
