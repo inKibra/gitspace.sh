@@ -71,9 +71,13 @@ async function settle() {
   for (let round = 0; round < 4; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
 }
 const buttons = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>('button')].filter((entry) => entry.textContent?.trim() === text);
+/** Waits for the button: a step that names a version by its hash shows once the hash is computed. */
 async function click(text: string) {
-  const element = buttons(text)[0];
-  if (!element) throw new Error(`No button ${text}`);
+  const element = await vi.waitFor(() => {
+    const button = buttons(text)[0];
+    if (!button) throw new Error(`No button ${text}`);
+    return button;
+  });
   await act(async () => element.click());
   await settle();
 }
@@ -172,7 +176,7 @@ it('lets an Admin create a profile and save a new version with a passkey that na
   await type('Command (exits 0 when present)', 'xcodebuild -version');
   await type('Setup script', 'xcodebuild -downloadPlatform iOS');
   await click('Continue');
-  expect(document.body.textContent).toContain('Saving approves this version for team machines');
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Saving approves this version for team machines'));
   const created = await machineProfileHash({ checks: [{ label: 'Xcode', command: 'xcodebuild -version', install: '' }], setup: 'xcodebuild -downloadPlatform iOS', teardown: '' });
   await click('Create with passkey');
   expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.approve', targets: ['profile', 'new:iOS', created] });
