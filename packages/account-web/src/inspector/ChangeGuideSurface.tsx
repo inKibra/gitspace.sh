@@ -13,6 +13,7 @@ import type { GuideCaptures } from '../guide/GuideCapture.js';
 import { GuideDocument } from '../guide/GuideDocument.js';
 import { GuideRevisionControls, compareSections, type GuideComparison, type GuideDiffTarget, type GuideRevisionHandlers } from '../guide/GuideRevisions.js';
 import type { GuideWorkspace } from '../guide/GuideSection.js';
+import { readSections } from '../guide/read-sections.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import type { SetWorkspaceRelations } from '../WorkspaceGraph.js';
 import { GuideShareButton, type GuideShareHandlers } from './GuideShare.js';
@@ -124,9 +125,7 @@ export function ChangeGuideSurface({ guide, reviewerId, review, goal, onSetAccep
   if (!guide?.sections.length) return <Padded><EmptyState icon={ic(File02, 22)} title="No Review Guide" description="Ask the canonical agent to delegate a narrator grounded in the Journal, artifacts, and current changes." action={onGenerate ? <Button variant="secondary" size="compact" type="button" onClick={() => settle(onGenerate())}>Generate Review Guide</Button> : undefined} /></Padded>;
   if (!shown) return <Padded>{revisionError ? <p role="alert" className="text-caption text-destructive">{revisionError}</p> : <p className="text-caption text-muted-foreground">Loading revision {shownRevision}…</p>}</Padded>;
   const readOnly = shown.revision !== latest;
-  const reviewer = shown.reviewerStates.find((state) => state.reviewerId === reviewerId) ?? null;
-  const stale = !!reviewer && (reviewer.revision !== shown.revision || reviewer.headCommit !== shown.headCommit);
-  const readIds = new Set(stale ? [] : reviewer?.readSectionIds ?? []);
+  const readIds = readSections(shown, reviewerId);
   const relatable = scope && 'relations' in scope && onSetRelations ? workspaces.filter((workspace) => workspace.projectId === scope.projectId && workspace.id !== scope.id && !workspace.closedAt && !scope.relations.relatedTo.includes(workspace.id)) : [];
   const workspace: GuideWorkspace = {
     review, readIds, goal, onOpenEvidence, staging, onSetAcceptance, readOnly,

@@ -3,7 +3,7 @@ import { canonicalDriveResourceUrl, parseResourceUri, resourceMediaType } from '
 import type { ResourceFile } from './resource-files.js';
 import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
 import { useResultQuery } from 'result-rpc/react';
-import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, ReleaseTarget, SpaceView } from '@gitspace/protocol';
+import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, ReleaseTarget, RepositoryDiffView, SpaceView } from '@gitspace/protocol';
 import { InspectorViewCodec, rpcErrors, SpaceViewCodec } from '@gitspace/protocol/rpc-contract';
 import { questionState, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { Button, ThinkingIndicator } from '@gitspace/ui';
@@ -38,7 +38,7 @@ import type { RuntimeSessionCommand, SessionControlView } from '@gitspace/protoc
 import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
 import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
 import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
-import { InlineGuideContext, type InlineGuideBridge } from './guide/InlineChangeGuide.js';
+import { InlineGuideContext, type InlineGuideSource } from './guide/InlineChangeGuide.js';
 import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
@@ -135,7 +135,7 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   conversationId.current = runtime.snapshot?.conversations.find(item => item.parentId === null)?.id;
   const liveCursor = runtime.live?.cursor ?? null;
   const transcriptSource = useMemo((): TranscriptHistorySource | null => missing ? null : {
-    key: readKey, revision: liveCursor, saved: saved.transcript,
+    key: readKey, revision: liveCursor, saved: saved.transcript, whileHidden: true,
     page: async (request, signal) => {
       const response = await rpcClient.runtime.session({ ...identity, ...(conversationId.current ? { conversationId: conversationId.current } : {}), command: { type: 'transcriptPage', request } }, { signal });
       if (response.status === 'error') throw response.error;
@@ -337,18 +337,24 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
       },
     };
   }, [identity]);
-  const inlineGuideBridge = useMemo<InlineGuideBridge>(() => ({
-    async load() {
-      const overview = await rpcClient.inspector.overview({ spaceId, expectedGeneration: generation });
-      if (overview.status === 'error') throw new Error(rpcErrorMessage(overview.error, 'inspector.overview'));
-      return { guide: overview.value.changeGuide, goal: overview.value.goal };
-    },
-    async loadDiff(path, revision) {
-      const diff = await rpcClient.inspector.guide.diff({ spaceId, expectedGeneration: generation, path, revision });
-      if (diff.status === 'error') throw new Error(rpcErrorMessage(diff.error, 'inspector.guide.diff'));
-      return diff.value;
-    },
-  }), [spaceId, generation]);
+  const inlineGuide = useMemo((): InlineGuideSource => {
+    const diffs = new Map<string, Promise<RepositoryDiffView>>();
+    return {
+      projectId: snapshot.projectId, spaceId, generation,
+      loadDiff(path, revision) {
+        const key = `${revision}:${path}`;
+        const held = diffs.get(key);
+        if (held) return held;
+        const reading = rpcClient.inspector.guide.diff({ spaceId, expectedGeneration: generation, path, revision }).then((diff) => {
+          if (diff.status === 'error') throw new Error(rpcErrorMessage(diff.error, 'inspector.guide.diff'));
+          return diff.value;
+        });
+        diffs.set(key, reading);
+        reading.catch(() => diffs.delete(key));
+        return reading;
+      },
+    };
+  }, [snapshot.projectId, spaceId, generation]);
   // The staged answers to the workspace's questions, which wait as chips for the next message, and where the comment
   // window starts, which decides the current turn's notes.
   const commentsDocument = useMemo(() => CommentsDocumentSchema.safeParse(snapshot.documents['gitspace.comments']).data, [snapshot.documents]);
@@ -384,7 +390,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
     <WorkspaceServicesContext.Provider value={servicesBridge}>
-    <InlineGuideContext.Provider value={inlineGuideBridge}>
+    <InlineGuideContext.Provider value={inlineGuide}>
     <LiveNotesProvider projectId={inspection.project.id} workspaceId={identity.workspaceId} archived={scope.workspace.closedAt !== null} windowStart={commentsDocument?.window ?? null}>
     <CommentLayerProvider conversationId={conversationId} document={snapshot.documents['gitspace.comments']} rows={transcript.rows} generation={transcript.generation} request={sessionCommand}>
     <ComposerStagingProvider answers={stagedAnswers}>

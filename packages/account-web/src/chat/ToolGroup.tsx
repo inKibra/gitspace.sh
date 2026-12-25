@@ -5,9 +5,10 @@ import type { ToolCallBlock, TranscriptItem } from '@gitspace/blocks';
 import { RuntimeBrowserExecutionSchema, RuntimeCodemodeDetailsSchema, RuntimeSecretFilledSchema, type RuntimeCodemodeCall } from '@gitspace/protocol-runtime';
 import { Badge, Button, TabsSubtle, TabsSubtleItem, Tooltip, badgeColors, useShape } from '@gitspace/ui';
 import { Annotation, Check, ChevronDown, ChevronRight, Clock, File02, Loading02, SlashCircle01, XClose } from '@untitledui/icons';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { z } from 'zod';
 import { PierreViewer } from '../inspector/FilesSurface.js';
+import { useNow } from '../pane.js';
 import type { QuestionCards } from '../QuestionCards.js';
 import { JsonTree } from './JsonTree.js';
 import { LogView } from './LogView.js';
@@ -219,17 +220,6 @@ function editOf(block: ToolCallBlock): CallEdit | null {
   };
 }
 
-function useNow(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [running]);
-  return now;
-}
-
 function StatusIcon({ status }: { status: ToolCallBlock['status'] }) {
   const size = { width: 14, height: 14, strokeWidth: 2 };
   if (status === 'running') return <Loading02 {...size} className="shrink-0 animate-spin" style={{ color: badgeColors.blue }} aria-label="Running" />;
@@ -272,25 +262,32 @@ function MiniWaterfall({ calls, timings, span }: { calls: readonly GroupCall[]; 
   </svg>;
 }
 
-function wroteChangeGuide(calls: readonly GroupCall[]): boolean {
-  return calls.some(({ block }) => {
-    if (block.status !== 'done') return false;
-    if (block.tool === 'space_guide') return true;
-    if (block.tool !== 'codemode') return false;
-    const parsed = RuntimeCodemodeDetailsSchema.safeParse(block.details);
-    if (parsed.success && parsed.data.calls.some((sub) => sub.tool === 'space_guide' && sub.status === 'completed' && /"(?:put|putSection)"/u.test(sub.args))) {
-      return true;
+const guideArgs = z.object({ method: z.string() });
+const codeArgs = z.object({ code: z.string() });
+/** The `space_guide` methods that write a new revision; `get` and `markRead` leave the guide as it is. */
+const GUIDE_WRITES: Record<string, true> = { put: true, putSection: true, removeSection: true, moveSection: true };
+/** The script calls a transcript row's preview keeps (`compactCodemodeDetails` in `@gitspace/blocks`). */
+const PREVIEWED_CALLS = 16;
+
+/** Whether a finished call wrote or changed the Review Guide: by its method, or a script's calls'. A row whose preview
+ * left those out is judged by its script, else by its result: a write answers with the new revision and nothing else. */
+function wroteChangeGuide(block: ToolCallBlock): boolean {
+  if (block.status !== 'done') return false;
+  if (block.tool === 'space_guide') {
+    const args = guideArgs.safeParse(block.args);
+    if (args.success) return GUIDE_WRITES[args.data.method] === true;
+  } else if (block.tool === 'codemode') {
+    const details = RuntimeCodemodeDetailsSchema.safeParse(block.details);
+    if (details.success) {
+      const methods = details.data.calls.flatMap((call) => call.tool === 'space_guide' && call.status === 'completed' ? [/"method"\s*:\s*"([^"]+)"/u.exec(call.args)?.[1]] : []);
+      if (methods.some((method) => method !== undefined && GUIDE_WRITES[method])) return true;
+      if (!methods.includes(undefined) && details.data.calls.length < PREVIEWED_CALLS) return false;
     }
-    const code = block.args && typeof block.args === 'object' && 'code' in block.args && typeof block.args.code === 'string' ? block.args.code : '';
-    if (code && /space_guide[\s\S]{0,120}['"](?:put|putSection)['"]/u.test(code)) return true;
-    // Fallback for already-persisted oversized codemode calls whose `details` and `args` were stripped in preview:
-    // `space_guide` put/putSection returns `{"revision":N}` (optionally with `toAdd`).
-    if (block.details == null && Array.isArray(block.result)) {
-      const text = block.result.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('').trim();
-      if (/^\{\s*(?:"toAdd"\s*:\s*\[[\s\S]*?\]\s*,\s*)?"revision"\s*:\s*\d+\s*\}$/u.test(text)) return true;
-    }
-    return false;
-  });
+    const script = codeArgs.safeParse(block.args);
+    if (script.success) return /space_guide[\s\S]{0,120}['"](?:put|putSection|removeSection|moveSection)['"]/u.test(script.data.code);
+  } else return false;
+  const text = block.result?.map((part) => 'text' in part ? part.text : '').join('').trim() ?? '';
+  return /^\{\s*(?:"toAdd"\s*:\s*\[[\s\S]*?\]\s*,\s*)?"revision"\s*:\s*\d+\s*\}$/u.test(text);
 }
 
 /** A run of tool calls. Interaction (open, the selected call) lives in `state` when given, so virtual rows keep it. */
@@ -305,7 +302,7 @@ export function ToolGroup({ calls, state, onStateChange }: { calls: readonly Gro
   const open = interaction.open === true;
   const selected = interaction.selectedCall ?? null;
   const running = calls.some((call) => active(call.block));
-  const now = useNow(running);
+  const now = useNow(1000, running);
   const timings = useMemo(() => calls.map((call) => timingOf(call.block)), [calls]);
   const span = spanOf(timings, running, now);
   const edits = useMemo(() => calls.map((call) => editOf(call.block)), [calls]);
@@ -337,7 +334,10 @@ export function ToolGroup({ calls, state, onStateChange }: { calls: readonly Gro
   const comments = useCallCommentCount(callIds);
   const at = (ms: number): string => span ? `${((ms - span.start) / span.scale) * 100}%` : '0%';
   const Chevron = open ? ChevronDown : ChevronRight;
-  const showInlineGuide = useMemo(() => wroteChangeGuide(calls), [calls]);
+  const guideWrittenAt = useMemo(() => {
+    const written = calls.flatMap(({ block }) => wroteChangeGuide(block) ? [timingOf(block).end ?? 0] : []);
+    return written.length ? Math.max(...written) : null;
+  }, [calls]);
   return <div className="flex min-w-0 flex-col gap-2">
   <div role="group" aria-label={label} data-tool-group data-comment-calls={callIds.join(' ')} className={`min-w-0 overflow-hidden border bg-surface-2 ${running ? 'border-[#3b82f6]/40' : 'border-border'} ${shape.container}`}>
     <button type="button" aria-expanded={open} onClick={() => update({ open: !open })} title={span ? `Started ${fullTime(span.start)}` : undefined} className="flex min-h-10 w-full min-w-0 items-center gap-2 px-3 py-2 text-left outline-none hover:bg-surface-1 focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]">
@@ -382,7 +382,7 @@ export function ToolGroup({ calls, state, onStateChange }: { calls: readonly Gro
       </div>
     </div> : null}
   </div>
-  {showInlineGuide ? <InlineChangeGuide /> : null}
+  {guideWrittenAt === null ? null : <InlineChangeGuide writtenAt={guideWrittenAt} />}
   </div>;
 }
 

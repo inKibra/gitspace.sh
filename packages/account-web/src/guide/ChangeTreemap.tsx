@@ -4,7 +4,7 @@
 // the tiles wait, uncounted. The reader can leave tests out.
 import type { ChangeGuideSection, ChangeMap } from '@gitspace/protocol';
 import { TabsSubtle, TabsSubtleItem, badgeColors, useShape } from '@gitspace/ui';
-import { useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { Lightbox } from '../Lightbox.js';
 import { useBoxSize } from '../use-box-size.js';
 import { Source } from './Authorship.js';
@@ -141,6 +141,7 @@ export function ChangeTreemap({ sections, map, changes, measuring, onOpenSection
   measuring: boolean;
   onOpenSection(sectionId: string): void;
 }) {
+  const tabs = useId();
   const [scope, setScope] = useState<'all' | 'code'>('all');
   const all = useMemo(() => guideFiles(sections, map), [sections, map]);
   const code = useMemo(() => all.filter((file) => !file.test), [all]);
@@ -154,7 +155,7 @@ export function ChangeTreemap({ sections, map, changes, measuring, onOpenSection
   const kinds = KINDS.filter((kind) => scoped.some((file) => file.section.kind === kind));
   return <div className="flex flex-col gap-2">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <TabsSubtle size="compact" selectedIndex={scope === 'all' ? 0 : 1} onSelect={(index) => setScope(index === 0 ? 'all' : 'code')} idPrefix="change-treemap-scope" aria-label="Files shown">
+      <TabsSubtle size="compact" selectedIndex={scope === 'all' ? 0 : 1} onSelect={(index) => setScope(index === 0 ? 'all' : 'code')} idPrefix={tabs} aria-label="Files shown">
         <TabsSubtleItem index={0} label={`All changed files · ${all.length}`} />
         <TabsSubtleItem index={1} label={`Production code · ${code.length}`} />
       </TabsSubtle>

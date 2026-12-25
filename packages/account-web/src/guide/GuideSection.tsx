@@ -193,7 +193,7 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
   // never unexpectedly expand and hijack scroll position while reading inside Main Chat.
   const [diffsToggled, setDiffsToggled] = useState<boolean | null>(null);
   const diffsOpen = diffsToggled ?? (threads > 0 || commented.some((ref) => ref.startsWith('exhibit:')));
-  return <section id={`guide-section-${section.id}`} data-section={section.id} data-block-type="GuideSection" data-map-now={onMapNow || undefined} className="scroll-mt-2 pt-4">
+  return <section data-section={section.id} data-block-type="GuideSection" data-map-now={onMapNow || undefined} className="scroll-mt-2 pt-4">
     <CommentEntity entity={entity} label={`section ${number}`} quote={entityQuote(section.title, section.summary ?? section.explanation)}>
     <div className={`flex items-start gap-3 border-t border-border pt-5 ${MEASURE}`}>
       <button type="button" onClick={onToggle} aria-expanded={open} className={`flex min-w-0 flex-1 items-start gap-3 text-left ${shape.item}`} style={onMapNow ? { boxShadow: `0 0 0 2px ${badgeColors.blue}`, padding: 4 } : undefined}>

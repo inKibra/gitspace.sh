@@ -102,7 +102,7 @@ export function MarkdownFileDocument({ markdown, documentUrl, file, readVersion,
     let frames = 0;
     let frame = 0;
     const scroll = (): void => {
-      if (locateAnchor(root, focus.anchor)) { showAnchor(focus.anchor); return; }
+      if (locateAnchor(root, focus.anchor)) { showAnchor(focus.anchor, root); return; }
       if (frames++ < FOCUS_FRAMES) { frame = requestAnimationFrame(scroll); return; }
       root.querySelector('[data-drive-earlier]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };

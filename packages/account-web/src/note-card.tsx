@@ -7,6 +7,7 @@ import { Pencil01, StickerSquare, Trash01 } from '@untitledui/icons';
 import { useContext, useState } from 'react';
 import { showAnchor } from './comments/CommentLayer.js';
 import { WorkspaceNotes, type WorkspaceNotesValue } from './notes-context.js';
+import { usePaneRoot } from './pane.js';
 import { formatRelativeTime } from './relative-time.js';
 
 /** A note's and a reply's text box. */
@@ -27,6 +28,7 @@ function stateLine(note: WorkspaceNote, notes: WorkspaceNotesValue): string | nu
 export function NoteCard({ note }: { note: WorkspaceNote }) {
   const notes = useContext(WorkspaceNotes);
   const shape = useShape();
+  const root = usePaneRoot();
   const [editing, setEditing] = useState<string | null>(null);
   const [reply, setReply] = useState('');
   const [pending, setPending] = useState(false);
@@ -60,7 +62,7 @@ export function NoteCard({ note }: { note: WorkspaceNote }) {
         <span data-note-state-line="" className="truncate">{line}</span>
       </Badge> : null}
     </span>
-    {anchor?.quote ? <button type="button" data-note-quote="" onClick={() => showAnchor(anchor)} className="truncate border-l-2 border-border pl-1.5 text-left text-[11px] italic text-muted-foreground hover:text-foreground">{commentExcerpt(anchor.quote, 90)}</button> : null}
+    {anchor?.quote ? <button type="button" data-note-quote="" onClick={() => showAnchor(anchor, root())} className="truncate border-l-2 border-border pl-1.5 text-left text-[11px] italic text-muted-foreground hover:text-foreground">{commentExcerpt(anchor.quote, 90)}</button> : null}
     {editing === null ? <p className="whitespace-pre-wrap text-[12.5px] leading-snug text-foreground [overflow-wrap:anywhere]">{note.text}</p> : <span className="flex flex-col gap-1">
       <textarea aria-label="Edit note" value={editing} maxLength={WORKSPACE_NOTE_MAX} rows={3} onChange={(event) => setEditing(event.currentTarget.value)} className={NOTE_BOX} />
       <span className="flex justify-end gap-1">

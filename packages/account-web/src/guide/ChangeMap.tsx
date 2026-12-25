@@ -228,6 +228,7 @@ export function ChangeMapView({ map, sections, changes = null, onOpenSection, on
   /** False for a map outside a guide (a FlowMap block): no diffs size its areas. */
   measured?: boolean;
 }) {
+  const tabs = useId();
   const [view, setView] = useState<'overview' | 'flow'>(() => !measured || map.areas.length > CROWDED_AREAS || new Set(map.areas.map((area) => area.package)).size > CROWDED_PACKAGES ? 'flow' : 'overview');
   const [focus, setFocus] = useState<string | null>(null);
   const [step, setStep] = useState<number | null>(null);
@@ -262,7 +263,7 @@ export function ChangeMapView({ map, sections, changes = null, onOpenSection, on
   const flowLabel = 'The change map: the areas the change touches and the paths between them';
   return <div className="flex flex-col gap-2" data-map-view={view}>
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      {measured ? <TabsSubtle size="compact" selectedIndex={view === 'overview' ? 0 : 1} onSelect={(index) => { setFocus(null); setView(index === 0 ? 'overview' : 'flow'); }} idPrefix="change-map-view" aria-label="Map view">
+      {measured ? <TabsSubtle size="compact" selectedIndex={view === 'overview' ? 0 : 1} onSelect={(index) => { setFocus(null); setView(index === 0 ? 'overview' : 'flow'); }} idPrefix={tabs} aria-label="Map view">
         <TabsSubtleItem index={0} label="Overview" /><TabsSubtleItem index={1} label="Flow" />
       </TabsSubtle> : null}
       <MapLegend map={map} measured={measured} />

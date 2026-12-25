@@ -37,8 +37,8 @@ export interface GuideContent {
   walkthrough?: GuideWalkthrough | undefined;
 }
 
-function PartHeading({ id, title, source, detail }: { id: string; title: string; source: ReactNode; detail?: string }) {
-  return <header id={id} className={`flex scroll-mt-2 flex-col gap-1 pb-3 pt-10 ${MEASURE}`}>
+function PartHeading({ title, source, detail }: { title: string; source: ReactNode; detail?: string }) {
+  return <header className={`flex flex-col gap-1 pb-3 pt-10 ${MEASURE}`}>
     <h2 className="flex items-center gap-1.5 text-title font-semibold text-foreground">{title}{source}</h2>
     {detail ? <p className="text-body text-muted-foreground">{detail}</p> : null}
   </header>;
@@ -99,9 +99,11 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
   };
   const { changes, measuring } = useFileChanges(guide.sections, loadDiff);
   const [mapSection, setMapSection] = useState<string | null>(null);
+  // The page can show several copies of a guide (the chat's and the Inspector's): each scrolls to its own section.
+  const article = useRef<HTMLElement>(null);
   const openSection = (id: string): void => {
     setOpen((current) => current.has(id) ? current : new Set(current).add(id));
-    requestAnimationFrame(() => document.getElementById(`guide-section-${id}`)?.scrollIntoView({ block: 'start' }));
+    requestAnimationFrame(() => article.current?.querySelector(`[data-section="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' }));
   };
   useEffect(() => { if (focusSection && guide.sections.some((section) => section.id === focusSection.id)) openSection(focusSection.id); }, [focusSection?.serial]);
   const files = new Set(guide.sections.flatMap((section) => section.exhibits.map((exhibit) => exhibit.path))).size;
@@ -115,7 +117,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
     const entity = anchorEntity(note.anchor);
     return entity !== null && entitySection(entity, guide.sections) === undefined ? [entity] : [];
   }))], [notes, guide.sections]);
-  return <article className="flex w-full min-w-0 flex-col px-5 pb-16 pt-4">
+  return <article ref={article} className="flex w-full min-w-0 flex-col px-5 pb-16 pt-4">
     <header className={`flex flex-col gap-3 ${MEASURE}`}>
       <span className="text-caption text-muted-foreground">{kicker}</span>
       <h1 className="flex flex-wrap items-center gap-x-1.5 text-[22px] font-semibold leading-snug text-foreground">{guide.title}<Source by="agent" what="the title, the introduction and the sections" /></h1>
@@ -142,7 +144,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
 
     {/* 1. The Story: Why this change exists, the "so what", and immediate visual proof */}
     {guide.intro || guide.captures?.length ? <>
-      <PartHeading id="guide-intro" title="Why & what changed" source={<Source by="agent" what="the why, outcome, and captures that show the change" />} />
+      <PartHeading title="Why & what changed" source={<Source by="agent" what="the why, outcome, and captures that show the change" />} />
       {guide.intro ? <div className={`text-body leading-relaxed ${MEASURE}`}><GitSpaceMarkdown>{guide.intro}</GitSpaceMarkdown></div> : null}
       {artifacts.length ? <div className={`mt-4 grid gap-4 ${artifacts.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} ${MEASURE}`}>{artifacts.map((reference) => <GuideCapture key={artifactId(reference)} reference={reference} captures={captures} onOpen={workspace ? workspace.onOpenEvidence : null} />)}</div> : null}
       {otherCaptures.length ? <div className={`mt-3 ${MEASURE}`}><EvidenceLinks evidence={otherCaptures} onOpen={workspace ? workspace.onOpenEvidence : null} /></div> : null}
@@ -152,7 +154,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
     {guide.sections.length ? <GuideWalkthroughInline guide={guide} changes={changes} onLoadDiff={loadDiff} /> : null}
 
     {/* 3. Story sections in reading order */}
-    <PartHeading id="guide-walkthrough" title="Walkthrough" source={<Source by="agent" what="the order the sections are read in" />}
+    <PartHeading title="Walkthrough" source={<Source by="agent" what="the order the sections are read in" />}
       detail={workspace ? 'Read the change one beat at a time. Select line numbers in a diff to comment.' : 'Read the change one beat at a time.'} />
     <div className="flex flex-col">
       {guide.sections.map((section, index) => <GuideSection key={section.id} section={section} index={index} map={guide.map} open={open.has(section.id)} onMapNow={mapSection === section.id}
@@ -163,7 +165,7 @@ export function GuideDocument({ guide, kicker, actions, onLoadDiff, workspace, c
 
     {/* 4. Architecture / Change Map */}
     {guide.map?.areas.length ? <>
-      <PartHeading id="guide-map" title="The change map" source={<Source by="agent" what="the map's areas, paths and steps" />}
+      <PartHeading title="The change map" source={<Source by="agent" what="the map's areas, paths and steps" />}
         detail="How areas and paths changed across packages. Green paths are new, red dashed paths were removed." />
       <ChangeMapView map={guide.map} sections={guide.sections} changes={changes} onOpenSection={openSection} onStep={setMapSection} />
     </> : null}
