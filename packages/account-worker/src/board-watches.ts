@@ -20,15 +20,17 @@ import { acrossRelease } from './release-worker.js';
 
 /** The board a wait starts from, as stored JSON: a SQLite value holds 2 MB. */
 const BEFORE_BYTES_MAX = 1_000_000;
-/** An answer nobody read is kept this long, and one that was read for as long as its reader may ask again (a reply lost
- * on the way). */
-const UNREAD_MS = 24 * 60 * 60_000;
-const READ_MS = 10 * 60_000;
+/** An answer is kept this long, read or not: the reader's computer may have gone to sleep as it was sent. */
+export const UNREAD_MS = 24 * 60 * 60_000;
+/** The answers kept a person, newest first. */
+export const ANSWERS_MAX = 100;
 /** Boards queued for a wait's script; past it the newest replaces the last one queued. */
 const STEPS_MAX = 50;
 const SCRIPT_MS = 2_000;
 const SCRIPT_CPU_MS = 200;
 const ANSWERED_WORKSPACES = 30;
+/** Requests that hold for one wait's answer through its link; another is told at once to ask again. */
+const LINK_HOLDS_MAX = 2;
 
 /** Who asks, as their request was admitted: the person, what their device may see, and each bot's sponsor. */
 export interface WaitCaller { viewer: ProjectViewer; scope: DeviceScope; sponsors: [string, string | null][] }
@@ -79,6 +81,8 @@ export class BoardWatches {
   private readonly scripts = new Map<string, Promise<void>>();
   /** Calls holding for a wait's answer. */
   private readonly held = new Map<string, Set<() => void>>();
+  /** Requests holding through a wait's link, by wait. */
+  private readonly linkHolds = new Map<string, number>();
 
   constructor(private readonly ctx: DurableObjectState, private readonly env: Env, private readonly reader: () => BoardReader) {}
 
@@ -96,13 +100,13 @@ export class BoardWatches {
    * change. */
   changed(): void {
     try {
-      const waits = this.ctx.storage.sql.exec<WaitRow>('SELECT * FROM board_waits').toArray();
+      const waits = this.ctx.storage.sql.exec<WaitRow>('SELECT * FROM board_waits WHERE answer_json IS NULL').toArray();
       const triggers = this.ctx.storage.sql.exec<TriggerRow>('SELECT * FROM board_triggers').toArray();
       if (waits.length === 0 && triggers.length === 0) return;
       const now = Date.now();
       this.sweep(now);
       const read = this.reader();
-      for (const wait of waits) if (wait.answer_json === null && wait.drop_at > now) this.look(wait, StoredWaitSchema.parse(JSON.parse(wait.wait_json)), read, now);
+      for (const wait of waits) if (wait.drop_at > now) this.look(wait, StoredWaitSchema.parse(JSON.parse(wait.wait_json)), read, now);
       this.fire(triggers, read, now);
     } catch (error) { console.error(JSON.stringify({ event: 'board_watch_failed', message: error instanceof Error ? error.message : String(error) })); }
   }
@@ -111,6 +115,7 @@ export class BoardWatches {
   async open(caller: WaitCaller, request: WaitRequest): Promise<WaitReply> {
     const now = Date.now();
     this.sweep(now);
+    this.ctx.storage.sql.exec('DELETE FROM board_waits WHERE principal_id=?1 AND answer_json IS NOT NULL AND id NOT IN (SELECT id FROM board_waits WHERE principal_id=?1 AND answer_json IS NOT NULL ORDER BY drop_at DESC LIMIT ?2)', caller.viewer.principalId, ANSWERS_MAX);
     const wait: StoredWait = { ...caller, projectId: request.projectId ?? null, workspaceIds: request.workspaceIds ? [...new Set(request.workspaceIds)] : null, until: request.until ?? null, all: request.all ?? false };
     const { rows, projects } = this.board(wait, this.reader(), now);
     if (wait.projectId !== null && !projects.has(wait.projectId)) return { status: 'project-not-found', projectId: wait.projectId };
@@ -132,8 +137,20 @@ export class BoardWatches {
     return this.hold(id, caller, request.callSeconds ?? WAIT_CALL_SECONDS);
   }
 
-  /** Holds for a wait's answer up to `callSeconds`, as `caller` may see the board now. Its answer stays readable for ten
-   * minutes after it is first read. */
+  /** `hold` for a request through the wait's link; `busy` while `LINK_HOLDS_MAX` others hold for it. */
+  async holdLink(id: string, caller: WaitCaller): Promise<WaitReply | { status: 'busy' }> {
+    const holding = this.linkHolds.get(id) ?? 0;
+    if (holding >= LINK_HOLDS_MAX) return { status: 'busy' };
+    this.linkHolds.set(id, holding + 1);
+    try { return await this.hold(id, caller, WAIT_CALL_SECONDS); } finally {
+      const left = (this.linkHolds.get(id) ?? 1) - 1;
+      if (left > 0) this.linkHolds.set(id, left);
+      else this.linkHolds.delete(id);
+    }
+  }
+
+  /** Holds for a wait's answer up to `callSeconds`, as `caller` may see the board now. Its answer can be read again for
+   * as long as it is kept. */
   async hold(id: string, caller: WaitCaller, callSeconds: number): Promise<WaitReply> {
     const until = Date.now() + callSeconds * 1000;
     for (;;) {
@@ -169,7 +186,7 @@ export class BoardWatches {
         const seen = this.board(wait, this.reader(), Date.now()).projects;
         // Its reader's projects changed meanwhile: look again.
         if (!readable(answer, seen)) continue;
-        if (current.before_json !== null) this.ctx.storage.sql.exec("UPDATE board_waits SET before_json=NULL,steps_json='[]',drop_at=? WHERE id=?", Date.now() + READ_MS, id);
+        if (current.before_json !== null) this.ctx.storage.sql.exec("UPDATE board_waits SET before_json=NULL,steps_json='[]' WHERE id=?", id);
         return { status: 'answer', answer: this.answered(current, answer, seen) };
       }
       const left = Math.min(until, current.expires_at) - Date.now();

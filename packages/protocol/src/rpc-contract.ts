@@ -2703,7 +2703,8 @@ const WaitSideCodec = wire.object({
 });
 /**
  * What a wait answers. `outcome`: `happened` (the condition held at `asOf`; `already` when it did as the call was made),
- * `time is up` (at `asOf`), `still waiting` (`handle` continues it, and nothing that happens in between is lost),
+ * `time is up` (at `asOf`), `still waiting` (`handle` continues it, and nothing that happens in between is lost;
+ * `command`, one line for a shell, waits for the answer and prints it, with no sign-in),
  * `script failed` (`error`), or `cancelled`. `message` is the script's. `workspaces`: those that met the condition
  * (`met`), then every other one that changed from the call (`before`; null: not on the board) to `asOf` (`now`; null:
  * gone from it), with the states it passed through `between`; at most thirty, `moreWorkspaces` the rest. None while it
@@ -2713,6 +2714,7 @@ export const WaitAnswerCodec = wire.object({
   outcome: wire.enum(['happened', 'time is up', 'still waiting', 'script failed', 'cancelled']),
   already: wire.optional(wire.boolean),
   handle: wire.optional(wire.string),
+  command: wire.optional(wire.string),
   message: wire.optional(wire.string),
   error: wire.optional(wire.string),
   asked: wire.string,

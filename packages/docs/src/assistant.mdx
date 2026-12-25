@@ -68,7 +68,14 @@ GitSpace no longer creates API clients. MCP clients are the way in for people, a
 
 `projectId` and `workspaceIds` narrow what is watched. `all: true` waits until every watched workspace meets the state, phase or need. `timeoutSeconds` is 600 unless you give it, and at most a day; for something you always want to know, make an automation that starts on the board.
 
-The answer's `outcome` is `happened` (with `already: true` when it was so as you asked), `time is up`, `script failed` or `cancelled`, with each workspace that changed `before` and `now`. A client that supports MCP Tasks gets a task. Any other call waits up to 25 seconds and then answers `still waiting` with a `handle`: call again with only the `handle`. Nothing that happens between the calls is lost. Pass `cancel: true` with the `handle` to stop. You can have 20 waits open.
+The answer's `outcome` is `happened` (with `already: true` when it was so as you asked), `time is up`, `script failed` or `cancelled`, with each workspace that changed `before` and `now`. Pass `cancel: true` with the `handle` to stop. You can have 20 waits open.
+
+A client that supports MCP Tasks gets a task. For any other, a call waits up to 25 seconds (`callSeconds` for less) and then answers `still waiting` with a `handle` and a `command`, and there are two ways to hear the rest. Nothing that happens in between is lost.
+
+- **In the background.** The `command` is one `curl` line. A coding agent runs it in the background and carries on; when it happens, or the time is up, the command prints the answer and ends. It needs no sign-in, and it keeps trying when the network drops or the computer sleeps. It needs `curl` 7.71 (2020) or later; with an older one, call again with the `handle`.
+- **By calling again**, with only the `handle`.
+
+The link in the `command` reads that one wait's answer and does nothing else. It reads as you, through the connection that asked: it stops working when you revoke that connection or change its permissions, when you cancel the wait, when you can no longer see the project it names, and a day after the answer came. The command then prints the outcome `over`. Anyone who has the link can read the answer until then, so treat it as a secret.
 
 A script reads the board rows you can see and nothing else, and has 2 seconds. It cannot reach the network, a model or a secret.
 

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { writeBrowserRunner } from '@gitspace/browser-runner';
 import { writeInferenceWorker } from '@gitspace/inference-worker';
+import { curlBridge } from './test/curl-bridge.js';
 
 const rootPublicKey = ed25519.getPublicKey(Uint8Array.from({ length: 32 }, (_, index) => index + 1));
 const accountId = `u-${createHash('sha256').update(rootPublicKey).digest('hex').slice(0, 32)}`;
@@ -22,6 +23,7 @@ function account(platform: Record<string, string>) {
         ASSETS: async () => new Response(null, { status: 404 }),
         // A test that reads published releases passes its own channel in the environment it calls with.
         RELEASE_CHANNEL: async () => new Response(null, { status: 404 }),
+        CURL: curlBridge,
       },
       bindings: {
         AUTH_PUBLIC_KEY: Buffer.from(rootPublicKey).toString('base64'),

@@ -13,10 +13,10 @@ import { boardContract, waitForContract, type Board, type BoardWorkspace } from 
 import { WORKSPACE_STATE_TEXT, type BoardPullRequest, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
 import { accountObject } from './account-objects.js';
 import { boardEntries, boardProjects, line, NAME_CHARACTERS, TITLE_CHARACTERS, waitingOn, workspaceUrl } from './board-rows.js';
-import type { WaitCaller } from './board-watches.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectPullRequests } from './workspace-board.js';
+import { waitCaller, waitCommand } from './wait-link.js';
 
 /** Workspaces on one page, and the bytes of a page as JSON: under what the assistant reads of one tool result
  * (`ASSISTANT_RESULT_BYTES`). */
@@ -106,7 +106,8 @@ export async function readBoard(env: Env, viewer: ProjectViewer, scope: DeviceSc
   return { ...summary, nextOffset: next < entries.length ? next : null, workspaces };
 }
 
-export function boardCloudProcedures(env: Env, viewer: ProjectViewer, scope: DeviceScope) {
+/** `deviceId`: the connection that asks, which the link of a wait asked for here reads through. */
+export function boardCloudProcedures(env: Env, viewer: ProjectViewer, scope: DeviceScope, deviceId: string) {
   const board = serverRpc.context<GitSpaceRpcContext>().implement(boardContract).handler(async ({ input, errors }) => {
     try {
       const read = await readBoard(env, viewer, scope, input);
@@ -122,11 +123,14 @@ export function boardCloudProcedures(env: Env, viewer: ProjectViewer, scope: Dev
       }
       if (request.workspaceIds && (request.workspaceIds.length === 0 || request.workspaceIds.length > BOARD_WATCH_WORKSPACES_MAX)) return err(errors.WaitRefused({ message: `Name 1 to ${BOARD_WATCH_WORKSPACES_MAX} workspaceIds, or leave them out to watch every workspace.` }));
       const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
-      const caller: WaitCaller = { viewer, scope, sponsors: [...botSponsors(await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople())] };
+      const caller = await waitCaller(env, viewer, scope);
       const reply = await acrossRelease(async () => handle === undefined ? index.openWait(caller, request)
         : cancel ? index.cancelWait(handle, viewer) : index.holdWait(handle, caller, request.callSeconds ?? WAIT_CALL_SECONDS));
       switch (reply.status) {
-        case 'answer': return ok(reply.answer);
+        case 'answer': {
+          const { answer } = reply;
+          return ok(answer.handle === undefined ? answer : { ...answer, command: await waitCommand(env, answer.handle, deviceId, answer.until) });
+        }
         case 'project-not-found': return err(errors.ProjectNotFound({ projectId: reply.projectId }));
         case 'workspace-not-found': return err(errors.WorkspaceNotFound({ workspaceId: reply.workspaceId }));
         case 'wait-not-found': return err(errors.WaitNotFound({ handle: handle ?? '' }));

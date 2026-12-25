@@ -1314,6 +1314,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     await this.hydrateDirectory();
     return this.watches.hold(handle, caller, callSeconds);
   }
+  /** Holds for a wait's answer for a request through its link (`wait-link.ts`). */
+  async holdWaitLink(id: string, caller: WaitCaller): Promise<WaitReply | { status: 'busy' }> {
+    await this.hydrateDirectory();
+    return this.watches.holdLink(id, caller);
+  }
   cancelWait(handle: string, viewer: ProjectViewer): WaitReply {
     return this.watches.cancel(handle, viewer.principalId);
   }

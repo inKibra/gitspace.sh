@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { OPEN_WAITS_MAX, type WaitUntil } from '@gitspace/protocol/board-watch';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
+import { ANSWERS_MAX } from '../src/board-watches.js';
 import { client, project, rpc, type TestClient } from './assistant-fixtures.js';
 import { ask, index, report, workspaces } from './board-fixtures.js';
 
@@ -279,6 +280,21 @@ describe('waitFor', () => {
     await runInDurableObject(index(), (_instance, state) => { state.storage.sql.exec('UPDATE board_waits SET drop_at=?', Date.now() - 1); });
     await report(projectId, id('oven'), 'green');
     expect(await stored()).toEqual([]);
+  });
+
+  it('keeps a person’s newest hundred answers, and every wait still open', async () => {
+    const { maya, projectId } = await bakery(['oven']);
+    const open = await begin(maya, { projectId, until: question });
+    const answered = await begin(maya, { projectId, until: question });
+    await runInDurableObject(index(), (_instance, state) => {
+      state.storage.sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<=${ANSWERS_MAX})
+        INSERT INTO board_waits SELECT 'old-'||i,principal_id,wait_json,NULL,'[]','[]','{}',created_at,expires_at,drop_at-i FROM board_waits,n WHERE id=?`, answered);
+    });
+    await begin(maya, { projectId, until: question });
+    const kept = await runInDurableObject(index(), (_instance, state) => state.storage.sql.exec<{ id: string }>('SELECT id FROM board_waits').toArray().map((row) => row.id));
+    expect(kept.filter((handle) => handle.startsWith('old-'))).toHaveLength(ANSWERS_MAX);
+    expect(kept).not.toContain(`old-${ANSWERS_MAX + 1}`);
+    expect(kept).toContain(open);
   });
 
   it('refuses a handle with a new question, a cancel without one, and more workspaces than it may name', async () => {

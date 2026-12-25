@@ -15,7 +15,7 @@ const keyFor = (userId: string) => encodeApiKey({
   rpcUrl: 'https://account.test/rpc', enrollUrl: 'https://account.test/v1/devices/enroll',
 });
 const times = { asked: '2026-12-24T10:00:00.000Z', until: new Date(Date.now() + 600_000).toISOString(), asOf: '2026-12-24T10:04:00.000Z', moreWorkspaces: 0 };
-const waiting: WaitAnswer = { ...times, outcome: 'still waiting', handle: 'wait-1', workspaces: [] };
+const waiting: WaitAnswer = { ...times, outcome: 'still waiting', handle: 'wait-1', command: "curl -fs -m 60 --retry 100000 --retry-delay 1 --retry-all-errors --retry-max-time 87000 'https://account.test/wait/sealed-ticket'", workspaces: [] };
 const happened: WaitAnswer = {
   ...times, outcome: 'happened', workspaces: [{
     projectId: 'crumb', workspaceId: 'menu', name: 'Menu', met: true, url: 'https://account.test/?project=crumb&workspace=menu', between: ['a person\'s turn (the agent finished)'],
