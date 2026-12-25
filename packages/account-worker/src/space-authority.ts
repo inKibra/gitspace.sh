@@ -22,6 +22,7 @@ import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts,
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readSavedTranscriptContent, readSavedTranscriptPage, readSavedTranscriptResponse, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
+import { retireWorkspaceMailbox } from './account-mail-rpc.js';
 import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
@@ -990,6 +991,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (this.storageBreakerStatus().quarantined) return this.archivePaused(definition);
     const archived = this.writeArchived(await this.worktree(definition), definition.name);
     await this.stopRuntime({ projectId: archived.projectId, workspaceId: archived.workspaceId });
+    await retireWorkspaceMailbox(this.env, archived.projectId, archived.workspaceId);
     return this.recordLifecycle(archived, 'archived');
   }
 
@@ -1001,6 +1003,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       machineIds: this.attachmentRows().filter(attachment => attachment.state !== 'detached').map(attachment => attachment.machineId),
     }));
     await this.releaseMachines(archived, machineIds);
+    await retireWorkspaceMailbox(this.env, archived.projectId, archived.workspaceId);
     return this.recordLifecycle(archived, 'archived', work => this.unguardedStorage(work));
   }
 
@@ -1020,6 +1023,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (current.kind !== 'worktree') throw new Error('The project base workspace is deleted only with its project');
     const deleting: WorkspaceMetadata = { ...current, lifecycle: 'deleting' };
     await this.erase(deleting);
+    await retireWorkspaceMailbox(this.env, deleting.projectId, deleting.workspaceId);
     return this.recordLifecycle(deleting, 'deleting');
   }
 

@@ -113,6 +113,16 @@
         // One per assistant thread and asker (src/assistant-thread.ts): its subject, tool-call ledger and suggestions.
         "name": "ASSISTANT_THREADS",
         "class_name": "AssistantThreadDO"
+      },
+      {
+        // One per account (src/mailbox-registry.ts): Account & Project Contacts allowlist + workspace address routing.
+        "name": "MAILBOX_REGISTRY",
+        "class_name": "MailboxRegistryDO"
+      },
+      {
+        // One per workspace (src/workspace-mailbox.ts): bounded message store, waiters, blocked-sender log, and archive GC.
+        "name": "WORKSPACE_MAILBOX",
+        "class_name": "WorkspaceMailboxDO"
       }
     ]
   },
@@ -188,6 +198,10 @@
     {
       "tag": "account-v11-assistant-threads",
       "new_sqlite_classes": ["AssistantThreadDO"]
+    },
+    {
+      "tag": "account-v12-mail",
+      "new_sqlite_classes": ["MailboxRegistryDO", "WorkspaceMailboxDO"]
     }
   ],
   "vars": {

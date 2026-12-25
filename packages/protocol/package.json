@@ -26,6 +26,7 @@
     "./automations-contract": "./src/automations-contract.ts",
     "./codemode-unit": "./src/codemode-unit.ts",
     "./chatter-contract": "./src/chatter-contract.ts",
+    "./mail-contract": "./src/mail-contract.ts",
     "./inspector-contract": "./src/inspector-contract.ts",
     "./gitspace-ui": "./src/gitspace-ui.ts",
     "./block-builders": "./src/block-builders.ts",

@@ -5,7 +5,7 @@
 // each person's under Everyone. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows
 // its own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import type { IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { BookOpen01, ClipboardCheck, Code02, GitBranch01, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Sliders01, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
 import type { ComponentType, ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -27,6 +27,7 @@ import { MySecretsSettings } from './my-secrets.js';
 import { useRefreshProviderConnected } from '../inbox/data.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { SlackLinkSettings } from './slack-link.js';
+import { AccountMailPage } from './mail-contacts.js';
 import { useTeamTitle, useYouTitle } from './scope.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
@@ -68,6 +69,11 @@ export function OwnInference() {
   const refreshProviderConnected = useRefreshProviderConnected();
   return <MyInferenceSettings onRead={() => void refreshProviderConnected()} />;
 }
+function AccountMailSettings() {
+  const viewer = useViewer();
+  const canEdit = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin';
+  return <AccountMailPage canEdit={canEdit} />;
+}
 
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Your own name and appearance, shared by every machine.', Page: ProfileSettings, Actions: SaveChanges },
@@ -90,6 +96,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
   skills: { group: 'team', icon: glyph(BookOpen01), surface: 'skills' },
   secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
+  mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
   'approved-scripts': { group: 'team', icon: glyph(Code02), description: 'The team’s approved scripts, each with its versions and who approved them, the project ones you can see, and everyone’s personal ones you can see.', Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
   machines: { group: 'team', icon: glyph(Server01), description: 'The team’s machines and cloud image, with live fleet state and placement notes from GitSpace Cloud, and everyone’s own machines.', Page: (props) => <MachineSettings {...props} whose="team" />, Actions: NoActions },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'The team’s machine profiles: what a machine needs for a kind of work, as checks, a setup script and a teardown script, in numbered versions. A project’s Environment names the profiles its work needs.', Page: () => <MachineProfilesPage />, Actions: NoActions },
