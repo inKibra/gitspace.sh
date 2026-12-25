@@ -181,7 +181,6 @@ export function LiveInspector({
   // The synced transcript open in the Journal, read whole when it opens; another space or generation closes it.
   const [openTrace, setOpenTrace] = useState<{ readKey: string; id: string } | null>(null);
   const traceId = openTrace?.readKey === readKey ? openTrace.id : null;
-  const trace = useResultQuery(rpcClient.inspector.traces.get, { projectId, workspaceId: spaceId, trace: traceId ?? '' }, { enabled: traceId !== null });
   const outsideTranscript = runtimeContext.outsideTranscript;
   useEffect(() => {
     if (!outsideTranscript) return;
@@ -329,7 +328,7 @@ export function LiveInspector({
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
     journalEntries={journalValue ?? []}
-    journalTranscript={traceId === null ? undefined : <OpenedTrace read={trace} onBack={() => setOpenTrace(null)} />}
+    journalTranscript={traceId === null ? undefined : <OpenedTrace projectId={projectId} workspaceId={spaceId} trace={traceId} onBack={() => setOpenTrace(null)} />}
     onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
     journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}

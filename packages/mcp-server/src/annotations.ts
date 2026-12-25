@@ -1368,6 +1368,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "inspector.traces.get": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
   "inspector.traces.attach": {
     "readOnlyHint": false,
     "destructiveHint": false,

@@ -103,8 +103,10 @@ import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, Infere
 import { CreditsViewSchema } from './credits.js';
 import { GhostAskResultSchema } from '@gitspace/protocol-runtime';
 import {
+  getSyncedTraceInputSchema,
   listSyncedTracesInputSchema,
   syncedTraceRecordSchema,
+  syncedTraceSummarySchema,
   traceBootstrapInputSchema,
   traceBootstrapOutputSchema,
 } from './trace-sync.js';
@@ -3891,10 +3893,18 @@ export const inspectorTracesBootstrapContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** The newest synced traces, without their text; `get` reads one whole. */
 export const inspectorTracesListContract = gitspaceRpc
   .procedure()
   .input(runtimeWire(listSyncedTracesInputSchema, 'gitspace/list-synced-traces-input/v1'))
-  .output(runtimeWire(z.array(syncedTraceRecordSchema), 'gitspace/synced-trace-records/v1'))
+  .output(runtimeWire(z.array(syncedTraceSummarySchema), 'gitspace/synced-trace-summaries/v1'))
+  .errors(inspectorReadErrors)
+  .query();
+
+export const inspectorTracesGetContract = gitspaceRpc
+  .procedure()
+  .input(runtimeWire(getSyncedTraceInputSchema, 'gitspace/get-synced-trace-input/v1'))
+  .output(runtimeWire(syncedTraceRecordSchema, 'gitspace/synced-trace-record/v1'))
   .errors(inspectorReadErrors)
   .query();
 
@@ -4746,6 +4756,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     traces: {
       bootstrap: inspectorTracesBootstrapContract,
       list: inspectorTracesListContract,
+      get: inspectorTracesGetContract,
       attach: inspectorTracesAttachContract,
     },
     guide: {

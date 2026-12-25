@@ -1,9 +1,12 @@
 import { useMemo, type ReactElement } from 'react';
+import { useResultQuery } from 'result-rpc/react';
 import type { TurnBlock } from '@gitspace/blocks';
 import { ArrowLeft, GitCommit, MessageSquare01, ShieldTick } from '@untitledui/icons';
 import type { SyncedTraceRecord } from '@gitspace/protocol/trace-sync';
 import { Badge, Button, ScrollArea } from '@gitspace/ui';
 import { TurnTranscript } from '../chat/TurnTranscript.js';
+import { rpcClient } from '../rpc-client.js';
+import { rpcErrorMessage } from '../rpc-error-message.js';
 
 /** Converts a scrubbed external SyncedTraceRecord into the real TurnTranscript TurnBlock[] data model. */
 export function syncedTraceToTranscriptTurns(trace: SyncedTraceRecord): TurnBlock[] {
@@ -108,4 +111,15 @@ export function SyncedTraceTranscript({ trace, onBack }: { trace: SyncedTraceRec
       </ScrollArea>
     </div>
   );
+}
+
+/** The transcript a Journal entry or a chat row opened: read when opened, with the way back while it loads or fails. */
+export function OpenedTrace({ onBack, ...request }: { projectId: string; workspaceId: string; trace: string; onBack(): void }): ReactElement {
+  const read = useResultQuery(rpcClient.inspector.traces.get, request);
+  if (read.state === 'success') return <SyncedTraceTranscript trace={read.value} onBack={onBack} />;
+  return <div className="flex min-h-0 flex-1 flex-col items-start gap-2 px-4 py-3">
+    <Button variant="ghost" size="compact" onClick={onBack}><ArrowLeft width={13} height={13} strokeWidth={1.6} className="mr-1" />Back to Journal</Button>
+    {read.state === 'pending' ? <p role="status" className="text-caption text-muted-foreground">Loading the transcript…</p>
+      : <div role="alert" className="flex flex-wrap items-center gap-2 text-caption text-destructive">{rpcErrorMessage(read.error, 'Open the transcript')}<Button variant="ghost" size="compact" onClick={() => void read.refetch()}>Retry</Button></div>}
+  </div>;
 }

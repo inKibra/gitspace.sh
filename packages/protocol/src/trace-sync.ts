@@ -100,6 +100,12 @@ export const syncedTraceRecordSchema = z.object({
 });
 export type SyncedTraceRecord = z.infer<typeof syncedTraceRecordSchema>;
 
+/** Traces a list names at most: a workspace's newest. */
+export const SYNCED_TRACES_LISTED = 100;
+/** A trace as a list names it: everything but its text. */
+export const syncedTraceSummarySchema = syncedTraceRecordSchema.omit({ turns: true, agentTrace: true }).extend({ turnCount: z.number().int().nonnegative() });
+export type SyncedTraceSummary = z.infer<typeof syncedTraceSummarySchema>;
+
 export const traceSyncManifestSchema = z.object({
   schemaVersion: z.literal(TRACE_SYNC_SCHEMA_VERSION),
   clientVersion: z.string().min(1).max(32),
@@ -143,6 +149,13 @@ export const listSyncedTracesInputSchema = z.object({
   commitSha: z.string().regex(/^[a-f0-9]{7,64}$/u).optional(),
 });
 export type ListSyncedTracesInput = z.infer<typeof listSyncedTracesInputSchema>;
+
+/** One synced trace, by its id, the id of its Journal entry, or the start of its commit's hash. */
+export const getSyncedTraceInputSchema = z.object({
+  projectId: z.string().min(1).max(120).optional(),
+  workspaceId: z.string().min(1).max(120),
+  trace: z.string().min(1).max(120),
+});
 
 // ── 4-Layer Client-Side Turn Scrubber (deterministic, zero external deps) ──
 

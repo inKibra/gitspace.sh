@@ -11,18 +11,21 @@ import type { WorkspaceView } from './GitSpaceShell.js';
 import { LiveInspector, RuntimeInspector } from './LiveApp.js';
 import { Toasts } from './toasts.js';
 import { RuntimeSnapshotSchema, SessionControlSchema } from '@gitspace/protocol-runtime';
+import { getSyncedTraceInputSchema, type SyncedTraceRecord } from '@gitspace/protocol/trace-sync';
 import type { InspectorProps } from './inspector/Inspector.js';
 
 type Read = { state: 'success'; value: unknown; fetch: 'idle'; refetch: () => Promise<unknown> } | { state: 'pending'; fetch: 'idle'; refetch: () => Promise<unknown> };
 // result-rpc keeps one cache entry per procedure and input: an unchanged request keeps serving the same accepted value.
 const queries = vi.hoisted(() => new Map<string, Read>());
+/** Every query the Inspector declared, and whether it was to be read. */
+const asked = vi.hoisted((): Array<{ procedure: string; enabled: boolean }> => []);
 const runtimeSession = vi.hoisted(() => vi.fn());
 const markSectionRead = vi.hoisted(() => vi.fn());
 const viewer = vi.hoisted((): { current: Synchronization.Viewer | null } => ({ current: null }));
 vi.mock('./rpc-client.js', () => ({
   homeRpcUrl: '/rpc',
   rpcClient: {
-    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, traces: { list: 'traces' }, review: { list: 'threads' }, guide: { markSectionRead } },
+    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, traces: { list: 'traces', get: 'trace' }, review: { list: 'threads' }, guide: { markSectionRead } },
     automations: { list: 'automations', exceptions: { list: 'automation-exceptions' } },
     environment: { get: 'environment' },
     runtime: { snapshot: 'snapshot', session: runtimeSession },
@@ -32,7 +35,12 @@ vi.mock('result-rpc/react', () => ({
   ResultRpcProvider: () => null,
   useResultMutation: vi.fn(),
   useResultRuntime: () => ({}),
-  useResultQuery: (procedure: string, input: unknown) => queries.get(`${procedure} ${JSON.stringify(input)}`) ?? queries.get(procedure) ?? { state: 'pending', fetch: 'idle', refetch: async () => {} },
+  useResultQuery: (procedure: string, input: unknown, options: { enabled?: boolean } = {}) => {
+    // As the real client does, a query's input is checked even while it is not to be read.
+    if (procedure === 'trace') getSyncedTraceInputSchema.parse(input);
+    asked.push({ procedure, enabled: options.enabled ?? true });
+    return queries.get(`${procedure} ${JSON.stringify(input)}`) ?? queries.get(procedure) ?? { state: 'pending', fetch: 'idle', refetch: async () => {} };
+  },
 }));
 vi.mock('./SynchronizationProvider.js', async () => ({
   SynchronizationProvider: () => null,
@@ -45,7 +53,7 @@ vi.mock('./SynchronizationProvider.js', async () => ({
 }));
 vi.mock('./useRepositoryTree.js', () => ({ useRepositoryTree: () => ({ state: 'pending', fetch: 'idle', refetch: async () => {} }) }));
 vi.mock('./environment/EnvironmentView.js', () => ({ EnvironmentView: () => <p>Environment ready</p> }));
-vi.mock('./inspector/index.js', () => ({ Inspector: ({ overview: shown, environment, usage, reviewerId, onMarkGuideSectionRead }: Pick<InspectorProps, 'overview' | 'environment' | 'usage' | 'reviewerId' | 'onMarkGuideSectionRead'>) => <><p>Inspector overview for {shown.spaceId}</p><p>Reviewing as {reviewerId}</p>{environment?.(() => {}, () => {})}<button onClick={usage.load}>Load usage</button><button onClick={() => void onMarkGuideSectionRead?.('section', 1, 'a'.repeat(40))}>Mark read</button>{usage.report ? <p>Session cost: {usage.report.totalsDeep.costUsd}</p> : null}</> }));
+vi.mock('./inspector/index.js', () => ({ Inspector: ({ overview: shown, environment, usage, reviewerId, onMarkGuideSectionRead, journalTranscript }: Pick<InspectorProps, 'overview' | 'environment' | 'usage' | 'reviewerId' | 'onMarkGuideSectionRead' | 'journalTranscript'>) => <><p>Inspector overview for {shown.spaceId}</p><p>Reviewing as {reviewerId}</p>{journalTranscript}{environment?.(() => {}, () => {})}<button onClick={usage.load}>Load usage</button><button onClick={() => void onMarkGuideSectionRead?.('section', 1, 'a'.repeat(40))}>Mark read</button>{usage.report ? <p>Session cost: {usage.report.totalsDeep.costUsd}</p> : null}</> }));
 
 const overview = (revision: number): InspectorView['overview'] => ({
   projectId: 'project', spaceId: 'workspace', revision,
@@ -81,9 +89,11 @@ const render = (load: Load) => {
 };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  if (!Element.prototype.getAnimations) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   queries.clear();
   runtimeSession.mockReset();
   markSectionRead.mockReset();
+  asked.length = 0;
   viewer.current = null;
   queries.set(`overview ${JSON.stringify({ spaceId: 'workspace', expectedGeneration: 0 })}`, { state: 'success', value: overview(1), fetch: 'idle', refetch: async () => {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
@@ -155,4 +165,29 @@ it('reviews as the principal the account settings say this browser acts as, once
   markSectionRead.mockResolvedValue({ status: 'ok', value: null });
   await act(async () => { [...container.querySelectorAll('button')].find(button => button.textContent === 'Mark read')!.click(); });
   expect(markSectionRead).toHaveBeenCalledWith({ expectedGeneration: 0, input: { projectId: 'project', spaceId: 'workspace', sectionId: 'section', revision: 1, headCommit: 'a'.repeat(40), reviewerId: 'principal-member' } });
+});
+
+const trace: SyncedTraceRecord = {
+  id: 'commit-e3a91c2', projectId: 'project', spaceId: 'workspace', schemaVersion: 1, sourceCli: 'claude-code', model: null, authorId: 'theo', authorLabel: 'Theo · claude-code',
+  authProof: 'Commit author email is theirs', anchor: { kind: 'commit', sha: 'e3a91c2'.padEnd(40, '0'), message: 'Keep the order id' }, turns: [{ id: 't1', prompt: 'Keep the order id across retries', assistant: 'Done, with a test.', tools: [] }],
+  scrubReceipt: { scrubbedCount: 0, droppedFileReads: 0, droppedSensitivePaths: 0, droppedSensitiveCommands: 0, truncatedOutputs: 0, failedLinesDropped: 0, categories: [] }, agentTrace: [], journalEntryId: 'trace-commit-e3a91c2', createdAt: '2026-12-24T01:00:00.000Z',
+};
+const openFromChat = (refreshToken: number, generation = 0) => {
+  const context = { ...runtimeContext({ refreshToken, generation }), outsideTranscript: { traceId: trace.id, serial: 1 } };
+  root.render(<Toasts><LiveInspector projectId="project" spaceId="workspace" generation={generation} reviewerId="principal" sessionId="main" scope={context.scope} workspaces={[]} onSelectWorkspace={() => {}} refreshToken={refreshToken} onClose={() => {}} runtimeAvailable runtimeContext={context} /></Toasts>);
+};
+
+it('opens the synced transcript a chat row asked for as it opens, reads that one alone, and not again as the agent works', async () => {
+  const refetch = vi.fn(async () => {});
+  queries.set(`trace ${JSON.stringify({ projectId: 'project', workspaceId: 'workspace', trace: trace.id })}`, { state: 'success', value: trace, fetch: 'idle', refetch });
+  // The Inspector was closed: the request is there from its first render.
+  await act(() => openFromChat(1));
+  expect(container.querySelector(`[data-synced-trace-viewer="${trace.id}"]`)?.textContent).toContain('Done, with a test.');
+  for (const refreshToken of [2, 3]) await act(() => openFromChat(refreshToken));
+  expect(refetch).not.toHaveBeenCalled();
+  expect(asked.filter(({ procedure, enabled }) => enabled && procedure.startsWith('trace')).every(({ procedure }) => procedure === 'trace')).toBe(true);
+  // Another generation's Inspector starts without it.
+  queries.set(`overview ${JSON.stringify({ spaceId: 'workspace', expectedGeneration: 1 })}`, { state: 'success', value: overview(2), fetch: 'idle', refetch: async () => {} });
+  await act(() => openFromChat(3, 1));
+  expect(container.querySelector('[data-synced-trace-viewer]')).toBeNull();
 });

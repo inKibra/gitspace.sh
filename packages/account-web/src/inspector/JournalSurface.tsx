@@ -2,7 +2,7 @@ import { Badge, Button, Card, CardDescription, CardGroup, CardHeader, CardImage,
 import type { ChangeGuideView, EvidenceReference, JournalEntryView } from '@gitspace/protocol';
 import { STAGED_CHOICE_DATA } from '@gitspace/protocol-runtime/session-controls';
 import { ArrowUpRight, Check, File02, Image01, SearchMd } from '@untitledui/icons';
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { glyph } from '../glyph.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { type InspectorArtifactContent, type ArtifactReference, type LoadStatus, RuntimeAvailability, openWorkspaceFirst, ic, shortHash, formatDate, artifactId, Kicker, Placeholder } from './inspector-shared.js';
@@ -81,9 +81,10 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
   const words = query.toLowerCase().split(/\s+/u).filter(Boolean);
   const matching = newest.filter((entry) => journalMatches(entry, filter) && words.every((word) => searchText.get(entry.id)?.includes(word)));
   const shown = matching.slice(0, limit);
+  const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!revealed) return;
-    const frame = requestAnimationFrame(() => document.getElementById(`journal-entry-${revealed}`)?.scrollIntoView({ block: 'nearest' }));
+    const frame = requestAnimationFrame(() => log.current?.querySelector(`[data-journal-entry="${CSS.escape(revealed)}"]`)?.scrollIntoView({ block: 'nearest' }));
     return () => cancelAnimationFrame(frame);
   }, [revealed]);
   /** Shows another entry: clears the search and filter and loads far enough back to include it. */
@@ -104,14 +105,15 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
       </div>
       <p className="text-caption tabular-nums text-muted-foreground">{matching.length === entries.length ? `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}` : `${matching.length} of ${entries.length} entries`}{shown.length < matching.length ? ` · showing the newest ${shown.length}` : ''}</p>
     </header>
-    <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><div className="flex flex-col gap-3 px-4 pb-6">
+    <ScrollArea ref={log} className="min-h-0 flex-1" viewportClassName="h-full"><div className="flex flex-col gap-3 px-4 pb-6">
       {shown.length ? <ol aria-label="Journal entries" className="flex flex-col gap-3">{shown.map((entry) => {
         const sectionId = entry.sectionId;
         const sectionTitle = sectionId ? sections.get(sectionId) : undefined;
         const replaced = entry.kind === 'decision' ? replacedBy.get(entry.id) : undefined;
         const superseded = entry.supersedes ? byId.get(entry.supersedes) : undefined;
         const details = entry.evidence.length > 0 || entry.delta !== null;
-        return <li key={entry.id} id={`journal-entry-${entry.id}`} data-journal-entry={entry.id} className={`flex min-w-0 flex-col gap-1 border-l-2 pl-2.5 ${revealed === entry.id ? 'border-[#6B97FF]' : 'border-border'}`}>
+        const transcriptId = entry.kind === 'narrative' ? entry.phaseRunId : null;
+        return <li key={entry.id} data-journal-entry={entry.id} className={`flex min-w-0 flex-col gap-1 border-l-2 pl-2.5 ${revealed === entry.id ? 'border-[#6B97FF]' : 'border-border'}`}>
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
             <Badge size="compact" variant="dot" color={kindColor[entry.kind]}>{kindLabel[entry.kind]}</Badge>
             <span>{entry.phase}</span>
@@ -134,9 +136,10 @@ export function JournalSurface({ entries, guide, artifactContent, artifactLoad, 
             ? <button type="button" className="text-foreground hover:underline" onClick={() => reveal(superseded.id)}>{superseded.title}</button>
             : <span className="font-mono">{entry.supersedes}</span>}</p> : null}
           {replaced ? <p className="text-caption text-muted-foreground">Replaced by <button type="button" className="text-foreground hover:underline" onClick={() => reveal(replaced.id)}>{replaced.title}</button></p> : null}
-          {details || (onOpenTranscript && entry.phaseRunId) ? <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {details || (onOpenTranscript && transcriptId) ? <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {details ? <Button variant="ghost" size="compact" aria-expanded={expanded.has(entry.id)} onClick={() => toggle(entry.id)}>{expanded.has(entry.id) ? 'Hide details' : entry.evidence.length ? `Evidence · ${entry.evidence.length}` : 'Details'}</Button> : null}
-            {onOpenTranscript && entry.phaseRunId ? <Button variant="ghost" size="compact" data-journal-open-transcript={entry.phaseRunId} onClick={() => onOpenTranscript(entry.phaseRunId!)}>Open transcript<ArrowUpRight width={12} height={12} strokeWidth={1.6} className="ml-0.5 opacity-70" /></Button> : null}
+            {/* A synced transcript's entry names it; a phase's entries name their phase the same way. */}
+            {onOpenTranscript && transcriptId ? <Button variant="ghost" size="compact" data-journal-open-transcript={transcriptId} onClick={() => onOpenTranscript(transcriptId)}>Open transcript<ArrowUpRight width={12} height={12} strokeWidth={1.6} className="ml-0.5 opacity-70" /></Button> : null}
           </div> : null}
           {details && expanded.has(entry.id) ? <div className="flex min-w-0 flex-col gap-2">
             {entry.delta ? <div className="flex flex-wrap gap-1"><Badge size="compact"><span className="tabular-nums">{entry.delta.requirementsAdvanced.length}</span>&nbsp;requirements advanced</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.evidenceAdded.length}</span>&nbsp;evidence added</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.workflowNodesChanged.length}</span>&nbsp;workflow changes</Badge><Badge size="compact"><span className="tabular-nums">{entry.delta.threadsResolved}</span>&nbsp;threads resolved</Badge></div> : null}

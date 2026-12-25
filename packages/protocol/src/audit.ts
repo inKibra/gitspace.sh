@@ -474,6 +474,7 @@ export const PROCEDURE_AUDIT = {
   'ghost.ask': null,
   'inspector.traces.bootstrap': resource,
   'inspector.traces.list': null,
+  'inspector.traces.get': null,
   'inspector.traces.attach': setting,
   'inspector.guide.put': setting,
   'inspector.guide.putSection': setting,

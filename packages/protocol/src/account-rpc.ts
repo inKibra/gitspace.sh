@@ -318,6 +318,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'ghost.ask': 'cloud',
   'inspector.traces.bootstrap': 'cloud',
   'inspector.traces.list': 'cloud',
+  'inspector.traces.get': 'cloud',
   'inspector.traces.attach': 'cloud',
   'inspector.guide.put': 'cloud',
   'inspector.guide.putSection': 'cloud',
