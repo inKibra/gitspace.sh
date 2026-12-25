@@ -87,7 +87,7 @@ async function installAndProject(input?: {
 
   const projectId = `proj-${crypto.randomUUID().slice(0, 8)}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
-  const created = await authority.bootstrap({ id: projectId, name: 'Banking AI Core', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
+  const created = await authority.bootstrap({ id: projectId, name: 'Riverbend Bakery', repositoryReference: null, baseBranch: 'main', createdBy: 'human' });
   const active = await authority.setProjectLifecycle(created.revision, 'active');
   await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).put(active);
   return { projectId, posts };
