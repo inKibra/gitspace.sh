@@ -149,7 +149,7 @@ export async function answerSlackMessage(env: Env, message: SlackMessage): Promi
     text = unknownAsker(env, asker.email, asker.linkUrl);
   } else {
     const dmText = unknownAsker(env, asker.email, asker.linkUrl);
-    const dmSent = await vault.slackNotify(user, dmText).then(() => true, () => false);
+    const dmSent = await acrossRelease(() => vault.slackNotify(user, dmText)).then(() => true, () => false);
     if (dmSent) {
       text = `I DM'd <@${user}> a link to connect their Slack account to GitSpace so I can answer.`;
     } else {

@@ -15,6 +15,7 @@ import type { SpaceAuthorityRecord } from '@gitspace/protocol-workspace';
 import type { SpaceContextDO } from './space-context.js';
 import { transcriptContentPageSchema, transcriptPageSchema, type TranscriptContentRequest, type TranscriptPageRequest } from '@gitspace/blocks';
 import { applyTextEdits } from '@gitspace/protocol-runtime';
+import { acrossRelease } from './release-worker.js';
 import { readRuntimeTranscript } from './runtime-transcript-reader.js';
 import { tenantStore, type TenantStore } from './tenant-store.js';
 import { DriveFiles, DriveUploadSchema, type DriveFile, type DriveFileRef } from './drive-files.js';
@@ -771,7 +772,7 @@ export async function serveArtifactShare(request: Request, env: Env): Promise<Re
 export async function readInspectorTranscript(env: Env, userId: string, source: InspectorCloudContext): Promise<AsyncIterable<TranscriptEvent>> {
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
   if (!await space.hasCloudRuntime()) return (async function* () {})();
-  const response = await space.runtimeSavedTranscript({ projectId: source.project.id, workspaceId: source.workspace.id }, 'ndjson');
+  const response = await acrossRelease(() => space.runtimeSavedTranscript({ projectId: source.project.id, workspaceId: source.workspace.id }, 'ndjson'));
   if (response.status === 204) return (async function* () {})();
   const conversationId = response.headers.get('x-gitspace-conversation-id') ?? '';
   return (async function* () {
@@ -782,13 +783,13 @@ export async function readInspectorTranscript(env: Env, userId: string, source: 
 export async function readInspectorTranscriptPage(env: Env, userId: string, source: InspectorCloudContext, request: TranscriptPageRequest) {
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
   if (!await space.hasCloudRuntime()) throw new Error('This workspace has no conversation yet');
-  const response = await space.runtimeSavedTranscriptPage({ projectId: source.project.id, workspaceId: source.workspace.id }, request);
+  const response = await acrossRelease(() => space.runtimeSavedTranscriptPage({ projectId: source.project.id, workspaceId: source.workspace.id }, request));
   return transcriptPageSchema.parse(await response.json());
 }
 
 export async function readInspectorTranscriptContent(env: Env, userId: string, source: InspectorCloudContext, request: TranscriptContentRequest) {
   const space = accountObject(env.SPACE_AUTHORITY, `${userId}:${source.workspace.id}`);
   if (!await space.hasCloudRuntime()) throw new Error('This workspace has no conversation yet');
-  const response = await space.runtimeSavedTranscriptContent({ projectId: source.project.id, workspaceId: source.workspace.id }, request);
+  const response = await acrossRelease(() => space.runtimeSavedTranscriptContent({ projectId: source.project.id, workspaceId: source.workspace.id }, request));
   return transcriptContentPageSchema.parse(await response.json());
 }

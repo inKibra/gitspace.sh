@@ -109,9 +109,9 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'environment.get': spaceTarget,
   'environment.runLog': spaceTarget,
   'environment.serviceTokens': spaceTarget,
-  'environment.serviceShares': spaceTarget,
-  'environment.createServiceShare': spaceTarget,
-  'environment.revokeServiceShare': spaceTarget,
+  'environment.serviceShares': spaceIdTarget,
+  'environment.createServiceShare': spaceIdTarget,
+  'environment.revokeServiceShare': spaceIdTarget,
   'environment.revisions.list': projectTarget,
   'environment.revisions.get': projectTarget,
   // Inspector reads and workspace mutations (transcripts, diffs, files, artifacts, guides, goals, journals, reviews).
@@ -124,6 +124,7 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'inspector.journal.list': spaceIdTarget,
   'ghost.ask': spaceTarget,
   'inspector.traces.list': workspaceTarget,
+  'inspector.traces.get': workspaceTarget,
   'inspector.traces.attach': spaceTarget,
   'inspector.traces.bootstrap': (input) => {
     if (!input || typeof input !== 'object') return null;

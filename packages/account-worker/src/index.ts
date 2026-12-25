@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { acrossRelease } from './release-worker.js';
 import { accountUrl, DOMAINS_PATH, domainsFromSettings } from '@gitspace/protocol-environment/domains';
 import { accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
@@ -1535,7 +1536,7 @@ export default {
       // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in), checked live against revocation/expiry.
       const shareCookieValue = hostedServiceUrlKind(url.hostname) === 'workspace' ? serviceCookie(request, SERVICE_SHARE_COOKIE) : null;
       if (shareCookieValue && resolved) {
-        const share = await env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, shareCookieValue);
+        const share = await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, shareCookieValue));
         if (share) {
           return forwardSharedServiceRequest(env, request, resolved, {
             workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}),

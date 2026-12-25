@@ -13,6 +13,8 @@ it('keeps each person’s own stars, takes none for a workspace there is not, an
   const id = await workspaces(projectId, ['oven', 'menu']);
   expect(await rpc(maya, 'people.setStar', { workspaceId: id('oven'), starred: true })).toMatchObject(starred([id('oven')]));
   expect(await rpc(maya, 'people.setStar', { workspaceId: 'nowhere', starred: true })).toMatchObject(starred([id('oven')]));
+  // Sam is not in the project: a star on its workspace answers as one on a workspace there is not.
+  expect(await rpc(sam, 'people.setStar', { workspaceId: id('oven'), starred: true })).toMatchObject(starred([]));
   expect(await rpc(sam, 'people.stars', {})).toMatchObject(starred([]));
   await index().removeWorkspaceLocation(id('oven'));
   expect(await rpc(maya, 'people.stars', {})).toMatchObject(starred([]));

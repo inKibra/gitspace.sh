@@ -20,6 +20,7 @@ import { DEFAULT_PROJECT_ROLES, isProjectAction, whyAccount, whyChangeMemberRole
 import { botRoleRefusal, defaultBotEmail } from '@gitspace/protocol/bots';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { accountObject, principalObject } from './account-objects.js';
+import { acrossRelease } from './release-worker.js';
 import type { CredentialVaultResult, InviteProject, TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
 import { invalidateDeviceAuthority } from './device-authority.js';
@@ -210,11 +211,16 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
   const stars = server.implement(listPersonalStarsContract).handler(async ({ errors }) => {
-    try { return ok({ workspaceIds: await index.starredWorkspaces(actor.principalId) }); }
+    try { return ok({ workspaceIds: await acrossRelease(() => index.starredWorkspaces(actor.principalId)) }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read stars', message: message(error) })); }
   });
   const setStar = server.implement(setPersonalStarContract).handler(async ({ input, errors }) => {
-    try { return ok({ workspaceIds: await index.setWorkspaceStar(actor.principalId, input.workspaceId, input.starred) }); }
+    try {
+      // A workspace they can't see takes no star, as one there is not: the answer never tells that it exists. A star on
+      // one no longer seen still comes off.
+      if (input.starred && await index.locateWorkspace(input.workspaceId, actor) === null) return ok({ workspaceIds: await acrossRelease(() => index.starredWorkspaces(actor.principalId)) });
+      return ok({ workspaceIds: await acrossRelease(() => index.setWorkspaceStar(actor.principalId, input.workspaceId, input.starred)) });
+    }
     catch (error) { return err(errors.OperationFailed({ operation: 'update star', message: message(error) })); }
   });
 

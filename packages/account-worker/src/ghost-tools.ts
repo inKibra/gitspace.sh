@@ -10,6 +10,7 @@ import { runtimeToolParameters } from '@gitspace/runtime-core';
 import { searchHistory, type HistoryJudge, type RuntimeTranscriptRange } from '@gitspace/runtime-core/history';
 import { InspectorCloudArtifacts, readInspectorContext } from './account-inspector-data.js';
 import type { DocumentMarkdown } from './document-markdown.js';
+import { acrossRelease } from './release-worker.js';
 import { artifactContent } from './runtime-services.js';
 import { readRuntimeHistory } from './runtime-transcript-reader.js';
 
@@ -155,27 +156,19 @@ export function createGhostTools(input: { env: Env; target: GhostTarget; driveAs
       if (tool === 'traces_read') {
         const request = TRACES_READ.parse(args);
         const inspector = await loadInspector();
-        const traces = await inspector.context.listSyncedTraces(inspector.identity, request.commitSha);
+        const list = () => acrossRelease(() => inspector.context.listSyncedTraces(inspector.identity, request.commitSha));
         if (request.traceId) {
-          const matched = traces.find(trace => trace.id === request.traceId);
-          if (!matched) {
-            return { text: JSON.stringify({ found: false, traceId: request.traceId, availableIds: traces.map(t => t.id) }), read: { kind: 'traces', count: 0, traceId: request.traceId } };
-          }
-          return { text: JSON.stringify(matched), read: { kind: 'traces', count: 1, traceId: matched.id } };
+          const { traceId } = request;
+          const trace = await acrossRelease(() => inspector.context.getSyncedTrace(inspector.identity, traceId));
+          return trace
+            ? { text: JSON.stringify(trace), read: { kind: 'traces', count: 1, traceId: trace.id } }
+            : { text: JSON.stringify({ found: false, traceId, availableIds: (await list()).map(({ summary }) => summary.id) }), read: { kind: 'traces', count: 0, traceId } };
         }
-        const summaries = traces.map(trace => ({
-          id: trace.id,
-          sourceCli: trace.sourceCli,
-          model: trace.model,
-          authorLabel: trace.authorLabel,
-          anchor: trace.anchor,
-          turnCount: trace.turns.length,
-          firstPrompt: trace.turns[0]?.prompt.slice(0, 240) ?? '',
-          lastAssistant: trace.turns[trace.turns.length - 1]?.assistant?.slice(0, 240) ?? '',
-          scrubReceipt: trace.scrubReceipt,
-          createdAt: trace.createdAt,
+        const traces = (await list()).map(({ summary, firstPrompt, lastAssistant }) => ({
+          id: summary.id, sourceCli: summary.sourceCli, model: summary.model, authorLabel: summary.authorLabel, anchor: summary.anchor,
+          turnCount: summary.turnCount, firstPrompt, lastAssistant, scrubReceipt: summary.scrubReceipt, createdAt: summary.createdAt,
         }));
-        return { text: JSON.stringify({ count: summaries.length, traces: summaries }), read: { kind: 'traces', count: summaries.length, traceId: null } };
+        return { text: JSON.stringify({ count: traces.length, traces }), read: { kind: 'traces', count: traces.length, traceId: null } };
       }
       const request = READ.parse(args);
       const location = parseToolResultReference(request.path);

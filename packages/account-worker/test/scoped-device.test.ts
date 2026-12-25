@@ -172,6 +172,9 @@ it('lets a project-scoped Member client call Inspector and workspace reads in it
   expect(ownJournal.status, JSON.stringify(ownJournal.answer)).toBe(200);
   const ownMembers = await send(device, single('projects.members.list', { projectId: own.projectId }));
   expect(ownMembers.status, JSON.stringify(ownMembers.answer)).toBe(200);
+  const shareHost = (workspaceId: string) => `web--${workspaceId.slice(0, 20)}--${env.TENANT_ID}-srv.gssh.dev`;
+  const ownShares = await send(device, single('environment.serviceShares', { spaceId: own.workspaceId, hostname: shareHost(own.workspaceId) }));
+  expect(ownShares.status, JSON.stringify(ownShares.answer)).toBe(200);
   for (const [path, input] of [
     ['inspector.view', { projectId: other.projectId, workspaceId: other.workspaceId }],
     ['inspector.view', { projectId: own.projectId, workspaceId: other.workspaceId }],
@@ -179,6 +182,7 @@ it('lets a project-scoped Member client call Inspector and workspace reads in it
     ['inspector.journal.list', { spaceId: other.workspaceId, expectedGeneration: 0 }],
     ['projects.members.list', { projectId: other.projectId }],
     ['automations.list', { projectId: other.projectId }],
+    ['environment.serviceShares', { spaceId: other.workspaceId, hostname: shareHost(other.workspaceId) }],
   ] as const) {
     const refused = await send(device, single(path, input));
     expect(refused.status, `${path} ${JSON.stringify(input)}`).toBe(403);
