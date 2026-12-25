@@ -207,7 +207,10 @@ test('pre-bash and post-bash fences materialize cloud snapshot before bash runs 
   }
 }, 20_000);
 
-test('failed install after accepted cloud merge persists pending_install instead of rewinding committed, and drains on next sync', async () => {
+/** The commit of a checkpoint the snapshot journal stores. */
+const worktreeCommit = (stored: string | null) => z.object({ worktreeCommit: z.string() }).parse(JSON.parse(stored ?? 'null')).worktreeCommit;
+
+test('a failed install of the cloud\'s merge leaves the sent snapshot as the base, and the next sync installs the merge and sends nothing twice', async () => {
   let failFetchOnce = true;
   let mergedCommitId = '';
   const ctx = await setupSyncTest({
@@ -229,7 +232,6 @@ test('failed install after accepted cloud merge persists pending_install instead
     },
   });
   try {
-    const initialCommitted = ctx.getCheckpoint()!;
     ctx.commits.length = 0;
 
     // Trigger a bash write whose post-bash capture commits, cloud returns a merged commit, and install() fails once.
@@ -256,21 +258,17 @@ test('failed install after accepted cloud merge persists pending_install instead
     const uploadedCandidate = ctx.commits[0]!.candidate;
     expect(mergedCommitId).not.toBe('');
 
-    // Verify Fix 4: snapshots.sqlite did NOT rewind `committed` to `uploadedCandidate`, and armed `pending_install`.
+    // The cloud holds the snapshot it merged, so what is edited meanwhile can be sent on it (checkout-sync.qnt).
     const db = new Database(ctx.dbPath, { readonly: true });
     try {
       const row = db.query<{ committed: string | null; pending_install: string | null }, []>('SELECT committed, pending_install FROM snapshots').get();
-      expect(row?.pending_install).not.toBeNull();
-      const pendingInstall = JSON.parse(row!.pending_install!) as { from: { worktreeCommit: string }; target: { worktreeCommit: string } };
-      expect(pendingInstall.target.worktreeCommit).toBe(mergedCommitId);
-      const storedCommitted = JSON.parse(row!.committed!) as { worktreeCommit: string };
-      expect(storedCommitted.worktreeCommit).toBe(initialCommitted.worktreeCommit);
-      expect(storedCommitted.worktreeCommit).not.toBe(uploadedCandidate.worktreeCommit);
+      expect(row?.pending_install).toBeNull();
+      expect(worktreeCommit(row?.committed ?? null)).toBe(uploadedCandidate.worktreeCommit);
     } finally {
       db.close();
     }
 
-    // Next sync drains pending_install and installs mergedCommitId onto disk without re-uploading a duplicate commit.
+    // Next sync installs mergedCommitId onto disk without re-uploading a duplicate commit.
     ctx.commits.length = 0;
     await ctx.runtime.sync();
     expect(await Bun.file(join(ctx.checkout, 'schema.ts')).text()).toBe('export const v = "merged";\n');
@@ -280,7 +278,7 @@ test('failed install after accepted cloud merge persists pending_install instead
     try {
       const row = dbAfter.query<{ committed: string | null; pending_install: string | null }, []>('SELECT committed, pending_install FROM snapshots').get();
       expect(row?.pending_install).toBeNull();
-      expect((JSON.parse(row!.committed!) as { worktreeCommit: string }).worktreeCommit).toBe(mergedCommitId);
+      expect(worktreeCommit(row?.committed ?? null)).toBe(mergedCommitId);
     } finally {
       dbAfter.close();
     }
@@ -292,7 +290,6 @@ test('failed install after accepted cloud merge persists pending_install instead
 test('a snapshot journal written before pending_install opens, keeps its committed base and syncs', async () => {
   const first = await setupSyncTest();
   let reopenedRuntime: MachineExecutorRuntime | null = null;
-  const worktreeCommit = (stored: string | null) => z.object({ worktreeCommit: z.string() }).parse(JSON.parse(stored ?? 'null')).worktreeCommit;
   try {
     const committed = first.getCheckpoint()!;
     await first.runtime.close();

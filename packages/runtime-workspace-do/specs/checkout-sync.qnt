@@ -1,0 +1,492 @@
+// Checkout sync between the cloud and the machines holding a workspace, for any order of edits, versions, late answers,
+// failures and restarts. `cloud-machine-sync.qnt` covers three scripted scenarios of one file and one machine.
+//
+// Models:
+//   - account-machine/src/runtime-executor.ts: reconcile, capture's commit, drainPendingInstall, receive, received,
+//     stillRefused, follow (failed, changed, succeeded), keepSyncing, syncBothWays, refreshWorkspace
+//   - account-machine/src/git-checkpoint.ts: applyGitCacheCheckpoint, ignoredInTheWay, gitCheckpointIncludes
+//   - runtime-workspace-do/src/cloud-files.ts: publishMachine, finishMachine, reconcileAdvancedRef (its Rule 1)
+//
+// A copy is one repository of one machine's checkout: the executor keeps its journal, count and retries per repository.
+// A file is the set of edits it holds; merging keeps both sides' edits, so conflict markers are not told apart from a
+// clean merge. `f` and `g` are tracked files; `s` is a file the ignore rule `rule` covers.
+//
+// Assumed: applying a patch is atomic; a patch is refused whenever its file differs from what it starts from (Git
+// accepts some of those); a notice is delivered in the end; a machine has one live attachment per workspace
+// (machine-attachment.qnt).
+//
+// Each FIX switch turns one behaviour on. The executor has all but FIX_IGNORE, which is a proposal: as built, a version
+// that stops ignoring a file makes the machine send it (`checkout_sync_without_ignore`).
+
+module checkout_sync {
+  type Files = { f: Set[int], g: Set[int], s: Set[int], rule: bool }
+  // `anc`: the versions Git finds in its history. A base-branch update has none of the workspace's.
+  type Version = { files: Files, anc: Set[int] }
+  type Copy = {
+    disk: Files,
+    hidden: bool,        // `f` holds an edit Git was told to overlook
+    kept: Set[int],      // edits in files moved aside
+    withheld: bool,      // `s` waits for the person: a version from elsewhere stopped ignoring it
+    committed: int,      // snapshots.committed
+    piFrom: int,         // snapshots.pending_install, 0 for none
+    piTo: int,
+    pend: int,           // snapshots.pending: a candidate the cloud has not confirmed, 0 for none
+    installing: bool,    // the cloud answered a publication; its merge is being installed
+    asked: int,          // that publication's place in the order of reads
+    unapplied: int,      // the version that failed to install, 0 for none
+    stamped: bool,       // it was refused by the checkout, as `stamp`
+    stamp: Files,
+    newest: int,         // FIX_READ_ORDER: the newest version offered, and the read that offered it
+    newestOrd: int,
+    failPub: bool,
+    failSync: bool,
+    failures: int,
+    incoming: int,
+    retry: bool,
+    heldEdits: bool,
+    dirty: bool,
+    notice: bool,
+    queued: bool,        // a pass waits for the one running, to install `queuedVer` (0 for none)
+    queuedVer: int,
+    slow: int,           // the version a late assignments read will answer with, 0 for none
+    slowOrd: int,
+    tries: int,          // installs tried since something changed
+    back: bool,          // an older version replaced a newer one
+    unsent: Set[int],    // this copy's edits its person has not undone
+    priv: Set[int],      // edits made to `s` while it was ignored or withheld here
+    shared: Set[int]     // those the person chose to send
+  }
+  type State = {
+    vers: int -> Version,
+    count: int,
+    cur: str -> int,
+    orphan: str -> { cand: int, acc: int },   // the ref moved to `acc`, but the cloud's own record did not
+    copies: str -> Copy,
+    edits: int, reads: int, restarts: int
+  }
+
+  const COPIES: Set[str]
+  const REPO: str -> str
+  const LIMIT: int
+  /** Edits, cloud versions, late reads and Sync now, together. */
+  const MAX_EDITS: int
+  const MAX_RESTARTS: int
+  /** A merge the checkout refuses gives its base back, so sending goes on. */
+  const FIX_REFUSED_MERGE: bool
+  /** The newest version offered is remembered, by the order in which reads and publications started. */
+  const FIX_READ_ORDER: bool
+  /** A capture that sends a stored snapshot again looks at the files again. */
+  const FIX_RESEND: bool
+  /** A file a version from elsewhere stops ignoring waits for the person. */
+  const FIX_IGNORE: bool
+  /** `reconcileAdvancedRef`: a ref the cloud did not record is settled before the next publication. */
+  const RECONCILE: bool
+
+  var st: State
+
+  pure val none: Files = { f: Set(), g: Set(), s: Set(), rule: true }
+  pure val newCopy: Copy = {
+    disk: none, hidden: false, kept: Set(), withheld: false, committed: 1, piFrom: 0, piTo: 0, pend: 0,
+    installing: false, asked: 0, unapplied: 0, stamped: false, stamp: none, newest: 1, newestOrd: 0,
+    failPub: false, failSync: false, failures: 0, incoming: 0, retry: false, heldEdits: false, dirty: false,
+    notice: false, queued: false, queuedVer: 0, slow: 0, slowOrd: 0, tries: 0, back: false, unsent: Set(), priv: Set(), shared: Set()
+  }
+
+  pure def files(s: State, v: int): Files = s.vers.get(v).files
+  pure def includes(s: State, v: int, older: int): bool = v == older or s.vers.get(v).anc.contains(older)
+  pure def withCopy(s: State, c: str, k: Copy): State = { ...s, copies: s.copies.set(c, k) }
+
+  /** What a capture sees: not an overlooked edit, nor an ignored or withheld file that is not tracked. */
+  pure def seen(k: Copy, base: Files): Files = {
+    f: if (k.hidden) base.f else k.disk.f,
+    g: k.disk.g,
+    s: if (base.s == Set() and (k.disk.rule or k.withheld)) Set() else k.disk.s,
+    rule: k.disk.rule
+  }
+  /** `readGitCheckpointInputStamp`. */
+  pure def stampOf(k: Copy, base: Files): Files = seen(k, base)
+
+  pure def merged(base: Set[int], cloud: Set[int], machine: Set[int]): Set[int] =
+    cloud.exclude(base.exclude(machine)).union(machine.exclude(base))
+  pure def mergeFiles(base: Files, cloud: Files, machine: Files): Files = {
+    f: merged(base.f, cloud.f, machine.f), g: merged(base.g, cloud.g, machine.g), s: merged(base.s, cloud.s, machine.s),
+    rule: if (machine.rule == base.rule) cloud.rule else machine.rule
+  }
+
+  /** `applyGitCacheCheckpoint` from one version's files to another's. */
+  pure def apply(k: Copy, from: Files, onto: Files): { ok: bool, copy: Copy } = {
+    val ignored = k.disk.rule or k.withheld
+    val aside = from.s == Set() and onto.s != Set() and k.disk.s != Set() and k.disk.s != onto.s and ignored
+    val refused = or {
+      from.f != onto.f and k.disk.f != from.f,
+      from.g != onto.g and k.disk.g != from.g,
+      from.s != onto.s and k.disk.s != from.s and not(from.s == Set() and ignored),
+      from.rule != onto.rule and k.disk.rule != from.rule,
+    }
+    val already = and {
+      from.f == onto.f or k.disk.f == onto.f, from.g == onto.g or k.disk.g == onto.g,
+      from.s == onto.s or k.disk.s == onto.s, from.rule == onto.rule or k.disk.rule == onto.rule,
+    }
+    val exposed = FIX_IGNORE and from.rule and not(onto.rule) and onto.s == Set() and k.disk.s != Set()
+    if (already) { ok: true, copy: k }
+    else if (refused) { ok: false, copy: k }
+    else { ok: true, copy: { ...k,
+      disk: {
+        f: if (from.f == onto.f) k.disk.f else onto.f, g: if (from.g == onto.g) k.disk.g else onto.g,
+        s: if (from.s == onto.s) k.disk.s else onto.s, rule: if (from.rule == onto.rule) k.disk.rule else onto.rule
+      },
+      kept: if (aside) k.kept.union(k.disk.s) else k.kept,
+      withheld: exposed or (k.withheld and onto.s == Set())
+    } }
+  }
+
+  pure def received(k: Copy): Copy = { ...k, unapplied: 0, stamped: false, failSync: false }
+  pure def recordSync(k: Copy, v: int, refusedAs: Files, refused: bool): Copy =
+    { ...k, unapplied: v, stamped: refused, stamp: refusedAs, failSync: true }
+  /** `follow`'s `failed`. */
+  pure def failed(k: Copy): Copy =
+    { ...k, failures: k.failures + 1, retry: k.failures + 1 < LIMIT, heldEdits: if (k.failures + 1 < LIMIT) k.heldEdits else false }
+  /** The end of a pass that worked; one that left the copy behind keeps its retries. */
+  pure def succeeded(k: Copy): Copy =
+    if (k.failSync) k
+    else { ...k, failures: 0, incoming: 0, retry: false, heldEdits: false, dirty: k.dirty or k.heldEdits }
+
+  /** `take`: installs a version over the committed one. */
+  pure def take(s: State, k: Copy, v: int, down: bool): Copy =
+    if (down) failed(recordSync({ ...k, tries: k.tries + 1 }, v, none, false))
+    else if (includes(s, k.committed, v)) succeeded(received(k))
+    else {
+      val done = apply(k, files(s, k.committed), files(s, v))
+      if (done.ok) succeeded(received({ ...done.copy, committed: v, tries: k.tries + 1, back: k.back or v < k.committed }))
+      else failed(recordSync({ ...k, tries: k.tries + 1 }, v, stampOf(k, files(s, k.committed)), true))
+    }
+
+  /** The capture and what follows it. `fault`: "none", "down" (nothing is downloaded), "refused" (the publication does
+   * not arrive), "lost" (the cloud's ref moves, but the cloud stops before recording it). */
+  pure def send(s: State, c: str, k: Copy, version: int, fault: str): State = {
+    val repo = REPO.get(c)
+    val base = files(s, k.committed)
+    val now = seen(k, base)
+    if (k.pend == 0 and now == base) {
+      val clean = { ...k, failPub: false }
+      withCopy(s, c, if (version == 0) succeeded(clean) else take(s, clean, version, fault == "down"))
+    } else {
+      val fresh = k.pend == 0
+      val cand = if (fresh) s.count + 1 else k.pend
+      val vers1 = if (fresh) s.vers.put(cand, { files: now, anc: Set() }) else s.vers
+      val s1 = { ...s, vers: vers1, count: if (fresh) s.count + 1 else s.count }
+      val orphan = s.orphan.get(repo)
+      val mine = orphan.acc != 0 and orphan.cand == cand
+      val waiting = withCopy(s1, c, failed({ ...k, pend: cand, failPub: true }))
+      if (fault == "refused" or (orphan.acc != 0 and not(mine) and not(RECONCILE))) waiting
+      else {
+        val onto = if (orphan.acc != 0) orphan.acc else s.cur.get(repo)
+        val acc = if (mine) orphan.acc else s1.count + 1
+        val vers2 = if (mine) vers1 else vers1.put(acc, {
+          files: mergeFiles(base, vers1.get(onto).files, vers1.get(cand).files),
+          anc: vers1.get(onto).anc.union(Set(onto, cand))
+        })
+        val rest = k.heldEdits or (FIX_RESEND and not(fresh))
+        val s2 = { ...s1, vers: vers2, count: if (mine) s1.count else s1.count + 1 }
+        if (fault == "lost" and not(mine)) withCopy({ ...s2,
+          orphan: s.orphan.set(repo, { cand: cand, acc: acc }),
+          cur: s.cur.set(repo, onto)
+        }, c, failed({ ...k, pend: cand, failPub: true }))
+        else {
+          val told = COPIES.mapBy(other => {
+            val o = s.copies.get(other)
+            if (other != c and REPO.get(other) == repo) { ...o, notice: true } else o
+          })
+          withCopy({ ...s2, reads: s.reads + 1, cur: s.cur.set(repo, acc), orphan: s.orphan.set(repo, { cand: 0, acc: 0 }), copies: told }, c,
+            { ...k, pend: 0, piFrom: cand, piTo: acc, installing: true, asked: s.reads + 1, failPub: false, heldEdits: rest,
+              failures: if (FIX_REFUSED_MERGE) 0 else k.failures })
+        }
+      }
+    }
+  }
+
+  /** `reconcile`: an interrupted merge first, then what changed here, then `version` (0 for none). */
+  pure def reconcile(s: State, c: str, k0: Copy, version: int, fault: str): State =
+    if (k0.piTo == 0) send(s, c, k0, version, fault)
+    else {
+      val k = { ...k0, tries: k0.tries + 1 }
+      val done = apply(k, files(s, k.piFrom), files(s, k.piTo))
+      if (fault == "down") withCopy(s, c, failed(recordSync(k, k.piTo, none, false)))
+      else if (done.ok) send(s, c, received({ ...done.copy, committed: k.piTo, piFrom: 0, piTo: 0 }), version, fault)
+      else {
+        val refused = recordSync(k, k.piTo, stampOf(k, files(s, k.piFrom)), true)
+        if (FIX_REFUSED_MERGE) send(s, c, { ...refused, committed: k.piFrom, piFrom: 0, piTo: 0, newest: if (k.newest == 0) k.piTo else k.newest }, if (version == 0) k.piTo else version, fault)
+        else withCopy(s, c, failed(refused))
+      }
+    }
+
+  /** The install of what a publication was merged into. */
+  pure def finishInstall(s: State, c: str, fault: str): State = {
+    val k = { ...s.copies.get(c), installing: false, tries: s.copies.get(c).tries + 1 }
+    val done = apply(k, files(s, k.piFrom), files(s, k.piTo))
+    if (fault != "down" and done.ok) {
+      val held = received({ ...done.copy, committed: k.piTo, piFrom: 0, piTo: 0 })
+      // Every version offered by a read that started before the publication is part of what it was merged into.
+      val known = if (FIX_READ_ORDER and held.newestOrd < held.asked) { ...held, newest: k.piTo, newestOrd: held.asked } else held
+      withCopy(s, c, succeeded(known))
+    } else {
+      val refused = recordSync(k, k.piTo, stampOf(k, files(s, k.piFrom)), fault != "down")
+      val back = if (FIX_REFUSED_MERGE) { ...refused, committed: k.piFrom, piFrom: 0, piTo: 0 } else refused
+      val known = if (FIX_READ_ORDER and back.newestOrd < back.asked) { ...back, newest: k.piTo, newestOrd: back.asked } else back
+      withCopy(s, c, failed(known))
+    }
+  }
+
+  /** The version an attempt with no offer installs. */
+  pure def wanted(k: Copy): int = if (FIX_READ_ORDER) (if (k.newest == k.committed) 0 else k.newest) else k.unapplied
+
+  /** `keepSyncing` with what an assignments read answered. */
+  pure def offered(s: State, c: str, k0: Copy, v: int, ord: int, fault: str): State = {
+    val late = FIX_READ_ORDER and ord < k0.newestOrd
+    val k1 = if (FIX_READ_ORDER and not(late)) { ...k0, newest: v, newestOrd: ord } else k0
+    val target = if (FIX_READ_ORDER) k1.newest else v
+    val newer = target != k1.committed and target != 0
+    val k2 = if (newer and target != k1.incoming) { ...k1, incoming: target, failures: 0 } else k1
+    val k = if (not(newer) and target != 0 and k2.piTo == 0) received(k2) else k2
+    val asked = if (k.piTo != 0) k.piTo else if (newer) target else 0
+    val base = files(s, if (k.piTo != 0) k.piFrom else k.committed)
+    val refused = asked != 0 and k.unapplied == asked and k.stamped and k.stamp == stampOf(k, base)
+    if (refused and k.piTo != 0 and not(k.installing)) withCopy(s, c, k)
+    else {
+      val version =
+        if (refused or not(newer)) 0
+        else if (k.unapplied != 0 and includes(s, k.unapplied, target)) k.unapplied
+        else target
+      if (k.installing) withCopy(s, c, { ...k, queued: true, queuedVer: version })
+      else reconcile(s, c, k, version, fault)
+    }
+  }
+
+  // ---- What happens -------------------------------------------------------------------------------------------------
+
+  action init = st' = {
+    vers: Map(1 -> { files: none, anc: Set() }), count: 1,
+    cur: COPIES.map(c => REPO.get(c)).mapBy(_ => 1),
+    orphan: COPIES.map(c => REPO.get(c)).mapBy(_ => { cand: 0, acc: 0 }),
+    copies: COPIES.mapBy(_ => newCopy), edits: 0, reads: 0, restarts: 0
+  }
+
+  pure def edited(s: State, c: str, k: Copy): State =
+    withCopy({ ...s, edits: s.edits + 1 }, c, { ...k, dirty: true, tries: 0, unsent: k.unsent.union(Set(s.edits + 1)) })
+
+  action editTracked(c: str): bool = all {
+    st.edits < MAX_EDITS,
+    nondet onF = Set(true, false).oneOf()
+    val k = st.copies.get(c)
+    val e = Set(st.edits + 1)
+    st' = edited(st, c, if (onF) { ...k, disk: { ...k.disk, f: k.disk.f.union(e) } } else { ...k, disk: { ...k.disk, g: k.disk.g.union(e) } })
+  }
+  /** An edit Git was told to overlook (`update-index --assume-unchanged`). */
+  action editOverlooked(c: str): bool = all {
+    st.edits < MAX_EDITS, not(st.copies.get(c).hidden),
+    st.copies.get(c).disk.f == files(st, st.copies.get(c).committed).f,
+    val k = st.copies.get(c)
+    st' = edited(st, c, { ...k, hidden: true, disk: { ...k.disk, f: k.disk.f.union(Set(st.edits + 1)) } })
+  }
+  action editIgnored(c: str): bool = all {
+    st.edits < MAX_EDITS,
+    val k = st.copies.get(c)
+    val e = Set(st.edits + 1)
+    val base = files(st, k.committed)
+    val private = base.s == Set() and (k.disk.rule or k.withheld)
+    st' = edited(st, c, { ...k, disk: { ...k.disk, s: k.disk.s.union(e) }, priv: if (private) k.priv.union(e) else k.priv })
+  }
+  /** The person stops ignoring the file on this machine: that sends it. */
+  action dropRuleHere(c: str): bool = all {
+    st.edits < MAX_EDITS, st.copies.get(c).disk.rule,
+    val k = st.copies.get(c)
+    st' = withCopy({ ...st, edits: st.edits + 1 }, c, { ...k, dirty: true, tries: 0, disk: { ...k.disk, rule: false }, shared: k.shared.union(k.priv) })
+  }
+  /** The person sends a file that waits. */
+  action sendWithheld(c: str): bool = all {
+    st.copies.get(c).withheld,
+    val k = st.copies.get(c)
+    st' = withCopy(st, c, { ...k, dirty: true, tries: 0, withheld: false, shared: k.shared.union(k.priv) })
+  }
+  /** The person takes back their own edits of one tracked file that this copy has not sent. */
+  action undo(c: str): bool = all {
+    not(st.copies.get(c).installing),
+    nondet onF = Set(true, false).oneOf()
+    val k = st.copies.get(c)
+    val base = files(st, if (k.piTo != 0) k.piFrom else k.committed)
+    val gone = if (onF) k.disk.f.exclude(base.f) else k.disk.g.exclude(base.g)
+    all {
+      gone != Set(), gone.subseteq(k.unsent),
+      st' = withCopy(st, c, { ...k, dirty: true, tries: 0, unsent: k.unsent.exclude(gone), hidden: if (onF) false else k.hidden,
+        disk: if (onF) { ...k.disk, f: base.f } else { ...k.disk, g: base.g } })
+    }
+  }
+
+  /** A version from elsewhere: a cloud tool's write, or (`base`) an update of the base branch, whose commit has none of
+   * the workspace's snapshots in its history. */
+  action cloudWrite: bool = all {
+    st.edits < MAX_EDITS,
+    nondet repo = COPIES.map(c => REPO.get(c)).oneOf()
+    nondet what = Set("f", "g", "s", "rule", "base").oneOf()
+    val on = st.cur.get(repo)
+    val was = files(st, on)
+    val e = Set(st.edits + 1)
+    val number = st.count + 1
+    val now =
+      if (what == "f") { ...was, f: was.f.union(e) } else if (what == "s") { ...was, s: was.s.union(e) }
+      else if (what == "rule") { ...was, rule: false } else { ...was, g: was.g.union(e) }
+    all {
+      st.orphan.get(repo).acc == 0,
+      now != was,
+      st' = { ...st, edits: st.edits + 1, count: number, cur: st.cur.set(repo, number),
+        vers: st.vers.put(number, { files: now, anc: if (what == "base") Set() else st.vers.get(on).anc.union(Set(on)) }),
+        copies: COPIES.mapBy(c => if (REPO.get(c) == repo) { ...st.copies.get(c), notice: true, tries: 0 } else st.copies.get(c)) }
+    }
+  }
+
+  action readNotice(c: str, fault: str): bool = all {
+    st.copies.get(c).notice, not(st.copies.get(c).queued),
+    val s = { ...st, reads: st.reads + 1 }
+    st' = offered(s, c, { ...st.copies.get(c), notice: false, tries: 0 }, st.cur.get(REPO.get(c)), s.reads, fault)
+  }
+  /** A read of all the machine's assignments, answered later. */
+  action startRead(c: str): bool = all {
+    st.copies.get(c).slow == 0, st.edits < MAX_EDITS,
+    st' = withCopy({ ...st, edits: st.edits + 1, reads: st.reads + 1 }, c, { ...st.copies.get(c), slow: st.cur.get(REPO.get(c)), slowOrd: st.reads + 1, tries: 0 })
+  }
+  action answerRead(c: str, fault: str): bool = all {
+    st.copies.get(c).slow != 0, not(st.copies.get(c).queued),
+    val k = st.copies.get(c)
+    st' = offered(st, c, { ...k, slow: 0, slowOrd: 0, tries: 0 }, k.slow, k.slowOrd, fault)
+  }
+  action watcher(c: str, fault: str): bool = all {
+    st.copies.get(c).dirty, not(st.copies.get(c).installing),
+    val k = { ...st.copies.get(c), dirty: false }
+    if (k.retry and (k.failPub or not(k.failSync) or k.piTo != 0)) st' = withCopy(st, c, { ...k, heldEdits: true })
+    else st' = reconcile(st, c, { ...k, failures: 0, incoming: 0, heldEdits: k.pend != 0 }, wanted(k), fault)
+  }
+  action retryNow(c: str, fault: str): bool = all {
+    st.copies.get(c).retry, not(st.copies.get(c).installing),
+    val k = { ...st.copies.get(c), retry: false }
+    st' = reconcile(st, c, k, wanted(k), fault)
+  }
+  action syncNow(c: str, fault: str): bool = all {
+    st.copies.get(c).failSync or st.copies.get(c).failPub, not(st.copies.get(c).installing), st.edits < MAX_EDITS,
+    val s = { ...st, edits: st.edits + 1, reads: st.reads + 1 }
+    st' = offered(s, c, { ...st.copies.get(c), failures: 0, stamped: false, tries: 0 }, st.cur.get(REPO.get(c)), s.reads, fault)
+  }
+  action runQueued(c: str, fault: str): bool = all {
+    st.copies.get(c).queued, not(st.copies.get(c).installing),
+    val k = { ...st.copies.get(c), queued: false, queuedVer: 0 }
+    st' = reconcile(st, c, k, if (st.copies.get(c).queuedVer == 0) 0 else if (FIX_READ_ORDER) wanted(k) else st.copies.get(c).queuedVer, fault)
+  }
+  action install(c: str, fault: str): bool = all {
+    st.copies.get(c).installing,
+    st' = finishInstall(st, c, fault)
+  }
+  /** The process stops: before or (`applied`) after a merge's files are written, and before the journal says so. */
+  action restart(c: str): bool = all {
+    st.restarts < MAX_RESTARTS,
+    nondet applied = Set(true, false).oneOf()
+    val k = st.copies.get(c)
+    val done = if (k.installing and applied) apply(k, files(st, k.piFrom), files(st, k.piTo)).copy else k
+    st' = withCopy({ ...st, restarts: st.restarts + 1 }, c, { ...done,
+      installing: false, unapplied: 0, stamped: false, newest: 0, newestOrd: 0, slow: 0, slowOrd: 0, retry: false, queued: false, queuedVer: 0,
+      heldEdits: false, failPub: k.failPub and not(k.failSync), dirty: false, notice: true, tries: 0 })
+  }
+
+  action work(c: str, fault: str): bool = any {
+    readNotice(c, fault), answerRead(c, fault), watcher(c, fault), retryNow(c, fault), syncNow(c, fault), runQueued(c, fault), install(c, fault),
+  }
+
+  action step = {
+    nondet c = COPIES.oneOf()
+    nondet fault = Set("none", "down", "refused", "lost").oneOf()
+    any {
+      editTracked(c), editOverlooked(c), editIgnored(c), dropRuleHere(c), sendWithheld(c), undo(c), cloudWrite, startRead(c),
+      restart(c),
+      work(c, "none"),
+      work(c, fault),
+    }
+  }
+
+  // ---- What must hold -----------------------------------------------------------------------------------------------
+
+  /** Nothing is left to happen by itself. */
+  def quiet(c: str): bool = {
+    val k = st.copies.get(c)
+    not(k.dirty or k.notice or k.installing or k.retry or k.heldEdits or k.queued or k.slow != 0)
+  }
+  def shown(c: str): bool = st.copies.get(c).failSync or st.copies.get(c).failPub
+  def cloudFiles(c: str): Files = files(st, st.cur.get(REPO.get(c)))
+
+  /** Every edit a person has not undone is on their disk, kept beside it, or in the cloud. */
+  val noEditLost = COPIES.forall(c => {
+    val k = st.copies.get(c)
+    val cloud = cloudFiles(c)
+    k.unsent.subseteq(Set(k.disk.f, k.disk.g, k.disk.s, k.kept, cloud.f, cloud.g, cloud.s).flatten())
+  })
+  /** A copy that is behind, with nothing about to fix it, says so. */
+  val behindIsShown = COPIES.forall(c =>
+    quiet(c) and files(st, st.copies.get(c).committed) != cloudFiles(c) implies shown(c))
+  /** Both sides are equal once nothing is left to happen and nothing is shown. */
+  val equalWhenQuiet = COPIES.forall(c =>
+    quiet(c) and not(shown(c)) implies seen(st.copies.get(c), cloudFiles(c)) == cloudFiles(c))
+  /** Edits wait only while sending fails, never because a version is refused. */
+  val sendingNotBlocked = COPIES.forall(c => {
+    val k = st.copies.get(c)
+    val base = files(st, k.committed)
+    quiet(c) and not(k.failPub) and k.piTo == 0 implies seen(k, base) == base
+  }) and COPIES.forall(c => quiet(c) implies not(st.copies.get(c).piTo != 0 and st.copies.get(c).stamped))
+  /** One event starts at most one round of `LIMIT` tries; an edit can overlap one other event, and a round can begin with
+   * an interrupted merge and the merge of a publication. */
+  val retriesEnd = COPIES.forall(c => st.copies.get(c).tries <= 2 * LIMIT + 3)
+  /** Nothing ignored on a machine reaches the cloud, in a version or in a snapshot sent to it, unless its person sent it. */
+  val ignoredStays = COPIES.forall(c => {
+    val k = st.copies.get(c)
+    st.vers.keys().forall(v => files(st, v).s.intersect(k.priv.exclude(k.shared)) == Set())
+  })
+  /** A copy never goes back to an older version. Versions are numbered in the order the cloud made them. */
+  val neverBack = COPIES.forall(c => not(st.copies.get(c).back))
+  // States the runs must reach, or the properties above say little: each is violated by some run.
+  val never_keptAside = COPIES.forall(c => st.copies.get(c).kept == Set())
+  val never_withheld = COPIES.forall(c => not(st.copies.get(c).withheld))
+  val never_stopped = COPIES.forall(c => st.copies.get(c).failures < LIMIT)
+  val never_orphaned = COPIES.forall(c => st.orphan.get(REPO.get(c)).acc == 0)
+  val never_refusedMerge = COPIES.forall(c => { val k = st.copies.get(c) not(k.stamped and k.committed != k.unapplied and st.vers.get(k.unapplied).anc.contains(k.committed)) })
+  val never_settled = COPIES.forall(c => { val k = st.copies.get(c) not(quiet(c) and not(shown(c)) and k.unsent != Set() and st.vers.get(k.committed).anc.size() > 5) })
+  val all_safe = noEditLost and behindIsShown and equalWhenQuiet and sendingNotBlocked and retriesEnd and ignoredStays and neverBack
+}
+
+/** Every switch off. */
+module checkout_sync_without_fixes {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = false, FIX_RESEND = false, FIX_IGNORE = false, RECONCILE = false).*
+}
+/** Each fix alone left out. */
+module checkout_sync_without_refused_merge {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+}
+module checkout_sync_without_read_order {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = false, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+}
+module checkout_sync_without_resend {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = false, FIX_IGNORE = true, RECONCILE = true).*
+}
+module checkout_sync_without_ignore {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = false, RECONCILE = true).*
+}
+/** Every fix, one copy. */
+module checkout_sync_fixed {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+}
+/** Every fix; two machines hold the first repository, and one of them a second. */
+module checkout_sync_fixed_two_machines {
+  import checkout_sync(COPIES = Set("a", "b", "b2"), REPO = Map("a" -> "shop", "b" -> "shop", "b2" -> "bakery"), LIMIT = 3, MAX_EDITS = 8,
+    MAX_RESTARTS = 2, FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+}

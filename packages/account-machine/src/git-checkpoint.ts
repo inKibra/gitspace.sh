@@ -553,8 +553,8 @@ export async function applyGitCacheCheckpoint(input: {
   await hydrateGitLfs(repositoryPath, [checkpoint.worktreeCommit], checkpoint.lfs, input.lfs, signal);
   const protectedPaths = [...new Set([...(previous.lfs?.heldBack ?? []), ...(checkpoint.lfs?.heldBack ?? [])].map(item => item.path))];
   const [beforeTree, afterTree] = await Promise.all([
-    gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, signal),
-    gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, signal),
+    gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, true, signal),
+    gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, false, signal),
   ]);
   const { moves, same } = await ignoredInTheWay(repositoryPath, beforeTree, afterTree, protectedPaths, signal);
   const presentTree = same.length ? await treeWithEntries(repositoryPath, beforeTree, same, signal) : beforeTree;

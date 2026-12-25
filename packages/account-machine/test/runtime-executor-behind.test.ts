@@ -27,7 +27,8 @@ const REMOTE = 'https://artifacts.invalid/repository';
  * The Storefront workspace on two machines, with a real repository as its cloud. `other` is the first machine's
  * checkout: `version` sends its files as the cloud's next version. The second machine runs the real executor on
  * `checkout`; `runtime` is the one running now. A version is fetched from the cloud repository each time the executor
- * tries to install it (`tries`). A snapshot sent on an older version is merged into the newest: its `menu.txt` is taken.
+ * tries to install it (`tries`). A snapshot sent on an older version is merged into the newest, `menu.txt` and
+ * `prices.txt` each from its base; `whileSending` runs once the cloud has it, before the machine hears so.
  */
 async function twoMachines() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'gitspace-behind-')));
@@ -40,7 +41,8 @@ async function twoMachines() {
   await writeFile(join(other, 'prices.txt'), 'one\n');
   await git(other, 'add', '.');
   await git(other, 'commit', '-q', '-m', 'Storefront');
-  let revision = 1, readable = true;
+  let revision = 1, readable = true, accepting = true;
+  let whileSending: (() => Promise<void>) | null = null, holding: { reached(): void; released: Promise<void> } | null = null;
   const checkpointOf = async () => {
     const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: other, spaceId: 'workspace', revision: revision++ });
     await git(other, 'push', '-q', cloud, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
@@ -59,7 +61,12 @@ async function twoMachines() {
     override async call<S extends z.ZodType>(operation: ControlOperation, payload: Record<string, unknown>, schema: S): Promise<z.output<S>> {
       if (operation === 'runtime.assignments') {
         if (!readable) throw new Error('The workspace did not answer');
-        return schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source: null, checkpoint: current }] });
+        const answer = schema.parse({ assignments: [{ grant: { attachment, executionSecret: 'secret' }, source: null, checkpoint: current }] });
+        const held = holding;
+        holding = null;
+        held?.reached();
+        await held?.released;
+        return answer;
       }
       if (operation === 'runtime.attachment.ready') { attachment = { ...attachment, state: 'ready' }; return schema.parse({ attachment }); }
       if (operation === 'runtime.heartbeat') { reports.push(RuntimeHeartbeatInputSchema.parse(payload)); return schema.parse({ attachment }); }
@@ -82,12 +89,22 @@ async function twoMachines() {
     prepareAttachment: async () => {}, lifecycleRetired: async () => false, originEnvironment: async () => ({}),
     operations: { bash: async () => [{ type: 'text', text: 'done' }] },
     commitSnapshot: async (_local, candidate, previous) => {
+      if (!accepting) throw new Error('The cloud did not answer');
       sent.push(candidate.worktreeCommit);
       if (previous === current.worktreeCommit) current = candidate;
       else {
-        await writeFile(join(other, 'menu.txt'), `${await git(checkout, 'show', `${candidate.worktreeCommit}:menu.txt`)}\n`);
+        for (const path of ['menu.txt', 'prices.txt']) {
+          const version = async (commit: string | null) => { const file = join(root, `merge-${commit}`); await writeFile(file, `${await git(checkout, 'show', `${commit}:${path}`)}\n`); return file; };
+          const [cloudFile, base, machineFile] = [join(other, path), await version(previous), await version(candidate.worktreeCommit)];
+          await writeFile(cloudFile, `${await git(other, 'show', `${current.worktreeCommit}:${path}`)}\n`);
+          // It exits with the number of conflicts, which it leaves marked in the file.
+          await git(root, 'merge-file', cloudFile, base, machineFile).catch(() => undefined);
+        }
         current = await checkpointOf();
       }
+      const during = whileSending;
+      whileSending = null;
+      await during?.();
       return current;
     },
   });
@@ -105,6 +122,24 @@ async function twoMachines() {
   return {
     checkout, other, clock, reports, tries, sent,
     version: async () => { current = await checkpointOf(); return current; },
+    /** Commits `other`'s files and makes that commit the cloud's version, as an update of the base branch does: it has
+     * none of the workspace's snapshots in its history. */
+    baseUpdate: async () => {
+      await git(other, 'commit', '-q', '-a', '-m', 'Base branch');
+      const [commit, tree] = [await git(other, 'rev-parse', 'HEAD'), await git(other, 'rev-parse', 'HEAD^{tree}')];
+      const checkpointRef = 'refs/gitspace/spaces/workspace/checkpoints/base';
+      await git(other, 'push', '-q', '-f', cloud, `HEAD:${checkpointRef}`);
+      current = { checkpointRef, branch: 'main', headCommit: commit, indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: tree, worktreeTree: tree };
+      return current;
+    },
+    whileSending: (run: () => Promise<void>) => { whileSending = run; },
+    accepting: (answers: boolean) => { accepting = answers; },
+    /** The next read of the assignments is answered with what the cloud holds as it starts, once `release` is called. */
+    holdRead: () => {
+      const reached = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+      holding = { reached: reached.resolve, released: released.promise };
+      return { reached: reached.promise, release: released.resolve };
+    },
     current: () => current.worktreeCommit,
     runtime: () => runtime,
     failure: () => runtime.journal.attachment('attachment')?.attachment.failure ?? null,
@@ -291,4 +326,133 @@ test('a version whose download fails is retried with the version, not forgotten 
   await git(machines.checkout, 'config', '--rename-section', 'url./nowhere', `url.${cloud}`);
   await machines.pass(120, () => machines.failure() === null);
   expect(await machines.read('menu.txt')).toBe('bread and buns\n');
+}, 60_000);
+
+/** Mina edits the menu here while the cloud holds new prices this machine has not heard of, and changes the prices too
+ * while the cloud's merge of her menu is on its way back: this machine refuses that merge. */
+async function refusingMerge() {
+  const machines = await twoMachines();
+  await writeFile(join(machines.other, 'prices.txt'), 'two\n');
+  await machines.version();
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  machines.whileSending(() => writeFile(join(machines.checkout, 'prices.txt'), 'three\n'));
+  await machines.edited('menu.txt');
+  await machines.pass(60, () => machines.failure() !== null);
+  expect(machines.failure()).toMatchObject({ operation: 'sync', message: expect.stringContaining('prices.txt') });
+  return machines;
+}
+
+test('an edit made while the cloud\'s merge comes back is sent, and stops nothing', async () => {
+  const machines = await refusingMerge();
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only cakes\n');
+  await machines.edited('menu.txt');
+  await machines.pass(60, () => machines.failure() === null);
+  expect(machines.failure()).toBeNull();
+  expect(await machines.read('menu.txt')).toBe('only cakes\n');
+  // Both prices are there, for a person to choose from.
+  const prices = await machines.read('prices.txt');
+  expect(prices).toContain('two\n');
+  expect(prices).toContain('three\n');
+  expect(await git(machines.other, 'show', `${machines.current()}:menu.txt`)).toBe('only cakes');
+  expect(`${await git(machines.other, 'show', `${machines.current()}:prices.txt`)}\n`).toBe(prices);
+}, 60_000);
+
+test('a version offered while the cloud\'s merge of an edit is refused is installed once the checkout takes it', async () => {
+  const machines = await refusing();
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  await machines.edited('menu.txt');
+  await machines.pass(60, () => machines.current() !== machines.refused && machines.tries.includes(machines.current()));
+  await writeFile(join(machines.other, 'hours.txt'), 'nine to five\n');
+  await git(machines.other, 'add', '.');
+  const newest = (await machines.version()).worktreeCommit;
+  await machines.refresh();
+  expect(machines.failure()).toMatchObject({ operation: 'sync' });
+  await writeFile(join(machines.checkout, 'prices.txt'), 'one\n');
+  await machines.edited('prices.txt');
+  await machines.pass(60, () => machines.failure() === null);
+  expect(machines.failure()).toBeNull();
+  expect(await machines.read('hours.txt')).toBe('nine to five\n');
+  expect(await machines.read('prices.txt')).toBe('two\n');
+  expect(await machines.read('menu.txt')).toBe('only buns\n');
+  expect((await machines.reported(report => report.executionObservation.materializedCommit === newest)).failure).toBeNull();
+}, 60_000);
+
+test('a read of the assignments answered after a newer version was refused neither clears that nor stops its retries', async () => {
+  const machines = await twoMachines();
+  const held = machines.holdRead();
+  const connected = machines.runtime().sync();
+  await held.reached;
+  await writeFile(join(machines.checkout, 'prices.txt'), 'local\n');
+  await git(machines.checkout, 'update-index', '--assume-unchanged', 'prices.txt');
+  await writeFile(join(machines.other, 'prices.txt'), 'two\n');
+  await machines.version();
+  await machines.refresh();
+  const { since } = machines.failure() ?? {};
+  expect(since).toBeString();
+  held.release();
+  await machines.clock.until(connected, 20_000);
+  expect(machines.failure()).toMatchObject({ operation: 'sync', since });
+  await writeFile(join(machines.checkout, 'prices.txt'), 'one\n');
+  await machines.pass(30, () => machines.failure() === null);
+  expect(await machines.read('prices.txt')).toBe('two\n');
+}, 60_000);
+
+test('a read of the assignments answered after a base branch update never puts the files from before it back', async () => {
+  const machines = await twoMachines();
+  const held = machines.holdRead();
+  const connected = machines.runtime().sync();
+  await held.reached;
+  await writeFile(join(machines.other, 'prices.txt'), 'two\n');
+  const update = await machines.baseUpdate();
+  await machines.refresh();
+  expect(await machines.read('prices.txt')).toBe('two\n');
+  held.release();
+  await machines.clock.until(connected, 20_000);
+  expect(await machines.read('prices.txt')).toBe('two\n');
+  expect(await git(machines.checkout, 'rev-parse', 'HEAD')).toBe(update.worktreeCommit);
+}, 60_000);
+
+test('a large file whose contents could not be downloaded holds nothing else back, is named, and is filled in by Sync now', async () => {
+  const machines = await twoMachines();
+  const contents = 'A photo of the shop front';
+  const oid = new Bun.CryptoHasher('sha256').update(contents).digest('hex');
+  await writeFile(join(machines.other, 'front.jpg'), `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${contents.length}\n`);
+  await writeFile(join(machines.other, 'menu.txt'), 'bread and buns\n');
+  await git(machines.other, 'add', '.');
+  const version = await machines.version();
+  await machines.refresh();
+  expect(await machines.read('menu.txt')).toBe('bread and buns\n');
+  const { since } = machines.failure() ?? {};
+  expect(machines.failure()).toMatchObject({ operation: 'sync', message: 'A large file holds only a Git LFS pointer on this machine, because the contents could not be downloaded: front.jpg. Retry sync to try again.' });
+  expect((await machines.reported(report => report.executionObservation.materializedCommit === version.worktreeCommit)).cache?.syncProblem).toContain('front.jpg');
+  // Still said after a command's own sync and a restart.
+  await machines.bash();
+  expect(machines.failure()).toMatchObject({ since });
+  await machines.restart();
+  expect(machines.failure()?.message).toContain('front.jpg');
+  const object = join(machines.checkout, '.git', 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4));
+  await mkdir(object, { recursive: true });
+  await writeFile(join(object, oid), contents);
+  await machines.syncNow();
+  expect(await machines.read('front.jpg')).toBe(contents);
+  expect(machines.failure()).toBeNull();
+  expect(machines.sent).toEqual([]);
+}, 60_000);
+
+test('edits made while sending had stopped follow the snapshot the cloud then accepts', async () => {
+  const machines = await twoMachines();
+  machines.accepting(false);
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  await machines.edited('menu.txt');
+  await machines.pass(60, () => machines.failure() !== null);
+  // Held back during a wait, then dropped as the attempts run out.
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only cakes\n');
+  await machines.edited('menu.txt');
+  await machines.pass(120, () => machines.failure()?.message.includes('after 8 attempts') === true);
+  machines.accepting(true);
+  // A reconnect, not an edit.
+  await machines.clock.until(machines.runtime().sync(), 20_000);
+  await machines.pass(10);
+  expect(machines.failure()).toBeNull();
+  expect(await git(machines.checkout, 'show', `${machines.current()}:menu.txt`)).toBe('only cakes');
 }, 60_000);

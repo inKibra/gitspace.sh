@@ -17,7 +17,7 @@ import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
 import { daemonClientForProject } from '@gitspace/supervisor';
-import { checkoutGitLfs, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
+import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
 import { coalesced } from './coalesced.js';
 import { originCachePath } from './project-lifecycle.js';
@@ -47,6 +47,8 @@ const CLOSE_GRACE_MS = 30_000;
 const ATTACH_RETRY_FIRST_MS = 15_000;
 const ATTACH_RETRY_MAX_MS = 15 * 60_000;
 const ATTACH_RETRY_ATTEMPTS = 8;
+/** LFS files without their contents that a checkout's problem names; the rest are counted. */
+const POINTER_FILES_NAMED = 5;
 /** The first wait before retrying a failed sync, and the longest it doubles to. */
 const SYNC_RETRY_FIRST_MS = 5_000;
 const SYNC_RETRY_MAX_MS = 300_000;
@@ -124,12 +126,19 @@ export async function createMachineExecutor(options: {
   const tmpTrashRoot = join(workspaceTmpRoot, '.trash');
   const trashReaper = createTrashReaper([checkoutTrashRoot, tmpTrashRoot], { signal: stopping.signal });
   trashReaper.kick();
+  /** Assignment reads and snapshot publications are numbered as they start (`order`), and each assignment read by its
+   * read's number: what a read answers can arrive after what a later one found. */
+  let order = 0;
+  const readOrder = new WeakMap<RuntimeAssignment, number>();
   /** The machine's assignments, or one workspace's; a read past its deadline fails naming what it read. */
-  const readAssignments = (workspace: WorkspaceIdentity | null) => {
+  const readAssignments = async (workspace: WorkspaceIdentity | null) => {
     const ms = workspace ? deadlines.workspace : deadlines.machine;
     const what = workspace ? `the assignments of workspace ${workspace.workspaceId}` : 'the machine\'s assignments';
-    return options.cloud.call('runtime.assignments', { machineId: options.machineId, ...(workspace ? { workspace } : {}) }, RuntimeAssignmentsResultSchema,
+    const started = ++order;
+    const read = await options.cloud.call('runtime.assignments', { machineId: options.machineId, ...(workspace ? { workspace } : {}) }, RuntimeAssignmentsResultSchema,
       AbortSignal.any([stopping.signal, timeoutSignal(ms, `Reading ${what} timed out after ${ms / 1000} s`)]));
+    for (const assignment of read.assignments) readOrder.set(assignment, started);
+    return read;
   };
   const snapshots = new Database(join(directory, 'snapshots.sqlite'));
   snapshots.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS snapshots (attachment TEXT PRIMARY KEY, revision INTEGER NOT NULL, pending TEXT, committed TEXT, pending_install TEXT)');
@@ -168,6 +177,12 @@ export async function createMachineExecutor(options: {
     synced(local);
     return true;
   };
+  /** Makes `sent`, a snapshot the cloud holds, what this repository's next changes are sent on. The cloud merged it into a
+   * version the checkout does not take, so that version is installed over it like any other, once it can be. */
+  const sendFrom = async (target: CheckoutRepository, key: string, sent: GitIntermediateCheckpoint) => {
+    snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=NULL, committed=? WHERE attachment=?').run(JSON.stringify(sent), key);
+    await saveGitCacheBase(target.root, sent);
+  };
   const captures = new Map<string, IncrementalGitSnapshots>();
   const captureAborts = new Map<string, AbortController>();
   /** Stops a capture stream without waiting for it, since a stuck upload never settles: what it has in flight can no
@@ -202,6 +217,8 @@ export async function createMachineExecutor(options: {
    * the cloud, or `sync`, the cloud's do not reach it. Each stands until that direction works again: a checkout that can
    * send but not receive is still behind, and one repository working says nothing of another. */
   const syncFailures = { publish: new Map<string, RuntimeAttachmentFailure>(), sync: new Map<string, RuntimeAttachmentFailure>() };
+  /** Each repository whose cloud version is installed except for LFS files that could not be downloaded. */
+  const pointerFailures = new Map<string, RuntimeAttachmentFailure>();
   for (const local of journal.attachments()) {
     const { failure, state } = local.attachment;
     if (state === 'detached' || !failure || (failure.operation !== 'sync' && failure.operation !== 'publish')) continue;
@@ -210,15 +227,22 @@ export async function createMachineExecutor(options: {
     const target = targets.find(item => extraRepoId(local, item) !== undefined && failure.message.startsWith(`${item.repo.path}: `)) ?? targets[0];
     if (target) syncFailures[failure.operation].set(keyOf(local.attachment, extraRepoId(local, target)), failure);
   }
-  /** Each repository's newest cloud version that failed to install here: its retries install it. `stamp`: the checkout
-   * that refused it (`readGitCheckpointInputStamp`), null when something else failed, such as its download. */
+  /** Each repository's newest cloud version known here, installed or not, and the `order` of the read or publication that
+   * told of it: every attempt installs it. */
+  const newest = new Map<string, { version: GitIntermediateCheckpoint; order: number }>();
+  /** Notes a version told of by the read or publication numbered `told`, unless a later one told of another. */
+  const learn = (key: string, version: GitIntermediateCheckpoint, told: number) => {
+    if ((newest.get(key)?.order ?? 0) <= told) newest.set(key, { version, order: told });
+  };
+  /** Each repository's last cloud version that failed to install here. `stamp`: the checkout that refused it
+   * (`readGitCheckpointInputStamp`), null when something else failed, such as its download. */
   const unapplied = new Map<string, { version: GitIntermediateCheckpoint; stamp: string | null }>();
   /** Puts on the attachment what keeps it out of step, or nothing once nothing does. Other operations' failures stay. */
   const showSyncFailure = ({ attachmentId, generation }: RuntimeAttachment) => {
     const local = journal.attachment(attachmentId);
     if (local?.attachment.generation !== generation) return;
     const keys = checkpointRepositories(local).map(target => keyOf(local.attachment, extraRepoId(local, target)));
-    const failure = [syncFailures.sync, syncFailures.publish].flatMap(failures => keys.flatMap(key => failures.get(key) ?? []))[0];
+    const failure = [syncFailures.sync, syncFailures.publish, pointerFailures].flatMap(failures => keys.flatMap(key => failures.get(key) ?? []))[0];
     const operation = local.attachment.failure?.operation;
     if (failure === undefined && operation !== 'sync' && operation !== 'publish') return;
     const updated = { ...local, attachment: { ...local.attachment, failure: failure ?? null } };
@@ -238,8 +262,11 @@ export async function createMachineExecutor(options: {
     showSyncFailure(local.attachment);
     return new RecordedSyncFailure(operation, error);
   };
-  /** One repository holds the newest cloud version it was offered. */
-  const received = (local: LocalAttachment, key: string) => {
+  /** One repository holds `version`. What keeps the newest one out stands unless `version` includes it. */
+  const received = async (local: LocalAttachment, target: CheckoutRepository, key: string, version: GitIntermediateCheckpoint | null) => {
+    const behind = unapplied.get(key)?.version, known = newest.get(key)?.version;
+    if (version && behind && known && behind.worktreeCommit === known.worktreeCommit && known.worktreeCommit !== version.worktreeCommit
+      && !await gitCheckpointIncludes(target.root, version, known).catch(() => false)) return;
     unapplied.delete(key);
     if (syncFailures.sync.delete(key)) showSyncFailure(local.attachment);
   };
@@ -255,7 +282,7 @@ export async function createMachineExecutor(options: {
       unapplied.set(key, { version, stamp });
       throw recordSyncFailure(local, target, 'sync', error);
     }
-    received(local, key);
+    await received(local, target, key, version);
     return installed;
   };
   /** Whether the checkout refused `version` and nothing has changed since, so another try would be refused the same way. */
@@ -336,17 +363,24 @@ export async function createMachineExecutor(options: {
           binding, repositoryPath: target.root, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: committed?.headCommit ?? null, watch: { signal: streamSignal },
         }),
         commit: async (checkpoint, base) => {
+          const started = ++order;
           const accepted = await options.commitSnapshot(local, checkpoint, base, AbortSignal.any([streamSignal, timeoutSignal(SNAPSHOT_COMMIT_MS, `The cloud did not commit the snapshot within ${duration(SNAPSHOT_COMMIT_MS)}`)]), repoId);
+          // The cloud merged this into its version of the moment, which every version told of before is part of.
+          learn(key, accepted, started);
+          // The changes arrived: installing what they were merged into has its own attempts.
+          snapshots.query('UPDATE sync_failures SET failures=0 WHERE attachment=?').run(key);
           if (accepted.worktreeCommit !== checkpoint.worktreeCommit) {
-            // Persist the accepted merge target BEFORE installing: if install is aborted or fails, leave pending_install
-            // armed rather than rolling committed back to the superseded checkpoint (cloud-machine-sync.qnt Fix 4).
+            // Journaled before the install, so one a stopped process leaves half way is finished (`drainPendingInstall`).
             snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=? WHERE attachment=?').run(JSON.stringify({ from: checkpoint, target: accepted }), key);
-            await receive(local, target, accepted, () => install(local, checkpoint, accepted, false, streamSignal, target));
+            try { await receive(local, target, accepted, () => install(local, checkpoint, accepted, false, streamSignal, target)); }
+            catch (error) {
+              if (!streamSignal.aborted) await sendFrom(target, key, checkpoint);
+              throw error;
+            }
           }
           snapshots.query('UPDATE snapshots SET pending=NULL, pending_install=NULL, committed=? WHERE attachment=?').run(JSON.stringify(accepted), key);
           await saveGitCacheBase(target.root, accepted);
-          // The cloud merged this into its version of the moment, which every version offered before it is part of.
-          received(local, key);
+          await received(local, target, key, accepted);
           synced(local);
           return accepted;
         },
@@ -377,25 +411,59 @@ export async function createMachineExecutor(options: {
       throw recordSyncFailure(local, target, 'publish', error);
     }
   };
+  /** Says which files of a repository hold only their LFS pointer. With `held`, the version the checkout holds, they are
+   * downloaded first. */
+  const showPointerFiles = async (local: LocalAttachment, target: CheckoutRepository, key: string, held?: GitIntermediateCheckpoint, signal?: AbortSignal) => {
+    let paths = await gitLfsPointerFiles(target.root);
+    if (paths.length && held) {
+      await hydrateGitLfs(target.root, [held.worktreeCommit], held.lfs, await lfs?.read(local, target), signal);
+      paths = await checkoutGitLfs(target.root, held.worktreeCommit, held.lfs?.heldBack.map(item => item.path) ?? [], signal);
+    }
+    if (!paths.length) {
+      if (pointerFailures.delete(key)) showSyncFailure(local.attachment);
+      return;
+    }
+    const named = paths.slice(0, POINTER_FILES_NAMED).map(path => workspacePathOf(target.repo, path)).join(', ');
+    const text = `${paths.length === 1 ? 'A large file holds' : `${paths.length} large files hold`} only a Git LFS pointer on this machine, because the contents could not be downloaded: ${named}${paths.length > POINTER_FILES_NAMED ? ` and ${paths.length - POINTER_FILES_NAMED} more` : ''}. Retry sync to try again.`.slice(0, 2000);
+    const before = pointerFailures.get(key);
+    if (before?.message === text) return;
+    const at = new Date().toISOString();
+    const failure: RuntimeAttachmentFailure = { operation: 'sync', message: text, at, since: before?.since ?? at };
+    pointerFailures.set(key, failure);
+    logFailure(local.attachment.attachmentId, failure, text);
+    showSyncFailure(local.attachment);
+  };
   const reconciling = new Map<string, Promise<void>>();
   /** Per followed repository of a checkout (its journal key), its automatic attempts: `failed` schedules the next after a
    * failure and returns the failure to report, `waiting` says whether one is scheduled, and `succeeded` ends the wait. */
   const retries = new Map<string, { failed(error: unknown): unknown; waiting(): boolean; succeeded(): void }>();
-  /** Publishes one repository's local changes, then applies a newer cloud version of it. One reconciliation per
-   * repository of a checkout runs at a time, and each repository's runs apart from the others'. `signal` ending stops
-   * the capture and the cloud version's download. */
-  const reconcile = (local: LocalAttachment, incoming?: GitIntermediateCheckpoint | null, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local), immediate = false): Promise<void> => {
+  /** Publishes one repository's local changes, then applies a cloud version of it: `incoming`, or the newest known
+   * (`'newest'`), which also stands in for an `incoming` it includes. One reconciliation per repository of a checkout runs
+   * at a time, and each repository's runs apart from the others'. `signal` ending stops the capture and the cloud
+   * version's download. */
+  const reconcile = (local: LocalAttachment, incoming?: GitIntermediateCheckpoint | 'newest' | null, signal?: AbortSignal, target: CheckoutRepository = checkpointRepository(local), immediate = false): Promise<void> => {
     const key = keyOf(local.attachment, extraRepoId(local, target));
     const prior = reconciling.get(key) ?? Promise.resolve();
     const run = prior.catch(() => {}).then(async () => {
       const base = snapshotRow(key);
-      if (!base?.committed && !base?.pending && !base?.pending_install && incoming) throw new Error('Cache reconciliation requires its durable applied base');
-      // Drain any interrupted post-merge install before capturing so we never upload against a superseded base.
-      const interrupted = pendingInstallOf(key)?.target;
-      if (interrupted) await receive(local, target, interrupted, () => drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target));
-      // An offer can be older than a version that failed to install (a command's, sent before the cloud moved on).
-      const behind = unapplied.get(key)?.version;
-      const version = incoming && behind && await gitCheckpointIncludes(target.root, behind, incoming).catch(() => false) ? behind : incoming;
+      const known = newest.get(key)?.version;
+      let version = incoming === 'newest' ? known : incoming ?? undefined;
+      if (!base?.committed && !base?.pending && !base?.pending_install && version) throw new Error('Cache reconciliation requires its durable applied base');
+      // A merge whose install a stopped process or a deadline cut short is finished before anything is sent, so a capture
+      // of its files is never taken for changes made here.
+      const interrupted = pendingInstallOf(key);
+      if (interrupted) {
+        try { await receive(local, target, interrupted.target, () => drainPendingInstall(local, key, signal ?? timeoutSignal(publishMs, 'Completing pending snapshot install timed out'), target)); }
+        catch (error) {
+          if (stopping.signal.aborted || (unapplied.get(key)?.stamp ?? null) === null) throw error;
+          await sendFrom(target, key, interrupted.from);
+          version ??= interrupted.target;
+        }
+      }
+      if (version && version.worktreeCommit !== known?.worktreeCommit) {
+        if (known && await gitCheckpointIncludes(target.root, known, version).catch(() => false)) version = known;
+        else newest.set(key, { version, order: newest.get(key)?.order ?? 0 });
+      }
       const before = committedOf(key);
       /** Installs `taken` over `from`; false when the checkout already includes it. */
       const take = async (from: GitIntermediateCheckpoint, taken: GitIntermediateCheckpoint) => {
@@ -405,17 +473,23 @@ export async function createMachineExecutor(options: {
         return true;
       };
       let accepted: GitIntermediateCheckpoint | null;
-      try { accepted = await capture(local, signal, target, immediate); }
-      catch (error) {
+      try {
+        // A snapshot the cloud had not accepted is sent as it was taken; what changed since is sent after it.
+        const resending = Boolean(snapshotRow(key)?.pending);
+        accepted = await capture(local, signal, target, immediate);
+        if (resending) accepted = await capture(local, signal, target, immediate);
+      } catch (error) {
         // Local changes the cloud refuses (an oversized file) never reached it, so they must not keep cloud changes out:
-        if (version && before && artifactsPublicationRejection(error)) await take(before, version);
+        const held = committedOf(key);
+        if (version && held && artifactsPublicationRejection(error)) await take(held, version);
         throw error;
       }
       // Only a no-op capture may apply the incoming tip; a publication already merged inside the cloud.
       if (version && accepted && before?.worktreeCommit === accepted.worktreeCommit) {
-        if (version.worktreeCommit === accepted.worktreeCommit) received(local, key);
+        if (version.worktreeCommit === accepted.worktreeCommit) await received(local, target, key, accepted);
         else if (await take(accepted, version)) synced(local);
       }
+      await showPointerFiles(local, target, key, version && version.worktreeCommit === before?.worktreeCommit ? version : undefined, signal);
     });
     reconciling.set(key, run);
     // A pass that only sent leaves a checkout still behind to its retries.
@@ -429,7 +503,7 @@ export async function createMachineExecutor(options: {
   /** Publishes local edits shortly after a repository of the checkout changes. A failed sync is retried after 5 s,
    * doubling to 5 minutes, for `SYNC_RETRY_ATTEMPTS` attempts counted across restarts: a failing cloud sees one attempt
    * per wait, not one per edit, a checkout nobody edits is still retried, and one that keeps failing stops waking the
-   * workspace. An attempt sends, then installs the cloud version that failed to install (`unapplied`). While sending
+   * workspace. An attempt sends, then installs the newest cloud version known (`newest`). While sending
    * fails, edits during a wait are held back and captured once a sync succeeds (a retry first re-sends the snapshot
    * the cloud has not accepted); an edit after sync stopped starts it again. A checkout state no retry can change waits
    * for an edit. Each repository is watched, counted and retried on its own, so one failing leaves the others syncing. */
@@ -443,7 +517,7 @@ export async function createMachineExecutor(options: {
       const attempt = () => {
         const current = journal.attachment(local.attachment.attachmentId);
         if (stopping.signal.aborted || current?.attachment.state !== 'ready') return;
-        void reconcile(current, unapplied.get(key)?.version, undefined, target).catch(error => {
+        void reconcile(current, 'newest', undefined, target).catch(error => {
           if (artifactsPublicationRejection(error) || stopping.signal.aborted) return;
           if (!(error instanceof RecordedSyncFailure)) console.error('[runtime-cache]', message(error));
           failed(error);
@@ -518,18 +592,18 @@ export async function createMachineExecutor(options: {
     const outcomes = await Promise.allSettled(targets.map(async target => {
       const key = keyOf(local.attachment, extraRepoId(local, target));
       const applied = committedOf(key);
-      const incoming = offered ? offerOf(offered, local, target).cloud : unapplied.get(key)?.version;
-      const newer = incoming && applied && applied.worktreeCommit !== incoming.worktreeCommit ? incoming : undefined;
+      const offer = offered && offerOf(offered, local, target).cloud;
+      if (offered && offer) learn(key, offer, readOrder.get(offered) ?? 0);
+      const version = newest.get(key)?.version;
+      const newer = version && applied && applied.worktreeCommit !== version.worktreeCommit ? version : undefined;
       // A cloud version not offered before is a new event; one offered again (every relay connection re-reads it while
       // local changes keep it from applying) is not.
       if (newer) snapshots.query('INSERT INTO sync_failures (attachment, failures, incoming) VALUES (?, 0, ?) ON CONFLICT (attachment) DO UPDATE SET failures=0, incoming=excluded.incoming WHERE incoming IS NOT excluded.incoming').run(key, newer.worktreeCommit);
-      const interrupted = pendingInstallOf(key)?.target;
-      if (offered && !newer && !interrupted) received(local, key);
+      if (offered && !newer && !pendingInstallOf(key)) await received(local, target, key, applied);
       // A version this checkout refused waits for its scheduled attempts, or for the checkout to change.
-      const refused = await stillRefused(target, key, interrupted ?? newer);
-      if (refused && interrupted) return;
+      const refused = await stillRefused(target, key, newer);
       try {
-        await reconcile(local, refused ? undefined : newer, undefined, target);
+        await reconcile(local, refused ? undefined : 'newest', undefined, target);
       } catch (error) {
         // Retried like a failed edit sync, so a checkout nobody edits does not keep a failure until its next edit.
         throw stopping.signal.aborted ? error : retries.get(key)?.failed(error) ?? error;
@@ -735,7 +809,6 @@ export async function createMachineExecutor(options: {
             const deadline = AbortSignal.any([stopping.signal, timeoutSignal(15_000, 'Post-bash sync timed out')]);
             await Promise.all(checkpointRepositories(local).map(async target => {
               const key = keyOf(local.attachment, extraRepoId(local, target));
-              if (await stillRefused(target, key, pendingInstallOf(key)?.target)) return;
               await reconcile(local, undefined, deadline, target, true).catch(fenceFailed(key, '[runtime-bash-postsync]'));
             }));
           }
@@ -858,6 +931,8 @@ export async function createMachineExecutor(options: {
       await captures.get(key)?.settle().catch(() => {});
       captures.delete(key);
       unapplied.delete(key);
+      newest.delete(key);
+      pointerFailures.delete(key);
       syncFailures.publish.delete(key);
       syncFailures.sync.delete(key);
     }
@@ -1151,7 +1226,11 @@ export async function createMachineExecutor(options: {
         // phase this attempt has passed or runs again, and this attempt records its own.
         clearMaterializeFailure(attachment);
         enter('sending the checkout\'s changes and applying the cloud version');
-        for (const target of targets) await reconcile(prepared, offerOf(assignment, prepared, target).cloud, prepareSignal, target);
+        for (const target of targets) {
+          const { cloud } = offerOf(assignment, prepared, target);
+          if (cloud) learn(keyOf(attachment, extraRepoId(prepared, target)), cloud, readOrder.get(assignment) ?? 0);
+          await reconcile(prepared, cloud && 'newest', prepareSignal, target);
+        }
         enter('running setup');
         // Setup scripts record their own results; a failed script never blocks the checkout.
         await options.prepareAttachment(prepared, prepareSignal, async step => {

@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { streamBytes, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
 import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-machine';
 import { anonymousLfsEndpoint, downloadAnonymousObject, downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
@@ -371,8 +372,18 @@ export async function restoredGitLfsPaths(root: string, worktreeCommit: string, 
   return [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** A local-only tree for patch preimages; hydrated payloads are never checkpoint parents. */
-export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[], signal?: AbortSignal): Promise<string> {
+/** Whether the file at `path` is the pointer of `object` itself. */
+async function holdsPointer(root: string, path: string, object: GitLfsObject): Promise<boolean> {
+  const file = resolve(root, path);
+  const entry = await lstat(file).catch(() => null);
+  if (!entry?.isFile() || entry.size > 1024) return false;
+  const pointer = parseGitLfsPointer(await readFile(file));
+  return pointer?.oid === object.oid && pointer.size === object.size;
+}
+
+/** A local-only tree for patch preimages; hydrated payloads are never checkpoint parents. `standing`: the tree describes
+ * the files now on disk, so one left as its pointer is that pointer, whether or not its payload has arrived since. */
+export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[], standing: boolean, signal?: AbortSignal): Promise<string> {
   const run = (at: string, args: string[], env?: Record<string, string>) => git(at, args, env, undefined, signal);
   const entries = await tree(root, ref, signal);
   const other = await tree(root, otherRef, signal);
@@ -385,7 +396,7 @@ export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: st
       const object = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
       if (!object) continue;
       const payload = await cached(root, object, signal);
-      if (!payload) continue;
+      if (!payload || (standing && await holdsPointer(root, path, object))) continue;
       const oid = text(await run(root, ['hash-object', '-w', '--no-filters', '--', payload])).trim();
       await run(root, ['update-index', '--add', '--cacheinfo', entry.mode, oid, path], env);
     }
@@ -393,8 +404,8 @@ export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: st
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
-/** Replaces committed LFS pointers in the worktree with their cached payloads; paths whose objects are missing stay
- * untouched as their pointer files and are returned so callers can surface a non-fatal warning. */
+/** Replaces committed LFS pointers in the worktree with their cached payloads. Paths whose objects are missing stay
+ * their pointer files: they are returned, and listed (`gitLfsPointerFiles`) until a later call replaces them. */
 export async function checkoutGitLfs(root: string, ref: string, protectedPaths?: readonly string[], signal?: AbortSignal): Promise<string[]> {
   await requireGitLfs();
   const written: Array<{ path: string; oid: string }> = [];
@@ -419,7 +430,23 @@ export async function checkoutGitLfs(root: string, ref: string, protectedPaths?:
     written.push({ path, oid: entry.oid });
   }
   await refreshIndexStat(root, written, signal);
-  return leftAsPointers;
+  return gitLfsPointerFiles(root, leftAsPointers);
+}
+
+/** The files of the checkout that hold their LFS pointer because its object could not be downloaded; `left` replaces the
+ * list. */
+export async function gitLfsPointerFiles(root: string, left?: string[]): Promise<string[]> {
+  const list = resolve(root, text(await git(root, ['rev-parse', '--git-path', 'gitspace-lfs-pointers.json'])).trim());
+  if (left) {
+    if (left.length) await writeFile(list, JSON.stringify(left));
+    else await rm(list, { force: true });
+    return left;
+  }
+  try { return z.string().array().parse(JSON.parse(await readFile(list, 'utf8'))); }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  }
 }
 
 /** Writing an LFS payload over its pointer leaves the index's stat for the pointer, and git reports a file whose size

@@ -234,9 +234,8 @@ module cloud_machine_sync_buggy {
     }
   }
 
-  // BUG 4 (runtime-executor.ts:232): When install(checkpoint -> accepted) fails/aborts,
-  // machine sets committed = checkpoint (leaving committed < accepted = cloudVer) and
-  // keeps disk at pre-merge checkpoint, so the next capture diffs against superseded base!
+  // BUG 4: when install(checkpoint -> accepted) fails, the next capture diffs against the version held before the
+  // checkpoint. Sending from the checkpoint itself has no such conflict: the cloud holds it (checkout-sync.qnt).
   action installAbortRollback = all {
     scenario == "install_abort",
     installInFlight,
@@ -361,8 +360,9 @@ module cloud_machine_sync_fixed {
   var machineDirty: bool
   var pendingNotice: int
 
-  // FIX 4: Track pendingInstall target separately; NEVER roll committed back behind an accepted merge,
-  // and refuse to capture/upload a stale base while pendingInstall > 0 — retry install first!
+  // FIX 4: The accepted merge is recorded before it is installed, and committed never goes back to the version held
+  // before the checkpoint. This model retries the install until it works; the executor sends from the checkpoint once
+  // the install fails (`sendFrom`), which checkout-sync.qnt covers with refusals, late reads and restarts.
   var pendingInstallVer: int
 
   var agentStep: int

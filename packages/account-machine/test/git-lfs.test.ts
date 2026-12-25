@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { collectBytes, confirmGitLfsObjects, GitLfsObjectSchema, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, IncrementalGitSnapshots, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
-import { checkoutGitLfs, hydrateGitLfs, restoredGitLfsPaths } from '../src/git-lfs.js';
+import { checkoutGitLfs, gitLfsPointerFiles, hydrateGitLfs, restoredGitLfsPaths } from '../src/git-lfs.js';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { committedLfsInventory } from '../src/git-lfs-inventory.js';
 const fetchImplementation = (implementation: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) => Object.assign(implementation, { preconnect: fetch.preconnect });
@@ -38,6 +38,33 @@ function fixture() {
   const capture = (revision: number) => createGitIntermediateCheckpoint({ repositoryPath: root, spaceId: 'space', revision, lfs });
   return { root, base, pointer, lfs, uploads, objects, capture };
 }
+
+it('a file left as its pointer takes its next version, and its contents once they can be downloaded', async () => {
+  const f = fixture();
+  const base = await f.capture(1);
+  const target = mkdtempSync(join(tmpdir(), 'gitspace-lfs-cache-')); roots.push(target);
+  git(target, 'init', '-b', 'main');
+  git(target, 'fetch', f.root, `${base.checkpointRef}:${base.checkpointRef}`);
+  await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint: base, branch: 'main', lfs: f.lfs });
+  const version = async (payload: string, revision: number) => {
+    writeFileSync(join(f.root, 'asset.bin'), f.pointer(payload).text);
+    git(f.root, 'add', 'asset.bin'); git(f.root, 'commit', '-m', payload);
+    const checkpoint = await f.capture(revision);
+    git(target, 'fetch', f.root, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
+    return checkpoint;
+  };
+  const disk = () => readFileSync(join(target, 'asset.bin'), 'utf8');
+  const second = await version('second payload', 2);
+  await applyGitCacheCheckpoint({ repositoryPath: target, previous: base, checkpoint: second, lfs: { ...f.lfs, store: { has: async () => false, get: async () => null } } });
+  expect(disk()).toStartWith('version https://git-lfs');
+  expect(await gitLfsPointerFiles(target)).toEqual(['asset.bin']);
+  // The pointer is what the version holds, not a change made here.
+  expect((await createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'cache', revision: 3, lfs: f.lfs })).worktreeTree).toBe(second.worktreeTree);
+  const third = await version('third payload', 4);
+  await applyGitCacheCheckpoint({ repositoryPath: target, previous: second, checkpoint: third, lfs: f.lfs });
+  expect(disk()).toBe('third payload');
+  expect(await gitLfsPointerFiles(target)).toEqual([]);
+}, 30_000);
 
 it('applies committed LFS deltas to hydrated caches without replacing later held-back bytes', async () => {
   const f = fixture();
