@@ -58,21 +58,13 @@ export async function mailChanged(env: Env, projectId: string, workspaceId: stri
   await notifyBrowsers(env, [{ project: projectId, workspace: workspaceId, resource: 'mail', version: Date.now() }]);
 }
 
-/** Immediate archive/delete teardown: close all active workspace addresses and purge DO SQLite + R2 blobs. An install
- * without a mail domain has no mailbox to end, so its archives start no mail object. */
+/** Ends an archived or deleted workspace's mailbox: its addresses close, then its mail and files are deleted. Throws when
+ * either fails, for its caller to try again; done twice, it changes nothing. An install without a mail domain has no
+ * mailbox to end, so its archives start no mail object. */
 export async function retireWorkspaceMailbox(env: Env, projectId: string, workspaceId: string): Promise<void> {
   if (!inboundDomainOf(env)) return;
-  try {
-    await accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID).closeWorkspace(projectId, workspaceId);
-  } catch (error) {
-    console.warn('[mail-gc] closeWorkspace failed:', error instanceof Error ? error.message : String(error));
-  }
-  try {
-    const mb = accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId));
-    await mb.purgeWorkspace();
-  } catch (error) {
-    console.warn('[mail-gc] purgeWorkspace failed:', error instanceof Error ? error.message : String(error));
-  }
+  await acrossRelease(() => accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID).closeWorkspace(projectId, workspaceId));
+  await acrossRelease(() => accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId)).purgeWorkspace());
 }
 
 /** Cloudflare / Cell `email(message, env)` handler for account-worker. */

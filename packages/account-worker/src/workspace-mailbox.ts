@@ -299,38 +299,37 @@ export class WorkspaceMailboxDO extends BudgetedDurableObject {
     return entry;
   }
 
+  /** The newest messages every given filter matches. */
   async listMessages(input: {
     folder?: MailFolder;
     addressId?: string;
+    /** Whom it was sent to, the whole address. */
+    address?: string;
     tag?: string;
+    from?: string;
+    subject?: string;
+    /** In the subject, sender, recipient, tag or snippet. */
     query?: string;
     since?: string;
     limit?: number;
   }): Promise<MailMessageSummary[]> {
-    const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
-    const rows = input.folder
-      ? this.rows<MessageRow>('SELECT * FROM mail_messages WHERE folder=? ORDER BY received_at DESC LIMIT ?', input.folder, limit * 2)
-      : this.rows<MessageRow>('SELECT * FROM mail_messages ORDER BY received_at DESC LIMIT ?', limit * 2);
-    const wantTag = normalizeTag(input.tag);
-    const q = input.query?.trim().toLowerCase() ?? '';
-    const out: MailMessageSummary[] = [];
-    for (const row of rows) {
-      const s = toSummary(row);
-      if (input.addressId && s.addressId !== input.addressId) continue;
-      if (wantTag && (s.tag?.toLowerCase() ?? null) !== wantTag) continue;
-      if (input.since && Date.parse(s.receivedAt) < Date.parse(input.since)) continue;
-      if (q && !(
-        s.subject.toLowerCase().includes(q) ||
-        s.from.toLowerCase().includes(q) ||
-        s.fromName.toLowerCase().includes(q) ||
-        s.to.toLowerCase().includes(q) ||
-        (s.tag?.toLowerCase().includes(q) ?? false) ||
-        s.snippet.toLowerCase().includes(q)
-      )) continue;
-      out.push(s);
-      if (out.length >= limit) break;
+    const where: string[] = [];
+    const values: string[] = [];
+    const match = (sql: string, ...bound: string[]): void => { where.push(sql); values.push(...bound); };
+    if (input.folder) match('folder=?', input.folder);
+    if (input.addressId) match('address_id=?', input.addressId);
+    if (input.address) match('lower(to_addr)=?', input.address.trim().toLowerCase());
+    const tag = normalizeTag(input.tag);
+    if (tag) match('lower(tag)=?', tag);
+    if (input.from?.trim()) match('instr(lower(from_addr),?)>0', input.from.trim().toLowerCase());
+    if (input.subject?.trim()) match('instr(lower(subject),?)>0', input.subject.trim().toLowerCase());
+    const query = input.query?.trim().toLowerCase();
+    if (query) {
+      const columns = ['subject', 'from_addr', 'from_name', 'to_addr', "coalesce(tag,'')", 'snippet'];
+      match(`(${columns.map((column) => `instr(lower(${column}),?)>0`).join(' OR ')})`, ...columns.map(() => query));
     }
-    return out;
+    if (input.since) match('julianday(received_at)>=julianday(?)', input.since);
+    return this.rows<MessageRow>(`SELECT * FROM mail_messages ${where.length ? `WHERE ${where.join(' AND ')} ` : ''}ORDER BY received_at DESC LIMIT ?`, ...values, Math.min(Math.max(input.limit ?? 50, 1), 100)).map(toSummary);
   }
 
   async readMessage(messageId: string, includeRaw = false): Promise<MailMessageDetail | null> {
@@ -414,8 +413,7 @@ export class WorkspaceMailboxDO extends BudgetedDurableObject {
     filter: WaitFilter,
     timeoutMs = 30_000,
   ): Promise<{ matched: MailMessageSummary | null; blocked: MailBlockedEntry[] }> {
-    const existing = await this.listMessages({ folder: 'inbox', addressId: filter.addressId, tag: filter.tag, since: filter.since, limit: 50 });
-    const immediate = existing.find((m) => matchesWaitFilter(m, filter));
+    const [immediate] = await this.listMessages({ ...filter, folder: 'inbox', limit: 1 });
     if (immediate) return { matched: immediate, blocked: [] };
 
     const bounded = Math.min(Math.max(timeoutMs, 500), 60_000);
@@ -430,7 +428,8 @@ export class WorkspaceMailboxDO extends BudgetedDurableObject {
     });
   }
 
-  /** Immediate GC on workspace archive/delete: drop all SQLite rows and delete all R2 raw/attachment objects. */
+  /** Immediate GC on workspace archive/delete: delete all R2 raw/attachment objects, then their SQLite rows, which name
+   * what a failed try has left to delete. */
   async purgeWorkspace(): Promise<{ messagesRemoved: number; blobsRemoved: number }> {
     this.ensureSchema();
     const all = this.rows<MessageRow>('SELECT id, raw_r2_key, attachments_json FROM mail_messages');
@@ -439,14 +438,14 @@ export class WorkspaceMailboxDO extends BudgetedDurableObject {
       if (row.raw_r2_key) keys.push(row.raw_r2_key);
       for (const att of parseJson<StoredAttachment[]>(row.attachments_json, [])) keys.push(att.r2Key);
     }
-    this.ctx.storage.sql.exec('DELETE FROM mail_messages');
-    this.ctx.storage.sql.exec('DELETE FROM mail_blocked');
-    this.ctx.storage.sql.exec('DELETE FROM mail_send_log');
     for (const waiter of [...this.waiters]) {
       this.waiters.delete(waiter);
       waiter.resolve({ matched: null, blocked: waiter.blockedSeen });
     }
-    await this.deleteR2Keys(keys);
+    if (this.env.BLOBS && keys.length) for (let start = 0; start < keys.length; start += 1_000) await this.env.BLOBS.delete(keys.slice(start, start + 1_000));
+    for (const { id } of all) this.ctx.storage.sql.exec('DELETE FROM mail_messages WHERE id=?', id);
+    this.ctx.storage.sql.exec('DELETE FROM mail_blocked');
+    this.ctx.storage.sql.exec('DELETE FROM mail_send_log');
     return { messagesRemoved: all.length, blobsRemoved: keys.length };
   }
 }

@@ -396,21 +396,23 @@ export async function executeSpaceMailTool(
       return { address, supportsPlusTags: true };
     }
     case 'list': {
-      const addresses = args.address ? await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId)) : [];
-      const addressId = args.address ? addresses.find((a) => a.address === bareEmailAddress(args.address!))?.id : undefined;
+      const addressId = args.address ? (await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId))).find((a) => a.address === bareEmailAddress(args.address!))?.id : undefined;
+      if (args.address && addressId === undefined) return { messages: [] };
       const messages = await acrossRelease(() => mailbox.listMessages({
         folder: args.folder ?? 'inbox',
         addressId,
         tag: args.tag,
-        query: args.subject ?? args.from,
+        from: args.from,
+        subject: args.subject,
         since: args.since,
         limit: args.limit ?? 25,
       }));
       return { messages };
     }
     case 'wait': {
-      const addresses = args.address ? await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId)) : [];
-      const addressId = args.address ? addresses.find((a) => a.address === bareEmailAddress(args.address!))?.id : undefined;
+      const addressId = args.address ? (await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId))).find((a) => a.address === bareEmailAddress(args.address!))?.id : undefined;
+      // An address that is not one of this workspace's gets no mail here, and never matches every address's.
+      if (args.address && addressId === undefined) return { timedOut: true, note: `${args.address} is not an address of this workspace` };
       const result = await acrossRelease(() => mailbox.waitForMessage({
         addressId,
         address: args.address,

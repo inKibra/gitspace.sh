@@ -119,6 +119,8 @@ const DIRECTORY_PROBLEM_MAX = 300;
 const RELEASE_RESTART_CHECK_MS = 5_000;
 /** How soon a failed fleet catalog write of this workspace's assignments is tried again. */
 const ASSIGNMENTS_RETRY_MS = 30_000;
+/** How soon ending an archived workspace's mailbox is tried again. */
+const MAILBOX_RETRY_MS = 60_000;
 
 export class SpaceAuthorityDO extends BudgetedDurableObject {
   private readonly changes: LiveChanges;
@@ -179,7 +181,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Issues are Chatter topics (docs/CHATTER-DESIGN.md §5.1): the workspace's own QA items are gone.
     this.ctx.storage.sql.exec('DROP TABLE IF EXISTS runtime_qa_items; DROP TABLE IF EXISTS runtime_qa_moved');
     // Owners of earlier releases have no handler: their wakes would fire forever.
-    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles','space-api')");
+    this.ctx.storage.sql.exec("DELETE FROM runtime_alarms WHERE owner NOT IN ('runtime','lfs','presence','presence-notice','assignments','credit-settles','space-api','mailbox')");
     createCreditSettleTable(this.ctx.storage.sql);
     createWorkspaceMetadataTables(this.ctx.storage);
   }
@@ -236,6 +238,10 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (due.some(row => row.owner === 'assignments')) await this.publishMachineAssignments();
     if (due.some(row => row.owner === 'credit-settles')) await this.creditSettles.flush();
     if (due.some(row => row.owner === 'space-api')) await this.fireSpaceApiTimers();
+    if (due.some(row => row.owner === 'mailbox')) {
+      const workspace = readWorkspaceMetadata(this.ctx.storage);
+      if (workspace) await this.endMailbox(workspace);
+    }
     // Safety backstop: any due non-runtime alarm whose handler returned without deleting or
     // advancing its timestamp would otherwise re-fire immediately in a tight 80 Hz spin loop.
     for (const row of due) {
@@ -992,12 +998,24 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return archived;
   }
 
+  /** Ends an archived workspace's mailbox. A failure keeps no archive waiting: it is tried again from the alarm until it
+   * succeeds. */
+  private async endMailbox(workspace: { projectId: string; workspaceId: string }): Promise<void> {
+    try {
+      await retireWorkspaceMailbox(this.env, workspace.projectId, workspace.workspaceId);
+      await this.scheduleAlarm('mailbox', null);
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'mailbox_end_failed', workspaceId: workspace.workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      await this.scheduleAlarm('mailbox', Date.now() + MAILBOX_RETRY_MS);
+    }
+  }
+
   /** Archives this workspace: it turns read-only and stops its runtime before the project records it archived. */
   async archiveWorkspace(definition: CloudWorkspaceDefinition): Promise<CloudWorkspaceDefinition> {
     if (this.storageBreakerStatus().quarantined) return this.archivePaused(definition);
     const archived = this.writeArchived(await this.worktree(definition), definition.name);
     await this.stopRuntime({ projectId: archived.projectId, workspaceId: archived.workspaceId });
-    await retireWorkspaceMailbox(this.env, archived.projectId, archived.workspaceId);
+    await this.endMailbox(archived);
     return this.recordLifecycle(archived, 'archived');
   }
 
@@ -1018,6 +1036,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const current = await this.worktree(definition);
     if (current.projectLifecycle !== 'active' && current.projectLifecycle !== 'cloud-only') throw new Error(`Project ${current.projectId} is not active`);
     if (current.lifecycle !== 'archived' && current.lifecycle !== 'active') throw new Error(`Workspace ${definition.name} is ${current.lifecycle}; only an archived workspace can be restored`);
+    // An archive whose mailbox is still to end (`endMailbox`) ends it before the workspace may mint addresses again.
+    if (this.ctx.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='mailbox'").toArray().length) {
+      await retireWorkspaceMailbox(this.env, current.projectId, current.workspaceId);
+      await this.scheduleAlarm('mailbox', null);
+    }
     return this.recordLifecycle(writeWorkspaceMetadata(this.ctx.storage, { ...current, lifecycle: 'active' }), 'active');
   }
 
@@ -1028,8 +1051,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const current = this.adopt(definition);
     if (current.kind !== 'worktree') throw new Error('The project base workspace is deleted only with its project');
     const deleting: WorkspaceMetadata = { ...current, lifecycle: 'deleting' };
-    await this.erase(deleting);
+    // First: once this state is erased nothing here remembers a mailbox still open, and a failed delete is run again.
     await retireWorkspaceMailbox(this.env, deleting.projectId, deleting.workspaceId);
+    await this.erase(deleting);
     return this.recordLifecycle(deleting, 'deleting');
   }
 
@@ -1049,6 +1073,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const identity = RuntimeIdentitySchema.parse(raw);
     const current = await this.metadata(identity);
     if (current.projectId !== identity.projectId || current.workspaceId !== identity.workspaceId) throw new Error('Runtime actor identity mismatch');
+    await retireWorkspaceMailbox(this.env, current.projectId, current.workspaceId);
     await this.erase({ ...current, projectLifecycle: 'deleting' });
   }
 

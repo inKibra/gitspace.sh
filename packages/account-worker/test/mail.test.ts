@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isValidContactPattern, MAIL_NOT_SET_UP, matchesContactRule, parseAuthenticationResults, parseSubaddressedEmail,
 } from '@gitspace/protocol/mail-contract';
@@ -7,6 +7,7 @@ import { handleInboundEmail, retireWorkspaceMailbox, workspaceMailboxName } from
 import { executeSpaceMailTool } from '../src/account-mail-rpc.js';
 import { accountObject } from '../src/account-objects.js';
 import { parseMimeEmail } from '../src/mail-mime.js';
+import { MailboxRegistryDO } from '../src/mailbox-registry.js';
 import { client, project, rpc } from './assistant-fixtures.js';
 import { index, workspaces } from './board-fixtures.js';
 
@@ -248,6 +249,70 @@ describe('MailboxRegistryDO + WorkspaceMailboxDO + handleInboundEmail lifecycle 
     for (const args of [{ op: 'wait' }, { op: 'addresses' }, { op: 'create' }]) {
       await expect(executeSpaceMailTool(untouched, { projectId: 'project', workspaceId: 'workspace' }, args)).rejects.toThrow(MAIL_NOT_SET_UP);
     }
+  });
+
+  it('ends an archived workspace’s mailbox however often it fails first, and forgets no file it could not delete', async () => {
+    const domainWas = env.INBOUND_MAIL_DOMAIN;
+    env.INBOUND_MAIL_DOMAIN = 'inbox.example.com';
+    try {
+      const maya = await client(['rpc.read', 'rpc.write']);
+      const { projectId } = await project(maya.principalId);
+      const workspaceId = (await workspaces(projectId, ['oven']))('oven');
+      const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
+      const mailbox = env.WORKSPACE_MAILBOX.getByName(workspaceMailboxName(env.ACCOUNT_ID, projectId, workspaceId));
+      const { address, id: addressId } = await registry.createAddress({ projectId, workspaceId, domain: 'inbox.example.com' });
+      const key = `mail-test/${crypto.randomUUID()}`;
+      await env.BLOBS.put(key, 'Bake at noon');
+      await mailbox.listMessages({});
+      await runInDurableObject(mailbox, (_instance, state) => {
+        state.storage.sql.exec("INSERT INTO mail_messages(id,folder,address_id,from_addr,from_name,to_addr,subject,snippet,auth_summary,raw_r2_key,received_at) VALUES('m-1','inbox',?,'sam@example.com','Sam',?,'Bake','Bake at noon','pass',?,?)", addressId, address, key, new Date().toISOString());
+      });
+      const definition = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
+      if (!definition) throw new Error('The fixture made no workspace');
+      const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
+      vi.spyOn(MailboxRegistryDO.prototype, 'closeWorkspace').mockRejectedValueOnce(new Error('unreachable'));
+      const bucket = vi.spyOn(env.BLOBS, 'delete').mockRejectedValue(new Error('the bucket is away'));
+      expect(await space.archiveWorkspace(definition)).toMatchObject({ lifecycle: 'archived' });
+      const retry = async () => {
+        await runInDurableObject(space, (_instance, state) => { state.storage.sql.exec("UPDATE runtime_alarms SET timestamp=1 WHERE owner='mailbox'"); });
+        await runDurableObjectAlarm(space);
+        return {
+          messages: (await mailbox.listMessages({})).length, file: await env.BLOBS.head(key) !== null,
+          waiting: await runInDurableObject(space, (_instance, state) => state.storage.sql.exec("SELECT owner FROM runtime_alarms WHERE owner='mailbox'").toArray().length),
+        };
+      };
+      // Its addresses close at the first retry; the bucket is still away, so its mail stays listed with its file.
+      expect(await retry()).toEqual({ messages: 1, file: true, waiting: 1 });
+      bucket.mockRestore();
+      expect(await retry()).toEqual({ messages: 0, file: false, waiting: 0 });
+      expect((await registry.listAddresses(projectId, workspaceId)).filter((entry) => entry.state === 'active')).toEqual([]);
+    } finally {
+      env.INBOUND_MAIL_DOMAIN = domainWas;
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('finds mail by its filters however much newer mail there is, and nothing for an address that is not the workspace’s', async () => {
+    const mailEnv = { ...env, INBOUND_MAIL_DOMAIN: 'inbox.example.com' } as Env;
+    const identity = { projectId: 'proj-mail-filters', workspaceId: 'ws-mail-filters' };
+    const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
+    const orders = await registry.createAddress({ ...identity, domain: 'inbox.example.com' });
+    const noise = await registry.createAddress({ ...identity, domain: 'inbox.example.com' });
+    const mailbox = env.WORKSPACE_MAILBOX.getByName(workspaceMailboxName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
+    await mailbox.listMessages({});
+    await runInDurableObject(mailbox, (_instance, state) => {
+      const insert = "INSERT INTO mail_messages(id,folder,address_id,tag,from_addr,from_name,to_addr,subject,snippet,auth_summary,received_at) VALUES(?,'inbox',?,?,?,'Sam',?,?,'…','pass',?)";
+      state.storage.sql.exec(insert, 'wanted', orders.id, 'otp', 'oven@crumb.example', orders.address, 'Your oven code', '2026-12-24T09:00:00.000Z');
+      for (let minute = 0; minute < 250; minute += 1) state.storage.sql.exec(insert, `noise-${minute}`, noise.id, null, 'menu@crumb.example', noise.address, 'The menu changed', new Date(Date.UTC(2026, 11, 24, 10, minute)).toISOString());
+    });
+    const tool = (args: Record<string, unknown>) => executeSpaceMailTool(mailEnv, identity, args);
+    for (const filter of [{ address: orders.address }, { tag: 'otp' }, { from: 'oven@' }, { subject: 'OVEN CODE' }, { from: 'oven@', subject: 'code' }]) {
+      expect(await tool({ op: 'list', limit: 1, ...filter }), JSON.stringify(filter)).toMatchObject({ messages: [{ id: 'wanted' }] });
+      expect(await tool({ op: 'wait', timeoutSec: 1, ...filter }), JSON.stringify(filter)).toMatchObject({ matched: { id: 'wanted' } });
+    }
+    expect(await tool({ op: 'list', from: 'oven@', subject: 'menu' })).toEqual({ messages: [] });
+    expect(await tool({ op: 'list', address: 'someone@inbox.example.com' })).toEqual({ messages: [] });
+    expect(await tool({ op: 'wait', address: 'someone@inbox.example.com', timeoutSec: 30 })).toMatchObject({ timedOut: true, note: expect.stringContaining('not an address of this workspace') });
   });
 });
 
