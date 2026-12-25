@@ -7,6 +7,7 @@ import type { GitIntermediateCheckpoint, KeptGitFile, PendingGitSnapshot } from 
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
+import { holdExposedFiles, releaseWaitingFiles, waitingFiles } from '../src/git-waiting-files.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -305,6 +306,75 @@ describe('Git intermediate checkpoint', () => {
     }, captured: () => createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'target', revision: revision++ }), applied: () => applied };
   }
   const read = (...path: string[]) => readFileSync(join(...path), 'utf8');
+
+  it('holds back what a version from elsewhere stops ignoring, whatever the version\'s rules say, until an ignore file is edited here', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    mkdirSync(join(target, 'cache'));
+    writeFileSync(join(target, 'cache', 'page.html'), 'cached\n');
+    const version = async (rules: string) => { writeFileSync(join(source, '.gitignore'), rules); return (await next()).checkpoint; };
+    const dropped = await version('unrelated\n');
+    expect((await waitingFiles(target)).toSorted()).toEqual(['cache/', 'secret.env']);
+    expect((await captured()).worktreeTree).toBe(dropped.worktreeTree);
+    // The version has a file of its own in the folder: that one is the workspace's, and an edit of it is sent.
+    const sent = async (path: string) => git(target, 'cat-file', 'blob', `${(await captured()).worktreeTree}:${path}`);
+    expect(await sent('cache/build.bin')).toBe('cache');
+    writeFileSync(join(target, 'cache', 'build.bin'), 'edited here\n');
+    expect(await sent('cache/build.bin')).toBe('edited here');
+    await expect(sent('cache/page.html')).rejects.toThrow('page.html');
+    writeFileSync(join(target, 'cache', 'build.bin'), 'cache\n');
+    // A person's or an agent's `git add -A` leaves them too.
+    expect(git(target, 'status', '--porcelain', '--untracked-files=all')).not.toMatch(/secret|cache/u);
+    // A rule naming the file wins over what a checkout ignores for itself, and still sends nothing.
+    const named = await version('unrelated\n!secret.env\n');
+    expect((await captured()).worktreeTree).toBe(named.worktreeTree);
+    expect(await waitingFiles(target)).toContain('secret.env');
+    // Ignored again, the folder needs no wait.
+    await version('cache/\n');
+    expect(await waitingFiles(target)).toEqual(['secret.env']);
+    await releaseWaitingFiles(target);
+    expect(await waitingFiles(target)).toEqual(['secret.env']);
+    writeFileSync(join(target, '.gitignore'), 'cache/\ndist/\n');
+    await releaseWaitingFiles(target);
+    expect(await waitingFiles(target)).toEqual([]);
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree).split('\n')).toContain('secret.env');
+    expect(read(target, '.git', 'info', 'exclude')).not.toContain('secret.env');
+  });
+
+  it('a refused version makes nothing wait, and one a stopped process left half recorded keeps its files waiting', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    writeFileSync(join(target, 'portable.txt'), 'changed here\n');
+    writeFileSync(join(source, 'portable.txt'), 'changed there\n');
+    writeFileSync(join(source, '.gitignore'), 'cache/\n');
+    await expect(next()).rejects.toThrow('portable.txt');
+    expect(await waitingFiles(target)).toEqual([]);
+    writeFileSync(join(target, 'portable.txt'), 'portable\n');
+    const { worktreeCommit } = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'kept', revision: 90 });
+    git(target, 'fetch', '-q', source, worktreeCommit);
+    await holdExposedFiles(target, [worktreeCommit]);
+    // Before the version's files are written, and after.
+    for (const rules of ['secret.env\ncache/\n', 'cache/\n']) {
+      writeFileSync(join(target, '.gitignore'), rules);
+      await releaseWaitingFiles(target);
+      expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree)).not.toContain('secret.env');
+    }
+    expect(await waitingFiles(target)).toEqual(['secret.env']);
+  });
+
+  it('a version that stops ignoring a file and has one of its own there keeps the local file aside, waiting for nothing', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    // The version's file is in no index, as one a cloud tool writes is not.
+    writeFileSync(join(source, '.gitignore'), 'cache/\n');
+    const { checkpoint, kept } = await next();
+    expect(kept).toEqual([{ path: 'secret.env', kept: 'secret.env.gitspace-kept-1' }]);
+    expect(read(target, 'secret.env')).toBe('never upload\n');
+    expect(await waitingFiles(target)).toEqual([]);
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+  });
 
   it('applies a version tracking a path ignored here, keeping the local file beside it and out of every capture', async () => {
     const { source, target, next, captured } = await twoCheckouts();

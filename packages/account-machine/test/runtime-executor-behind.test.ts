@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -70,6 +70,7 @@ async function twoMachines() {
       }
       if (operation === 'runtime.attachment.ready') { attachment = { ...attachment, state: 'ready' }; return schema.parse({ attachment }); }
       if (operation === 'runtime.heartbeat') { reports.push(RuntimeHeartbeatInputSchema.parse(payload)); return schema.parse({ attachment }); }
+      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: ['workspace'] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
   }
@@ -121,6 +122,16 @@ async function twoMachines() {
   };
   return {
     checkout, other, clock, reports, tries, sent,
+    /** Archives the workspace, which releases this checkout, and answers what the machine says of keeping it. */
+    archive: async () => {
+      const said = Promise.withResolvers<string>();
+      const warn = spyOn(console, 'warn').mockImplementation((tag: unknown, text: unknown) => { if (tag === '[runtime-retire]') said.resolve(String(text)); });
+      try {
+        attachment = { ...attachment, state: 'detached' };
+        await clock.until(runtime.sync(), 20_000);
+        return await clock.until(said.promise, 20_000);
+      } finally { warn.mockRestore(); }
+    },
     version: async () => { current = await checkpointOf(); return current; },
     /** Commits `other`'s files and makes that commit the cloud's version, as an update of the base branch does: it has
      * none of the workspace's snapshots in its history. */
@@ -440,6 +451,41 @@ test('a large file whose contents could not be downloaded holds nothing else bac
   expect(await machines.read('front.jpg')).toBe(contents);
   expect(machines.failure()).toBeNull();
   expect(machines.sent).toEqual([]);
+}, 60_000);
+
+test('a file ignored here stays here when a version from elsewhere stops ignoring it, is named in the report, and is sent once .gitignore is edited here', async () => {
+  const machines = await twoMachines();
+  await writeFile(join(machines.checkout, 'settings.env'), 'OVEN_KEY=mina\n');
+  await writeFile(join(machines.other, '.gitignore'), 'local/\n');
+  await machines.version();
+  await machines.refresh();
+  expect((await machines.reported(report => report.cache?.waiting !== undefined)).cache?.waiting).toEqual({ files: ['settings.env'], more: 0 });
+  const cloudFiles = async () => (await git(machines.checkout, 'ls-tree', '-r', '--name-only', machines.current())).split('\n');
+  // Neither the version's own arrival, another edit, a command, Sync now nor a restart sends it.
+  await machines.edited('.gitignore');
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  await machines.edited('menu.txt');
+  await machines.pass(60, () => machines.sent.length > 0);
+  await machines.bash();
+  await machines.syncNow();
+  await machines.restart();
+  expect(await cloudFiles()).not.toContain('settings.env');
+  expect(await machines.read('settings.env')).toBe('OVEN_KEY=mina\n');
+  await writeFile(join(machines.checkout, '.gitignore'), 'local/\ndist/\n');
+  await machines.edited('.gitignore');
+  await machines.syncNow();
+  expect(await cloudFiles()).toContain('settings.env');
+  await machines.reported(report => report.cache !== undefined && report.cache.waiting === undefined);
+}, 60_000);
+
+test('archiving a workspace keeps the checkout whose files wait for a person', async () => {
+  const machines = await twoMachines();
+  await writeFile(join(machines.checkout, 'settings.env'), 'OVEN_KEY=mina\n');
+  await writeFile(join(machines.other, '.gitignore'), 'local/\n');
+  await machines.version();
+  await machines.refresh();
+  expect(await machines.archive()).toContain('files in it wait for a person to send them');
+  expect(await machines.read('settings.env')).toBe('OVEN_KEY=mina\n');
 }, 60_000);
 
 test('edits made while sending had stopped follow the snapshot the cloud then accepts', async () => {

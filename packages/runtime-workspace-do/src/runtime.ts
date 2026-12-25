@@ -579,6 +579,7 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
         setup: item.cache?.setup ?? [],
         sync: { lastSyncAt: item.cache?.lastSyncAt ?? null, unsent: item.cache?.unsent ?? null, unapplied: code !== null && materialized !== null && materialized !== code.worktreeCommit, problem: item.cache?.syncProblem ?? item.failure?.message ?? null, outOfStep: attachmentOutOfStep(item), conflicts },
         kept: item.cache?.kept ?? null,
+        waiting: item.cache?.waiting ?? null,
       };
     });
     return { summary: workspaceStatusSummary(agents, { cloud, machines }), cloud, machines };

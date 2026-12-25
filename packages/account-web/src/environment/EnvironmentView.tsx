@@ -113,6 +113,11 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           <ul className="flex flex-col gap-1 font-mono">{machine.kept.files.map(file => <li key={file.kept} className="break-all">{file.path} → {file.kept}</li>)}</ul>
           {machine.kept.more ? <p className="tabular-nums text-muted-foreground">and {machine.kept.more} more, each named with <code className="font-mono">.gitspace-kept-</code></p> : null}
         </div> : null}
+        {machine.waiting ? <div role="status" aria-label="Waiting files" className="flex flex-col gap-1 break-words text-caption">
+          <p>The workspace no longer ignores these files, which {machine.name} was ignoring. {machine.name} has not sent them, because they may hold secrets. Editing <code className="font-mono">.gitignore</code> on {machine.name} sends every one of them it does not ignore.</p>
+          <ul className="flex flex-col gap-1 font-mono">{machine.waiting.files.map(file => <li key={file} className="break-all">{file}</li>)}</ul>
+          {machine.waiting.more ? <p className="tabular-nums text-muted-foreground">and {machine.waiting.more} more</p> : null}
+        </div> : null}
         {machine.runs.length ? <details className="text-caption">
           <summary className="min-h-10 cursor-pointer py-2 text-muted-foreground">Recent runs · last {machine.runs.length}</summary>
           <ul className="flex flex-col">{machine.runs.map(run => <li key={run.id} className="flex min-h-10 flex-wrap items-center gap-2">

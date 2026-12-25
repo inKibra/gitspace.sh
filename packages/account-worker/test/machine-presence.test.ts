@@ -521,4 +521,22 @@ describe('machine notices', () => {
     await eventually(async () => (await machineStatus(workspace))?.kept !== null);
     expect((await machineStatus(workspace))?.kept).toEqual(kept);
   });
+
+  it('tells the conversation once which files a machine has not sent because the workspace stopped ignoring them, and lists them', async () => {
+    const workspace = await attachedWorkspace('waiting-files');
+    const [attachment] = await space(workspace.workspaceId).runtimeAttachmentRecords(workspace);
+    const waiting = { files: ['settings.env'], more: 0 };
+    const report = (files: typeof waiting | undefined) => space(workspace.workspaceId).runtimeHeartbeat({
+      ...workspace, machineId, attachmentId: attachment!.attachmentId, generation: attachment!.generation,
+      executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
+      cache: { state: 'live', platform: 'linux', lastSyncAt: null, unsent: null, syncProblem: null, setup: [], waiting: files },
+    });
+    await report(waiting);
+    await report(waiting);
+    expect(await notices(workspace.workspaceId)).toEqual([expect.stringContaining('so Desktop has not sent them: `settings.env`. They may hold secrets.')]);
+    await eventually(async () => (await machineStatus(workspace))?.waiting !== null);
+    expect((await machineStatus(workspace))?.waiting).toEqual(waiting);
+    await report(undefined);
+    await eventually(async () => (await machineStatus(workspace))?.waiting === null);
+  });
 });

@@ -126,7 +126,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       id: machine.id, name: fleet?.label ?? machine.id,
       status: !machine.status.online ? fleet?.state === 'sleeping' ? 'Paused' : 'Offline' : [where, !machine.ready ? 'starting' : machine.status.sync.outOfStep ? 'out of step' : 'online'].filter(Boolean).join(' · '),
       color: !machine.status.online ? 'dim' : machine.color,
-      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept,
+      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept, waiting: machine.status.waiting,
       runs: remote.lifecycle.runs.filter(run => run.machineId === machine.id).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 5)
         .map(run => ({ id: run.id, phase: run.phase, status: run.status, startedAt: run.startedAt, active: isLifecycleRunActive(run), terminalName: isLifecycleRunActive(run) && run.interactive ? run.terminalName : null })),
     };

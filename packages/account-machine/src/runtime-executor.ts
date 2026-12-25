@@ -6,11 +6,13 @@ import { createHash } from 'node:crypto';
 import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, isOwnFolder, workspaceTempDir, workspaceTempRoot, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
 import { createTrashReaper, discoverDiskCheckouts, killPathsProcesses, moveToTrash } from './checkout-gc.js';
 import { locate, workspacePathOf } from '@gitspace/protocol/workspace-repositories';
-import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles } from '@gitspace/protocol-runtime';
+import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
-import { GitCheckpointError, IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
+import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
+import { GitCheckpointError } from './git-command.js';
+import { waitingFiles } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
@@ -306,6 +308,11 @@ export async function createMachineExecutor(options: {
     const files = [...before.files, ...moved.map(file => ({ path: workspacePathOf(target.repo, file.path), kept: workspacePathOf(target.repo, file.kept) }))];
     const current = journal.attachment(local.attachment.attachmentId) ?? local;
     saveCache(current, { ...cacheFor(current), kept: { files: files.slice(-KEPT_FILES_MAX), more: before.more + Math.max(0, files.length - KEPT_FILES_MAX) } });
+  };
+  /** The files of a checkout that wait for a person (`holdExposedFiles`), by their workspace paths. */
+  const waitingIn = async (local: LocalAttachment): Promise<RuntimeWaitingFiles | undefined> => {
+    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(path => workspacePathOf(target.repo, path))))).flat();
+    return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
   };
   const stopFollowing = (local: LocalAttachment) => {
     watchers.get(local.rootPath)?.close();
@@ -854,13 +861,13 @@ export async function createMachineExecutor(options: {
     }
     const materializedCommits = Object.keys(extras).length ? extras : undefined;
     const failure = local.attachment.failure ?? null;
-    const kept = await keptStill(local);
+    const [kept, waiting] = await Promise.all([keptStill(local), waitingIn(local)]);
     const observation = {
       projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
       machineId: options.machineId, attachmentId, generation: local.attachment.generation,
       activeExecutions: executor.active(attachmentId).length, materializedCommit, materializedCommits,
       browserCapabilities: browserCapabilities(),
-      cache: { ...cacheFor(local), kept, platform: process.platform, syncProblem: failure && (failure.operation === 'sync' || failure.operation === 'publish') ? failure.message : null },
+      cache: { ...cacheFor(local), kept, waiting, platform: process.platform, syncProblem: failure && (failure.operation === 'sync' || failure.operation === 'publish') ? failure.message : null },
       // A recorded failure stays reported until its operation succeeds and clears it.
       failure,
     };
@@ -972,6 +979,7 @@ export async function createMachineExecutor(options: {
       if (current.indexTree !== base.indexTree || current.worktreeTree !== base.worktreeTree) return `${named(target)}it has changes that never synced`;
       const refs = await gitRefsBeyond(target.root, base.headCommit);
       if (refs.length) return `${named(target)}${refs.join(', ')} hold commits that never synced`;
+      if ((await waitingFiles(target.root)).length) return `${named(target)}files in it wait for a person to send them`;
     }
     return null;
   };

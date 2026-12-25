@@ -5,6 +5,8 @@
 //   - account-machine/src/runtime-executor.ts: reconcile, capture's commit, drainPendingInstall, receive, received,
 //     stillRefused, follow (failed, changed, succeeded), keepSyncing, syncBothWays, refreshWorkspace
 //   - account-machine/src/git-checkpoint.ts: applyGitCacheCheckpoint, ignoredInTheWay, gitCheckpointIncludes
+//   - account-machine/src/git-waiting-files.ts: holdExposedFiles, releaseWaitingFiles (FIX_IGNORE); not a folder that
+//     waits whole, nor what a version has inside one
 //   - runtime-workspace-do/src/cloud-files.ts: publishMachine, finishMachine, reconcileAdvancedRef (its Rule 1)
 //
 // A copy is one repository of one machine's checkout: the executor keeps its journal, count and retries per repository.
@@ -15,8 +17,7 @@
 // accepts some of those); a notice is delivered in the end; a machine has one live attachment per workspace
 // (machine-attachment.qnt).
 //
-// Each FIX switch turns one behaviour on. The executor has all but FIX_IGNORE, which is a proposal: as built, a version
-// that stops ignoring a file makes the machine send it (`checkout_sync_without_ignore`).
+// Each FIX switch turns one behaviour on; the executor has them all, `checkout_sync_without_fixes` none.
 
 module checkout_sync {
   type Files = { f: Set[int], g: Set[int], s: Set[int], rule: bool }

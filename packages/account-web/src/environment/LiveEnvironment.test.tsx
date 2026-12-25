@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOutOfStep, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOutOfStep, type RuntimeSnapshot, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
@@ -71,7 +71,7 @@ function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, wo
   return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision, false).browserSites };
 }
 
-type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles };
+type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles; waiting?: RuntimeWaitingFiles };
 function snapshot(machines: MachineFixture[], conflicts: string[] = []): RuntimeSnapshot {
   return RuntimeSnapshotSchema.parse({
     version: 1, projectId: 'project', workspaceId: 'workspace', cursor: 1, conversations: [], tasks: [], questions: [],
@@ -80,7 +80,7 @@ function snapshot(machines: MachineFixture[], conflicts: string[] = []): Runtime
       'gitspace.code': { checkpointRef: 'refs/gitspace/checkpoint', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit, trackedWorktreeTree: commit },
       'gitspace.status': {
         summary: emptyWorkspaceStatus, cloud: { version: commit, conflicts },
-        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null })),
+        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null, waiting: machine.waiting ?? null })),
       },
     },
   });
@@ -156,6 +156,15 @@ it('says a ready machine is out of step instead of online, since when, why and w
   expect(kept).toContain('settings.env → settings.env.gitspace-kept-1');
   expect(kept).toContain('and 2 more');
   expect(machineCard('MacBook Pro').querySelector('[role="status"]')?.textContent).toBe('Linux · online');
+});
+
+it('names the files a machine has not sent because the workspace stopped ignoring them, and what sends them', async () => {
+  await render(snapshot([{ id: 'lab' }, { id: 'mbp', waiting: { files: ['settings.env', 'cache/'], more: 1 } }]));
+  expect(machineCard('Lab').querySelector('[aria-label="Waiting files"]')).toBeNull();
+  const waiting = machineCard('MacBook Pro').querySelector('[aria-label="Waiting files"]');
+  expect(waiting?.textContent).toContain('MacBook Pro has not sent them, because they may hold secrets. Editing .gitignore on MacBook Pro sends every one of them it does not ignore.');
+  expect([...waiting?.querySelectorAll('li') ?? []].map(item => item.textContent)).toEqual(['settings.env', 'cache/']);
+  expect(waiting?.textContent).toContain('and 1 more');
 });
 
 it('lists the named setup steps with approvals and interactive scripts', async () => {

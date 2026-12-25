@@ -52,12 +52,16 @@ export const PROCESS_MACHINE_DETACHED = 'machine_detached';
  * start's dispatch is gone or names another process): no control can reach the process again. */
 export const PROCESS_CONTROL_UNADMITTED = 'process_control_unadmitted';
 export const RuntimeCheckoutSchema = z.object({ kind: z.literal('shared'), branch: z.string().min(1) });
-/** At most this many kept files are named in a report; `more` counts the rest. */
+/** At most this many kept or waiting files are named in a report; `more` counts the rest. */
 export const KEPT_FILES_MAX = 50;
 /** Ignored files and folders a machine moved aside because the cloud's version has something else at their paths, still
  * on its disk: the workspace path each had, and the one it has now. They stay on that machine; nothing sends them. */
 export const RuntimeKeptFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kept: z.string().min(1) })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
 export type RuntimeKeptFiles = z.infer<typeof RuntimeKeptFilesSchema>;
+/** Files and folders (ending in `/`) a machine ignored until a version of the workspace made elsewhere stopped ignoring
+ * them, by workspace path. The machine has not sent them: they wait until the ignore rules are edited there. */
+export const RuntimeWaitingFilesSchema = z.object({ files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
+export type RuntimeWaitingFiles = z.infer<typeof RuntimeWaitingFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),
   platform: z.string().nullable(),
@@ -68,6 +72,8 @@ export const RuntimeCacheObservationSchema = z.object({
   syncProblem: z.string().max(2000).nullable().default(null),
   /** Absent when it keeps none, and from a machine that applies no version over an ignored file. */
   kept: RuntimeKeptFilesSchema.optional(),
+  /** Absent when none waits, and from a machine that sends such files. */
+  waiting: RuntimeWaitingFilesSchema.optional(),
 });
 export type RuntimeCacheObservation = z.infer<typeof RuntimeCacheObservationSchema>;
 /** The last failure of a machine-side operation, recorded on the attachment it affected. `publish`: the machine's changes
