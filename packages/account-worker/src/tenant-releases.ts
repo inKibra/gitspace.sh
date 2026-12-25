@@ -641,6 +641,21 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     return { sha: record.sha, keyPrefix: record.artifacts.frontend.key };
   }
 
+  /** The frontends that may have been served before `frontend()`, the last staged first, at most `count`: those launched,
+   * and published releases, since the one an account started on ran as its default without a launch. */
+  formerFrontends(count: number): FrontendRelease[] {
+    const current = this.frontend()?.sha;
+    const rows = this.ctx.storage.sql.exec<ReleaseRow>(
+      `SELECT record_json FROM releases WHERE sha IS NOT ?
+         AND (json_extract(record_json, '$.status.frontend') = 'applied' OR json_extract(record_json, '$.source.kind') = 'release')
+       ORDER BY created_at DESC, sha LIMIT ?`, current ?? null, count,
+    ).toArray();
+    return rows.flatMap((row) => {
+      const record = this.parseRecord(row.record_json, this.desired().worker);
+      return record.artifacts.frontend === null ? [] : [{ sha: record.sha, keyPrefix: record.artifacts.frontend.key }];
+    });
+  }
+
   private desired(): TenantDesired {
     const row = this.ctx.storage.sql.exec<DesiredRow>('SELECT worker_sha, machine_sha, frontend_sha, updated_at FROM release_selection WHERE id = 1').toArray()[0];
     if (!row) return { worker: null, machine: null, frontend: null, updatedAt: new Date(0).toISOString() };

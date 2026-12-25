@@ -5243,8 +5243,12 @@ function accountHandleForHostname(env: Pick<Env, 'ACCOUNT_DOMAIN' | 'SERVICE_DOM
   return handle !== null && /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(handle) && handle !== 'api' && handle !== 'www' ? handle : null;
 }
 
+/** How many former frontends still answer for their hashed files. */
+const FORMER_FRONTENDS = 2;
+
 /** Serves the frontend of the account's selected release, else its default's: from account storage, or for a published
- * release from the channel through the edge cache. An account with neither gets the bundled frontend. */
+ * release from the channel through the edge cache. A hashed file only a former one has is served from that one. An
+ * account with neither gets the bundled frontend. */
 async function releaseFrontendResponse(request: Request, env: Env, pathname: string): Promise<Response | null> {
   const handle = accountHandleForHostname(env, new URL(request.url).hostname);
   if (!handle) return null;
@@ -5270,6 +5274,16 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     path = 'index.html';
     object = await releaseFile(env, ownerId, `${frontend.keyPrefix}/${path}`, method);
   }
+  let servedBy = frontend.sha;
+  if (!object && path.startsWith('assets/')) {
+    // A tab opened before the last release loads parts by that release's names, each named after its content.
+    for (const former of await acrossRelease(() => tenantReleases(env, ownerId).formerFrontends(FORMER_FRONTENDS))) {
+      object = await releaseFile(env, ownerId, `${former.keyPrefix}/${path}`, method);
+      if (!object) continue;
+      servedBy = former.sha;
+      break;
+    }
+  }
   if (!object) return new Response('Not found', { status: 404 });
   const dot = path.lastIndexOf('.');
   const headers = new Headers({
@@ -5278,7 +5292,7 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     'cache-control': path.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     etag: object.etag,
     [WORKER_VERSION_HEADER]: WORKER_STAMP.version,
-    'x-gitspace-frontend-release': frontend.sha,
+    'x-gitspace-frontend-release': servedBy,
   });
   if (object.size !== null) headers.set('content-length', String(object.size));
   return new Response(object.body, { headers });

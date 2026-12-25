@@ -79,6 +79,7 @@ async function published(commit: string, tag: string): Promise<Published> {
   const pages: Array<{ path: string; contentType: string; text: string }> = [
     { path: 'index.html', contentType: 'text/html; charset=utf-8', text: `<main>${tag}</main>` },
     { path: 'assets/app-1.js', contentType: 'text/javascript; charset=utf-8', text: 'export {};' },
+    { path: `assets/part-${tag}.js`, contentType: 'text/javascript; charset=utf-8', text: `// ${tag}` },
   ];
   const frontend = [];
   for (const page of pages) frontend.push({ ...await object(`${prefix}frontend/${page.path}`, encoder.encode(page.text)), path: page.path, contentType: page.contentType });
@@ -280,6 +281,11 @@ it('launches a published release by its tag to every target with no machine, and
   expect(finished.desired).toMatchObject({ worker: next.commit, machine: next.commit, frontend: next.commit });
   expect(deploys).toEqual([{ accountId: userId, sha: next.commit, manifestKey: `users/${userId}/channel/${next.worker.key}`, manifestHash: `sha256:${next.worker.sha256}`, metadata: WORKER_METADATA }]);
   expect(await (await worker.fetch(new Request(`${origin}/`), runtime)).text()).toBe('<main>v1.1.0</main>');
+  // A tab opened on the former release still loads its parts: a file only that one has, and nothing that is no hashed file.
+  const part = await worker.fetch(new Request(`${origin}/assets/part-v1.0.0.js`), runtime);
+  expect([part.status, part.headers.get('x-gitspace-frontend-release'), await part.text()]).toEqual([200, first.commit, '// v1.0.0']);
+  expect((await worker.fetch(new Request(`${origin}/assets/app-1.js`), runtime)).headers.get('x-gitspace-frontend-release')).toBe(next.commit);
+  for (const missing of ['assets/part-v0.9.0.js', 'part-v1.0.0.js']) expect((await worker.fetch(new Request(`${origin}/${missing}`), runtime)).status).toBe(404);
 });
 
 it('launches a published commit the account already built as the release it holds, from its own files', async () => {
