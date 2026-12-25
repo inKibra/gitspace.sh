@@ -206,7 +206,8 @@ export function parseMimeEmail(
   const raw = latin1.decode(rawBytes);
   const { head } = splitHeaderAndBody(raw);
   const { map, all } = parseHeaders(head);
-  const authResults = all.get('authentication-results')?.join('\n') ?? null;
+  // The first line is the receiving server's; the ones below came with the message.
+  const authResults = all.get('authentication-results')?.[0] ?? null;
   const from = parseFromHeader(map.from ?? '', envelope.from ?? '');
   const to = parseAddressList(map.to);
   if (to.length === 0 && envelope.to) to.push(envelope.to.toLowerCase());

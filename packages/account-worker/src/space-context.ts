@@ -852,17 +852,19 @@ export class SpaceContextDO extends BudgetedDurableObject {
     `));
   }
 
-  async putSyncedTrace(identity: InspectorIdentity, raw: SyncedTraceRecord): Promise<SyncedTraceRecord> {
+  /** Stores a trace, or its newer version from the same author; null when the anchor holds someone else's, which stays. */
+  async putSyncedTrace(identity: InspectorIdentity, raw: SyncedTraceRecord): Promise<SyncedTraceRecord | null> {
     const id = this.requireIdentity(identity);
     const record = syncedTraceRecordSchema.parse({ ...raw, projectId: id.projectId, spaceId: id.spaceId });
     const anchorKey = record.anchor.kind === 'commit' ? record.anchor.sha : record.anchor.noteId;
     const journalEntryId = record.journalEntryId ?? `trace-${record.id}`;
     const shortLabel = record.anchor.kind === 'commit' ? `Commit ${record.anchor.sha.slice(0, 7)} · ${record.anchor.message}` : `Note · ${record.anchor.label}`;
     const scrubNote = `${record.turns.length} turn${record.turns.length === 1 ? '' : 's'} synced (${record.scrubReceipt.scrubbedCount} scrubbed, ${record.scrubReceipt.droppedFileReads} file reads omitted)`;
-    const existing = this.ctx.storage.sql.exec<{ journal_entry_id: string | null }>(
-      'SELECT journal_entry_id FROM inspector_synced_traces WHERE trace_id = ?',
+    const existing = this.ctx.storage.sql.exec<{ journal_entry_id: string | null; author_id: string }>(
+      'SELECT journal_entry_id, author_id FROM inspector_synced_traces WHERE trace_id = ?',
       record.id,
     ).toArray()[0];
+    if (existing && existing.author_id !== record.authorId) return null;
 
     let storedJournalId = existing?.journal_entry_id ?? null;
     if (!storedJournalId) {

@@ -1,10 +1,10 @@
-// Project Settings › Contacts (`ProjectContactsPage`) & Account Settings › Mail & Contacts (`AccountMailPage`).
+// Project Settings › Contacts (`ProjectContactsPage`) & Settings › Mail & Contacts (`AccountMailPage`).
 // Uses GitSpace's real `settings/team-kit.ts` primitives (`Section`, `Rows`, `Row`, `Pill`, `FlowDialog`, `Hint`).
 import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
 import { Check, Plus, ShieldTick, Trash01, XClose } from '@untitledui/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  isValidContactPattern, matchesContactRule, type MailConfigView, type MailContactRule, type MailDirection,
+  isValidContactPattern, MAIL_NOT_SET_UP, matchesContactRule, type MailConfigView, type MailContactRule, type MailDirection,
 } from '@gitspace/protocol/mail-contract';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
@@ -37,7 +37,7 @@ function ContactTester({ rules }: { rules: readonly MailContactRule[] }) {
   const canSend = matches.some((r) => r.direction === 'send' || r.direction === 'both');
 
   return (
-    <Section title="Test an address" description="Check whether an email address matches the merged allowlist before running a test.">
+    <Section title="Test an address" description="Whether a contact matches an email address, before you run a test.">
       <div className="flex flex-col gap-2">
         <InputGroup className="w-full">
           <InputField
@@ -52,14 +52,14 @@ function ContactTester({ rules }: { rules: readonly MailContactRule[] }) {
           matches.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-caption text-emerald-800 dark:text-emerald-200">
               <Check width={14} height={14} />
-              <span>Matched {matches.map((m) => `${m.pattern} (${m.scope})`).join(', ')}</span>
+              <span>Matched {matches.map((m) => `${m.pattern} (${m.scope === 'account' ? 'team' : 'project'})`).join(', ')}</span>
               {canReceive ? <Pill>Receive</Pill> : null}
               {canSend ? <Pill>Send</Pill> : null}
             </div>
           ) : (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-caption text-amber-800 dark:text-amber-200">
               <XClose width={14} height={14} />
-              <span>Blocked by default-deny allowlist (no Contact rule matches {trimmed}).</span>
+              <span>Refused: no contact matches {trimmed}.</span>
             </div>
           )
         ) : null}
@@ -122,7 +122,7 @@ function ContactRuleDialog({
     <FlowDialog
       id={`add-${scope}-contact`}
       onClose={onClose}
-      title={scope === 'account' ? 'Add Account Contact' : 'Add Project Contact'}
+      title={scope === 'account' ? 'Add team contact' : 'Add project contact'}
       description="Exact addresses (noreply@example.com), domain wildcards (*@dev.example.com), or subdomain wildcards (*@*.okta.com). Global wildcards like *@* are refused."
       footer={(
         <>
@@ -177,11 +177,16 @@ export function ProjectContactsPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [notSetUp, setNotSetUp] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      const cfgRes = await rpcClient.mail.config({});
+      if (cfgRes.status === 'error') { setError(errMsg(cfgRes.error, 'Could not load contacts.')); return; }
+      setNotSetUp(cfgRes.value.inboundDomain === null);
+      if (cfgRes.value.inboundDomain === null) return;
       const res = await rpcClient.mail.contacts.list({ projectId });
       if (res.status === 'ok') {
         setAccountRules(res.value.account);
@@ -207,16 +212,17 @@ export function ProjectContactsPage({
       <PageHeader
         kicker={`${projectName} · Project settings`}
         title="Contacts"
-        description="Default-deny email allowlist for workspaces in this project. Inbound mail from unlisted senders is dropped before storing bodies; outbound mail is restricted to listed Send contacts."
-        actions={canEdit ? <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add contact</Button> : undefined}
+        description="Who workspaces in this project may exchange mail with. Mail from anyone else is dropped before its text is stored, and mail goes only to a contact for sending."
+        actions={canEdit && !notSetUp ? <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add contact</Button> : undefined}
       />
 
       <div className="flex flex-col gap-8">
         {error ? <FlowError>{error}</FlowError> : null}
+        {notSetUp ? <Hint>{MAIL_NOT_SET_UP}</Hint> : <>
 
-        <Section title="Project contacts" description="Applies to every workspace in this project. Project Leads, Admins, and Owners may edit.">
+        <Section title="Project contacts" description="Applies to every workspace in this project. Whoever may change the project’s settings edits it, and so do Admins and Owners.">
           {loading ? <p className="text-caption text-muted-foreground">Loading contacts…</p> : projectRules.length === 0 ? (
-            <Hint>No project contacts yet. Workspaces can only exchange mail with Account contacts until you add rules here.</Hint>
+            <Hint>No project contacts yet. Workspaces exchange mail only with the team’s contacts until you add rules here.</Hint>
           ) : (
             <Rows label="Project contacts">
               {projectRules.map((rule) => (
@@ -232,15 +238,15 @@ export function ProjectContactsPage({
           )}
         </Section>
 
-        <Section title="Inherited from Account" description="Managed by Account Owners and Admins under Settings › Mail & Contacts.">
+        <Section title="Inherited from the team" description="Owners and Admins manage these under Settings › Mail & Contacts.">
           {accountRules.length === 0 ? (
-            <Hint>No account-wide contacts configured.</Hint>
+            <Hint>No team contacts.</Hint>
           ) : (
-            <Rows label="Account contacts">
+            <Rows label="Team contacts">
               {accountRules.map((rule) => (
                 <Row
                   key={rule.id}
-                  title={<span className="flex flex-wrap items-center gap-2"><code className="font-mono text-caption">{rule.pattern}</code><Pill>{directionLabel(rule.direction)}</Pill>{rule.requireAuth ? <Pill>SPF/DKIM</Pill> : null}<Pill>Account</Pill></span>}
+                  title={<span className="flex flex-wrap items-center gap-2"><code className="font-mono text-caption">{rule.pattern}</code><Pill>{directionLabel(rule.direction)}</Pill>{rule.requireAuth ? <Pill>SPF/DKIM</Pill> : null}<Pill>Team</Pill></span>}
                   description={rule.label}
                 />
               ))}
@@ -249,6 +255,7 @@ export function ProjectContactsPage({
         </Section>
 
         <ContactTester rules={[...accountRules, ...projectRules]} />
+        </>}
       </div>
 
       <ContactRuleDialog open={addOpen} onClose={() => setAddOpen(false)} scope="project" projectId={projectId} onSaved={load} />
@@ -256,7 +263,7 @@ export function ProjectContactsPage({
   );
 }
 
-/** Account Settings › Mail & Contacts page. */
+/** Settings › Mail & Contacts page. */
 export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
   const [config, setConfig] = useState<MailConfigView | null>(null);
   const [accountRules, setAccountRules] = useState<readonly MailContactRule[]>([]);
@@ -268,13 +275,13 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
     setLoading(true);
     setError(null);
     try {
-      const [cfgRes, listRes] = await Promise.all([
-        rpcClient.mail.config({}),
-        rpcClient.mail.contacts.list({}),
-      ]);
-      if (cfgRes.status === 'ok') setConfig(cfgRes.value);
+      const cfgRes = await rpcClient.mail.config({});
+      if (cfgRes.status === 'error') { setError(errMsg(cfgRes.error, 'Could not load the mail settings.')); return; }
+      setConfig(cfgRes.value);
+      if (cfgRes.value.inboundDomain === null) return;
+      const listRes = await rpcClient.mail.contacts.list({});
       if (listRes.status === 'ok') setAccountRules(listRes.value.account);
-      else setError(errMsg(listRes.error, 'Could not load account contacts.'));
+      else setError(errMsg(listRes.error, 'Could not load the team’s contacts.'));
     } finally {
       setLoading(false);
     }
@@ -292,34 +299,35 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
     <div className="flex flex-col gap-8">
       {error ? <FlowError>{error}</FlowError> : null}
 
-      <Section title="Mail transport" description="Configured at deployment level via INBOUND_MAIL_DOMAIN, inbound bridge/webhook, and send_email binding.">
-        {config ? (
+      <Section title="Mail transport" description="Whoever runs this install sets it up; it is not changed here.">
+        {!config ? <p className="text-caption text-muted-foreground">Loading mail transport status…</p> : config.inboundDomain === null ? <Hint>{MAIL_NOT_SET_UP}</Hint> : (
           <Rows label="Mail transport">
             <Row title="Inbound domain" description="Workspace addresses are minted under this domain.">
-              <code className="font-mono text-caption text-foreground">{config.inboundDomain ?? 'Not configured (set INBOUND_MAIL_DOMAIN)'}</code>
+              <code className="font-mono text-caption text-foreground">{config.inboundDomain}</code>
             </Row>
             <Row title="Inbound adapter" description="Bridge or webhook delivering inbound MIME to the Worker.">
               <span className="text-caption text-foreground">{config.inboundAdapter ?? 'Disabled'}</span>
             </Row>
-            <Row title="Outbound transport" description="Binding used when sending to allowlisted Send contacts.">
-              <span className="text-caption text-foreground">{config.outboundEnabled ? (config.outboundProvider ?? 'Enabled') : 'Disabled (bind EMAIL send_email)'}</span>
+            <Row title="Outbound transport" description="Used when sending to a contact for sending.">
+              <span className="text-caption text-foreground">{config.outboundEnabled ? (config.outboundProvider ?? 'Enabled') : 'Disabled: workspaces receive mail and send none'}</span>
             </Row>
-            <Row title="Archive lifecycle" description="Addresses close and DO/R2 mail purges immediately when a workspace is archived.">
-              <Pill>Immediate GC</Pill>
+            <Row title="Archived workspaces" description="Archiving a workspace closes its addresses and deletes its mail at once.">
+              <Pill>Deleted at once</Pill>
             </Row>
           </Rows>
-        ) : <p className="text-caption text-muted-foreground">Loading mail transport status…</p>}
+        )}
       </Section>
+      {config?.inboundDomain ? <>
 
       <Section
-        title="Account contacts"
-        description="Default-deny allowlist inherited by every project. Only Account Owners and Admins may edit."
-        actions={canEdit ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add account contact</Button> : undefined}
+        title="Team contacts"
+        description="Who workspaces may exchange mail with, in every project. Everyone else is refused. Only Owners and Admins edit it."
+        actions={canEdit ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add team contact</Button> : undefined}
       >
         {loading ? <p className="text-caption text-muted-foreground">Loading contacts…</p> : accountRules.length === 0 ? (
-          <Hint><ShieldTick width={13} height={13} className="mr-1 inline" />No account-wide contacts yet. Projects remain default-deny until contacts are added at account or project level.</Hint>
+          <Hint><ShieldTick width={13} height={13} className="mr-1 inline" />No team contacts yet. Workspaces exchange mail with nobody until a contact is added here or in a project.</Hint>
         ) : (
-          <Rows label="Account contacts">
+          <Rows label="Team contacts">
             {accountRules.map((rule) => (
               <Row
                 key={rule.id}
@@ -336,6 +344,7 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
       <ContactTester rules={accountRules} />
 
       <ContactRuleDialog open={addOpen} onClose={() => setAddOpen(false)} scope="account" onSaved={load} />
+      </> : null}
     </div>
   );
 }

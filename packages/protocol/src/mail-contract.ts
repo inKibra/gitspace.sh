@@ -97,36 +97,40 @@ export function extractVerificationHints(text: string): { codes: string[]; links
   return { codes: [...codes].slice(0, 4), links: [...links] };
 }
 
-/** Parse RFC 8601 `Authentication-Results` header lines for SPF / DKIM / DMARC pass status. */
-export function parseAuthenticationResults(headerValue: string | null): {
-  spf: string | null;
-  dkim: string | null;
-  dmarc: string | null;
-  authenticated: boolean;
-  summary: string;
-} {
-  if (!headerValue || !headerValue.trim()) {
-    return { spf: null, dkim: null, dmarc: null, authenticated: false, summary: 'Unverified' };
+/** Said wherever mail is asked for on an install without a mail domain, where a mailbox does nothing. */
+export const MAIL_NOT_SET_UP = 'Email is not set up on this GitSpace, so workspaces have no mailboxes. Whoever runs this install sets it up with a mail domain.';
+
+/** The receiving servers whose `Authentication-Results` count: a server puts its own above every line the message came
+ * with, so only the first line is read, and only from one of these. A sender can write any other. */
+const RECEIVING_SERVERS: readonly string[] = ['mx.cloudflare.net', 'amazonses.com'];
+
+/**
+ * Reads the first RFC 8601 `Authentication-Results` line of a message from `from`: `authenticated` when it proves the
+ * From address. DMARC does; DKIM does for a signature of the From address's domain, and SPF for an envelope sender of
+ * it. A pass for another domain proves only that domain, which anyone has.
+ */
+export function parseAuthenticationResults(headerValue: string | null, from: string): { authenticated: boolean; summary: string } {
+  const domain = bareEmailAddress(from).split('@').at(-1) ?? '';
+  // Comments and quoted strings can hold what the sender wrote.
+  const segments = (headerValue ?? '').toLowerCase().replace(/"[^"]*"/gu, '').replace(/\([^()]*\)/gu, '').split(';').map((part) => part.trim());
+  const server = segments[0]?.split(/\s/u)[0] ?? '';
+  if (!RECEIVING_SERVERS.includes(server) || !domain) return { authenticated: false, summary: 'Unverified' };
+  // A server may write a result's properties as segments of their own.
+  const results: { method: string; result: string; properties: string }[] = [];
+  for (const segment of segments.slice(1)) {
+    const start = /^(spf|dkim|dmarc)\s*=\s*([a-z]+)(.*)$/su.exec(segment);
+    if (start) results.push({ method: start[1]!, result: start[2]!, properties: start[3]! });
+    else if (results.length) results.at(-1)!.properties += ` ${segment}`;
   }
-  const lower = headerValue.toLowerCase();
-  const pick = (mech: string) => {
-    const matches = [...lower.matchAll(new RegExp(`\\b${mech}=(pass|fail|softfail|neutral|none|temperror|permerror|bestguesspass)\\b`, 'gu'))];
-    if (!matches.length) return null;
-    if (matches.some((m) => m[1] === 'pass')) return 'pass';
-    return matches[0]![1] ?? null;
+  const names: Readonly<Record<string, RegExp>> = { spf: /(?:smtp\.mailfrom|envelope-from)=(\S+)/u, dkim: /header\.(?:d|i)=(\S+)/u, dmarc: /header\.from=(\S+)/u };
+  const proves = ({ method, result, properties }: (typeof results)[number]): boolean => {
+    const named = names[method]!.exec(properties)?.[1]?.split('@').at(-1);
+    if (result !== 'pass' || (named === undefined && method !== 'dmarc')) return false;
+    return named === undefined || named === domain || domain.endsWith(`.${named}`) || named.endsWith(`.${domain}`);
   };
-  const spf = pick('spf');
-  const dkim = pick('dkim');
-  const dmarc = pick('dmarc');
-  const authenticated = spf === 'pass' || dkim === 'pass' || dmarc === 'pass';
-  const parts: string[] = [];
-  if (spf === 'pass') parts.push('SPF');
-  if (dkim === 'pass') parts.push('DKIM');
-  if (dmarc === 'pass' && parts.length === 0) parts.push('DMARC');
-  const summary = parts.length > 0
-    ? `${parts.join(' + ')} pass`
-    : [spf ? `SPF ${spf}` : null, dkim ? `DKIM ${dkim}` : null].filter(Boolean).join(' · ') || 'Unverified';
-  return { spf, dkim, dmarc, authenticated, summary };
+  const proving = [...new Set(results.filter(proves).map(({ method }) => method.toUpperCase()))];
+  if (proving.length) return { authenticated: true, summary: `${proving.join(' + ')} pass` };
+  return { authenticated: false, summary: results.map(({ method, result }) => `${method.toUpperCase()} ${result}${result === 'pass' ? ' for another domain' : ''}`).join(' · ') || 'Unverified' };
 }
 
 // ---- Wire codecs & RPC contracts -------------------------------------------------------------------------------
@@ -239,7 +243,7 @@ export const mailRpcErrors = defineErrors('gitspace-mail', {
 
 /** Zod schema for `space_mail` cloud agent tool arguments. */
 export const SpaceMailToolArgsSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('contacts').describe('List the merged Account and Project Contacts allowlist.') }),
+  z.object({ op: z.literal('contacts').describe('List who this workspace may exchange mail with: the team\'s and the project\'s contacts.') }),
   z.object({ op: z.literal('addresses').describe('List this workspace\'s minted email addresses.') }),
   z.object({
     op: z.literal('create').describe('Mint a new email address for this workspace (supports automatic +tag aliases).'),

@@ -242,7 +242,7 @@ export class MailboxRegistryDO extends BudgetedDurableObject {
     return active.length;
   }
 
-  /** Resolve an inbound email recipient and enforce the merged Account + Project Contacts allowlist + SPF/DKIM check. */
+  /** Resolve an inbound email recipient and enforce the team's and the project's contacts and the sender's proof. */
   async resolveInbound(input: {
     to: string;
     from: string;
@@ -265,7 +265,7 @@ export class MailboxRegistryDO extends BudgetedDurableObject {
         status: 'blocked',
         address,
         tag: parsed.tag ? parsed.tag.toLowerCase() : null,
-        reason: 'Sender not in Account or Project Contacts',
+        reason: 'The sender is not in the team’s or the project’s contacts',
       };
     }
     if (matched.requireAuth && !input.authenticated) {
@@ -317,7 +317,7 @@ export class MailboxRegistryDO extends BudgetedDurableObject {
       return {
         ok: false,
         code: 'recipient_blocked',
-        message: `Recipient(s) not in Account or Project Send Contacts: ${blocked.join(', ')}`,
+        message: `Not in the team’s or the project’s contacts for sending: ${blocked.join(', ')}`,
         blocked,
       };
     }

@@ -895,20 +895,22 @@ export const PROCEDURE_POLICY = {
   'audit.list': { account: 'account.audit' },
   'audit.export': { account: 'account.audit' },
   'incidents.record': personal,
-  // Workspace Mailboxes & Contacts: handler enforces Owner/Admin for account contacts and Lead/Admin/Owner for project contacts.
+  // Workspace Mailboxes & Contacts: the handler asks an Owner or Admin for the team's contacts, and a Lead
+  // (`project.settings`), Owner or Admin for a project's. A mailbox is read by the project's members, and changed or sent
+  // from by a role that may hold workspaces, with no handle.
   'mail.config': view,
   'mail.contacts.list': view,
   'mail.contacts.upsert': view,
   'mail.contacts.remove': view,
   'mail.addresses.list': visible,
-  'mail.addresses.create': visible,
-  'mail.addresses.close': visible,
+  'mail.addresses.create': workspaceWrite,
+  'mail.addresses.close': workspaceWrite,
   'mail.messages.list': visible,
   'mail.messages.read': visible,
-  'mail.messages.send': visible,
-  'mail.messages.saveAttachment': visible,
+  'mail.messages.send': workspaceWrite,
+  'mail.messages.saveAttachment': workspaceWrite,
   'mail.blocked.list': visible,
-  'mail.blocked.dismiss': visible,
+  'mail.blocked.dismiss': workspaceWrite,
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, ProcedurePolicy>>;
 
 const POLICY_PATHS: Readonly<Record<string, unknown>> = PROCEDURE_POLICY;

@@ -6,7 +6,8 @@
 //   - Email Document viewer: sandboxed HTML (`sandbox=""`), Text, Raw, SPF/DKIM pill, OTP & link copy bar,
 //     and Save-to-Drive attachment action
 //   - Blocked tab: one-click `Allow sender` / `Allow *@domain` (for Leads/Admins) + `Dismiss`
-//   - Send dialog strictly validated against Account & Project Contacts allowlists
+//   - Send dialog strictly validated against the team's and the project's contacts
+// An install without a mail domain shows one line saying so.
 import {
   Badge, Button, DropdownContent, DropdownMenu, DropdownSeparator, DropdownTrigger,
   InputField, InputGroup, MenuItem, ScrollArea, Tooltip,
@@ -17,18 +18,20 @@ import {
 } from '@untitledui/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  matchesContactRule, type MailAddress, type MailBlockedEntry,
+  MAIL_NOT_SET_UP, matchesContactRule, type MailAddress, type MailBlockedEntry,
   type MailContactRule, type MailFolder, type MailMessageDetail, type MailMessageSummary,
 } from '@gitspace/protocol/mail-contract';
+import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
+import { useLiveChanges } from '../live-notices.js';
 import { rpcClient } from '../rpc-client.js';
 import { Field, FlowDialog, FlowError, Hint, Pill } from '../settings/team-kit.js';
 
 export interface MailSurfaceProps {
   projectId: string;
   workspaceId: string;
-  /** True when the viewer can add Project Contacts (Project Lead, Admin, Owner). */
+  /** True when the viewer can add the project's contacts (`project.settings`, or an Admin or Owner). */
   canEditContacts?: boolean;
   /** Optional callback to open Project Settings › Contacts. */
   onOpenProjectContacts?: () => void;
@@ -76,7 +79,8 @@ export function MailSurface({
   onOpenProjectContacts,
   onCountChange,
 }: MailSurfaceProps) {
-  const [domain, setDomain] = useState<string | null>(null);
+  /** Null once the install is known to have no mail domain. */
+  const [domain, setDomain] = useState<string | null | undefined>(undefined);
   const [outboundEnabled, setOutboundEnabled] = useState(false);
   const [addresses, setAddresses] = useState<readonly MailAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string>('all');
@@ -118,20 +122,22 @@ export function MailSurface({
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [cfgRes, addrRes, inboxRes, sentRes, blockedRes, contactsRes] = await Promise.all([
-        rpcClient.mail.config({}),
+      const cfgRes = await rpcClient.mail.config({});
+      if (cfgRes.status === 'error') {
+        setError(rpcErrText(cfgRes.error, 'Could not load workspace mail.'));
+        return;
+      }
+      setDomain(cfgRes.value.inboundDomain);
+      setOutboundEnabled(cfgRes.value.outboundEnabled);
+      if (cfgRes.value.inboundDomain === null) return;
+      const [addrRes, inboxRes, sentRes, blockedRes, contactsRes] = await Promise.all([
         rpcClient.mail.addresses.list({ projectId, workspaceId }),
         rpcClient.mail.messages.list({ projectId, workspaceId, folder: 'inbox', limit: 100 }),
         rpcClient.mail.messages.list({ projectId, workspaceId, folder: 'sent', limit: 100 }),
         rpcClient.mail.blocked.list({ projectId, workspaceId, limit: 50 }),
         rpcClient.mail.contacts.list({ projectId }),
       ]);
-      if (cfgRes.status === 'ok') {
-        setDomain(cfgRes.value.inboundDomain);
-        setOutboundEnabled(cfgRes.value.outboundEnabled);
-      }
       if (addrRes.status === 'ok') {
-        setDomain((prev) => addrRes.value.domain ?? prev);
         setAddresses(addrRes.value.addresses);
       } else {
         setError(rpcErrText(addrRes.error, 'Could not load workspace mailbox addresses.'));
@@ -155,9 +161,9 @@ export function MailSurface({
     setSelectedAddressId('all');
     setTagFilter('all');
     void loadAll();
-    const timer = window.setInterval(() => { void loadAll(true); }, 10_000);
-    return () => window.clearInterval(timer);
   }, [loadAll]);
+  const changes = useLiveChanges(workspaceLiveKey(workspaceId, 'mail', projectId));
+  useEffect(() => { if (changes !== null) void loadAll(true); }, [changes, loadAll]);
 
   useEffect(() => {
     onCountChange?.(inboxMessages.length);
@@ -262,11 +268,11 @@ export function MailSurface({
       requireAuth: true,
     });
     if (upsert.status === 'error') {
-      setError(rpcErrText(upsert.error, 'Could not add Project Contact.'));
+      setError(rpcErrText(upsert.error, 'Could not add the project contact.'));
       return;
     }
     await rpcClient.mail.blocked.dismiss({ projectId, workspaceId, id: entry.id });
-    setActionNotice(`Allowed ${pattern} in Project Contacts`);
+    setActionNotice(`Allowed ${pattern} in the project’s contacts`);
     await loadAll(true);
   };
 
@@ -327,11 +333,15 @@ export function MailSurface({
     }
   };
 
+  if (domain === null) {
+    return <div className="p-6"><EmptyState icon={<Mail01 width={22} height={22} />} title="Email is not set up" description={MAIL_NOT_SET_UP} /></div>;
+  }
+
   // --- Full-height Email Document Viewer ---
   if (openMessageId) {
     const firstCode = openMessage?.extractedCodes[0] ?? null;
     const firstLink = openMessage?.extractedLinks[0] ?? null;
-    const authPass = openMessage?.authSummary.toLowerCase().includes('pass') ?? false;
+    const authPass = / pass$/u.test(openMessage?.authSummary ?? '');
     return (
       <div className="flex h-full min-h-0 flex-col bg-background">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface-2 px-3 py-2">
@@ -449,7 +459,7 @@ export function MailSurface({
                 <iframe
                   title={openMessage.subject}
                   sandbox=""
-                  srcDoc={`<!doctype html><meta charset="utf-8"><style>body{font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#18181b;margin:14px;word-break:break-word}a{color:#2563eb}</style>${openMessage.html}`}
+                  srcDoc={`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>body{font:13px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#18181b;margin:14px;word-break:break-word}a{color:#2563eb}</style>${openMessage.html}`}
                   className="min-h-[360px] w-full rounded-lg border border-border bg-white"
                 />
               ) : viewMode === 'raw' ? (
@@ -656,7 +666,7 @@ export function MailSurface({
         ) : folder === 'blocked' ? (
           visibleBlocked.length === 0 ? (
             <div className="p-6">
-              <EmptyState icon={<ShieldTick width={22} height={22} />} title="No blocked senders" description="Inbound mail from senders outside Account & Project Contacts is dropped before storing bodies and logged here." />
+              <EmptyState icon={<ShieldTick width={22} height={22} />} title="No blocked senders" description="Mail from senders outside the team’s and this project’s contacts is dropped before its text is stored, and logged here." />
             </div>
           ) : (
             <div className="divide-y divide-border">
@@ -692,9 +702,7 @@ export function MailSurface({
             <EmptyState
               icon={<Mail01 width={22} height={22} />}
               title="No mailbox address yet"
-              description={domain
-                ? `Mint an isolated @${domain} address for this workspace (supports +tag aliases and multiple labelled addresses). Closes automatically when archived.`
-                : 'Set INBOUND_MAIL_DOMAIN on this GitSpace deployment to enable workspace mailboxes.'}
+              description={`Mint an isolated ${domain ? `@${domain} ` : ''}address for this workspace (supports +tag aliases and multiple labelled addresses). Closes automatically when archived.`}
               action={domain ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => void handleMintAddress('primary')}>Create primary address</Button> : undefined}
             />
           </div>
@@ -778,7 +786,7 @@ export function MailSurface({
           id="send-workspace-email"
           onClose={() => setSendOpen(false)}
           title="Send workspace email"
-          description="Outbound mail is restricted to Account & Project Send Contacts."
+          description="Mail goes only to the team’s and this project’s contacts for sending."
           footer={(
             <>
               <Button variant="ghost" onClick={() => setSendOpen(false)}>Cancel</Button>

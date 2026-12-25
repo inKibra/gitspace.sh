@@ -290,7 +290,7 @@ export function LiveInspector({
   const mailViewer = useViewer();
   const mailDirectory = useAccountDirectorySnapshot().value;
   const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
-  const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.id === 'lead';
+  const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.allowed.includes('project.settings') === true;
 
   return <>{overviewRead.refreshing ? <p role="status" className="sr-only">Refreshing Inspector…</p> : null}<Inspector
     overview={overviewValue}
@@ -1695,7 +1695,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const outside = project ? undefined : joinable.find((candidate) => candidate.projectId === projectId);
   const name = project?.name ?? outside?.name ?? projectId;
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
-  const canEditContacts = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin' || viewerRole?.id === 'lead';
+  const canEditContacts = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin' || viewerRole?.allowed.includes('project.settings') === true;
   const surfaces = {
     plugins: <ProjectPlugins projects={scoped} kicker={`${name} · Project settings`} />,
     secrets: <ProjectSecretsPage {...accountSecretsApi} kicker={`${name} · Project settings`} access={secretAccess} projects={scoped} />,

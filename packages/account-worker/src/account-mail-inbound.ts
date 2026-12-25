@@ -5,6 +5,7 @@ import {
   bareEmailAddress, MAX_RAW_MAIL_BYTES, parseAuthenticationResults, type MailConfigView,
 } from '@gitspace/protocol/mail-contract';
 import { accountObject, compactObjectName } from './account-objects.js';
+import { notifyBrowsers } from './live-notices.js';
 import { parseMimeEmail } from './mail-mime.js';
 import { acrossRelease } from './release-worker.js';
 
@@ -52,9 +53,15 @@ export function readMailConfig(env: Env): MailConfigView {
   };
 }
 
-/** Immediate archive/delete teardown: close all active workspace addresses and purge DO SQLite + R2 blobs. */
+/** Tells open tabs that a workspace's mailbox changed. */
+export async function mailChanged(env: Env, projectId: string, workspaceId: string): Promise<void> {
+  await notifyBrowsers(env, [{ project: projectId, workspace: workspaceId, resource: 'mail', version: Date.now() }]);
+}
+
+/** Immediate archive/delete teardown: close all active workspace addresses and purge DO SQLite + R2 blobs. An install
+ * without a mail domain has no mailbox to end, so its archives start no mail object. */
 export async function retireWorkspaceMailbox(env: Env, projectId: string, workspaceId: string): Promise<void> {
-  if (!env.MAILBOX_REGISTRY || !env.WORKSPACE_MAILBOX) return;
+  if (!inboundDomainOf(env)) return;
   try {
     await accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID).closeWorkspace(projectId, workspaceId);
   } catch (error) {
@@ -73,8 +80,8 @@ export async function handleInboundEmail(
   message: InboundEmailMessage,
   env: Env,
 ): Promise<void> {
-  if (!env.MAILBOX_REGISTRY || !env.WORKSPACE_MAILBOX) {
-    message.setReject('Mailboxes are not enabled on this deployment');
+  if (!inboundDomainOf(env)) {
+    message.setReject('This GitSpace receives no mail');
     return;
   }
   if (message.rawSize > MAX_RAW_MAIL_BYTES) {
@@ -84,8 +91,8 @@ export async function handleInboundEmail(
 
   const rawBytes = new Uint8Array(await new Response(message.raw).arrayBuffer());
   const parsed = parseMimeEmail(rawBytes, { from: message.from, to: message.to });
-  const authHeader = parsed.authenticationResults ?? message.headers.get('authentication-results');
-  const auth = parseAuthenticationResults(authHeader);
+  const authHeader = parsed.authenticationResults;
+  const auth = parseAuthenticationResults(authHeader, parsed.fromEmail || message.from);
 
   const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
   const resolution = await acrossRelease(async () => await registry.resolveInbound({
@@ -115,6 +122,7 @@ export async function handleInboundEmail(
       authSummary: auth.summary,
       reason: resolution.reason,
     }));
+    await mailChanged(env, projectId, workspaceId);
     message.setReject(resolution.reason);
     return;
   }
@@ -172,4 +180,5 @@ export async function handleInboundEmail(
     rawR2Key,
     attachments,
   }));
+  await mailChanged(env, projectId, workspaceId);
 }

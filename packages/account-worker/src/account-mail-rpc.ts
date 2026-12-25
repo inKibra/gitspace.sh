@@ -5,21 +5,21 @@
 //     Account+Project Contacts allowlist, SPF/DKIM Authentication-Results check, R2 blob storage, and instant wakeup.
 //   - `retireWorkspaceMailbox`: immediate archive/delete GC (closes addresses in MailboxRegistryDO + purges WorkspaceMailboxDO & R2).
 //   - `executeSpaceMailTool`: cloud agent tool `space_mail` (pull-only, untrusted-content framing on `read`).
-import { deviceCanAdminister, scopeAllowsProject, type DeviceCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
+import { deviceCanAdminister, scopeAllowsProject, type DeviceCapability, type GitSpaceRpcContext, type VerifiedDevice } from '@gitspace/protocol';
 import {
-  bareEmailAddress, MAX_RAW_MAIL_BYTES, SpaceMailToolArgsSchema, type MailMessageSummary,
+  bareEmailAddress, MAIL_NOT_SET_UP, mailRpcErrors, MAX_RAW_MAIL_BYTES, SpaceMailToolArgsSchema, type MailMessageSummary,
 } from '@gitspace/protocol/mail-contract';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import {
-  emailSenderOf, handleInboundEmail, inboundDomainOf, readMailConfig, retireWorkspaceMailbox,
+  emailSenderOf, handleInboundEmail, inboundDomainOf, mailChanged, readMailConfig, retireWorkspaceMailbox,
   workspaceMailboxName, type InboundEmailMessage,
 } from './account-mail-inbound.js';
 import { accountObject } from './account-objects.js';
-import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
+import { projectRefusal } from './runtime-access.js';
 import { workspaceDrive } from './workspace-drive.js';
 
 export { handleInboundEmail, readMailConfig, retireWorkspaceMailbox, workspaceMailboxName, type InboundEmailMessage };
@@ -41,7 +41,7 @@ async function sendWorkspaceEmail(
 ): Promise<{ ok: true; message: MailMessageSummary } | { ok: false; code: 'unavailable' | 'blocked' | 'rate_limited' | 'invalid'; message: string; blocked?: string[] }> {
   const sender = emailSenderOf(env);
   if (!sender) {
-    return { ok: false, code: 'unavailable', message: 'Outbound mail (send_email binding) is not configured on this deployment' };
+    return { ok: false, code: 'unavailable', message: 'This GitSpace receives mail but can’t send it: whoever runs it has not given it a way to send' };
   }
   const to = input.to.map(bareEmailAddress).filter(Boolean);
   const cc = (input.cc ?? []).map(bareEmailAddress).filter(Boolean);
@@ -119,6 +119,7 @@ async function sendWorkspaceEmail(
     html: input.html ?? null,
     headers: { 'message-id': sent.messageId },
   }));
+  await mailChanged(env, input.projectId, input.workspaceId);
   return { ok: true, message: stored };
 }
 
@@ -138,49 +139,62 @@ async function saveAttachmentToWorkspaceDrive(
   await drive.write(relPath, meta.mimeType, bytes);
   const driveUrl = drive.address(relPath);
   await acrossRelease(() => mailbox.markAttachmentSaved(input.messageId, input.attachmentId, driveUrl));
+  await mailChanged(env, input.projectId, input.workspaceId);
   return { driveUrl, filename: meta.filename, mimeType: meta.mimeType, size: bytes.byteLength };
 }
 
-/** Cloud RPC procedures for `mail.*` (Contacts + Workspace Mailboxes). */
-export function mailCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer) {
+/** Mail refused before a mailbox is touched: an install without mail, or someone who may not. */
+class MailRefused extends Error {}
+class MailNotSetUp extends MailRefused { constructor() { super(MAIL_NOT_SET_UP); } }
+
+/** Cloud RPC procedures for `mail.*` (Contacts + Workspace Mailboxes). On an install without a mail domain every one but
+ * `config` answers that mail is not set up, and opens no mail object. */
+export function mailCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, currentDevice: () => Promise<VerifiedDevice>) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
   const registry = () => accountObject(env.MAILBOX_REGISTRY, userId);
   const mailbox = (projectId: string, workspaceId: string) =>
     accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(userId, projectId, workspaceId));
   const msg = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const denied = (error: unknown) => error instanceof MailNotSetUp ? mailRpcErrors.MailUnavailable({ message: error.message }) : mailRpcErrors.MailForbidden({ message: msg(error) });
 
+  const mailDomain = (): string => {
+    const domain = inboundDomainOf(env);
+    if (!domain) throw new MailNotSetUp();
+    return domain;
+  };
   const requireDevice = async (capabilities: readonly DeviceCapability[]) => {
-    const view = await deviceAuthority(env).current();
-    if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-    const device = view.device(deviceId, Date.now());
-    if (!device || !capabilities.every((cap) => device.capabilities.includes(cap))) {
-      throw new Error('Mail authorization has expired or lacks permission');
-    }
+    const device = await currentDevice();
+    if (!capabilities.every((cap) => device.capabilities.includes(cap))) throw new MailRefused('This connection may not do this with mail');
     return device;
   };
 
-  const requireProjectMember = async (projectId: string, capabilities: readonly DeviceCapability[]) => {
+  const requireProject = async (projectId: string, capabilities: readonly DeviceCapability[]) => {
+    const domain = mailDomain();
     const device = await requireDevice(capabilities);
-    if (!scopeAllowsProject(device.scope, projectId)) throw new Error('Project is outside the device scope');
     const access = await projects.projectAccess(viewer, projectId);
-    if (access.status !== 'member') throw new Error('Project access denied');
-    return { device, access };
+    if (!scopeAllowsProject(device.scope, projectId) || access.status !== 'member') throw new MailRefused('Project does not belong to this team');
+    return { domain, access };
+  };
+  /** A workspace of the project, for its members; one of another project is none of this one's. */
+  const requireWorkspace = async (projectId: string, workspaceId: string, capabilities: readonly DeviceCapability[]) => {
+    const reached = await requireProject(projectId, capabilities);
+    if (await projects.locateWorkspace(workspaceId, viewer) !== projectId) throw new MailRefused('Workspace does not belong to this project');
+    return reached;
   };
 
   const canEditContacts = async (scope: 'account' | 'project', projectId: string | null | undefined) => {
-    const device = await requireDevice(['rpc.write']);
-    if (viewer.accountRole === 'owner' || viewer.accountRole === 'admin') {
-      if (scope === 'account' && !deviceCanAdminister(device, 'account.admin')) throw new Error('Account Contacts require Owner or Admin permission');
+    mailDomain();
+    const staff = viewer.accountRole === 'owner' || viewer.accountRole === 'admin';
+    if (scope === 'account') {
+      const device = await requireDevice(['rpc.write']);
+      if (!staff || !deviceCanAdminister(device, 'account.admin')) throw new MailRefused('Only Owners and Admins edit the team’s contacts');
       return;
     }
-    if (scope === 'account') throw new Error('Only Owners and Admins may edit Account Contacts');
-    if (!projectId) throw new Error('Project Contacts require projectId');
-    if (!scopeAllowsProject(device.scope, projectId)) throw new Error('Project is outside the device scope');
-    const access = await projects.projectAccess(viewer, projectId);
-    if (access.status !== 'member' || (access.role.id !== 'lead' && access.role.id !== 'owner' && access.role.id !== 'admin')) {
-      throw new Error('Only Project Leads, Admins, and Owners may edit Project Contacts');
-    }
+    if (!projectId) throw new MailRefused('Project contacts name their project');
+    const { access } = await requireProject(projectId, ['rpc.write']);
+    const refused = projectRefusal(access, 'project.settings');
+    if (!staff && refused !== null) throw new MailRefused(refused);
   };
 
   const c = gitspaceContract.record.mail;
@@ -191,17 +205,17 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
         await requireDevice(['rpc.read']);
         return ok(readMailConfig(env));
       } catch (error) {
-        return err(errors.MailForbidden({ message: msg(error) }));
+        return err(denied(error));
       }
     }),
     contacts: {
       list: server.implement(c.contacts.list).handler(async ({ input, errors }) => {
         try {
-          if (input.projectId) await requireProjectMember(input.projectId, ['rpc.read']);
-          else await requireDevice(['rpc.read']);
+          if (input.projectId) await requireProject(input.projectId, ['rpc.read']);
+          else { mailDomain(); await requireDevice(['rpc.read']); }
           return ok(await acrossRelease(() => registry().listContacts(input.projectId)));
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
       upsert: server.implement(c.contacts.upsert).handler(async ({ input, errors }) => {
@@ -221,7 +235,7 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
         } catch (error) {
           const text = msg(error);
           if (text.includes('Invalid contact pattern')) return err(errors.MailInvalidInput({ message: text }));
-          return err(errors.MailForbidden({ message: text }));
+          return err(denied(error));
         }
       }),
       remove: server.implement(c.contacts.remove).handler(async ({ input, errors }) => {
@@ -230,52 +244,52 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
           const removed = await acrossRelease(() => registry().removeContact(input.scope, input.projectId, input.id));
           return ok({ removed });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
     },
     addresses: {
-      list: server.implement(c.addresses.list).handler(async ({ input, errors }) => {
+      list: server.implement(c.addresses.list).handler(async ({ input }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.read']);
+          const { domain } = await requireWorkspace(input.projectId, input.workspaceId, ['rpc.read']);
           const addresses = await acrossRelease(() => registry().listAddresses(input.projectId, input.workspaceId));
-          return ok({ domain: inboundDomainOf(env), addresses });
+          return ok({ domain, addresses });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
       create: server.implement(c.addresses.create).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.write']);
-          const domain = inboundDomainOf(env);
-          if (!domain) return err(errors.MailUnavailable({ message: 'INBOUND_MAIL_DOMAIN is not configured on this deployment' }));
+          const { domain } = await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           const address = await acrossRelease(() => registry().createAddress({
             projectId: input.projectId,
             workspaceId: input.workspaceId,
             domain,
             label: input.label,
           }));
+          await mailChanged(env, input.projectId, input.workspaceId);
           return ok({ address });
         } catch (error) {
           const text = msg(error);
           if (text.includes('maximum of')) return err(errors.MailInvalidInput({ message: text }));
-          return err(errors.MailForbidden({ message: text }));
+          return err(denied(error));
         }
       }),
       close: server.implement(c.addresses.close).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.write']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           const closed = await acrossRelease(() => registry().closeAddress(input.projectId, input.workspaceId, input.addressId));
+          await mailChanged(env, input.projectId, input.workspaceId);
           return ok({ closed });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
     },
     messages: {
       list: server.implement(c.messages.list).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.read']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.read']);
           const messages = await acrossRelease(() => mailbox(input.projectId, input.workspaceId).listMessages({
             folder: input.folder,
             addressId: input.addressId,
@@ -285,22 +299,22 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
           }));
           return ok({ messages });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
       read: server.implement(c.messages.read).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.read']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.read']);
           const message = await acrossRelease(() => mailbox(input.projectId, input.workspaceId).readMessage(input.messageId, input.includeRaw === true));
           if (!message) return err(errors.MailNotFound({ message: 'Message not found' }));
           return ok({ message });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
       send: server.implement(c.messages.send).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.write']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           const result = await sendWorkspaceEmail(env, input);
           if (!result.ok) {
             if (result.code === 'unavailable') return err(errors.MailUnavailable({ message: result.message }));
@@ -310,14 +324,15 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
           }
           return ok({ message: result.message });
         } catch (error) {
-          return err(errors.MailInvalidInput({ message: msg(error) }));
+          return err(error instanceof MailRefused ? denied(error) : errors.MailInvalidInput({ message: msg(error) }));
         }
       }),
       saveAttachment: server.implement(c.messages.saveAttachment).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.write']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           return ok(await saveAttachmentToWorkspaceDrive(env, input));
         } catch (error) {
+          if (error instanceof MailRefused) return err(denied(error));
           const text = msg(error);
           if (text.includes('not found')) return err(errors.MailNotFound({ message: text }));
           return err(errors.MailInvalidInput({ message: text }));
@@ -327,20 +342,21 @@ export function mailCloudProcedures(env: Env, userId: string, deviceId: string, 
     blocked: {
       list: server.implement(c.blocked.list).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.read']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.read']);
           const blocked = await acrossRelease(() => mailbox(input.projectId, input.workspaceId).listBlocked(input.addressId, input.limit));
           return ok({ blocked });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
       dismiss: server.implement(c.blocked.dismiss).handler(async ({ input, errors }) => {
         try {
-          await requireProjectMember(input.projectId, ['rpc.write']);
+          await requireWorkspace(input.projectId, input.workspaceId, ['rpc.write']);
           const dismissed = await acrossRelease(() => mailbox(input.projectId, input.workspaceId).dismissBlocked(input.id));
+          await mailChanged(env, input.projectId, input.workspaceId);
           return ok({ dismissed });
         } catch (error) {
-          return err(errors.MailForbidden({ message: msg(error) }));
+          return err(denied(error));
         }
       }),
     },
@@ -354,27 +370,29 @@ export async function executeSpaceMailTool(
   rawArgs: unknown,
 ): Promise<unknown> {
   const args = SpaceMailToolArgsSchema.parse(rawArgs);
+  // Said at once: a `wait` would otherwise wait for mail that cannot arrive.
+  const domain = inboundDomainOf(env);
+  if (!domain) throw new Error(MAIL_NOT_SET_UP);
   const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
   const mailbox = accountObject(env.WORKSPACE_MAILBOX, workspaceMailboxName(env.ACCOUNT_ID, identity.projectId, identity.workspaceId));
 
   switch (args.op) {
     case 'contacts': {
       const { account, project } = await acrossRelease(() => registry.listContacts(identity.projectId));
-      return { domain: inboundDomainOf(env), contacts: [...account, ...project] };
+      return { domain, contacts: [...account, ...project] };
     }
     case 'addresses': {
       const addresses = await acrossRelease(() => registry.listAddresses(identity.projectId, identity.workspaceId));
-      return { domain: inboundDomainOf(env), addresses };
+      return { domain, addresses };
     }
     case 'create': {
-      const domain = inboundDomainOf(env);
-      if (!domain) throw new Error('INBOUND_MAIL_DOMAIN is not configured on this deployment');
       const address = await acrossRelease(() => registry.createAddress({
         projectId: identity.projectId,
         workspaceId: identity.workspaceId,
         domain,
         label: args.label,
       }));
+      await mailChanged(env, identity.projectId, identity.workspaceId);
       return { address, supportsPlusTags: true };
     }
     case 'list': {
@@ -406,7 +424,7 @@ export async function executeSpaceMailTool(
         timedOut: true,
         ...(result.blocked.length ? {
           blockedSenders: result.blocked.map((b) => ({ from: b.from, authSummary: b.authSummary, reason: b.reason })),
-          note: 'One or more inbound emails were rejected by Project/Account Contacts during this wait (bodies dropped). Ask a Project Lead or Admin to allow the sender.',
+          note: 'Mail arrived during this wait from senders who are not in the team’s or the project’s contacts, or whose address could not be proven; its text was dropped. A project Lead, an Admin or an Owner can allow a sender.',
         } : {}),
       };
     }

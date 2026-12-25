@@ -33,9 +33,10 @@ export async function waitCaller(env: Env, viewer: ProjectViewer, scope: DeviceS
   return { viewer, scope, sponsors: [...botSponsors(await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople())] };
 }
 
-/** Who `device` acts as now and what it may see; `over` when it may no longer read the board (revoked or expired, its
- * person removed, the team blocked), `unavailable` while that cannot be told. */
-async function linkCaller(env: Env, deviceId: string): Promise<{ viewer: ProjectViewer; scope: DeviceScope } | 'over' | 'unavailable'> {
+/** Who `device` acts as now and what it may see, for a link or token that carries no authority of its own; `over` when
+ * it may no longer read (revoked or expired, its person removed, the team blocked), `unavailable` while that cannot be
+ * told. */
+export async function linkCaller(env: Env, deviceId: string): Promise<{ viewer: ProjectViewer; scope: DeviceScope } | 'over' | 'unavailable'> {
   const view = await deviceAuthority(env).current();
   if (!view) return 'unavailable';
   const account = accountStatus(env, view, env.ACCOUNT_ID);
