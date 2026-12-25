@@ -29,8 +29,12 @@ export const CLOSED_REASON: Readonly<Record<RuntimeQuestionClosed['reason'], str
   replied: 'You replied in chat',
 };
 
-/** The proposed plan conversation `conversationId` waits on the person to approve: its open approval that gates no
- * tool. */
+/** Whether `question` is a plan conversation `conversationId` proposed: its approval that gates no tool. */
+export function isPlan(question: RuntimeQuestion, conversationId: string | undefined): boolean {
+  return question.conversationId === conversationId && question.kind === 'approval' && question.tool === undefined;
+}
+
+/** The proposed plan conversation `conversationId` waits on the person to approve. */
 export function waitingPlan(questions: readonly RuntimeQuestion[], conversationId: string): RuntimeQuestion | undefined {
-  return questions.find((question) => question.conversationId === conversationId && question.kind === 'approval' && question.tool === undefined && questionState(question) === 'open');
+  return questions.find((question) => isPlan(question, conversationId) && questionState(question) === 'open');
 }

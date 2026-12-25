@@ -47,7 +47,7 @@ beforeEach(() => {
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   props = {
     overview: { projectId: 'project', spaceId: 'space', revision: 1, goal: { projectId: 'project', spaceId: 'space', id: 'goal', revision: 3, title: 'Jobs survive a restart', summary: 'Queued jobs are lost when the worker restarts.', phase: 'code', requirements: [], createdAt: at, updatedAt: at, updatedBy: 'agent' }, workflow: null, rubric: null, journal: { entries: 0, openPhaseRunId: null, recent: [] }, changeGuide: null, review: { total: 0, unresolved: 0 } },
-    journalEntries: [], threads: [], viewerId: 'reviewer',
+    conversationId: 'main', journalEntries: [], threads: [], viewerId: 'reviewer',
     onOpenEvidence() {}, onOpenGuideSection() {}, onOpenJournal() {}, onOpenProduct() {},
   };
 });
@@ -92,6 +92,18 @@ describe('Goal tab', () => {
     expect(answer).toHaveBeenLastCalledWith('plan-1', { approved: true, note: null });
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toMatch(/stage/iu);
+  });
+
+  it('shows and approves the main conversation’s plan, not a newer one another conversation proposed', async () => {
+    const answer = vi.fn(async () => undefined);
+    const proposed = (id: string, conversationId: string, prompt: string): RuntimeQuestion => ({ id, conversationId, kind: 'approval', prompt, choices: ['Approve', 'Reject'], answer: null });
+    const others = [proposed('plan-before', 'other', 'Rename every tray.'), proposed('plan-main', 'main', 'Move the queue to the new store.'), proposed('plan-after', 'other', 'Rename every oven.')];
+    const cards: QuestionCards = { questions: others, request: unexpected, answer, watch: () => null };
+    await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
+    expect(container.textContent).toContain('Move the queue to the new store.');
+    expect(container.textContent).not.toContain('Rename every');
+    await act(async () => button('Approve plan').click());
+    expect(answer).toHaveBeenCalledExactlyOnceWith('plan-main', { approved: true, note: null });
   });
 
   it('an open secure-input request needs you as a secret for its origin, linking to its page; an ended one does not', async () => {

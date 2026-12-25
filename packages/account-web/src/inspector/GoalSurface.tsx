@@ -20,7 +20,7 @@ import { CommentLayer, DocumentComments, type DocumentCommentsValue } from '../c
 import { entityQuote, goalNotes, useFoundAgain } from '../comments/document-notes.js';
 import { approveWithDraft, useComposerStaging, workspaceBlockActions } from '../chat/staging.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
-import { QuestionCardsContext } from '../QuestionCards.js';
+import { QuestionCardsContext, isPlan, waitingPlan } from '../QuestionCards.js';
 import { EmptyState, type AgentScopeView } from '../GitSpaceShell.js';
 import { DecisionsSection } from '../goal/DecisionsSection.js';
 import { EvidenceList } from '../goal/Evidence.js';
@@ -59,6 +59,8 @@ function Term({ label, children }: { label: string; children: ReactNode }): Reac
 export interface GoalSurfaceProps {
   overview: InspectorOverview;
   scope?: AgentScopeView;
+  /** The main conversation, whose plan the tab shows and approves. */
+  conversationId?: string;
   /** The conversation's session controls: its plan and todo list. */
   controls?: SessionControlView;
   journalEntries: readonly JournalEntryView[];
@@ -74,7 +76,7 @@ export interface GoalSurfaceProps {
   onOpenProduct(kind: 'workflow' | 'rubric'): void;
 }
 
-export function GoalSurface({ overview, scope, controls, journalEntries, threads, viewerId, automations, onSetAcceptance, onOpenEvidence, onOpenGuideSection, onOpenJournal, onOpenProduct }: GoalSurfaceProps): ReactElement {
+export function GoalSurface({ overview, scope, conversationId, controls, journalEntries, threads, viewerId, automations, onSetAcceptance, onOpenEvidence, onOpenGuideSection, onOpenJournal, onOpenProduct }: GoalSurfaceProps): ReactElement {
   const shape = useShape();
   const goal = overview.goal;
   const workspace = scope?.kind === 'workspace' ? scope : null;
@@ -99,7 +101,9 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
   const cards = useContext(QuestionCardsContext);
   const allQuestions = cards?.questions ?? [];
   const questions = allQuestions.filter((question) => questionState(question) === 'open');
-  const latestPlanProposal = [...allQuestions].reverse().find((question) => question.kind === 'approval' && question.tool === undefined && question.prompt.trim().length > 0) ?? null;
+  // This conversation's plans only, by the rule the chat approves by (`waitingPlan`): the one waiting, else the last.
+  const waiting = conversationId === undefined ? undefined : waitingPlan(allQuestions, conversationId);
+  const latestPlanProposal = waiting ?? allQuestions.findLast((question) => isPlan(question, conversationId) && question.prompt.trim().length > 0) ?? null;
   const [approval, setApproval] = useState<{ submitting: boolean; error: string | null }>({ submitting: false, error: null });
   const secrets = questions.flatMap((question) => question.kind === 'secure-input' && question.secureInput ? [question.secureInput] : []);
   const elicitations = questions.flatMap((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation ? [{ id: question.id, card: question.mcpElicitation }] : []);
