@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { isTaggedError } from 'result-rpc';
+import { refusalMessage } from './rpc-refusal.js';
 
 type ReadQuery<Value> = ({ state: 'success'; value: Value } | { state: 'pending' } | { state: 'failure'; error: Error; previous?: Value }) & { fetch?: 'fetching' | 'idle' | 'paused' };
 
@@ -15,6 +16,7 @@ export interface ReadProvenance {
 /** Authority failures invalidate data, unlike a failed background transport read. */
 export function invalidatesRead(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  if (refusalMessage(error) !== null) return true;
   if (isTaggedError(error)) {
     if (error._tag === 'client/http-failure' && error.data !== null && typeof error.data === 'object' && 'status' in error.data && [401, 403, 404, 409].includes(Number(error.data.status))) return true;
     if (/not-found|notFound|unpossessed|Possessed|generation-conflict|GenerationConflict|inspector-state|inspectorState|unauthorized|forbidden/i.test(error._tag)) return true;
