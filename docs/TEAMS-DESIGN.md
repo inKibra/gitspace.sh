@@ -314,7 +314,7 @@ resources a turn uses.
 
 | Resource | Team | Personal (you, or a bot) |
 |---|---|---|
-| Inference providers | Team API keys and cloud accounts (never a subscription) | Your own: a Claude or ChatGPT subscription, your own keys. A bot: its own keys; subscriptions refused |
+| Inference providers | Team API keys, cloud accounts and subscriptions, which every turn of the team may use | Your own: a Claude or ChatGPT subscription, your own keys. A bot: its own keys; subscriptions refused |
 | Plugins (MCP connections) | Team connections (e.g. Jira with a service-account token, the Slack app), team browsers, team MCP servers on a team machine | Your own sign-ins, Composio links, paired Chrome, MCP servers on your machine |
 | Machines | Team machines and the team SSH key | Your machines |
 | Skills | Team, on per project | Your own |
