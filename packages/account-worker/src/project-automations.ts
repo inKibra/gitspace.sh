@@ -66,9 +66,11 @@ import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js
 import { notifyBrowsers } from './live-notices.js';
 import { acrossRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
+import { phaseRefusal } from './turn-starters.js';
 import {
   CodemodeAutomationStepResultSchema,
   analyzeCodemodeScript,
+  AUTOMATION_SHIP_REFUSAL,
   codemodeActionPermitted,
   type CodemodeChannelView,
   type CodemodeReturnedAction,
@@ -331,6 +333,7 @@ function checkDraft(draft: AutomationDraftInput): AutomationDraft {
   if (action.kind === 'sendToLinked' && !event) refuse('action.kind', 'Sending to the linked workspace needs a GitHub event or label: a schedule, manual run or watched repository has no pull request or issue');
   if (action.kind === 'startWorkspace' && !event && trigger.kind !== 'watch' && trigger.kind !== 'webhook') refuse('action.kind', 'Starting a workspace needs a GitHub event, a label, a watched repository or a webhook: a schedule or manual run starts none');
   if (action.kind === 'startWorkspace' && action.mode === null && trigger.kind !== 'label') refuse('action.mode', 'Choose the mode the workspace starts in; only a label trigger starts in the label\'s mode');
+  if (action.kind === 'startWorkspace' && action.mode === 'ship') refuse('action.mode', AUTOMATION_SHIP_REFUSAL);
   if (action.kind === 'codemode') {
     const analysis = analyzeCodemodeScript(action.code, action.allow);
     if (!analysis.ok) refuse('action.code', analysis.violations.map(v => v.message).join(' '));
@@ -1324,8 +1327,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       await this.changed(projectId);
       if (displacedWorkspaceId) {
         const noticeText = `${subjectLabel} link moved to workspace "${workspace.name}" (${workspace.id}) by ${input.detail}.`;
-        await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${displacedWorkspaceId}`)
-          .runtimeWorkspaceNotice({ projectId, workspaceId: displacedWorkspaceId }, noticeText, 'Link moved')
+        await acrossRelease(() => accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${displacedWorkspaceId}`)
+          .runtimeWorkspaceNotice({ projectId, workspaceId: displacedWorkspaceId }, noticeText, 'Link moved'))
           .catch(() => {});
       }
       const row = this.linkRow(key);
@@ -1515,6 +1518,12 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (current?.state === 'running') this.finish(current, 'failed', `Failed: model role ${start.role} is no longer in the project's inference profile; it offers ${roles.join(', ')}`, Date.now());
         return;
       }
+    }
+    const refused = await phaseRefusal(this.env, { projectId, phase: start.mode, by: 'automation', workspaceId: null });
+    if (refused !== null) {
+      const current = this.run(run.id);
+      if (current?.state === 'running') this.finish(current, 'failed', `Failed: ${refused}`, Date.now());
+      return;
     }
     const existing = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(workspaceId);
     // The run sends its first turn next, so it waits for the creation to finish.
@@ -1712,6 +1721,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       case 'messageProjectAgent': return { ...plan, kind: 'message', workspaceId: projectId, targetName: 'the project agent', would: 'Would message the project agent' };
       case 'messageWorkspace': return { ...plan, kind: 'message', workspaceId: action.workspaceId, targetName: automation.targetName, would: `Would message ${automation.targetName}` };
       case 'startWorkspace': {
+        // Saved before Ship stopped being a mode to start in.
+        if (action.mode === 'ship') return { ...failedPlan(`Failed: ${AUTOMATION_SHIP_REFUSAL}`), checks, timeline };
         if (event.watchKey !== null && action.mode !== null) {
           // A release, tag or deployment names no pull request, issue or branch: the workspace starts from the base on a
           // new branch of its own, which is its subject.
@@ -1739,6 +1750,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         if (starting) return { ...failedPlan(`Skipped: ${automationSubjectName(subject)} already has workspace ${starting.target_name} starting`, 'skipped'), checks, timeline };
         const mode = action.mode ?? (event.label === null ? undefined : AUTOMATION_START_LABELS[event.label]);
         if (mode === undefined) return { ...failedPlan('Skipped: the label names no mode', 'skipped'), checks, timeline };
+        if (mode === 'ship') return { ...failedPlan(`Skipped: ${AUTOMATION_SHIP_REFUSAL}`, 'skipped'), checks, timeline };
         const number = subject.number ?? 0;
         const name = `${mode}-${subject.kind === 'pullRequest' ? `pr-${number}` : subject.kind === 'issue' ? `issue-${number}` : (subject.branch ?? 'branch').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 40)}`;
         const start: Start = {
@@ -2688,6 +2700,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         const targetId = action.workspaceId ?? linked?.workspaceId ?? null;
         if (!targetId) return { ...failedPlan('Skipped: setPhase has no target workspace', 'skipped'), checks, timeline };
         const targetLabel = linked?.workspaceId === targetId ? linked.name : targetId;
+        const refused = await phaseRefusal(this.env, { projectId, phase: action.phase, by: 'automation', workspaceId: targetId });
+        if (refused !== null) return { ...failedPlan(`Failed: ${refused}`), checks, timeline };
         if (!dryRun) {
           this.movedBy.set(targetId, { automationId: automation.id, board: automation.trigger.kind === 'board', at: Date.now() });
           await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${targetId}`).setWorkspacePhase({ projectId, workspaceId: targetId }, action.phase);
@@ -2904,6 +2918,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
         } else {
           plan = failedPlan('Skipped: unsupported action for webhook trigger', 'skipped');
         }
+        if (plan.start?.mode === 'ship') plan = failedPlan(`Failed: ${AUTOMATION_SHIP_REFUSAL}`);
       }
     }
 

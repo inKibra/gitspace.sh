@@ -1,7 +1,7 @@
 import { Badge, Button, Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, Switch, Tooltip } from '@gitspace/ui';
 import { ChevronDown, ChevronRight, DotsHorizontal, Edit03, MessageChatCircle, XClose } from '@untitledui/icons';
 import { useState, type ReactElement, type ReactNode } from 'react';
-import { AUTOMATION_EVENT_LABEL, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, describeAutomationSchedule, type AutomationException, type AutomationMode, type AutomationView } from '@gitspace/protocol/automations-contract';
+import { AUTOMATION_EVENT_LABEL, AUTOMATION_START_LABELS, AUTOMATION_START_MODES, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, describeAutomationSchedule, type AutomationException, type AutomationMode, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { describeBoardCondition } from '@gitspace/protocol/board-watch';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
 import { formatRelativeTime } from '../relative-time.js';
@@ -123,7 +123,7 @@ function Exceptions({ automation, exceptions, project, busy, now, onRemove }: { 
 
 export function AutomationCard({ automation, exceptions, index, project, bot, busy, now, handlers }: { automation: AutomationView; exceptions: readonly AutomationException[]; index: number; project: AutomationsProject | undefined; bot: string; busy: boolean; now: number; handlers: CardHandlers }): ReactElement {
   const { proposal, action, trigger } = automation;
-  const modes = action.kind === 'startWorkspace' ? action.mode ? [action.mode] : AUTOMATION_MODES : [];
+  const modes = action.kind === 'startWorkspace' ? action.mode ? [action.mode] : AUTOMATION_START_MODES : [];
   const runsNow = trigger.kind === 'schedule' || trigger.kind === 'manual' || trigger.kind === 'watch';
   const phased = PHASE_ACTIONS.includes(action.kind);
   const [firstPhase] = automation.phases ?? [];

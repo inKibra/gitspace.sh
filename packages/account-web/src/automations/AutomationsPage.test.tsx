@@ -77,9 +77,9 @@ afterEach(async () => {
   else Reflect.deleteProperty(Element.prototype, 'getAnimations');
 });
 
-async function renderProject(automations: readonly AutomationView[], { links = [], settings = AUTOMATION_DEFAULT_SETTINGS, modelRoles = ['default', 'deep', 'fast', 'taste'], runId = null }: { links?: readonly AutomationLinkView[]; settings?: AutomationSettings; modelRoles?: readonly string[]; runId?: string | null } = {}): Promise<void> {
+async function renderProject(automations: readonly AutomationView[], { links = [], settings = AUTOMATION_DEFAULT_SETTINGS, modelRoles = ['default', 'deep', 'fast', 'taste'], runId = null, mayEnable = true }: { links?: readonly AutomationLinkView[]; settings?: AutomationSettings; modelRoles?: readonly string[]; runId?: string | null; mayEnable?: boolean } = {}): Promise<void> {
   queries.set('list', { automations, settings, links, modelRoles, github });
-  await act(() => root.render(<Toasts><AutomationsPage projects={[{ id: 'project', name: 'GitSpace', workspaces }]} projectId="project" runId={runId} onSelectProject={() => undefined} onCloseRun={() => undefined} onOpenWorkspace={() => undefined} /></Toasts>));
+  await act(() => root.render(<Toasts><AutomationsPage projects={[{ id: 'project', name: 'GitSpace', mayEnable, workspaces }]} projectId="project" runId={runId} onSelectProject={() => undefined} onCloseRun={() => undefined} onOpenWorkspace={() => undefined} /></Toasts>));
 }
 
 function button(label: string): HTMLButtonElement {
@@ -186,6 +186,20 @@ it('sends a message into the agent\'s running turn unless the person chooses to 
   expect(rpc.create).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', draft: {
     name: 'Nightly audit', trigger: { kind: 'schedule', cron: '0 6 * * *' }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Audit the dependencies.', when: 'queue' }, enabled: true,
   } });
+});
+
+it('saves the automation of someone who may not switch automations on switched off, saying so, and offers no start in Ship', async () => {
+  rpc.create.mockResolvedValue({ status: 'ok', value: { ...review, enabled: false } });
+  await renderProject([], { mayEnable: false });
+  await act(() => button('New automation').click());
+  await type(field('input[aria-label="Name"]'), 'Review pull requests');
+  await type(field<HTMLTextAreaElement>('textarea[aria-label="Instruction"]'), 'Review {{pull_request.html_url}}.');
+  await act(() => field('[aria-label="Mode"]').click());
+  expect([...[...document.body.querySelectorAll('[role="listbox"]')].at(-1)?.querySelectorAll('[role="option"]') ?? []].map(option => option.textContent)).toEqual(['Plan', 'Work', 'Review']);
+  await act(() => field('[aria-label="Mode"]').click());
+  expect(document.body.textContent).toContain('It is saved switched off');
+  await act(async () => button('Create automation').click());
+  expect(rpc.create).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', draft: expect.objectContaining({ enabled: false }) });
 });
 
 it('inserts a field at the cursor in the instruction', async () => {

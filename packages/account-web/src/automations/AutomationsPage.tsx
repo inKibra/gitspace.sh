@@ -35,6 +35,8 @@ export interface AutomationsProject {
   id: string;
   name: string;
   workspaces: readonly AutomationWorkspace[];
+  /** Whether the viewer may switch this project's automations on; absent, the server alone decides. */
+  mayEnable?: boolean;
 }
 
 export interface AutomationsPageProps {
@@ -246,7 +248,7 @@ export function AutomationsPage({ projects, projectId, runId, onSelectProject, o
         </> : null}
 
     <Dialog open={editor !== null} onOpenChange={open => { if (!open) setEditor(null); }}>
-      <DialogContent size="lg">{shownEditor && projectId !== null ? <AutomationEditor key={shownEditor.id} projectId={projectId} workspaces={project?.workspaces ?? []} github={github} modelRoles={modelRoles} source={shownEditor.source} testFirst={shownEditor.test} now={now}
+      <DialogContent size="lg">{shownEditor && projectId !== null ? <AutomationEditor key={shownEditor.id} projectId={projectId} mayEnable={project?.mayEnable ?? true} workspaces={project?.workspaces ?? []} github={github} modelRoles={modelRoles} source={shownEditor.source} testFirst={shownEditor.test} now={now}
         onCancel={() => setEditor(null)} onSaved={async () => { setEditor(null); await refresh(); }}
         onRan={async run => { setEditor(null); await refresh(); setOpenRun(run); }} /> : null}</DialogContent>
     </Dialog>

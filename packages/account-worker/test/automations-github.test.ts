@@ -7,6 +7,7 @@ import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, si
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
 import { automationEventCount, parseAutomationMessage, type AutomationDraftInput } from '@gitspace/protocol/automations-contract';
+import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { ArtifactsCodeStore } from '@gitspace/runtime-workspace-do';
 import { archiveCloudWorkspace, completedOperation } from '../src/cloud-workspace-lifecycle.js';
@@ -225,6 +226,23 @@ describe('automations on GitHub events', () => {
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(run?.workspaceId ?? '', { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
     expect((await runs())[1]?.timeline.map(entry => entry.label)).toEqual(expect.arrayContaining(['Started workspace plan-issue-7 in Plan with model role Default', 'Linked to Issue #7']));
     expect((await automations.list(projectId)).links).toMatchObject([{ subject: { kind: 'issue', number: 7, title: 'Pantry search is slow' }, workspaceId: run?.workspaceId, source: 'started', detail: 'Start work from labels · gitspace:plan' }]);
+  });
+
+  it('starts nothing in Ship: a gitspace:ship label is skipped, and an automation stored with Ship as its mode fails, each saying why', async () => {
+    const { authority, automations, projectId, send, work, runs, submitted } = await installed(['bradleat']);
+    automationValue(await automations.create({ projectId, draft: startFromLabels, by: brad }));
+    const before = (await authority.listWorkspaces()).length;
+    await send('issues', { action: 'labeled', sender: { login: 'bradleat' }, label: { name: 'gitspace:ship' }, issue: { number: 8, title: 'Ship the menu', html_url: 'https://github.com/inKibra/pantry/issues/8', body: '', user: { login: 'bradleat' }, labels: [] } });
+    await work();
+    expect((await runs())[0]).toMatchObject({ state: 'skipped', outcome: `Skipped: ${AUTOMATION_SHIP_REFUSAL}`, workspaceId: null });
+    // Saved while Ship was still a mode to start in.
+    automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));
+    await runInDurableObject(automations, (_instance, state) => { state.storage.sql.exec("UPDATE automations SET action_json=json_set(action_json,'$.mode','ship') WHERE name=?", reviewPullRequests.name); });
+    await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(12, { author: 'bradleat', head: 'fix-pantry' }) });
+    await work();
+    expect((await runs())[0]).toMatchObject({ state: 'failed', outcome: `Failed: ${AUTOMATION_SHIP_REFUSAL}`, workspaceId: null });
+    expect((await authority.listWorkspaces()).length).toBe(before);
+    expect(submitted).not.toHaveBeenCalled();
   });
 
   it('starts a workspace whose first run uses the automation\'s model role, refuses a role the profile does not offer, and fails a run whose role the profile dropped since', async () => {

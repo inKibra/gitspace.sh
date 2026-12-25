@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  AUTOMATION_SHIP_REFUSAL,
   CodemodeAllowSchema,
   analyzeCodemodeScript,
   codemodeActionPermitted,
@@ -107,7 +108,9 @@ describe('codemode-unit static analyzer & contract', () => {
     expect(codemodeActionPermitted({ kind: 'sendToLinked', instruction: 'hi', wake: true, when: 'steer', orProjectAgent: false }, wake)).toBeNull();
     expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'review' }, wake)).not.toBeNull();
     expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'review' }, manage)).toBeNull();
-    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'ship' }, manage)).toContain('requires a person');
+    expect(codemodeActionPermitted({ kind: 'setPhase', phase: 'ship' }, manage)).toBe(AUTOMATION_SHIP_REFUSAL);
+    expect(codemodeActionPermitted({ kind: 'startWorkspace', mode: 'ship', instruction: 'Ship it' }, manage)).toBe(AUTOMATION_SHIP_REFUSAL);
+    expect(codemodeActionPermitted({ kind: 'startWorkspace', mode: 'review', instruction: 'Review it' }, manage)).toBeNull();
   });
 
   test('AutomationActionSchema parses kind: "codemode" with sensible defaults', () => {

@@ -749,6 +749,7 @@ export const PROCEDURE_POLICY = {
   // checked again for its person each time it is used (`trace-sync.ts`).
   'inspector.traces.bootstrap': workspaceWrite,
   'inspector.traces.list': visible,
+  'inspector.traces.get': visible,
   'inspector.traces.attach': workspaceWrite,
   'inspector.guide.put': drive,
   'inspector.guide.putSection': drive,
@@ -974,6 +975,7 @@ export const BOT_ACT_PARAM = 'as';
 
 const TopicActInput = z.object({ action: ChatterTopicActionSchema });
 const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() });
+const AutomationSaveInput = z.object({ draft: z.object({ enabled: z.boolean() }) });
 const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
 const MachineInput = z.object({ machineId: z.string() });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
@@ -1054,7 +1056,8 @@ export function teamReaches(path: GitSpaceProcedurePath, input: unknown, account
 }
 
 /** The project actions one call needs: the table's, refined by input where the action depends on it. Setting a topic's
- * issue state closes it (`chatter.close`); creating a workspace in a phase moves it into that phase. */
+ * issue state closes it (`chatter.close`); creating a workspace in a phase moves it into that phase; saving an automation
+ * that is on switches it on (`automations.enable`). */
 export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): readonly ProjectAction[] {
   if (path === 'chatter.topicAct') {
     const parsed = TopicActInput.safeParse(input);
@@ -1065,6 +1068,8 @@ export function projectActionsFor(path: GitSpaceProcedurePath, input: unknown): 
     const phase = parsed.success ? parsed.data.phase : undefined;
     return phase === undefined ? ['workspace.create'] : ['workspace.create', `phase.${phase}`];
   }
+  // Saving an automation switched on is switching it on; a draft that says neither counts as on.
+  if ((path === 'automations.create' || path === 'automations.update') && AutomationSaveInput.safeParse(input).data?.draft.enabled !== false) return ['automations.propose', 'automations.enable'];
   const policy = procedurePolicyFor(path, input);
   return policy.project === undefined || policy.project === 'visible' ? [] : [policy.project];
 }

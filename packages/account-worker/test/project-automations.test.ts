@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTOMATION_MAX_QUEUE_MS, type AutomationDraftInput, type AutomationMode } from '@gitspace/protocol/automations-contract';
+import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
 import { automationEvent } from '../src/automation-events.js';
 import { automationValue } from '../src/project-automations.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
@@ -187,6 +188,11 @@ describe('ProjectAutomationsDO', () => {
     }
     expect(await refused({ name: 'Elsewhere', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageWorkspace', workspaceId: 'not-in-project', instruction: 'Audit.' }, enabled: true })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.workspaceId' } });
     expect(await automations.testDraft({ projectId, draft: manual('Pull requests', 'Review {{pull_request.html_url}}'), requestedBy: 'Brad' })).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'action.instruction' } });
+    // Ship is no mode to start in, for a person's draft and the project agent's alike.
+    const ships: AutomationDraftInput = { name: 'Ship it', trigger: { kind: 'github', events: [{ event: 'pull_request', actions: ['opened'] }] }, conditions: [], action: { kind: 'startWorkspace', mode: 'ship', instruction: 'Ship it.' }, enabled: true };
+    const noShip = { status: 'error', failure: { kind: 'invalid', field: 'action.mode', message: AUTOMATION_SHIP_REFUSAL } };
+    expect(await refused(ships)).toMatchObject(noShip);
+    expect(await automations.propose({ projectId, draft: ships, conversationId: 'c', asked: 'Ship it', reason: 'Asked' })).toMatchObject(noShip);
     expect((await automations.list(projectId)).automations).toEqual([]);
   });
 

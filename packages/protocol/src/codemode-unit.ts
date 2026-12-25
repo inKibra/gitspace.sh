@@ -468,13 +468,14 @@ export function analyzeCodemodeScript(code: string, allow: CodemodeAllow): Codem
   };
 }
 
+/** Why no automation, script or Space API moves a workspace into Ship or starts one there: a person decides that. */
+export const AUTOMATION_SHIP_REFUSAL = 'Automations can\'t start a workspace in Ship or move one there: that takes a person';
+
 /** Validates whether a returned declarative action is permitted by `allow.workspaces`. */
 export function codemodeActionPermitted(action: CodemodeReturnedAction | SpaceApiSelfAction | null | undefined, allow: CodemodeAllow): string | null {
   if (!action) return null;
+  if ((action.kind === 'setPhase' && (action.phase as string) === 'ship') || (action.kind === 'startWorkspace' && action.mode === 'ship')) return AUTOMATION_SHIP_REFUSAL;
   if (action.kind === 'setPhase') {
-    if ((action.phase as string) === 'ship') {
-      return 'Automated setPhase cannot move a workspace into ship; moving to ship requires a person';
-    }
     return allow.workspaces === 'manage-phase-and-wake'
       ? null
       : 'Returning setPhase requires allow.workspaces = "manage-phase-and-wake"';

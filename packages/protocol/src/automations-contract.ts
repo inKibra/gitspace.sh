@@ -297,7 +297,10 @@ export const AUTOMATION_EVENT_ACTIONS: Record<AutomationGitHubEvent, readonly st
 
 export const AUTOMATION_MODES = ['plan', 'code', 'review', 'ship'] as const;
 export type AutomationMode = (typeof AUTOMATION_MODES)[number];
-/** A label trigger starts on these labels, each naming the mode a started workspace begins in. */
+/** The phases an automation starts a workspace in: a person moves one into Ship (`AUTOMATION_SHIP_REFUSAL`). */
+export const AUTOMATION_START_MODES = ['plan', 'code', 'review'] as const satisfies readonly AutomationMode[];
+/** A label trigger starts on these labels, each naming the mode a started workspace begins in; `gitspace:ship` starts
+ * none, but still triggers an automation that sends a message. */
 export const AUTOMATION_START_LABELS: Readonly<Record<string, AutomationMode>> = { 'gitspace:plan': 'plan', 'gitspace:work': 'code', 'gitspace:code': 'code', 'gitspace:review': 'review', 'gitspace:ship': 'ship' };
 
 /** What a watch trigger starts on (docs/AUTOMATIONS-DESIGN.md §4a): a published GitHub Release, a new tag, or a
@@ -324,7 +327,7 @@ export const AutomationTriggerSchema = z.discriminatedUnion('kind', [
   /** One or more GitHub events, each with the actions it starts on. */
   z.object({ kind: z.literal('github').describe('On GitHub events of the project\'s repository.'), events: z.array(AutomationEventTriggerSchema).min(1).max(AUTOMATION_GITHUB_EVENTS.length).describe('The events, each with the actions it starts on.') }).strict(),
   /** A `gitspace:plan`, `gitspace:work` (or `gitspace:code`), `gitspace:review` or `gitspace:ship` label added to an issue or pull request. */
-  z.object({ kind: z.literal('label').describe('When a gitspace:plan, gitspace:work (or gitspace:code), gitspace:review or gitspace:ship label is added to an issue or pull request.') }).strict(),
+  z.object({ kind: z.literal('label').describe('When a gitspace:plan, gitspace:work (or gitspace:code), gitspace:review or gitspace:ship label is added to an issue or pull request. gitspace:ship starts no workspace.') }).strict(),
   /** A repository publishing something: `repository` null watches the project's own repository, or its upstream parent
    * when it is a fork; any other is an `owner/name` the account can read. */
   z.object({ kind: z.literal('watch').describe('When a repository publishes a release, tag or deployment.'), repository: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, 'A watched repository is owner/name').nullable().describe('owner/name of a repository the team can read; null for the project\'s own, or its upstream when it is a fork.'), on: AutomationWatchOnSchema.describe('What to watch for.'), every: AutomationWatchEverySchema.describe('How often to check.') }).strict(),
@@ -447,7 +450,7 @@ export const AutomationActionSchema = z.discriminatedUnion('kind', [
    * are its first message. `mode` null (a label trigger only) starts in the label's mode. `role` is the model role of
    * the project's inference profile its first run uses, set on its session as a person switching role sets it; absent,
    * the profile's default role. */
-  z.object({ kind: z.literal('startWorkspace').describe('Start a workspace for the event\'s pull request, issue or branch, linked to it.'), mode: z.enum(AUTOMATION_MODES).nullable().describe('The phase it starts in; null (label triggers only) for the label\'s.'), role: z.string().min(1).max(100).optional().describe('The model role its first run uses; the profile\'s default when omitted.'), instruction: automationInstruction }).strict(),
+  z.object({ kind: z.literal('startWorkspace').describe('Start a workspace for the event\'s pull request, issue or branch, linked to it.'), mode: z.enum(AUTOMATION_MODES).nullable().describe('The phase it starts in: plan, code or review, never ship, which takes a person; null (label triggers only) for the label\'s.'), role: z.string().min(1).max(100).optional().describe('The model role its first run uses; the profile\'s default when omitted.'), instruction: automationInstruction }).strict(),
   /** The workspace linked to the event's subject: `wake` starts its agent, otherwise a notice leaves it asleep. With no
    * linked workspace the run is skipped, or with `orProjectAgent` goes to the project agent. `when` applies to a message
    * that wakes an agent: with `wake` true, or sent to the project agent. */

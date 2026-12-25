@@ -9,8 +9,8 @@ import type { SkillListScope } from '@gitspace/protocol/skills-contract';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, RegionShown, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SidebarInset, SidebarInsetTopbar, SidebarProvider, ThinkingIndicator, Tooltip } from '@gitspace/ui';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type ReactNode } from 'react';
 import { ResultRpcProvider, useResultMutation, useResultQuery, useResultRuntime } from 'result-rpc/react';
 import { CreateWorkspaceDialog, EmptyState, OpenCreateWorkspaceContext, PageCanvas, PageHeader, type CreateWorkspaceLaunch, type GitSpaceShellProps } from './GitSpaceShell.js';
 import { AccountWorkPages } from './AccountWorkPages.js';
@@ -31,7 +31,7 @@ import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
-import { SyncedTraceTranscript } from './inspector/SyncedTraceTranscript.js';
+import { OpenedTrace } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
@@ -102,6 +102,8 @@ import { latestOperation, useAccountOperations } from './OperationProgress.js';
 import { releaseWorkspaceCaches } from './workspace-cache-actions.js';
 import { useWorkspaceAutomations } from './goal/useWorkspaceAutomations.js';
 import { ACCOUNT_GROUP, openFirstPaintCache, workspaceGroup } from './first-paint-cache.js';
+import { useKeptPanes } from './kept-panes.js';
+import { PaneContext } from './pane.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
 import { SERVICE_USAGE_DAYS } from './ServiceUsage.js';
@@ -167,7 +169,6 @@ export function LiveInspector({
   const readKey = JSON.stringify([projectId, spaceId, generation]);
   const repository = useRepositoryTree(spaceId, generation, repositoryMode, readKey, runtimeAvailable && secondaryQueries.repository);
   const journal = useResultQuery(rpcClient.inspector.journal.list, request, { enabled: secondaryQueries.journal });
-  const traces = useResultQuery(rpcClient.inspector.traces.list, { projectId, workspaceId: spaceId }, { enabled: secondaryQueries.journal });
   const threads = useResultQuery(rpcClient.inspector.review.list, request, { enabled: secondaryQueries.threads });
   const goalAutomations = useWorkspaceAutomations(projectId);
   const workspaceIssues = useWorkspaceIssues(runtimeContext.snapshot.projectId, runtimeContext.snapshot.workspaceId);
@@ -175,22 +176,19 @@ export function LiveInspector({
   const artifactValue = useRetainedQueryValue(artifactCatalog, readKey);
   const repositoryValue = useRetainedQueryValue(repository, JSON.stringify([readKey, repositoryMode]));
   const journalValue = useRetainedQueryValue(journal, readKey);
-  const tracesValue = useRetainedQueryValue(traces, readKey);
   const threadsValue = useRetainedQueryValue(threads, readKey);
-  const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
   const [journalFocusSerial, setJournalFocusSerial] = useState<number>(0);
+  // The synced transcript open in the Journal, read whole when it opens; another space or generation closes it.
+  const [openTrace, setOpenTrace] = useState<{ readKey: string; id: string } | null>(null);
+  const traceId = openTrace?.readKey === readKey ? openTrace.id : null;
+  const trace = useResultQuery(rpcClient.inspector.traces.get, { projectId, workspaceId: spaceId, trace: traceId ?? '' }, { enabled: traceId !== null });
   const outsideTranscript = runtimeContext.outsideTranscript;
   useEffect(() => {
     if (!outsideTranscript) return;
     setSecondaryQueries((current) => (current.journal ? current : { ...current, journal: true }));
-    setActiveTraceId(outsideTranscript.traceId);
+    setOpenTrace({ readKey, id: outsideTranscript.traceId });
     setJournalFocusSerial((current) => current + 1);
   }, [outsideTranscript?.serial, outsideTranscript?.traceId]);
-  useEffect(() => { setActiveTraceId(null); }, [readKey]);
-  const activeTrace = useMemo(() => {
-    if (!activeTraceId || !tracesValue?.length) return null;
-    return tracesValue.find((trace) => trace.id === activeTraceId || trace.journalEntryId === activeTraceId || (trace.anchor.kind === 'commit' && trace.anchor.sha.startsWith(activeTraceId))) ?? null;
-  }, [activeTraceId, tracesValue]);
   const [repositoryFile, setRepositoryFile] = useState<RepositoryFileView | null>(null);
   const [repositoryDiff, setRepositoryDiff] = useState<RepositoryDiffView | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -225,7 +223,7 @@ export function LiveInspector({
   // to start over, so reads slower than the cursor never land. Coalesce: one refresh at a time plus a dirty bit.
   // Mounting already reads, so only cursors after mount refresh.
   useEventRefresh(refreshToken === mountedRefreshToken.current ? null : refreshToken, () => Promise.all([
-    overview.refetch(), journal.refetch(), traces.refetch(), threads.refetch(), artifactCatalog.refetch(),
+    overview.refetch(), journal.refetch(), threads.refetch(), artifactCatalog.refetch(),
     ...(runtimeAvailable ? [repository.refetch()] : []),
   ]));
 
@@ -331,8 +329,8 @@ export function LiveInspector({
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
     journalEntries={journalValue ?? []}
-    journalTranscript={activeTrace ? <SyncedTraceTranscript trace={activeTrace} onBack={() => setActiveTraceId(null)} /> : undefined}
-    onOpenJournalTranscript={(transcriptId) => setActiveTraceId(transcriptId)}
+    journalTranscript={traceId === null ? undefined : <OpenedTrace read={trace} onBack={() => setOpenTrace(null)} />}
+    onOpenJournalTranscript={(id) => setOpenTrace({ readKey, id })}
     journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}
     drive={artifactValue ? {
@@ -482,6 +480,7 @@ export function LiveInspector({
       if (result.status === 'error') throw result.error;
       await Promise.all([overview.refetch(), journal.refetch()]);
     } : undefined}
+    conversationId={runtimeContext.conversationId}
     controls={runtimeContext.controls}
     goalAutomations={goalAutomations}
   /></>;
@@ -623,9 +622,7 @@ function AccountFrame({ children }: { children: ReactNode }) {
     const projectRole = sent ? { id: sent.id, name: sent.name, description: '', fixed: false, custom: false, allowed: new Set(sent.allowed) } : null;
     return whyPhaseMove({ accountRole: viewer.accountRole, projectRole }, projectName, phase);
   }, [viewer, directoryProjects]);
-  const activeSessionProjectId = (route === 'agent' || route === 'board') ? projectId : null;
-  const activeSessionWorkspaceId = activeSessionProjectId ? (workspaceId === activeSessionProjectId ? null : workspaceId) : null;
-  return <PersonalStarsProvider><RecentSessionsProvider currentProjectId={activeSessionProjectId} currentWorkspaceId={activeSessionWorkspaceId}><PhasePermissionContext.Provider value={phasePermissionRefusal}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
+  return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
     {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
@@ -684,77 +681,72 @@ function AccountFrame({ children }: { children: ReactNode }) {
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
 
-type LiveWorkspaceProps = { onOpenSettings: (page?: SettingsPageId) => void };
-
-function LiveWorkspace(props: LiveWorkspaceProps) {
+function LiveWorkspace() {
   const location = useProductLocation();
   const projects = useAccountProjects();
   const projectId = location.searchParams.get('project') ?? '';
   const workspaceId = location.searchParams.get('workspace');
   const projectValues = useRetainedQueryValue(projects, 'projects');
-  const account = useContext(AccountDirectoryContext);
-  const operations = useAccountOperations();
-  const { keepAlivePanes, engage } = useRecentSessions();
   useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
   if (!projectId) return <AccountWork />;
   if (!projectValues && projects.state === 'failure') return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(projects.error, 'Load project directory')} action={<Button variant="ghost" onClick={() => void projects.refetch()}>Retry</Button>} /></PageCanvas>;
   // The workspace opens at once; the directory, when it arrives, only says whether the project exists.
-  const selectedProject = projectValues?.find((project) => project.id === projectId);
-  if (projectValues && !selectedProject) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas>;
-  const normalizedWorkspaceId = workspaceId === projectId ? null : workspaceId;
-  const activeKey = sessionKey(projectId, normalizedWorkspaceId);
-  const projectIds = new Set(projectValues?.map((project) => project.id) ?? [projectId]);
-  const panes = keepAlivePanes.filter((pane) => projectIds.has(pane.projectId));
-  if (!panes.some((pane) => pane.key === activeKey)) {
-    panes.unshift({ key: activeKey, projectId, workspaceId: normalizedWorkspaceId, lastVisitedAt: Date.now() });
-  }
-  const recordInteraction = () => {
-    if (normalizedWorkspaceId) engage({ projectId, workspaceId: normalizedWorkspaceId });
-  };
-
-  const renderPane = (paneProjectId: string, paneWorkspaceId: string | null) => {
-    const paneProject = projectValues?.find((project) => project.id === paneProjectId);
-    const paneOperation = latestOperation(operations.filter((operation) => operation.projectId === paneProjectId), null);
-    const owner = paneWorkspaceId ? account?.projects.find((project) => project.id !== paneProjectId && account.directory[project.id]?.workspaces.some((workspace) => workspace.id === paneWorkspaceId)) : undefined;
-    const notFound = <PageCanvas><EmptyState title={owner ? `This workspace is in ${owner.name}` : paneWorkspaceId ? 'Workspace not found' : 'Project not found'}
-      description={owner ? `The link names ${paneProject?.name ?? 'another project'}, but the workspace belongs to ${owner.name}.` : paneWorkspaceId ? `${paneProject?.name ?? 'This project'} has no such workspace. It may have been deleted, or the link names the wrong project.` : 'Choose another project from the sidebar.'}
-      action={<div className="flex flex-wrap justify-center gap-2">
-        {owner && paneWorkspaceId ? <Button variant="primary" onClick={() => selectInspection(owner.id, paneWorkspaceId)}>Open in {owner.name}</Button> : null}
-        {paneWorkspaceId ? <Button variant="ghost" onClick={() => selectInspection(paneProjectId, null)}>Back to {paneProject?.name ?? 'the project'}</Button> : null}
-        <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
-      </div>} /></PageCanvas>;
-    return <RuntimeWorkspace projectId={paneProjectId} workspaceId={paneWorkspaceId ?? paneProjectId} onOpenSettings={props.onOpenSettings} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(paneProjectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />} creation={paneWorkspaceId ? <CloudCreationProgress projectId={paneProjectId} workspaceId={paneWorkspaceId} onDeleted={() => selectInspection(paneProjectId, null)} /> : null}
-      projectOperation={paneOperation && paneOperation.state !== 'succeeded' ? paneOperation : null}
-      notFound={notFound}
-      onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(paneProjectId, 'repositories'))} />;
-  };
-
-  return <>
-    {panes.map((entry) => {
-      const isActive = entry.key === activeKey;
-      const pane = renderPane(entry.projectId, entry.workspaceId);
-      if (isActive) {
-        return <div
-          key={entry.key}
-          className="flex min-h-0 flex-1 flex-col"
-          onInputCapture={recordInteraction}
-          onSubmitCapture={recordInteraction}
-          onClickCapture={(event) => {
-            const target = event.target as HTMLElement | null;
-            if (target?.closest?.('button,input,textarea,[role="tab"]')) recordInteraction();
-          }}
-        >
-          {pane}
-        </div>;
-      }
-      return <div key={entry.key} className="hidden" aria-hidden="true">
-        <AccountSidebarContext.Provider value={noopSetSidebar}>
-          {pane}
-        </AccountSidebarContext.Provider>
-      </div>;
-    })}
-  </>;
+  if (projectValues && !projectValues.some((project) => project.id === projectId)) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas>;
+  return <WorkspacePanes projectId={projectId} workspaceId={workspaceId === projectId ? null : workspaceId} search={location.search} />;
 }
+
+/** The workspace on screen, over the last ones visited: those stay mounted, hidden and quiet (`pane.ts`), so going back
+ * to one shows it as it was left. One archived or deleted meanwhile is dropped. */
+function WorkspacePanes({ projectId, workspaceId, search }: { projectId: string; workspaceId: string | null; search: string }) {
+  const account = useContext(AccountDirectoryContext);
+  const panes = useKeptPanes({ projectId, workspaceId }, (pane) => {
+    const project = account?.projects.find((candidate) => candidate.id === pane.projectId);
+    if (account && !account.loading && (!project || project.lifecycle === 'archived' || project.lifecycle === 'deleting')) return true;
+    const listed = account?.directory[pane.projectId];
+    if (pane.workspaceId === null || !listed || listed.error) return false;
+    const workspace = listed.workspaces.find((candidate) => candidate.id === pane.workspaceId);
+    return !workspace || workspace.closedAt !== null;
+  });
+  const shown = sessionKey(projectId, workspaceId);
+  return panes.map((pane) => <WorkspacePane key={pane.key} projectId={pane.projectId} workspaceId={pane.workspaceId} search={pane.key === shown ? search : null} />);
+}
+
+/** One workspace's view; `search` is the address bar's query while it is on screen, null while it is hidden. */
+const WorkspacePane = memo(function WorkspacePane({ projectId, workspaceId, search }: { projectId: string; workspaceId: string | null; search: string | null }) {
+  const account = useContext(AccountDirectoryContext);
+  const setSidebar = useContext(AccountSidebarContext);
+  const operations = useAccountOperations();
+  const { engage } = useRecentSessions();
+  const root = useRef<HTMLDivElement>(null);
+  const pane = useMemo(() => ({ search, root }), [search]);
+  const active = search !== null;
+  const onScreen = useRef(active);
+  onScreen.current = active;
+  // A hidden view makes no sound.
+  useEffect(() => { if (!active) for (const media of root.current?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []) media.pause(); }, [active]);
+  const recordInteraction = () => { if (workspaceId) engage({ projectId, workspaceId }); };
+  const project = account?.projects.find((candidate) => candidate.id === projectId);
+  const operation = latestOperation(operations.filter((candidate) => candidate.projectId === projectId), null);
+  const owner = workspaceId ? account?.projects.find((candidate) => candidate.id !== projectId && account.directory[candidate.id]?.workspaces.some((workspace) => workspace.id === workspaceId)) : undefined;
+  const notFound = <PageCanvas><EmptyState title={owner ? `This workspace is in ${owner.name}` : workspaceId ? 'Workspace not found' : 'Project not found'}
+    description={owner ? `The link names ${project?.name ?? 'another project'}, but the workspace belongs to ${owner.name}.` : workspaceId ? `${project?.name ?? 'This project'} has no such workspace. It may have been deleted, or the link names the wrong project.` : 'Choose another project from the sidebar.'}
+    action={<div className="flex flex-wrap justify-center gap-2">
+      {owner && workspaceId ? <Button variant="primary" onClick={() => selectInspection(owner.id, workspaceId)}>Open in {owner.name}</Button> : null}
+      {workspaceId ? <Button variant="ghost" onClick={() => selectInspection(projectId, null)}>Back to {project?.name ?? 'the project'}</Button> : null}
+      <Button variant="ghost" onClick={() => navigateProductUrl(setProductRoute(new URL(window.location.href), 'projects'))}>All projects</Button>
+    </div>} /></PageCanvas>;
+  return <div ref={root} data-workspace-pane={workspaceId ?? projectId} className={active ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} inert={!active}
+    onInputCapture={recordInteraction} onSubmitCapture={recordInteraction}
+    onClickCapture={(event) => { if (event.target instanceof Element && event.target.closest('button,input,textarea,[role="tab"]')) recordInteraction(); }}>
+    <PaneContext.Provider value={pane}><RegionShown.Provider value={active}><AccountSidebarContext.Provider value={active ? setSidebar : noopSetSidebar}>
+      <RuntimeWorkspace projectId={projectId} workspaceId={workspaceId ?? projectId} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(id) => selectInspection(projectId, id)} renderInspector={(context) => <RuntimeInspector context={context} />}
+        creation={workspaceId ? <CloudCreationProgress projectId={projectId} workspaceId={workspaceId} onDeleted={() => { if (onScreen.current) selectInspection(projectId, null); }} /> : null}
+        projectOperation={operation && operation.state !== 'succeeded' ? operation : null}
+        notFound={notFound}
+        onOpenProjectSettings={() => navigateProductUrl(projectSettingsUrl(projectId, 'repositories'))} />
+    </AccountSidebarContext.Provider></RegionShown.Provider></PaneContext.Provider>
+  </div>;
+});
 
 /** The Inspector of the open workspace, as the principal this browser acts as reviews it. */
 export function RuntimeInspector({ context }: { context: RuntimeInspectorContext }) {
@@ -1276,7 +1268,7 @@ function GitSpaceProduct() {
     workspaceOpen && settingsQuery.state === 'failure' && !appUpdate.current() ? { key: `account-settings:${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, tone: 'error', persistent: true, message: `Settings: ${rpcErrorMessage(settingsQuery.error, 'settings.get')}`, action: { label: 'Retry', onClick: () => void settingsQuery.refetch() } } : null,
     ...reads.map(([label, query]): Toast | null => settingsOpen && query.state === 'failure' ? { key: `settings-read:${label}:${rpcErrorMessage(query.error, label)}`, tone: 'error', persistent: true, message: `${label}: ${rpcErrorMessage(query.error, label)}`, action: { label: 'Retry', onClick: () => void query.refetch() } } : null),
   ]);
-  if (workspaceOpen) return <LiveWorkspace onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))} />;
+  if (workspaceOpen) return <LiveWorkspace />;
   if (!settingsValue && settingsQuery.state === 'failure') {
     return <PageCanvas><EmptyState title="GitSpace setup is unavailable" description={rpcErrorMessage(settingsQuery.error, 'settings.get')} action={<Button variant="ghost" onClick={() => void settingsQuery.refetch()}>Retry</Button>} /></PageCanvas>;
   }
@@ -1706,7 +1698,7 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
       scripts={<ProjectScriptsSection projectId={projectId} projectName={name} />}
       setup={outside ? <p className="text-caption text-muted-foreground">Join {name} to see its Workspace setup.</p>
         : <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
-    automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
+    automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, mayEnable: viewerRole?.allowed.includes('automations.enable') ?? true, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
       onOpenWorkspace={(owner, workspaceId) => selectInspection(owner, workspaceId === owner ? null : workspaceId)} />,
   };
@@ -1840,10 +1832,12 @@ function AccountPlugins({ projects, providers, kicker, scope, browsers }: { proj
 function AccountAutomations() {
   const location = useProductLocation();
   const account = useContext(AccountDirectoryContext);
+  const directory = useAccountDirectorySnapshot().value;
   if (!account) throw new Error('Automations require the account directory');
   const projects = account.projects.filter((project) => project.lifecycle !== 'archived' && project.lifecycle !== 'deleting').map((project) => ({
     id: project.id,
     name: project.name,
+    mayEnable: directory?.projects.find((candidate) => candidate.id === project.id)?.viewerRole?.allowed.includes('automations.enable') ?? true,
     // Automations read a workspace with no phase as in Plan.
     workspaces: (account.directory[project.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })),
   }));

@@ -2,7 +2,7 @@ import { Button, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Dro
 import { Trash01 } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useResultQuery } from 'result-rpc/react';
-import { AUTOMATION_EVENT_ACTIONS, AUTOMATION_EVENT_LABEL, AUTOMATION_GITHUB_EVENTS, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, automationAuthorEvents, automationConditionKinds, automationErrors, automationFields, describeAutomationSchedule, nextAutomationRunAt, parseAutomationSchedule, unknownAutomationPlaceholders, type AutomationAction, type AutomationCondition, type AutomationDraft, type AutomationGitHub, type AutomationMode, type AutomationRunView, type AutomationTest, type AutomationTrigger, type AutomationTriggerKind, type AutomationWatchEvery, type AutomationWatchOn, type AutomationView } from '@gitspace/protocol/automations-contract';
+import { AUTOMATION_EVENT_ACTIONS, AUTOMATION_EVENT_LABEL, AUTOMATION_GITHUB_EVENTS, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_START_MODES, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, automationAuthorEvents, automationConditionKinds, automationErrors, automationFields, describeAutomationSchedule, nextAutomationRunAt, parseAutomationSchedule, unknownAutomationPlaceholders, type AutomationAction, type AutomationCondition, type AutomationDraft, type AutomationGitHub, type AutomationMode, type AutomationRunView, type AutomationTest, type AutomationTrigger, type AutomationTriggerKind, type AutomationWatchEvery, type AutomationWatchOn, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { describeBoardCondition, type BoardCondition } from '@gitspace/protocol/board-watch';
 import { WORKSPACE_STATES, WORKSPACE_STATE_TEXT, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
 import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
@@ -29,8 +29,9 @@ function editorFailure(cause: unknown, key: string, operation: string): { key: s
   return { key, field: null, message: rpcErrorMessage(cause, operation) };
 }
 
-export function AutomationEditor({ projectId, workspaces, github, modelRoles, source, testFirst, now, onCancel, onSaved, onRan }: {
-  projectId: string; workspaces: readonly AutomationWorkspace[]; github: AutomationGitHub; modelRoles: readonly string[]; source: AutomationView | null; testFirst: boolean; now: number;
+export function AutomationEditor({ projectId, mayEnable, workspaces, github, modelRoles, source, testFirst, now, onCancel, onSaved, onRan }: {
+  projectId: string; /** Whether the viewer may switch this project's automations on. */ mayEnable: boolean;
+  workspaces: readonly AutomationWorkspace[]; github: AutomationGitHub; modelRoles: readonly string[]; source: AutomationView | null; testFirst: boolean; now: number;
   onCancel(): void; onSaved(): Promise<void>; onRan(run: AutomationRunView): Promise<void>;
 }): ReactElement {
   const shape = useShape();
@@ -129,9 +130,9 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           : { kind: 'messageProjectAgent', instruction, when };
   // A notice that goes to no agent meets no running turn.
   const messagesAgent = actionKind === 'messageWorkspace' || actionKind === 'messageProjectAgent' || (actionKind === 'sendToLinked' && (wake || orProjectAgent));
-  // A person's automation runs at once; a proposal edited here is switched on when saved. Phases apply only to an action
-  // that reaches a workspace by phase.
-  const draft: AutomationDraft = { name: name.trim(), trigger, conditions: shownConditions, action, enabled: source === null || proposal !== null || source.enabled, ...(phases && PHASE_ACTIONS.includes(actionKind) ? { phases: [...phases] } : {}) };
+  // A new automation, or a proposal edited here, is switched on when saved by someone who may switch it on, else saved
+  // off. Phases apply only to an action that reaches a workspace by phase.
+  const draft: AutomationDraft = { name: name.trim(), trigger, conditions: shownConditions, action, enabled: source === null || proposal !== null ? mayEnable : source.enabled, ...(phases && PHASE_ACTIONS.includes(actionKind) ? { phases: [...phases] } : {}) };
   const key = JSON.stringify(draft);
   const savedKey = useRef(key).current;
   const unknown = actionKind === 'codemode' ? [] : unknownAutomationPlaceholders(instruction, trigger);
@@ -159,7 +160,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   const completeConditions = shownConditions.filter(condition => !missingValues(condition));
   const [onlyEvent] = events;
   const conditionsReadback = `Runs for ${triggerKind === 'watch' ? WATCH_NOUN[watchOn] : events.length === 1 && onlyEvent ? EVENT_NOUN[onlyEvent.event] : 'events'}${completeConditions.length ? ` ${completeConditions.map(condition => conditionPhrase(condition, bot)).join(', ')}` : ' of every kind'}.`;
-  const modeChoices = [...(triggerKind === 'label' ? [{ value: LABEL_MODE, label: 'The label\'s mode' }] : []), ...AUTOMATION_MODES.map(entry => ({ value: entry, label: MODE_LABEL[entry] }))];
+  const modeChoices = [...(triggerKind === 'label' ? [{ value: LABEL_MODE, label: 'The label\'s mode' }] : []), ...AUTOMATION_START_MODES.map(entry => ({ value: entry, label: MODE_LABEL[entry] }))];
   // A saved role the profile no longer offers stays chosen until changed; saving it is refused.
   const roleChoices = [...modelRoles, ...(modelRoles.includes(role) ? [] : [role])].map(entry => ({ value: entry, label: MODEL_ROLE_LABELS[entry] ?? entry }));
 
@@ -264,7 +265,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
   return <>
     <DialogHeader>
       <DialogTitle>{proposal ? 'Edit the proposal' : source ? 'Edit automation' : 'New automation'}</DialogTitle>
-      <DialogDescription>{proposal ? 'Saving switches it on.' : 'When something happens in this project, start a workspace for it, send it to the workspace linked to it, or message an agent.'}</DialogDescription>
+      <DialogDescription>{proposal ? mayEnable ? 'Saving switches it on.' : 'Saving keeps it switched off.' : 'When something happens in this project, start a workspace for it, send it to the workspace linked to it, or message an agent.'}</DialogDescription>
     </DialogHeader>
     <form id="automation-editor" noValidate className="flex min-w-0 flex-col gap-5" onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Name" error={errors.name}><TextInput label="Name" value={name} onChange={setName} invalid={errors.name !== undefined} placeholder="Review pull requests" /></Field>
@@ -301,7 +302,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           {errors.events ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{errors.events}</p> : null}
           {events.length < AUTOMATION_GITHUB_EVENTS.length ? <div><Button variant="ghost" size="compact" type="button" leadingIcon={PlusGlyph} onClick={addEvent}>Add an event</Button></div> : null}
         </> : null}
-        {triggerKind === 'label' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:work</span> or <span className="font-mono">gitspace:code</span> in Work, <span className="font-mono">gitspace:review</span> in Review, <span className="font-mono">gitspace:ship</span> in Ship.</p> : null}
+        {triggerKind === 'label' ? <p className="text-caption text-muted-foreground">Each label starts its own mode: <span className="font-mono">gitspace:plan</span> in Plan, <span className="font-mono">gitspace:work</span> or <span className="font-mono">gitspace:code</span> in Work, <span className="font-mono">gitspace:review</span> in Review. <span className="font-mono">gitspace:ship</span> starts none: moving to Ship takes a person.</p> : null}
         {triggerKind === 'schedule' ? <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {schedule.preset === 'hourly' ? <Field label="At minute"><Select value={String(schedule.minute)} onValueChange={value => setSchedule(current => ({ ...current, minute: Number(value) }))}>
             <SelectTrigger aria-label="At minute" />{options(MINUTES.map(minute => ({ value: String(minute), label: `:${twoDigits(minute)}` })))}
@@ -400,7 +401,7 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           <Field label="Action" error={errors.action}><Select value={actionKind} onValueChange={value => { const kind = TRIGGER_ACTIONS[triggerKind].find(entry => entry === value); if (kind) setActionKind(kind); }}>
             <SelectTrigger aria-label="Action" />{options(TRIGGER_ACTIONS[triggerKind].map(kind => ({ value: kind, label: ACTION_LABEL[kind] })))}
           </Select></Field>
-          {actionKind === 'startWorkspace' ? <Field label="Mode" error={errors.mode}><Select value={mode ?? LABEL_MODE} onValueChange={value => setMode(AUTOMATION_MODES.find(entry => entry === value) ?? null)}>
+          {actionKind === 'startWorkspace' ? <Field label="Mode" error={errors.mode}><Select value={mode ?? LABEL_MODE} onValueChange={value => setMode(AUTOMATION_START_MODES.find(entry => entry === value) ?? null)}>
             <SelectTrigger aria-label="Mode" />{options(modeChoices)}
           </Select></Field> : null}
           {actionKind === 'startWorkspace' ? <Field label="Model role" error={errors.role}><Select value={role} onValueChange={setRole}>
@@ -524,11 +525,12 @@ export function AutomationEditor({ projectId, workspaces, github, modelRoles, so
           <blockquote aria-label="Rendered instruction" className={`${shape.input} whitespace-pre-wrap border border-border bg-surface-2 p-2 text-body [overflow-wrap:anywhere]`}>{shownTest.value.instruction}</blockquote>
         </div> : null}
       </section>}
+      {mayEnable || (source !== null && proposal === null) ? null : <p className="text-caption text-muted-foreground">It is saved switched off: someone who may switch automations on in this project, such as a Lead, switches it on.</p>}
       {formError ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{formError}</p> : null}
     </form>
     <DialogFooter>
       <Button variant="secondary" type="button" onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" type="submit" form="automation-editor" loading={pending === 'save'} disabled={pending !== null}>{proposal ? 'Save and switch on' : source ? 'Save changes' : 'Create automation'}</Button>
+      <Button variant="primary" type="submit" form="automation-editor" loading={pending === 'save'} disabled={pending !== null}>{proposal && mayEnable ? 'Save and switch on' : source ? 'Save changes' : 'Create automation'}</Button>
     </DialogFooter>
   </>;
 }
