@@ -171,8 +171,8 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
     const ignored = await vault().slackQueueChannelActivity({ teamId: 'T0PULSE', channel: 'C0QUIET', threadTs: '1700000100.000100', ts: '1700000100.000100', user: 'U0MAYA' });
     expect(ignored).toEqual({ queued: false, settleAt: null });
 
-    // Opted-in channel queues with immediate settle for test.
-    const queued = await vault().slackQueueChannelActivity({ teamId: 'T0PULSE', channel: 'C0ENG', threadTs: '1700000100.000100', ts: '1700000105.000200', user: 'U0MAYA', settleMs: 10, maxWaitMs: 100 });
+    // Opted-in channel queues. It settles in a minute, so the vault's own alarm does not claim the thread first.
+    const queued = await vault().slackQueueChannelActivity({ teamId: 'T0PULSE', channel: 'C0ENG', threadTs: '1700000100.000100', ts: '1700000105.000200', user: 'U0MAYA', settleMs: 60_000, maxWaitMs: 60_000 });
     expect(queued.queued).toBe(true);
     expect(queued.settleAt).not.toBeNull();
 
@@ -193,7 +193,7 @@ describe('Slack Quick win, Layer A milestones, and Layer B/C pulse', () => {
     expect(page.events[0]?.type === 'post' ? page.events[0].text : '').toContain('hold #859 until #860 lands');
 
     // Re-processing the exact same settled thread with no newer messages is a no-op (cursor advanced).
-    await vault().slackQueueChannelActivity({ teamId: 'T0PULSE', channel: 'C0ENG', threadTs: '1700000100.000100', ts: '1700000105.000200', user: 'U0MAYA', settleMs: 0, maxWaitMs: 0 });
+    await vault().slackQueueChannelActivity({ teamId: 'T0PULSE', channel: 'C0ENG', threadTs: '1700000100.000100', ts: '1700000105.000200', user: 'U0MAYA', settleMs: 60_000, maxWaitMs: 60_000 });
     const dueAgain = await vault().slackDuePulseThreads(Date.now() + PULSE_COOLDOWN_MS);
     const secondOutcome = await processSlackPulse(env, dueAgain[0]!);
     expect(secondOutcome).toEqual({ chatterPosted: false, slackPosted: false, skippedReason: 'no_new_human_messages' });
