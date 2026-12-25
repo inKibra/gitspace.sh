@@ -114,8 +114,8 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           {machine.kept.more ? <p className="tabular-nums text-muted-foreground">and {machine.kept.more} more, each named with <code className="font-mono">.gitspace-kept-</code></p> : null}
         </div> : null}
         {machine.waiting ? <div role="status" aria-label="Waiting files" className="flex flex-col gap-1 break-words text-caption">
-          <p>The workspace no longer ignores these files, which {machine.name} was ignoring. {machine.name} has not sent them, because they may hold secrets. Editing <code className="font-mono">.gitignore</code> on {machine.name} sends every one of them it does not ignore.</p>
-          <ul className="flex flex-col gap-1 font-mono">{machine.waiting.files.map(file => <li key={file} className="break-all">{file}</li>)}</ul>
+          <p>{machine.name} has not sent files it was ignoring until someone else changed <code className="font-mono">.gitignore</code>. To send one, run <code className="font-mono">git add -f</code> on it on {machine.name}; to keep it there, ignore it again.</p>
+          <ul className="flex flex-col gap-1">{machine.waiting.files.map(file => <li key={file.path} className="break-words"><span className="break-all font-mono">{file.path}</span>{file.named ? <> · <code className="font-mono">.gitignore</code> names it, so <code className="font-mono">git add -A</code> on {machine.name} sends it too</> : null}</li>)}</ul>
           {machine.waiting.more ? <p className="tabular-nums text-muted-foreground">and {machine.waiting.more} more</p> : null}
         </div> : null}
         {machine.runs.length ? <details className="text-caption">

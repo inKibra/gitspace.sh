@@ -159,11 +159,11 @@ it('says a ready machine is out of step instead of online, since when, why and w
 });
 
 it('names the files a machine has not sent because the workspace stopped ignoring them, and what sends them', async () => {
-  await render(snapshot([{ id: 'lab' }, { id: 'mbp', waiting: { files: ['settings.env', 'cache/'], more: 1 } }]));
+  await render(snapshot([{ id: 'lab' }, { id: 'mbp', waiting: { files: [{ path: 'settings.env', named: true }, { path: 'cache/', named: false }], more: 1 } }]));
   expect(machineCard('Lab').querySelector('[aria-label="Waiting files"]')).toBeNull();
   const waiting = machineCard('MacBook Pro').querySelector('[aria-label="Waiting files"]');
-  expect(waiting?.textContent).toContain('MacBook Pro has not sent them, because they may hold secrets. Editing .gitignore on MacBook Pro sends every one of them it does not ignore.');
-  expect([...waiting?.querySelectorAll('li') ?? []].map(item => item.textContent)).toEqual(['settings.env', 'cache/']);
+  expect(waiting?.textContent).toContain('MacBook Pro has not sent files it was ignoring until someone else changed .gitignore. To send one, run git add -f on it on MacBook Pro; to keep it there, ignore it again.');
+  expect([...waiting?.querySelectorAll('li') ?? []].map(item => item.textContent)).toEqual(['settings.env · .gitignore names it, so git add -A on MacBook Pro sends it too', 'cache/']);
   expect(waiting?.textContent).toContain('and 1 more');
 });
 

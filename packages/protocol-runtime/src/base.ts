@@ -59,8 +59,9 @@ export const KEPT_FILES_MAX = 50;
 export const RuntimeKeptFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kept: z.string().min(1) })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
 export type RuntimeKeptFiles = z.infer<typeof RuntimeKeptFilesSchema>;
 /** Files and folders (ending in `/`) a machine ignored until a version of the workspace made elsewhere stopped ignoring
- * them, by workspace path. The machine has not sent them: they wait until the ignore rules are edited there. */
-export const RuntimeWaitingFilesSchema = z.object({ files: z.array(z.string().min(1)).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
+ * them, by workspace path. The machine has not sent them. `git add -f` of one there sends it; ignoring it there again
+ * ends the wait. `named`: the workspace's `.gitignore` names it (`!name`), so a `git add` of everything there takes it. */
+export const RuntimeWaitingFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), named: z.boolean() })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
 export type RuntimeWaitingFiles = z.infer<typeof RuntimeWaitingFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),

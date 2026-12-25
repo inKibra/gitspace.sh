@@ -5,8 +5,8 @@
 //   - account-machine/src/runtime-executor.ts: reconcile, capture's commit, drainPendingInstall, receive, received,
 //     stillRefused, follow (failed, changed, succeeded), keepSyncing, syncBothWays, refreshWorkspace
 //   - account-machine/src/git-checkpoint.ts: applyGitCacheCheckpoint, ignoredInTheWay, gitCheckpointIncludes
-//   - account-machine/src/git-waiting-files.ts: holdExposedFiles, releaseWaitingFiles (FIX_IGNORE); not a folder that
-//     waits whole, nor what a version has inside one
+//   - account-machine/src/git-waiting-files.ts: holdExposedFiles, settleWaitingFiles (FIX_IGNORE); not a folder that
+//     waits whole, what a version has inside one, nor a rule that names the file (`!name`)
 //   - runtime-workspace-do/src/cloud-files.ts: publishMachine, finishMachine, reconcileAdvancedRef (its Rule 1)
 //
 // A copy is one repository of one machine's checkout: the executor keeps its journal, count and retries per repository.
@@ -17,7 +17,8 @@
 // accepts some of those); a notice is delivered in the end; a machine has one live attachment per workspace
 // (machine-attachment.qnt).
 //
-// Each FIX switch turns one behaviour on; the executor has them all, `checkout_sync_without_fixes` none.
+// Each FIX switch turns one behaviour on; the executor has them all, `checkout_sync_without_fixes` none. It has
+// ANY_CHANGE_ENDS_WAIT off.
 
 module checkout_sync {
   type Files = { f: Set[int], g: Set[int], s: Set[int], rule: bool }
@@ -80,6 +81,8 @@ module checkout_sync {
   const FIX_RESEND: bool
   /** A file a version from elsewhere stops ignoring waits for the person. */
   const FIX_IGNORE: bool
+  /** Any change of the ignore rules in this checkout ends the wait, whatever it is about. */
+  const ANY_CHANGE_ENDS_WAIT: bool
   /** `reconcileAdvancedRef`: a ref the cloud did not record is settled before the next publication. */
   const RECONCILE: bool
 
@@ -129,7 +132,8 @@ module checkout_sync {
       from.s == onto.s or k.disk.s == onto.s, from.rule == onto.rule or k.disk.rule == onto.rule,
     }
     val exposed = FIX_IGNORE and from.rule and not(onto.rule) and onto.s == Set() and k.disk.s != Set()
-    if (already) { ok: true, copy: k }
+    // Ignored again, a file needs no wait.
+    if (already) { ok: true, copy: { ...k, withheld: k.withheld and not(k.disk.rule) } }
     else if (refused) { ok: false, copy: k }
     else { ok: true, copy: { ...k,
       disk: {
@@ -137,7 +141,7 @@ module checkout_sync {
         s: if (from.s == onto.s) k.disk.s else onto.s, rule: if (from.rule == onto.rule) k.disk.rule else onto.rule
       },
       kept: if (aside) k.kept.union(k.disk.s) else k.kept,
-      withheld: exposed or (k.withheld and onto.s == Set())
+      withheld: exposed or (k.withheld and onto.s == Set() and not(if (from.rule == onto.rule) k.disk.rule else onto.rule))
     } }
   }
 
@@ -289,21 +293,34 @@ module checkout_sync {
     val k = st.copies.get(c)
     st' = edited(st, c, { ...k, hidden: true, disk: { ...k.disk, f: k.disk.f.union(Set(st.edits + 1)) } })
   }
+  /** An edit of `s`, private while the file is ignored or waits, unless the cloud has had the file already. */
   action editIgnored(c: str): bool = all {
     st.edits < MAX_EDITS,
     val k = st.copies.get(c)
     val e = Set(st.edits + 1)
-    val base = files(st, k.committed)
-    val private = base.s == Set() and (k.disk.rule or k.withheld)
+    val known = files(st, k.committed).s != Set() or st.vers.keys().exists(v => files(st, v).s.intersect(k.disk.s) != Set())
+    val private = not(known) and (k.disk.rule or k.withheld)
     st' = edited(st, c, { ...k, disk: { ...k.disk, s: k.disk.s.union(e) }, priv: if (private) k.priv.union(e) else k.priv })
   }
-  /** The person stops ignoring the file on this machine: that sends it. */
+  /** An edit made on this machine stops ignoring the file: that sends it. */
   action dropRuleHere(c: str): bool = all {
     st.edits < MAX_EDITS, st.copies.get(c).disk.rule,
     val k = st.copies.get(c)
     st' = withCopy({ ...st, edits: st.edits + 1 }, c, { ...k, dirty: true, tries: 0, disk: { ...k.disk, rule: false }, shared: k.shared.union(k.priv) })
   }
-  /** The person sends a file that waits. */
+  /** One that ignores it again ends the wait. */
+  action ignoreAgainHere(c: str): bool = all {
+    st.edits < MAX_EDITS, not(st.copies.get(c).disk.rule),
+    val k = st.copies.get(c)
+    st' = withCopy({ ...st, edits: st.edits + 1 }, c, { ...k, dirty: true, tries: 0, disk: { ...k.disk, rule: true }, withheld: false })
+  }
+  /** The ignore rules change here in a way that has nothing to do with the file: an edit, a `git pull`, a checkout. */
+  action otherRuleHere(c: str): bool = all {
+    st.copies.get(c).withheld,
+    val k = st.copies.get(c)
+    st' = withCopy(st, c, { ...k, dirty: true, tries: 0, withheld: not(ANY_CHANGE_ENDS_WAIT) })
+  }
+  /** The person sends a file that waits, naming it (`git add -f`). */
   action sendWithheld(c: str): bool = all {
     st.copies.get(c).withheld,
     val k = st.copies.get(c)
@@ -335,7 +352,7 @@ module checkout_sync {
     val number = st.count + 1
     val now =
       if (what == "f") { ...was, f: was.f.union(e) } else if (what == "s") { ...was, s: was.s.union(e) }
-      else if (what == "rule") { ...was, rule: false } else { ...was, g: was.g.union(e) }
+      else if (what == "rule") { ...was, rule: not(was.rule) } else { ...was, g: was.g.union(e) }
     all {
       st.orphan.get(repo).acc == 0,
       now != was,
@@ -404,7 +421,7 @@ module checkout_sync {
     nondet c = COPIES.oneOf()
     nondet fault = Set("none", "down", "refused", "lost").oneOf()
     any {
-      editTracked(c), editOverlooked(c), editIgnored(c), dropRuleHere(c), sendWithheld(c), undo(c), cloudWrite, startRead(c),
+      editTracked(c), editOverlooked(c), editIgnored(c), dropRuleHere(c), ignoreAgainHere(c), otherRuleHere(c), sendWithheld(c), undo(c), cloudWrite, startRead(c),
       restart(c),
       work(c, "none"),
       work(c, fault),
@@ -462,32 +479,36 @@ module checkout_sync {
 /** Every switch off. */
 module checkout_sync_without_fixes {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = false, FIX_RESEND = false, FIX_IGNORE = false, RECONCILE = false).*
+    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = false, FIX_RESEND = false, FIX_IGNORE = false, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = false).*
 }
 /** Each fix alone left out. */
 module checkout_sync_without_refused_merge {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+    FIX_REFUSED_MERGE = false, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
 }
 module checkout_sync_without_read_order {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = false, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = false, FIX_RESEND = true, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
 }
 module checkout_sync_without_resend {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = false, FIX_IGNORE = true, RECONCILE = true).*
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = false, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
 }
 module checkout_sync_without_ignore {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = false, RECONCILE = true).*
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = false, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
+}
+module checkout_sync_any_change_ends_wait {
+  import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = true, RECONCILE = true).*
 }
 /** Every fix, one copy. */
 module checkout_sync_fixed {
   import checkout_sync(COPIES = Set("a"), REPO = Map("a" -> "shop"), LIMIT = 3, MAX_EDITS = 6, MAX_RESTARTS = 1,
-    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+    FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
 }
 /** Every fix; two machines hold the first repository, and one of them a second. */
 module checkout_sync_fixed_two_machines {
   import checkout_sync(COPIES = Set("a", "b", "b2"), REPO = Map("a" -> "shop", "b" -> "shop", "b2" -> "bakery"), LIMIT = 3, MAX_EDITS = 8,
-    MAX_RESTARTS = 2, FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, RECONCILE = true).*
+    MAX_RESTARTS = 2, FIX_REFUSED_MERGE = true, FIX_READ_ORDER = true, FIX_RESEND = true, FIX_IGNORE = true, ANY_CHANGE_ENDS_WAIT = false, RECONCILE = true).*
 }

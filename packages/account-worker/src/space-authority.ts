@@ -1955,7 +1955,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const failedSetup = (attachment.cache?.setup ?? []).filter(step => step.state === 'failed' && !previous?.cache?.setup.some(prior => prior.phase === step.phase && prior.state === 'failed' && prior.runId === step.runId));
     const syncProblem = await this.lastingSyncProblem(attachment);
     const kept = (attachment.cache?.kept?.files ?? []).filter(file => !previous?.cache?.kept?.files.some(prior => prior.kept === file.kept));
-    const waiting = (attachment.cache?.waiting?.files ?? []).filter(file => !previous?.cache?.waiting?.files.includes(file));
+    const waiting = (attachment.cache?.waiting?.files ?? []).filter(file => !previous?.cache?.waiting?.files.some(prior => prior.path === file.path));
     if (failedSetup.length || syncProblem || kept.length || waiting.length) {
       const label = await this.machineLabel(input.machineId);
       for (const step of failedSetup) await runtime.notice(`Setup on ${label} failed at ${step.phase}${step.error ? `: ${step.error}` : ''}. Commands that need it wait until setup runs again.`);
@@ -1966,9 +1966,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         await runtime.notice(`${label} had files of its own, which Git ignores there, where the workspace now has files. The workspace's are in place, and ${label}'s are kept beside them, on that machine only: ${named}${more > 0 ? `, and ${more} more` : ''}. They stay until a person there takes what they need and deletes them.`);
       }
       if (waiting.length) {
-        const named = waiting.slice(0, KEPT_NOTICE_FILES).map(file => `\`${file}\``).join(', ');
+        const named = waiting.slice(0, KEPT_NOTICE_FILES).map(file => `\`${file.path}\`${file.named ? ` (\`.gitignore\` names it, so \`git add -A\` on ${label} sends it too)` : ''}`).join(', ');
         const more = waiting.length - KEPT_NOTICE_FILES;
-        await runtime.notice(`The workspace no longer ignores files that ${label} was ignoring, so ${label} has not sent them: ${named}${more > 0 ? `, and ${more} more` : ''}. They may hold secrets. They stay on that machine only until a person edits \`.gitignore\` there: that sends every one of them it does not ignore.`);
+        await runtime.notice(`${label} has not sent files it was ignoring until someone else changed \`.gitignore\`: ${named}${more > 0 ? `, and ${more} more` : ''}. To send one, run \`git add -f\` on it on ${label}; to keep it there, ignore it again.`);
       }
     }
     return { attachment };

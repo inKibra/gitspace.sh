@@ -525,7 +525,7 @@ describe('machine notices', () => {
   it('tells the conversation once which files a machine has not sent because the workspace stopped ignoring them, and lists them', async () => {
     const workspace = await attachedWorkspace('waiting-files');
     const [attachment] = await space(workspace.workspaceId).runtimeAttachmentRecords(workspace);
-    const waiting = { files: ['settings.env'], more: 0 };
+    const waiting = { files: [{ path: 'settings.env', named: false }, { path: 'oven.env', named: true }], more: 0 };
     const report = (files: typeof waiting | undefined) => space(workspace.workspaceId).runtimeHeartbeat({
       ...workspace, machineId, attachmentId: attachment!.attachmentId, generation: attachment!.generation,
       executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
@@ -533,7 +533,7 @@ describe('machine notices', () => {
     });
     await report(waiting);
     await report(waiting);
-    expect(await notices(workspace.workspaceId)).toEqual([expect.stringContaining('so Desktop has not sent them: `settings.env`. They may hold secrets.')]);
+    expect(await notices(workspace.workspaceId)).toEqual([expect.stringContaining('Desktop has not sent files it was ignoring until someone else changed `.gitignore`: `settings.env`, `oven.env` (`.gitignore` names it, so `git add -A` on Desktop sends it too). To send one, run `git add -f` on it on Desktop; to keep it there, ignore it again.')]);
     await eventually(async () => (await machineStatus(workspace))?.waiting !== null);
     expect((await machineStatus(workspace))?.waiting).toEqual(waiting);
     await report(undefined);

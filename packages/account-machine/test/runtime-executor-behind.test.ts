@@ -453,15 +453,15 @@ test('a large file whose contents could not be downloaded holds nothing else bac
   expect(machines.sent).toEqual([]);
 }, 60_000);
 
-test('a file ignored here stays here when a version from elsewhere stops ignoring it, is named in the report, and is sent once .gitignore is edited here', async () => {
+test('a file ignored here stays here when a version from elsewhere stops ignoring it, whatever else changes in .gitignore, is named in the report, and is sent once added to Git by name', async () => {
   const machines = await twoMachines();
   await writeFile(join(machines.checkout, 'settings.env'), 'OVEN_KEY=mina\n');
   await writeFile(join(machines.other, '.gitignore'), 'local/\n');
   await machines.version();
   await machines.refresh();
-  expect((await machines.reported(report => report.cache?.waiting !== undefined)).cache?.waiting).toEqual({ files: ['settings.env'], more: 0 });
+  expect((await machines.reported(report => report.cache?.waiting !== undefined)).cache?.waiting).toEqual({ files: [{ path: 'settings.env', named: false }], more: 0 });
   const cloudFiles = async () => (await git(machines.checkout, 'ls-tree', '-r', '--name-only', machines.current())).split('\n');
-  // Neither the version's own arrival, another edit, a command, Sync now nor a restart sends it.
+  // Neither the version's own arrival, another edit, a command, Sync now, a restart nor a new rule sends it.
   await machines.edited('.gitignore');
   await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
   await machines.edited('menu.txt');
@@ -469,10 +469,13 @@ test('a file ignored here stays here when a version from elsewhere stops ignorin
   await machines.bash();
   await machines.syncNow();
   await machines.restart();
-  expect(await cloudFiles()).not.toContain('settings.env');
-  expect(await machines.read('settings.env')).toBe('OVEN_KEY=mina\n');
   await writeFile(join(machines.checkout, '.gitignore'), 'local/\ndist/\n');
   await machines.edited('.gitignore');
+  await machines.syncNow();
+  expect(await git(machines.checkout, 'show', `${machines.current()}:.gitignore`)).toContain('dist/');
+  expect(await cloudFiles()).not.toContain('settings.env');
+  expect(await machines.read('settings.env')).toBe('OVEN_KEY=mina\n');
+  await git(machines.checkout, 'add', '-f', 'settings.env');
   await machines.syncNow();
   expect(await cloudFiles()).toContain('settings.env');
   await machines.reported(report => report.cache !== undefined && report.cache.waiting === undefined);

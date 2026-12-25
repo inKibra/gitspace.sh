@@ -311,7 +311,7 @@ export async function createMachineExecutor(options: {
   };
   /** The files of a checkout that wait for a person (`holdExposedFiles`), by their workspace paths. */
   const waitingIn = async (local: LocalAttachment): Promise<RuntimeWaitingFiles | undefined> => {
-    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(path => workspacePathOf(target.repo, path))))).flat();
+    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(file => ({ ...file, path: workspacePathOf(target.repo, file.path) }))))).flat();
     return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
   };
   const stopFollowing = (local: LocalAttachment) => {

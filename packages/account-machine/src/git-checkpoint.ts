@@ -9,7 +9,7 @@ import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 import { GitCheckpointError, runGit } from './git-command.js';
-import { holdExposedFiles, releaseWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
+import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
 
 export type GitIntermediateCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 
@@ -446,7 +446,7 @@ async function ignoredInTheWay(repositoryPath: string, before: string, after: st
   const inTheWay = [...files.map(entry => entry.path), ...filesForFolders, ...foldersForFiles];
   if (!inTheWay.length) return { moves: [], same: [] };
   const ignored = new Set((await runGit(repositoryPath, ['check-ignore', '-z', '--stdin'], { input: inTheWay.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true, signal })).stdout.split('\0').filter(Boolean));
-  for (const path of await waitingFiles(repositoryPath)) ignored.add(path);
+  for (const { path } of await waitingFiles(repositoryPath)) ignored.add(path);
   const taken = new Set(added.map(entry => entry.path));
   const keptName = async (path: string) => {
     for (let number = 1; ; number++) {
@@ -672,7 +672,7 @@ export class IncrementalGitSnapshots {
     const fresh = !checkpoint;
     let captured: string | undefined;
     if (!checkpoint) {
-      await releaseWaitingFiles(this.options.repositoryPath, this.options.signal);
+      await settleWaitingFiles(this.options.repositoryPath, undefined, this.options.signal);
       for (;;) {
         this.options.signal?.throwIfAborted();
         let stable = await readGitCheckpointInputStamp(this.options.repositoryPath);

@@ -1,17 +1,17 @@
 // Files that wait for a person. A checkout ignores some files, which may hold secrets, so nothing sends them. When a
 // version made elsewhere stops ignoring one, the next capture would send it without anybody here having chosen to.
-// Such a file waits instead: it is recorded in the checkout's Git folder before the version is written, every capture
-// leaves it out, and an edit of the ignore rules made in this checkout ends the wait (specs/checkout-sync.qnt,
-// FIX_IGNORE). A folder ignored whole waits whole, its path ending in `/`; what a version has in it is still sent.
+// Such a file waits instead: it is recorded in the checkout's Git folder before the version is written, and every
+// capture leaves it out. Two things end the wait: someone adds it to Git by name (`git add -f`), which sends it, or the
+// ignore rules ignore it again (specs/checkout-sync.qnt, FIX_IGNORE). No other change of the rules here does. A folder
+// ignored whole waits whole, its path ending in `/`; what a version has in it is still sent.
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { runGit } from './git-command.js';
 
-/** `rules`: every state of the ignore files that a version, not a person, gave the checkout since the files wait.
- * `versionFiles`: what those versions have inside the folders that wait. */
-const WaitingSchema = z.object({ files: z.string().array(), rules: z.string().array(), versionFiles: z.string().array() });
+/** `versionFiles`: what the versions written since have inside the folders that wait. */
+const WaitingSchema = z.object({ files: z.string().array(), versionFiles: z.string().array() });
 type Waiting = z.infer<typeof WaitingSchema>;
 
 const START = '# GitSpace: files waiting for you, since a version of the workspace made elsewhere stopped ignoring them.';
@@ -77,6 +77,19 @@ async function rulesOnDisk(repositoryPath: string, signal?: AbortSignal): Promis
   return rulesOf(files);
 }
 
+/** What the ignore rules Git reads in `directory` say of each path: whether one of the repository's or the person's
+ * ignores it, or one names it (`!name`). The wait's own lines in `info/exclude`, for the files of `waiting`, are not a
+ * rule of either; that file counts after every ignore file. */
+async function judge(directory: string, paths: readonly string[], waiting: readonly string[], options: { env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Map<string, 'ignored' | 'named' | 'open'>> {
+  const fields = (await runGit(directory, ['check-ignore', '-z', '--verbose', '--non-matching', '--no-index', '--stdin'], { ...options, input: paths.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true })).stdout.split('\0');
+  const own = new Set(waiting.map(patternOf)), verdicts = new Map<string, 'ignored' | 'named' | 'open'>();
+  for (let index = 0; index + 3 < fields.length; index += 4) {
+    const [source = '', , pattern = '', path = ''] = fields.slice(index, index + 4);
+    verdicts.set(path, pattern.startsWith('!') ? 'named' : pattern === '' || (source.endsWith('info/exclude') && own.has(pattern)) ? 'open' : 'ignored');
+  }
+  return verdicts;
+}
+
 /** Of what the checkout ignores now, and of `waiting`, what the ignore files of `commit` do not ignore. */
 async function exposedBy(repositoryPath: string, commit: string, waiting: readonly string[], signal?: AbortSignal): Promise<string[]> {
   const ignored = (await runGit(repositoryPath, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
@@ -94,16 +107,8 @@ async function exposedBy(repositoryPath: string, commit: string, waiting: readon
       await writeFile(join(scratch, path), (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
     }
     for (const path of paths) if (path.endsWith('/')) await mkdir(join(scratch, path), { recursive: true });
-    const fields = (await runGit(scratch, ['check-ignore', '-z', '--verbose', '--non-matching', '--no-index', '--stdin'], {
-      env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, input: paths.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true, signal,
-    })).stdout.split('\0');
-    const own = new Set(waiting.map(patternOf)), exposed: string[] = [];
-    for (let index = 0; index + 3 < fields.length; index += 4) {
-      const [source = '', , pattern = '', path = ''] = fields.slice(index, index + 4);
-      // Only the wait itself ignores it: `info/exclude` counts after every ignore file.
-      if (pattern === '' || pattern.startsWith('!') || (source.endsWith('info/exclude') && own.has(pattern))) exposed.push(path);
-    }
-    return exposed;
+    const verdicts = await judge(scratch, paths, waiting, { env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, signal });
+    return paths.filter(path => verdicts.get(path) !== 'ignored');
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -116,41 +121,57 @@ function inFolders(names: readonly string[], waiting: Iterable<string>): string[
   return folders.length ? names.filter(name => folders.some(folder => name.startsWith(folder))) : [];
 }
 
+/** The `paths` that are there, none of them behind a symbolic link: Git refuses to judge one that is. */
+async function present(repositoryPath: string, paths: readonly string[]): Promise<string[]> {
+  const found = await Promise.all(paths.map(async path => {
+    const above = path.split('/').slice(0, -1);
+    for (let depth = 1; depth <= above.length; depth++) if (!(await lstat(join(repositoryPath, ...above.slice(0, depth))).catch(() => null))?.isDirectory()) return false;
+    return lstat(join(repositoryPath, path)).then(() => true, () => false);
+  }));
+  return paths.filter((_, index) => found[index]);
+}
+
+/** Ends the wait of each file that needs none: one ignored again, one added to Git here, and one the version last written
+ * has (`own`, its files, when a version was). A folder waits while a file in it does. One that is gone still waits, in
+ * case it returns. */
+export async function settleWaitingFiles(repositoryPath: string, own?: readonly string[], signal?: AbortSignal): Promise<void> {
+  const waiting = await readWaiting(repositoryPath);
+  if (!waiting) return;
+  const versionFiles = new Set(own ?? waiting.versionFiles), there = await present(repositoryPath, waiting.files);
+  const list = async (paths: readonly string[], ...args: string[]) => paths.length
+    ? (await runGit(repositoryPath, ['ls-files', '-z', ...args, '--', ...paths.map(path => `:(literal)${path}`)], { raw: true, signal })).stdout.split('\0').filter(Boolean) : [];
+  // Only a folder the version has files in is listed file by file: one that waits may be very large.
+  const shared: string[] = [], whole: string[] = [];
+  for (const path of there) if (path.endsWith('/')) (inFolders([...versionFiles], [path]).length ? shared : whole).push(path);
+  const [verdicts, tracked, wholeFiles, sharedFiles] = await Promise.all([
+    judge(repositoryPath, there, waiting.files, { signal }), list(there.filter(path => !path.endsWith('/'))),
+    list(whole, '--others', '--directory', '--no-empty-directory'), list(shared, '--others'),
+  ]);
+  const untracked = [...wholeFiles, ...sharedFiles.filter(path => !versionFiles.has(path))];
+  const over = new Set([...versionFiles, ...tracked]);
+  for (const path of there) if (verdicts.get(path) === 'ignored' || (path.endsWith('/') && !untracked.some(file => file.startsWith(path)))) over.add(path);
+  const files = waiting.files.filter(path => !over.has(path));
+  if (files.length === waiting.files.length && !own) return;
+  await saveWaiting(repositoryPath, files.length ? { files, versionFiles: inFolders([...versionFiles], files) } : null);
+}
+
 /**
  * Called before the files of `commits` are written over the checkout's, in that order: what the checkout ignores and one
- * of them does not waits from now on. `done` follows the last one written, and `undo` a write that failed: it ends the
- * wait only when the ignore files are as they were. A process stopped between them leaves the files waiting.
+ * of them does not waits from now on. `done` follows the last one written, and `undo` a write that failed, after which
+ * what the checkout still ignores needs no wait. A process stopped between them leaves the files waiting.
  */
 export async function holdExposedFiles(repositoryPath: string, commits: readonly string[], signal?: AbortSignal): Promise<{ done(): Promise<void>; undo(): Promise<void> }> {
   const before = await readWaiting(repositoryPath);
   const now = await rulesOnDisk(repositoryPath, signal);
-  const versions = await Promise.all(commits.map(async commit => ({ commit, rules: rulesOf(await ignoreFilesOf(repositoryPath, commit, signal)) })));
   const files = new Set(before?.files);
-  for (const { commit, rules } of versions) if (rules !== now) for (const path of await exposedBy(repositoryPath, commit, before?.files ?? [], signal)) files.add(path);
+  for (const commit of commits) {
+    if (rulesOf(await ignoreFilesOf(repositoryPath, commit, signal)) === now) continue;
+    for (const path of await exposedBy(repositoryPath, commit, before?.files ?? [], signal)) files.add(path);
+  }
   if (!files.size) return { done: async () => {}, undo: async () => {} };
-  const names = (await Promise.all(commits.map(commit => filesOf(repositoryPath, commit, signal)))).flat();
-  await saveWaiting(repositoryPath, {
-    files: [...files],
-    rules: [...new Set([...(before?.rules ?? [now]), ...versions.map(version => version.rules)])],
-    versionFiles: [...new Set([...(before?.versionFiles ?? []), ...inFolders(names, files)])],
-  });
-  return {
-    async undo() { if (await rulesOnDisk(repositoryPath) === now) await saveWaiting(repositoryPath, before); },
-    async done() {
-      const last = versions.at(-1);
-      if (!last) return;
-      // What the version has is its own now, and what its rules ignore again needs no wait.
-      const own = await filesOf(repositoryPath, last.commit, signal), tracked = new Set(own);
-      const left = (last.rules === now ? [...files] : await exposedBy(repositoryPath, last.commit, [...files], signal)).filter(path => files.has(path) && !tracked.has(path));
-      await saveWaiting(repositoryPath, left.length ? { files: left, rules: [last.rules], versionFiles: inFolders(own, left) } : null);
-    },
-  };
-}
-
-/** Ends the wait when the ignore files here are not as a version left them: a person or a command changed them. */
-export async function releaseWaitingFiles(repositoryPath: string, signal?: AbortSignal): Promise<void> {
-  const waiting = await readWaiting(repositoryPath);
-  if (waiting && !waiting.rules.includes(await rulesOnDisk(repositoryPath, signal))) await saveWaiting(repositoryPath, null);
+  const names = await Promise.all(commits.map(commit => filesOf(repositoryPath, commit, signal)));
+  await saveWaiting(repositoryPath, { files: [...files], versionFiles: [...new Set([...(before?.versionFiles ?? []), ...inFolders(names.flat(), files)])] });
+  return { undo: () => settleWaitingFiles(repositoryPath), done: () => settleWaitingFiles(repositoryPath, names.at(-1), signal) };
 }
 
 /** What a listing of the untracked files leaves out and still takes: `exclude`, options of `git ls-files --others` that
@@ -160,11 +181,11 @@ export async function waitingListing(repositoryPath: string): Promise<{ exclude:
   return { exclude: waiting?.files.map(path => `--exclude=${patternOf(path)}`) ?? [], include: waiting?.versionFiles ?? [] };
 }
 
-/** The files waiting that are still there and that nobody has added to Git. */
-export async function waitingFiles(repositoryPath: string): Promise<string[]> {
-  const files = (await readWaiting(repositoryPath))?.files ?? [];
+/** The files waiting that are still there. `named`: the repository's rules name it, so a `git add` of everything here
+ * takes it, and with that sends it: only an ignore file could prevent it. */
+export async function waitingFiles(repositoryPath: string): Promise<{ path: string; named: boolean }[]> {
+  const waiting = (await readWaiting(repositoryPath))?.files ?? [], files = await present(repositoryPath, waiting);
   if (!files.length) return [];
-  const tracked = new Set((await runGit(repositoryPath, ['ls-files', '-z', '--', ...files.map(path => `:(literal)${path}`)], { raw: true })).stdout.split('\0'));
-  const standing = await Promise.all(files.map(path => lstat(join(repositoryPath, path)).then(() => !tracked.has(path), () => false)));
-  return files.filter((_, index) => standing[index]);
+  const verdicts = await judge(repositoryPath, files, waiting);
+  return files.map(path => ({ path, named: verdicts.get(path) === 'named' }));
 }

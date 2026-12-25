@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, IncrementalGitSnapshots } from '../src/git-checkpoint.js';
@@ -7,7 +7,7 @@ import type { GitIntermediateCheckpoint, KeptGitFile, PendingGitSnapshot } from 
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
-import { holdExposedFiles, releaseWaitingFiles, waitingFiles } from '../src/git-waiting-files.js';
+import { holdExposedFiles, settleWaitingFiles, waitingFiles } from '../src/git-waiting-files.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -303,11 +303,15 @@ describe('Git intermediate checkpoint', () => {
       await applyGitCacheCheckpoint({ repositoryPath: target, previous: applied, checkpoint, keep: async files => { kept.push(...files); } });
       applied = checkpoint;
       return { checkpoint, kept };
-    }, captured: () => createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'target', revision: revision++ }), applied: () => applied };
+    }, captured: async () => {
+      await settleWaitingFiles(target);
+      return createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'target', revision: revision++ });
+    }, applied: () => applied };
   }
+  const waitingPaths = async (repositoryPath: string) => (await waitingFiles(repositoryPath)).map(file => file.path).toSorted();
   const read = (...path: string[]) => readFileSync(join(...path), 'utf8');
 
-  it('holds back what a version from elsewhere stops ignoring, whatever the version\'s rules say, until an ignore file is edited here', async () => {
+  it('holds back what a version from elsewhere stops ignoring, whatever the rules become, until they ignore it again', async () => {
     const { source, target, next, captured } = await twoCheckouts();
     rmSync(join(source, 'secret.env'));
     writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
@@ -315,7 +319,7 @@ describe('Git intermediate checkpoint', () => {
     writeFileSync(join(target, 'cache', 'page.html'), 'cached\n');
     const version = async (rules: string) => { writeFileSync(join(source, '.gitignore'), rules); return (await next()).checkpoint; };
     const dropped = await version('unrelated\n');
-    expect((await waitingFiles(target)).toSorted()).toEqual(['cache/', 'secret.env']);
+    expect(await waitingPaths(target)).toEqual(['cache/', 'secret.env']);
     expect((await captured()).worktreeTree).toBe(dropped.worktreeTree);
     // The version has a file of its own in the folder: that one is the workspace's, and an edit of it is sent.
     const sent = async (path: string) => git(target, 'cat-file', 'blob', `${(await captured()).worktreeTree}:${path}`);
@@ -324,25 +328,112 @@ describe('Git intermediate checkpoint', () => {
     expect(await sent('cache/build.bin')).toBe('edited here');
     await expect(sent('cache/page.html')).rejects.toThrow('page.html');
     writeFileSync(join(target, 'cache', 'build.bin'), 'cache\n');
-    // A person's or an agent's `git add -A` leaves them too.
-    expect(git(target, 'status', '--porcelain', '--untracked-files=all')).not.toMatch(/secret|cache/u);
     // A rule naming the file wins over what a checkout ignores for itself, and still sends nothing.
     const named = await version('unrelated\n!secret.env\n');
     expect((await captured()).worktreeTree).toBe(named.worktreeTree);
-    expect(await waitingFiles(target)).toContain('secret.env');
+    expect(await waitingFiles(target)).toContainEqual({ path: 'secret.env', named: true });
     // Ignored again, the folder needs no wait.
     await version('cache/\n');
-    expect(await waitingFiles(target)).toEqual(['secret.env']);
-    await releaseWaitingFiles(target);
-    expect(await waitingFiles(target)).toEqual(['secret.env']);
-    writeFileSync(join(target, '.gitignore'), 'cache/\ndist/\n');
-    await releaseWaitingFiles(target);
-    expect(await waitingFiles(target)).toEqual([]);
-    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree).split('\n')).toContain('secret.env');
+    expect(await waitingFiles(target)).toEqual([{ path: 'secret.env', named: false }]);
+    const rules = async (text: string) => {
+      writeFileSync(join(target, '.gitignore'), text);
+      return git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree).split('\n');
+    };
+    expect(await rules('cache/\ndist/\n')).not.toContain('secret.env');
+    expect(await rules('cache/\n!secret.env\n')).not.toContain('secret.env');
+    expect(await waitingPaths(target)).toEqual(['secret.env']);
+    expect(await rules('cache/\n*.env\n')).not.toContain('secret.env');
+    expect(await waitingPaths(target)).toEqual([]);
     expect(read(target, '.git', 'info', 'exclude')).not.toContain('secret.env');
+    // Not waiting any more, it is sent by the edit made here that stops ignoring it.
+    expect(await rules('cache/\n')).toContain('secret.env');
   });
 
-  it('a refused version makes nothing wait, and one a stopped process left half recorded keeps its files waiting', async () => {
+  it('no Git command that takes everything sends a waiting file, and `git add -f` sends just the one it names', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    rmSync(join(source, 'cache'), { recursive: true });
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    mkdirSync(join(target, 'cache'));
+    for (const name of ['a.html', 'b.html']) writeFileSync(join(target, 'cache', name), 'cached\n');
+    writeFileSync(join(source, '.gitignore'), 'unrelated\n');
+    await next();
+    const held = async () => {
+      const sent = git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree);
+      expect(sent).not.toMatch(/secret|cache/u);
+      expect(git(target, 'ls-files')).not.toMatch(/secret|cache/u);
+      expect(await waitingPaths(target)).toEqual(['cache/', 'secret.env']);
+    };
+    for (const command of [['add', '-A'], ['add', '.'], ['commit', '-q', '-a', '-m', 'everything']]) {
+      writeFileSync(join(target, 'portable.txt'), `${command.join(' ')}\n`);
+      git(target, ...command);
+      await held();
+    }
+    expect(() => git(target, 'add', 'secret.env')).toThrow('ignored');
+    // Other rules arrive by a checkout and by a pull.
+    git(target, 'checkout', '-q', '-b', 'spare');
+    writeFileSync(join(target, '.gitignore'), 'spare/\n');
+    git(target, 'commit', '-q', '-a', '-m', 'spare');
+    await held();
+    git(target, 'checkout', '-q', 'main');
+    await held();
+    git(target, 'pull', '-q', '.', 'spare');
+    expect(read(target, '.gitignore')).toBe('spare/\n');
+    await held();
+    git(target, 'add', '-f', 'cache/a.html');
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree).split('\n').filter(path => /secret|cache/u.test(path))).toEqual(['cache/a.html']);
+    expect(await waitingPaths(target)).toEqual(['cache/', 'secret.env']);
+    git(target, 'add', '-f', 'cache/', 'secret.env');
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree).split('\n').filter(path => /secret|cache/u.test(path))).toEqual(['cache/a.html', 'cache/b.html', 'secret.env']);
+    expect(await waitingPaths(target)).toEqual([]);
+  });
+
+  it('says of a waiting file that the rules name it, since `git add -A` then takes it', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    writeFileSync(join(source, '.gitignore'), 'cache/\n!secret.env\n');
+    await next();
+    expect(await waitingFiles(target)).toEqual([{ path: 'secret.env', named: true }]);
+    git(target, 'add', '-A');
+    expect(git(target, 'ls-files')).toContain('secret.env');
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree)).toContain('secret.env');
+    expect(await waitingFiles(target)).toEqual([]);
+  });
+
+  it('a waiting folder waits no longer once only the files a version has in it are left out of Git', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    mkdirSync(join(target, 'cache'));
+    writeFileSync(join(target, 'cache', 'page.html'), 'cached\n');
+    writeFileSync(join(source, '.gitignore'), 'secret.env\n');
+    await next();
+    expect(await waitingPaths(target)).toEqual(['cache/']);
+    git(target, 'add', '-f', 'cache/page.html');
+    await captured();
+    expect(git(target, 'ls-files', '--others')).toContain('cache/build.bin');
+    expect(await waitingPaths(target)).toEqual([]);
+  });
+
+  it('a waiting file whose folder is replaced by a link stops no capture', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    mkdirSync(join(source, 'nested'));
+    writeFileSync(join(source, 'nested', 'menu.txt'), 'buns\n');
+    await next();
+    writeFileSync(join(target, 'nested', 'secret.env'), 'TOKEN=local\n');
+    writeFileSync(join(source, '.gitignore'), '/secret.env\ncache/\n');
+    await next();
+    expect(await waitingPaths(target)).toEqual(['nested/secret.env']);
+    renameSync(join(target, 'nested'), join(target, 'moved'));
+    symlinkSync('moved', join(target, 'nested'));
+    await captured();
+    expect(await waitingPaths(target)).toEqual([]);
+    rmSync(join(target, 'nested'));
+    renameSync(join(target, 'moved'), join(target, 'nested'));
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree)).not.toContain('nested/secret.env');
+    expect(await waitingPaths(target)).toEqual(['nested/secret.env']);
+  });
+
+  it('a refused version makes nothing wait, and one a stopped process left half written keeps its files waiting', async () => {
     const { source, target, next, captured } = await twoCheckouts();
     rmSync(join(source, 'secret.env'));
     writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
@@ -354,14 +445,13 @@ describe('Git intermediate checkpoint', () => {
     writeFileSync(join(target, 'portable.txt'), 'portable\n');
     const { worktreeCommit } = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'kept', revision: 90 });
     git(target, 'fetch', '-q', source, worktreeCommit);
-    await holdExposedFiles(target, [worktreeCommit]);
-    // Before the version's files are written, and after.
+    // Stopped before the version's rules are written, when the old ones still ignore the file, and after.
     for (const rules of ['secret.env\ncache/\n', 'cache/\n']) {
+      await holdExposedFiles(target, [worktreeCommit]);
       writeFileSync(join(target, '.gitignore'), rules);
-      await releaseWaitingFiles(target);
       expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree)).not.toContain('secret.env');
     }
-    expect(await waitingFiles(target)).toEqual(['secret.env']);
+    expect(await waitingPaths(target)).toEqual(['secret.env']);
   });
 
   it('a version that stops ignoring a file and has one of its own there keeps the local file aside, waiting for nothing', async () => {
