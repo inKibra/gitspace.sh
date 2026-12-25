@@ -48,7 +48,7 @@ describe('Settings as a full page', () => {
     expect(labels(root, 'you')).toEqual(yourPages);
     // The team's group is titled "Team · " and the team's name (its display name), never "Account".
     expect(root.querySelector('[data-settings-group="team"] > span')?.textContent).toBe('Team · Robin');
-    expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
+    expect(labels(root, 'team')).toEqual(['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('domains');
     expect(root.querySelector('[data-settings-nav="machines"]')?.getAttribute('href')).toBe('/settings?page=machines');
     expect(root.querySelector('main h1')?.textContent).toBe('Domains');
@@ -78,7 +78,7 @@ describe('Settings as a full page', () => {
       root.innerHTML = renderToStaticMarkup(frame('profile'));
       expect(labels(root, 'you'), role).toEqual(yourPages);
       expect(root.querySelector('[data-settings-group="team"]'), role).toEqual(role === 'member' ? null : expect.anything());
-      expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
+      expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Source', 'Runtime', 'Audit log']);
     }
     session.role = 'owner';
   });
