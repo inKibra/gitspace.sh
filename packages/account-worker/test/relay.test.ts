@@ -27,6 +27,7 @@ import relayWorker, { CredentialVaultDO, UserRelayDO } from '../src/index.js';
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import { fetchInternalService } from '../src/service-access.js';
 import { dispatchRuntimeMcp } from '../src/account-runtime-host.js';
+import { computer } from './machines.js';
 
 const privateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -48,6 +49,7 @@ beforeEach(async () => {
     vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(49)),
   });
   await vault.registerDevice(machineGrant);
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('desktop'), state: 'offline' });
 });
 
 /** The vault read behind the isolate's registry fails; authentication survives only while the cached copy is fresh enough. */
@@ -187,6 +189,7 @@ describe('portable RelayDO', () => {
         userId: env.ACCOUNT_ID, machineId: 'managed-a', signingPublicKey: publicKey(managedKey), exchangePublicKey: publicKey(managedKey), capabilities: ['storage.access', 'space.control'],
       });
       if (registered.status !== 'ok') throw new Error(registered.error.message);
+      await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('managed-a'), state: 'offline' });
       return signCredentialAuthorityGrant({ version: 1, userId: env.ACCOUNT_ID, machineId: 'managed-a', signingPublicKey: publicKey(managedKey), exchangePublicKey: publicKey(managedKey), capabilities: ['storage.access', 'space.control'], generation: registered.value.generation }, managedKey);
     }
     const attempt = (machineId: string, key: Uint8Array, grant: SignedCredentialAuthorityGrant) => Promise.all([
@@ -641,6 +644,7 @@ describe('portable RelayDO', () => {
     expect(cloudHeaders?.get('authorization')).toBe('Bearer app-token');
     const keyB = Uint8Array.from({ length: 32 }, (_, index) => index + 50);
     await env.CREDENTIALS.getByName(env.ACCOUNT_ID).registerDevice(signCredentialAuthorityGrant({ ...machineGrant.grant, machineId: 'machine-b', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(keyB)) }, privateKey));
+    await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('machine-b'), state: 'offline' });
     const path = `/api/services/fetch?url=${encodeURIComponent(`https://${hostname}/from-b`)}`;
     const responseB = await exports.default.fetch(new Request(`https://relay.test${path}`, { headers: { 'x-gitspace-machine': 'machine-b', authorization: createRelayAuthorization(keyB, `GET\n${path}`) } }));
     expect(await responseB.text()).toBe('private service');

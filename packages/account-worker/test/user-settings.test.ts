@@ -4,6 +4,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { CONTROL_SOCKET_PROTOCOL, createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol';
 import { parse } from 'yaml';
 import { UserSettingsDO, type SettingsSnapshot } from '../src/user-settings.js';
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 function settingsStub(userId: string): DurableObjectStub<UserSettingsDO> {
@@ -145,6 +146,7 @@ describe('inference settings migration', () => {
       signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signingPrivateKey)),
       exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(24))),
     }, rootPrivateKey));
+    await listComputers(['inference-subscriber']);
     const signed = createSignedControlRequest({ userId, machineId: 'inference-subscriber', operation: 'settings.subscribe', payload: {}, signingPrivateKey });
     const control = btoa(JSON.stringify(signed)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
     const response = await SELF.fetch('https://auth.test/v1/settings/events', { headers: { upgrade: 'websocket', 'sec-websocket-protocol': `${CONTROL_SOCKET_PROTOCOL}${control}` } });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AccountRecord, AccountAuthorization } from './account-state.js';
 import type { CredentialVaultResult } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, deviceAuthority, deviceAuthorityUnavailable, withDeviceAuthority, type DeviceAuthorityView, type MachineCapability } from './device-authority.js';
+import { admitMachine, machineRefusalResponse } from './machine-access.js';
 
 export type ActiveAccount = AccountRecord & { authorization: Extract<AccountAuthorization, { status: 'active' }> };
 
@@ -63,6 +64,8 @@ export async function subscriptionIdentity(env: Env, request: Request, operation
   }
   const authorized = await authorizeControl(env, signed, capability);
   if (authorized.status === 'error') return accountAccessResponse(authorized)!;
+  const admitted = await admitMachine(env, signed);
+  if (admitted.status === 'error') return machineRefusalResponse(admitted.error, operation);
   return { protocol: offered.protocol, attachment: { signed, generation: authorized.value.generation } };
 }
 

@@ -11,6 +11,7 @@ import worker from '../src/index.js';
 import { launchPublishedRelease, readTenantDeployment } from '../src/application.js';
 import { publishedFrontendTreeHash } from '../src/channel.js';
 import { network } from './network.js';
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
 
@@ -39,6 +40,7 @@ async function account() {
     signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(machineSigningPrivateKey)),
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(Uint8Array.from({ length: 32 }, (_, index) => 60 + index))),
   }, tenantRootPrivateKey));
+  await listComputers(['machine-a']);
   return { userId, origin: `https://${env.TENANT_ID}.gitspace.sh`, releases: env.TENANT_RELEASES.getByName(userId) };
 }
 

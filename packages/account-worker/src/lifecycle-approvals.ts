@@ -1,7 +1,17 @@
 import { z } from 'zod';
 import type { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { EnvironmentError, executionHash, type LifecycleActor, type LifecycleState } from '@gitspace/protocol-environment';
+import { EnvironmentError, executionHash, type LifecycleActor, type LifecycleExecution, type LifecycleState } from '@gitspace/protocol-environment';
 import type { WorkspaceEnvironment } from './space-environment.js';
+
+/** Refuses executions a machine sent under a hash their content does not have: people approve by hash. */
+export async function assertExecutionHashes(executions: readonly LifecycleExecution[]): Promise<void> {
+  for (const execution of executions) {
+    if (await executionHash({ kind: execution.kind, command: execution.content }) !== execution.hash) {
+      throw new EnvironmentError('ContentChanged', `${execution.label} was sent with a hash its content does not have. Refresh the environment on the machine.`, { executionId: execution.id });
+    }
+  }
+}
+
 /**
  * A person's approval of execution content in one workspace, as the Environment tab's approve records it: each hash
  * must be an execution the workspace currently derives, with content that still hashes to it. `project` scope shares

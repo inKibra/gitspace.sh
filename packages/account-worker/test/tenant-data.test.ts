@@ -11,6 +11,7 @@ import { gitLfsObjectKey } from '../src/git-lfs-store.js';
 import { tenantObjectKey, tenantStore } from '../src/tenant-store.js';
 import { DriveFiles } from '../src/drive-files.js';
 import { pattern } from './drive-bytes.js';
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const signingPrivateKey = new Uint8Array(32).fill(61);
@@ -37,6 +38,7 @@ async function fixture() {
       exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(62))),
     }, tenantRootPrivateKey));
   }
+  await listComputers(['attached', 'unattached']);
   const project = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
   const created = await project.bootstrap({ id: projectId, name: 'Data', repositoryReference: null, baseBranch: 'main', createdBy: 'attached' });
   await project.setProjectLifecycle(created.revision, 'active');

@@ -107,7 +107,7 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
     const args = RuntimeScriptDispatchArgumentsSchema.parse(dispatch.args);
     await hooks.beforePull();
     try {
-      const values = await deliverScriptRunSecrets(env, env.ACCOUNT_ID, { runId: args.runId, principalId: dispatch.principal?.principalId ?? null, machineId: dispatch.machineId, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, attemptId: dispatch.attemptId });
+      const values = await deliverScriptRunSecrets(env, env.ACCOUNT_ID, { runId: args.runId, principalId: dispatch.principal?.principalId ?? null, machineId: dispatch.machineId, machineOwner: null, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, attemptId: dispatch.attemptId });
       pulls.push({ dispatch, values, refusal: null });
       return { status: 'completed', content: [{ type: 'text', text: `Ran ${args.name} v${args.n}\nExit code: 0\nreceived ${Object.keys(values).join(',') || 'nothing'}` }] };
     } catch (error) {

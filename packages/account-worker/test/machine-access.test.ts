@@ -1,0 +1,597 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { ed25519, x25519 } from '@noble/curves/ed25519.js';
+import { createHash } from 'node:crypto';
+import {
+  CONTROL_SOCKET_PROTOCOL, artifactObjectKey, createCredentialAccessRequest, createDeviceBinding, createRelayAuthorization, createSignedControlRequest, credentialProtocolBase64,
+  deviceGrantRecordSchema, signCredentialAuthorityGrant, signDeviceInvite, signRpcRequest, type ControlOperation,
+} from '@gitspace/protocol';
+import { executionHash, type LifecycleMutation } from '@gitspace/protocol-environment';
+import { RuntimeAttachInputSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { ArtifactsCodeStore, AttachmentStore, type AttachmentServices } from '@gitspace/runtime-workspace-do';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { invalidateDeviceAuthority } from '../src/device-authority.js';
+import { GitHubAppDO } from '../src/github-app.js';
+import worker from '../src/index.js';
+import type { SecretUser } from '../src/project-secrets.js';
+import { hostnameServesWorkspace } from '../src/service-access.js';
+import { listComputers } from './machines.js';
+import { actAs } from './principals.js';
+import { tenantRootPrivateKey } from './setup.js';
+
+// Mina is an Engineer and Sam a Viewer in Oven Ops. Theo was an Engineer there and left. Maya is the team's Owner.
+// Storefront is a project none of them is in. Crumb & Co is an imported project on GitHub, where Mina is an Engineer.
+// Each laptop is its person's own; `team-mac` is the team's, and `unlisted` has a credential but no entry in the fleet
+// catalog.
+const OVEN = 'oven-ops', STOREFRONT = 'storefront', CRUMB = 'crumb-and-co';
+const TIMERS = 'timers-ws', LABELS = 'labels-ws', TILL = 'till-ws', MENU = 'menu-ws';
+const MACHINES = ['mina-laptop', 'sam-laptop', 'theo-laptop', 'maya-laptop', 'team-mac', 'unlisted'] as const;
+type Machine = typeof MACHINES[number];
+const keyOf = (machine: Machine) => new Uint8Array(32).fill(80 + MACHINES.indexOf(machine));
+const lease = { remote: 'https://artifacts.test/oven.git', plaintext: 'oven-repository-token', expiresAt: '2099-01-01T00:00:00.000Z' };
+const repository = { id: 'oven', name: 'oven', description: null, defaultBranch: 'main', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', lastPushAt: null, source: null, readOnly: false, remote: lease.remote };
+const attachmentServices: AttachmentServices = {
+  seal: async () => 'sealed',
+  open: async () => { throw new Error('Nothing is recovered here'); },
+  dispatch: async () => { throw new Error('Nothing is dispatched here'); },
+};
+/** A workspace's own API answers its error as a sentence. */
+const ErrorSchema = z.union([z.object({ code: z.string(), message: z.string() }).loose(), z.string().transform((message) => ({ code: null, message }))]);
+const AnswerSchema = z.object({ status: z.enum(['ok', 'error']).optional(), value: z.unknown().optional(), error: ErrorSchema.optional() });
+const sha256 = (bytes: Uint8Array): `sha256:${string}` => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const vault = () => env.CREDENTIALS.getByName(env.ACCOUNT_ID);
+const catalog = () => env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+const index = () => env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+const space = (workspaceId: string) => env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
+
+const grantOf = (machine: Machine) => signCredentialAuthorityGrant({
+  version: 1, userId: env.ACCOUNT_ID, machineId: machine, generation: 1, capabilities: ['space.control', 'storage.access', 'credential.access'],
+  signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(keyOf(machine))),
+  exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(keyOf(machine))),
+}, tenantRootPrivateKey);
+
+async function answered(response: Response): Promise<{ http: number; code: string | null; message: string; value: unknown }> {
+  const text = await response.text();
+  const body = AnswerSchema.parse(text === '' ? {} : JSON.parse(text));
+  return { http: response.status, code: body.error?.code ?? null, message: body.error?.message ?? '', value: body.value };
+}
+/** `machine`'s signed control request, as its release sends it. */
+const control = async (machine: Machine, operation: ControlOperation, payload: Record<string, unknown> = {}) => answered(await worker.fetch(new Request('https://auth.test/v1/control', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: machine, operation, payload, signingPrivateKey: keyOf(machine) })),
+}), env));
+const data = (machine: Machine, method: string, operation: ControlOperation, key: string, payload: Record<string, unknown> = {}, body?: Uint8Array<ArrayBuffer>) => {
+  const signed = createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: machine, operation, payload: { key, ...payload }, signingPrivateKey: keyOf(machine) });
+  return worker.fetch(new Request(`https://auth.test/v1/data/${key.split('/').map(encodeURIComponent).join('/')}`, {
+    method, headers: { 'x-gitspace-control': btoa(JSON.stringify(signed)), ...(body ? { 'content-length': String(body.byteLength) } : {}) }, ...(body ? { body } : {}),
+  }), env);
+};
+const put = (machine: Machine, key: string, body: Uint8Array<ArrayBuffer>, payload: Record<string, unknown> = {}) => data(machine, 'PUT', 'data.put', key, { hash: sha256(body), size: body.byteLength, ...payload }, body);
+const mutate = (machine: Machine, input: LifecycleMutation, place: Record<string, unknown> = { projectId: OVEN, spaceId: TIMERS }) => control(machine, 'project.environment.mutate', { ...place, input });
+const role = (principalId: string, roleId: string, projectId = OVEN) => index().putProjectMember({ projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+
+/** A machine's checkout of a workspace, as its release names it in a request. */
+type Checkout = { projectId: string; workspaceId: string; machineId: Machine; attachmentId: string; generation: number };
+/** `machine`'s checkout of a workspace, as the cloud records it; answers its lease. */
+async function attach(machine: Machine, projectId: string, workspaceId: string): Promise<Checkout> {
+  await space(workspaceId).runtimeSnapshot({ projectId, workspaceId });
+  await catalog().attachMachineWorkspace(machine, { projectId, workspaceId });
+  await runInDurableObject(space(workspaceId), async (_instance, state) => {
+    await new AttachmentStore(state.storage, attachmentServices).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId: machine, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+  });
+  const attachment = (await space(workspaceId).runtimeAttachmentRecords({ projectId, workspaceId })).find(item => item.machineId === machine);
+  if (!attachment) throw new Error('The fixture attached no checkout');
+  return { projectId, workspaceId, machineId: machine, attachmentId: attachment.attachmentId, generation: attachment.generation };
+}
+
+/** A signed-in browser of `principalId` (null: Maya, the Owner); `post` signs a request with its key. */
+async function browser(label: string, principalId: string | null, accountRole: 'admin' | 'member' = 'member') {
+  const key = crypto.getRandomValues(new Uint8Array(32)), deviceId = crypto.randomUUID();
+  const invite = signDeviceInvite({ version: 1, userId: env.ACCOUNT_ID, inviteId: crypto.randomUUID(), kind: 'browser', label: null, scope: { kind: 'user' }, capabilities: ['rpc.read', 'rpc.write'], canDelegate: false, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, grantTtlMs: null, enrollUrl: 'https://auth.test' }, tenantRootPrivateKey);
+  const binding = createDeviceBinding({ inviteId: invite.invite.inviteId, deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(key)), label, boundAt: Date.now(), signingPrivateKey: key });
+  const enrolled = await vault().enrollDevice({ invite, binding });
+  if (enrolled.status !== 'ok') throw new Error(enrolled.error.message);
+  if (principalId !== null) await actAs(deviceId, principalId, accountRole);
+  return {
+    post: async (path: string, value: unknown) => {
+      const body = new TextEncoder().encode(JSON.stringify(value));
+      return answered(await worker.fetch(new Request(`${env.ACCOUNT_URL}${path}`, { method: 'POST', body, headers: { origin: env.ACCOUNT_URL, 'content-type': 'application/json', 'x-gitspace-device': signRpcRequest({ deviceId, signingPrivateKey: key, method: 'POST', path, body }) } }), env));
+    },
+  };
+}
+
+beforeEach(async () => {
+  // Only the Artifacts service is replaced: the signed routes, the catalog, the index and the workspaces are real.
+  vi.spyOn(ArtifactsCodeStore.prototype, 'ensureEmptyProject').mockResolvedValue(repository);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'forkWorkspace').mockResolvedValue(repository);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'credentials').mockResolvedValue(lease);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'resolveRef').mockResolvedValue(null);
+  vi.spyOn(ArtifactsCodeStore.prototype, 'initialCheckpoint').mockResolvedValue(null);
+  await vault().bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(9)) });
+  await env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(9)) });
+  for (const machine of MACHINES) await vault().registerDevice(grantOf(machine));
+  await actAs('mina-old-browser', 'p-mina', 'member');
+  await actAs('sam-old-browser', 'p-sam', 'member');
+  await actAs('theo-old-browser', 'p-theo', 'member');
+  for (const [principalId, name] of [['p-mina', 'Mina'], ['p-sam', 'Sam'], ['p-theo', 'Theo'], [env.ACCOUNT_ID, 'Maya']] as const) await vault().setPersonName(principalId, name);
+  for (const [id, name, repositoryReference] of [[OVEN, 'Oven Ops', null], [STOREFRONT, 'Storefront', null], [CRUMB, 'Crumb & Co', 'https://github.com/crumb-and-co/menu']] as const) {
+    const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${id}`);
+    const created = await authority.bootstrap({ id, name, repositoryReference, baseBranch: 'main', createdBy: 'team-mac' });
+    await index().put(created);
+    await authority.setProjectLifecycle(created.revision, 'active');
+  }
+  for (const [id, projectId] of [[TIMERS, OVEN], [LABELS, OVEN], [TILL, STOREFRONT], [MENU, CRUMB]] as const) {
+    await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id, projectId, kind: 'worktree', name: id, branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await index().putWorkspaceLocation(id, projectId);
+  }
+  await role('p-mina', 'engineer');
+  await role('p-mina', 'engineer', CRUMB);
+  await role('p-sam', 'viewer');
+  await role('p-theo', 'engineer');
+  await listComputers(['mina-laptop'], 'p-mina');
+  await listComputers(['sam-laptop'], 'p-sam');
+  await listComputers(['theo-laptop'], 'p-theo');
+  await listComputers(['maya-laptop'], env.ACCOUNT_ID);
+  await listComputers(['team-mac']);
+  const left = await vault().removePrincipal({ principalId: 'p-theo', actor: { principalId: env.ACCOUNT_ID, deviceId: 'maya-browser', stepUp: null } });
+  if (left.status !== 'ok') throw new Error(left.error.message);
+  invalidateDeviceAuthority();
+});
+afterEach(async () => {
+  await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (_instance, state) => {
+    for (const socket of state.getWebSockets()) socket.close(1000, 'test complete');
+    await state.storage.deleteAlarm();
+  });
+  vi.restoreAllMocks();
+});
+
+describe('a computer the team doesn’t know, or whose person left', () => {
+  it('gets nothing: not the team’s SSH key, not a place in the catalog, not an object', async () => {
+    await control('team-mac', 'settings.git.update', { expectedGeneration: 0, privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n${'k'.repeat(80)}\n-----END OPENSSH PRIVATE KEY-----\n`, publicKey: `ssh-ed25519 ${'A'.repeat(68)}`, fingerprint: `SHA256:${'f'.repeat(43)}` });
+    expect(await control('team-mac', 'settings.git.get')).toMatchObject({ http: 200, value: { fingerprint: `SHA256:${'f'.repeat(43)}` } });
+    for (const [operation, payload] of [['settings.git.get', {}], ['catalog.machine.put', { id: 'unlisted', label: 'x' }], ['project.get', { projectId: OVEN }], ['runtime.assignments', { machineId: 'unlisted' }]] satisfies Array<[ControlOperation, Record<string, unknown>]>) {
+      expect(await control('unlisted', operation, payload), operation).toMatchObject({ http: 403, message: expect.stringContaining('Pair it again from Settings › Machines') });
+      expect(await control('theo-laptop', operation, { ...payload, ...('machineId' in payload ? { machineId: 'theo-laptop' } : {}), ...('id' in payload ? { id: 'theo-laptop' } : {}) }), operation).toMatchObject({ http: 403, message: expect.stringContaining('Theo, who is not on this team') });
+    }
+    expect(await catalog().getMachine('unlisted')).toBeNull();
+    for (const machine of ['unlisted', 'theo-laptop'] as const) expect((await data(machine, 'GET', 'data.get', 'releases/none/file')).status).toBe(403);
+  });
+
+  it('works again once an Owner gives the computer to the team', async () => {
+    await catalog().setMachineOwner('theo-laptop', null);
+    expect(await control('theo-laptop', 'project.get', { projectId: OVEN })).toMatchObject({ http: 200, value: { id: OVEN } });
+  });
+
+  it('can’t open the relay, artifacts, tunnels, services or the settings stream, and loses its connection when its person leaves', async () => {
+    const relayed = (machine: Machine, path: string, headers: Record<string, string> = {}) => worker.fetch(new Request(`https://relay.test${path}`, { headers: {
+      ...headers, authorization: createRelayAuthorization(keyOf(machine), path), 'x-gitspace-machine-grant': btoa(JSON.stringify(grantOf(machine))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, ''),
+    } }), env);
+    const connect = (machine: Machine) => relayed(machine, `/ws?role=machine&id=${machine}`, { upgrade: 'websocket' });
+    const trust = (machine: Machine) => worker.fetch(new Request('https://auth.test/api/services/trust', { headers: { 'x-gitspace-machine': machine, authorization: createRelayAuthorization(keyOf(machine), 'GET\n/api/services/trust') } }), env);
+    const subscribe = (machine: Machine) => {
+      const proof = btoa(JSON.stringify(createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: machine, operation: 'settings.subscribe', payload: {}, signingPrivateKey: keyOf(machine) }))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+      return worker.fetch(new Request('https://auth.test/v1/settings/events', { headers: { upgrade: 'websocket', 'sec-websocket-protocol': `${CONTROL_SOCKET_PROTOCOL}${proof}` } }), env);
+    };
+    const missing = `/artifacts/${'a'.repeat(64)}`;
+    for (const machine of ['unlisted', 'theo-laptop'] as const) {
+      expect((await connect(machine)).status).toBe(403);
+      expect((await relayed(machine, missing)).status).toBe(403);
+      expect((await relayed(machine, '/tunnel/team-mac/rpc')).status).toBe(403);
+      expect((await trust(machine)).status).toBe(403);
+      expect((await subscribe(machine)).status).toBe(403);
+    }
+    for (const machine of ['mina-laptop', 'team-mac'] as const) {
+      expect((await relayed(machine, missing)).status).toBe(404);
+      expect((await relayed(machine, '/tunnel/maya-laptop/rpc')).status).toBe(503);
+      expect((await trust(machine)).status).toBe(200);
+      const settings = await subscribe(machine);
+      expect(settings.status).toBe(101);
+      settings.webSocket?.accept();
+      settings.webSocket?.close();
+    }
+    const mina = await connect('mina-laptop'), team = await connect('team-mac');
+    expect([mina.status, team.status]).toEqual([101, 101]);
+    const closed = Promise.withResolvers<number>();
+    mina.webSocket!.accept();
+    team.webSocket!.accept();
+    mina.webSocket!.addEventListener('close', event => closed.resolve(event.code));
+    await vault().removePrincipal({ principalId: 'p-mina', actor: { principalId: env.ACCOUNT_ID, deviceId: 'maya-browser', stepUp: null } });
+    expect(await closed.promise).toBe(1008);
+    expect(await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), (_instance, state) => state.getWebSockets('endpoint:machine:team-mac').length)).toBe(1);
+  });
+});
+
+describe('releases and storage migration', () => {
+  it('are for whoever manages releases: an Engineer’s laptop stages, uploads and launches nothing, an Owner’s does', async () => {
+    const file = new TextEncoder().encode('console.log("oven")');
+    const progress = { id: 'launch-1', sha: null, label: 'Ovens', step: 'build', state: 'running', startedAt: '2026-12-24T10:00:00.000Z', updatedAt: '2026-12-24T10:00:00.000Z', error: null };
+    for (const machine of ['mina-laptop', 'sam-laptop'] as const) {
+      for (const operation of ['deploy.stage', 'deploy.launch', 'deploy.launchProgress', 'storage.migration.status', 'storage.migration.start', 'storage.migration.purge'] satisfies ControlOperation[]) {
+        expect(await control(machine, operation, operation === 'deploy.launchProgress' ? progress : {}), operation).toMatchObject({ http: 403, code: 'MACHINE_ACCESS_DENIED', message: expect.stringContaining("can't manage source, releases and the GitHub App, so their computer can’t either") });
+      }
+      for (const key of ['releases/abc/worker.js', `objects/sha256/${sha256(file).slice(7)}`]) expect((await put(machine, key, file)).status).toBe(403);
+    }
+    expect(await env.DATA.head(`users/${env.ACCOUNT_ID}/releases/abc/worker.js`)).toBeNull();
+    for (const machine of ['maya-laptop', 'team-mac'] as const) {
+      const key = `releases/${machine}/worker.js`;
+      expect((await put(machine, key, file)).status).toBe(201);
+      // Every machine reads releases, to follow them.
+      expect((await data('mina-laptop', 'GET', 'data.get', key)).status).toBe(200);
+      expect(await control(machine, 'deploy.launch', { sha: 'f'.repeat(40), targets: ['machine'] })).toMatchObject({ code: 'RELEASE_NOT_FOUND' });
+      expect(await control(machine, 'storage.migration.status', {})).toMatchObject({ http: 200 });
+    }
+    // Following a release and reporting on its own launches is each machine's.
+    expect(await control('sam-laptop', 'deploy.status')).toMatchObject({ http: 200 });
+    expect(await control('sam-laptop', 'deploy.launcherStarted', { runningSha: null, startedAt: '2026-12-24T10:00:00.000Z' })).toMatchObject({ http: 200 });
+  });
+});
+
+describe('workspaces', () => {
+  it('a laptop joins only a workspace its person holds, or one it is attached to already', async () => {
+    const join = (machine: Machine, projectId: string, workspaceId: string) => control(machine, 'runtime.attachment.cache.request', { projectId, workspaceId, machineId: machine });
+    expect(await join('mina-laptop', STOREFRONT, TILL)).toMatchObject({ http: 403, message: expect.stringContaining('Mina is not in this project') });
+    expect(await join('mina-laptop', OVEN, TILL)).not.toMatchObject({ http: 200 });
+    expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 403, message: expect.stringContaining('it joins only workspaces Mina holds') });
+    expect(await space(TIMERS).runtimeAttachmentRecords({ projectId: OVEN, workspaceId: TIMERS })).toEqual([]);
+    await index().claimHandle({ workspaceId: TIMERS, principalId: 'p-mina', via: 'claim' });
+    expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 200 });
+    // After Mina lets go, her laptop's checkout asks for the attachment it has, not for a new one.
+    await index().releaseHandle({ workspaceId: TIMERS, principalId: 'p-mina' });
+    expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 200 });
+    expect(await join('mina-laptop', OVEN, LABELS)).toMatchObject({ http: 403 });
+    expect(await join('team-mac', STOREFRONT, TILL)).toMatchObject({ http: 200 });
+  });
+
+  it('in a solo team its one person’s laptop joins without the handle', async () => {
+    for (const principalId of ['p-mina', 'p-sam']) await vault().removePrincipal({ principalId, actor: { principalId: env.ACCOUNT_ID, deviceId: 'maya-browser', stepUp: null } });
+    invalidateDeviceAuthority();
+    expect(await control('maya-laptop', 'runtime.attachment.cache.request', { projectId: OVEN, workspaceId: TIMERS, machineId: 'maya-laptop' })).toMatchObject({ http: 200 });
+  });
+
+  it('reading takes the project and writing the role, never the handle, so work on a laptop reaches the cloud after its person lets go', async () => {
+    const mina = await attach('mina-laptop', OVEN, TIMERS), sam = await attach('sam-laptop', OVEN, TIMERS);
+    const foreign = await attach('mina-laptop', STOREFRONT, TILL);
+    const credentials = (machine: Machine, place: { projectId: string; workspaceId: string }, scope: 'read' | 'write') => control(machine, 'runtime.repository.credentials', { projectId: place.projectId, workspaceId: place.workspaceId, scope });
+    // Neither Mina nor Sam holds the workspace.
+    expect(await credentials('mina-laptop', mina, 'read')).toMatchObject({ http: 200, value: lease });
+    expect(await credentials('mina-laptop', mina, 'write')).toMatchObject({ http: 200, value: lease });
+    expect(await credentials('sam-laptop', sam, 'read')).toMatchObject({ http: 200, value: lease });
+    expect(await credentials('sam-laptop', sam, 'write')).toMatchObject({ http: 403, message: expect.stringContaining("Sam’s project role in Oven Ops (Viewer) can't claim workspaces") });
+    for (const scope of ['read', 'write'] as const) expect(await credentials('mina-laptop', foreign, scope)).toMatchObject({ http: 403 });
+    expect(await control('mina-laptop', 'runtime.snapshot', foreign)).toMatchObject({ http: 403 });
+    expect(await control('mina-laptop', 'runtime.snapshot', { projectId: OVEN, workspaceId: TIMERS })).toMatchObject({ http: 200 });
+    // A checkpoint is refused by role before it is read; Mina's gets as far as its contents.
+    expect(await control('sam-laptop', 'runtime.snapshot.commit', sam)).toMatchObject({ http: 403 });
+    expect(await control('mina-laptop', 'runtime.snapshot.commit', mina)).toMatchObject({ http: 400, code: 'BAD_REQUEST' });
+    // `WORKSPACE_PAUSED` is the one code a released machine's Git setup stops asking after.
+    expect(await control('mina-laptop', 'runtime.repository.originAccess', foreign)).toMatchObject({ http: 403, code: 'WORKSPACE_PAUSED' });
+    // A drive file, and an LFS object.
+    const bytes = new TextEncoder().encode('menu.pdf'), oid = sha256(bytes).slice(7);
+    const drive = (workspaceId: string) => artifactObjectKey(env.ACCOUNT_ID, `space:${workspaceId}`, sha256(bytes));
+    expect((await put('mina-laptop', drive(TIMERS), bytes, { projectId: OVEN, workspaceId: TIMERS })).status).toBe(201);
+    expect((await data('sam-laptop', 'GET', 'data.get', drive(TIMERS), { projectId: OVEN, workspaceId: TIMERS })).status).toBe(200);
+    expect((await put('sam-laptop', drive(TIMERS), bytes, { projectId: OVEN, workspaceId: TIMERS })).status).toBe(403);
+    expect((await put('mina-laptop', drive(TILL), bytes, { projectId: STOREFRONT, workspaceId: TILL })).status).toBe(403);
+    const pin = (machine: Machine, projectId: string) => control(machine, 'lfs.pin', { projectId, publicationId: 'capture', objects: [{ oid, size: bytes.byteLength }] });
+    expect(await pin('sam-laptop', OVEN)).toMatchObject({ http: 403 });
+    expect(await pin('mina-laptop', STOREFRONT)).toMatchObject({ http: 403 });
+    expect(await pin('mina-laptop', OVEN)).toMatchObject({ http: 200 });
+    const lfs = (projectId: string) => `lfs/projects/${projectId}/objects/${oid}`;
+    expect((await put('sam-laptop', lfs(OVEN), bytes)).status).toBe(403);
+    expect((await put('mina-laptop', lfs(OVEN), bytes)).status).toBe(201);
+    expect((await data('sam-laptop', 'GET', 'data.get', lfs(OVEN))).status).toBe(200);
+    expect((await data('mina-laptop', 'GET', 'data.get', lfs(STOREFRONT))).status).toBe(403);
+    // Its own attachment it always lets go of, in any project.
+    expect(await control('mina-laptop', 'runtime.detach', foreign)).toMatchObject({ http: 200 });
+  });
+
+  it('no one’s own laptop prompts, answers or steers an agent, an Owner’s included', async () => {
+    await attach('maya-laptop', OVEN, TIMERS);
+    await attach('mina-laptop', OVEN, TIMERS);
+    await attach('team-mac', OVEN, TIMERS);
+    for (const operation of ['runtime.submit', 'runtime.cancel', 'runtime.answer', 'runtime.session'] satisfies ControlOperation[]) {
+      for (const machine of ['maya-laptop', 'mina-laptop'] as const) expect(await control(machine, operation, { projectId: OVEN, workspaceId: TIMERS }), operation).toMatchObject({ http: 403, message: expect.stringContaining('come from a signed-in person') });
+      expect((await control('team-mac', operation, { projectId: OVEN, workspaceId: TIMERS })).http, operation).not.toBe(403);
+    }
+  });
+
+  it('the project’s own copy and its base branch take the project settings role', async () => {
+    vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(true);
+    await attach('mina-laptop', CRUMB, CRUMB);
+    const copy = () => control('mina-laptop', 'runtime.repository.credentials', { projectId: CRUMB, repository: `project-${CRUMB}`, scope: 'write' });
+    const update = () => control('mina-laptop', 'project.base.update', { projectId: CRUMB });
+    expect(await copy()).toMatchObject({ http: 403, message: expect.stringContaining("can't edit project settings") });
+    expect(await update()).toMatchObject({ http: 403 });
+    await role('p-mina', 'lead', CRUMB);
+    expect(await copy()).toMatchObject({ http: 200, value: lease });
+    expect(await update()).toMatchObject({ http: 400, code: 'BAD_REQUEST' });
+  });
+});
+
+describe('the environment', () => {
+  const claim = (runId: string, phase: 'cloud/destroy' | 'machine/prepare'): LifecycleMutation => ({ op: 'claim', runId, phase, profile: 'base', executionHashes: [], generation: null, rerun: false });
+
+  it('reads take the project; changes take the role and an attachment; destroying takes the approver’s role', async () => {
+    for (const [operation, payload] of [['project.environment.get', { spaceId: TILL }], ['project.environment.runLog', { spaceId: TILL, runId: 'run' }], ['project.environment.revision', {}], ['project.workspaces.list', {}], ['project.routes.list', {}], ['project.mcp.grants.list', {}], ['project.get', {}]] satisfies Array<[ControlOperation, Record<string, unknown>]>) {
+      expect(await control('mina-laptop', operation, { projectId: STOREFRONT, ...payload }), operation).toMatchObject({ http: 403 });
+      expect((await control('mina-laptop', operation, { projectId: OVEN, ...payload, ...('spaceId' in payload ? { spaceId: TIMERS } : {}) })).http, operation).not.toBe(403);
+    }
+    // A run ends on a refusal it reads as an environment failure.
+    const configure: LifecycleMutation = { op: 'configure', bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: {} } }) };
+    expect(await mutate('mina-laptop', configure)).toMatchObject({ http: 403, code: 'PermissionDenied', message: expect.stringContaining('is not attached to this workspace') });
+    for (const machine of ['mina-laptop', 'sam-laptop', 'team-mac'] as const) await attach(machine, OVEN, TIMERS);
+    expect(await mutate('mina-laptop', configure)).toMatchObject({ http: 200 });
+    expect(await mutate('sam-laptop', configure)).toMatchObject({ http: 403 });
+    expect(await mutate('sam-laptop', claim('sam-run', 'cloud/destroy'))).toMatchObject({ http: 403 });
+    await role('p-mina', 'contributor');
+    expect(await mutate('mina-laptop', { op: 'profile', profile: 'base' })).toMatchObject({ http: 403, message: expect.stringContaining("can't approve environment requests") });
+    expect(await mutate('mina-laptop', claim('destroy', 'cloud/destroy'))).toMatchObject({ http: 403, message: expect.stringContaining("can't approve environment requests") });
+    // A contributor's laptop still sets itself up, and reports on and stops its own run, but no one else's.
+    expect(await mutate('mina-laptop', claim('prepare', 'machine/prepare'))).toMatchObject({ http: 200, value: { claim: { status: 'claimed' } } });
+    expect(await mutate('team-mac', { ...claim('team-run', 'cloud/destroy') })).toMatchObject({ http: 200, value: { claim: { status: 'claimed' } } });
+    expect(await mutate('mina-laptop', { op: 'cancel', runId: 'team-run' })).toMatchObject({ http: 403 });
+    expect(await mutate('mina-laptop', { op: 'start', runId: 'prepare' })).toMatchObject({ http: 200 });
+    expect(await mutate('mina-laptop', { op: 'cancel', runId: 'prepare' })).toMatchObject({ http: 200 });
+    // Its run still ends once Mina may only read.
+    await role('p-mina', 'viewer');
+    expect(await mutate('mina-laptop', { op: 'finish', runId: 'prepare', status: 'cancelled', exitCode: 1, results: [], output: '', bindings: {} })).toMatchObject({ http: 200 });
+    await role('p-mina', 'engineer');
+    expect(await mutate('mina-laptop', { op: 'cancel', runId: 'team-run' })).toMatchObject({ http: 200 });
+    expect(await mutate('mina-laptop', claim('mina-destroy', 'cloud/destroy'))).toMatchObject({ http: 200, value: { claim: { status: 'claimed' } } });
+  });
+
+  it('records a script only under the hash of its content, from any machine', async () => {
+    await attach('team-mac', OVEN, TIMERS);
+    const script = async (content: string, hash: string): Promise<LifecycleMutation> => ({
+      op: 'configure', bundleJson: JSON.stringify({ version: 1, defaultProfile: 'base', profiles: { base: {} } }),
+      executions: [{ id: 'cloud/destroy:drop.sh', kind: 'script', label: 'drop.sh', command: '/ovens/drop.sh', phase: 'cloud/destroy', fileName: 'drop.sh', content, hash }],
+    });
+    const honest = await executionHash({ kind: 'script', command: 'echo ovens' });
+    expect(await mutate('team-mac', await script('rm -rf /', honest))).toMatchObject({ http: 409, code: 'ContentChanged' });
+    expect(await mutate('team-mac', await script('echo ovens', honest))).toMatchObject({ http: 200, value: { executions: [{ hash: honest }] } });
+  });
+});
+
+describe('services', () => {
+  const suffix = `--${env.TENANT_ID}-srv.gssh.dev`;
+  const route = (machine: Machine, hostname: string, workspaceId: string) => ({
+    hostname, workspaceId, serviceName: 'web', source: 'declared', machineId: machine, ingress: 'http://127.0.0.1:4100', portName: 'http', port: 4100, generation: 0, leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(), health: 'healthy',
+  });
+  const pin = (machine: Machine, hostname: string, projectId: string, workspaceId: string) => control(machine, 'project.routes.pin', { projectId, route: route(machine, hostname, workspaceId) });
+
+  it('a URL belongs to its workspace, on every machine, and a laptop points only its own workspaces’ URLs at itself', async () => {
+    await attach('mina-laptop', OVEN, TIMERS);
+    await attach('mina-laptop', STOREFRONT, TILL);
+    // The till's URL named as the timers workspace's.
+    for (const machine of ['team-mac', 'mina-laptop'] as const) {
+      for (const operation of ['project.routes.pin', 'project.routes.lease'] satisfies ControlOperation[]) {
+        expect(await control(machine, operation, { projectId: OVEN, route: route(machine, `web--${TILL}${suffix}`, TIMERS) })).toMatchObject({ http: 400, message: expect.stringContaining('is not a URL of this workspace') });
+      }
+    }
+    expect(await pin('mina-laptop', `web--${TILL}${suffix}`, STOREFRONT, TILL)).toMatchObject({ http: 403 });
+    expect(await pin('mina-laptop', `web--${LABELS}${suffix}`, OVEN, LABELS)).toMatchObject({ http: 403, message: expect.stringContaining('is not attached to this workspace') });
+    expect(await pin('mina-laptop', `web--${TIMERS}${suffix}`, OVEN, TIMERS)).toMatchObject({ http: 200, value: { route: { machineId: 'mina-laptop' } } });
+    expect(await pin('team-mac', `web--${TILL}${suffix}`, STOREFRONT, TILL)).toMatchObject({ http: 200 });
+  });
+
+  it('knows a workspace’s URLs in the shapes machines make them', () => {
+    const long = 'inkwell-oven-timers-and-labels-for-the-crumb-kitchen-2e4cc650';
+    const digest = createHash('sha256').update(long).digest('hex').slice(0, 8);
+    expect(hostnameServesWorkspace(env, `web--${TIMERS}${suffix}`, TIMERS)).toBe(true);
+    expect(hostnameServesWorkspace(env, `web--mac-1a2b--${TIMERS}${suffix}`, TIMERS)).toBe(true);
+    expect(hostnameServesWorkspace(env, `web--inkwell-oven-${digest}${suffix}`, long)).toBe(true);
+    expect(hostnameServesWorkspace(env, `web--inkwell-till-${digest}${suffix}`, long)).toBe(false);
+    expect(hostnameServesWorkspace(env, `${TIMERS}--${TILL}${suffix}`, TIMERS)).toBe(false);
+    expect(hostnameServesWorkspace(env, `${TIMERS}${suffix}`, TIMERS)).toBe(false);
+    expect(hostnameServesWorkspace(env, `web--${TIMERS}--other-srv.gssh.dev`, TIMERS)).toBe(false);
+  });
+
+  it('a service token takes the role that mints one in the web app', async () => {
+    const token = (projectId: string, workspaceId: string) => control('mina-laptop', 'project.services.token', { projectId, workspaceId, request: { service: 'api', subject: 'admin' } });
+    expect(await token(STOREFRONT, TILL)).toMatchObject({ http: 403 });
+    await role('p-mina', 'contributor');
+    expect(await token(OVEN, TIMERS)).toMatchObject({ http: 403, message: expect.stringContaining("can't approve environment requests") });
+    await role('p-mina', 'engineer');
+    // Allowed; this workspace has no service that takes tokens.
+    expect(await token(OVEN, TIMERS)).toMatchObject({ http: 400, code: 'BAD_REQUEST' });
+  });
+
+  it('a workspace’s OIDC token takes the role its procedure takes, from a browser and a laptop alike', async () => {
+    const minaBrowser = await browser('mina-browser', 'p-mina'), mayaBrowser = await browser('maya-browser', null);
+    const draft = { code: 'async () => ({ status: 200 })', description: 'Bakes', routes: ['/bake'] };
+    for (const [projectId, workspaceId] of [[OVEN, TIMERS], [STOREFRONT, TILL]] as const) await space(workspaceId).spaceApiPropose({ projectId, workspaceId }, { draft, proposedBy: 'maya-browser', reason: 'Bakes' });
+    const mint = async (machine: Machine, workspaceId: string) => {
+      const path = `/api/spaces/${workspaceId}/oidc/token`;
+      return answered(await worker.fetch(new Request(`https://auth.test${path}`, { method: 'POST', headers: { 'x-gitspace-machine': machine, authorization: createRelayAuthorization(keyOf(machine), `POST\n${path}`) } }), env));
+    };
+    for (const workspaceId of [TIMERS, TILL]) {
+      expect(await minaBrowser.post(`/api/spaces/${workspaceId}/oidc/token`, {})).toMatchObject({ http: 403 });
+      expect(await mint('mina-laptop', workspaceId)).toMatchObject({ http: 403 });
+      expect(await mint('theo-laptop', workspaceId)).toMatchObject({ http: 403 });
+      expect(await mint('unlisted', workspaceId)).toMatchObject({ http: 403 });
+      expect(await mayaBrowser.post(`/api/spaces/${workspaceId}/oidc/token`, {})).toMatchObject({ http: 200 });
+      expect(await mint('maya-laptop', workspaceId)).toMatchObject({ http: 200 });
+      expect(await mint('team-mac', workspaceId)).toMatchObject({ http: 200 });
+    }
+    await role('p-mina', 'lead');
+    expect(await minaBrowser.post(`/api/spaces/${TIMERS}/oidc/token`, {})).toMatchObject({ http: 200 });
+    expect(await mint('mina-laptop', TIMERS)).toMatchObject({ http: 200 });
+    expect(await mint('mina-laptop', TILL)).toMatchObject({ http: 403 });
+  });
+
+  it('a person calls the APIs of workspaces in their projects only', async () => {
+    const minaBrowser = await browser('mina-browser', 'p-mina'), mayaBrowser = await browser('maya-browser', null);
+    const draft = { code: 'async () => ({ status: 200 })', description: 'Bakes', routes: ['/bake'] };
+    for (const [projectId, workspaceId] of [[OVEN, TIMERS], [STOREFRONT, TILL]] as const) await space(workspaceId).spaceApiPropose({ projectId, workspaceId }, { draft, proposedBy: 'maya-browser', reason: 'Bakes' });
+    expect(await minaBrowser.post(`/api/spaces/${TILL}/api/bake`, {})).toMatchObject({ http: 404, code: 'SPACE_NOT_FOUND' });
+    // Reached: what the API itself answers, no version of it being approved yet.
+    const reached = await mayaBrowser.post(`/api/spaces/${TILL}/api/bake`, {});
+    expect(reached).not.toMatchObject({ code: 'SPACE_NOT_FOUND' });
+    expect(await minaBrowser.post(`/api/spaces/${TIMERS}/api/bake`, {})).toEqual(reached);
+  });
+
+  it('someone approves and reaches only the services of their projects, running or offline', async () => {
+    const minaBrowser = await browser('mina-browser', 'p-mina'), mayaBrowser = await browser('maya-browser', null);
+    const till = `web--${TILL}${suffix}`, timers = `web--${TIMERS}${suffix}`;
+    expect(await pin('team-mac', till, STOREFRONT, TILL)).toMatchObject({ http: 200 });
+    expect(await pin('team-mac', timers, OVEN, TIMERS)).toMatchObject({ http: 200 });
+    const approve = (who: typeof minaBrowser, hostname: string) => who.post('/api/services/approve', { hostname, state: crypto.randomUUID(), returnTo: '/' });
+    const reach = (machine: Machine, hostname: string) => {
+      const path = `/api/services/fetch?url=${encodeURIComponent(`https://${hostname}/`)}`;
+      return worker.fetch(new Request(`https://auth.test${path}`, { headers: { 'x-gitspace-machine': machine, authorization: createRelayAuthorization(keyOf(machine), `GET\n${path}`) } }), env);
+    };
+    const check = async (offline: boolean) => {
+      expect(await approve(minaBrowser, till)).toMatchObject({ http: 404, message: expect.stringContaining('a project you’re not in') });
+      expect(await approve(minaBrowser, timers)).toMatchObject({ http: 200 });
+      expect(await approve(mayaBrowser, till)).toMatchObject({ http: 200 });
+      expect((await reach('mina-laptop', till)).status).toBe(404);
+      // Reached as far as its machine, which is not connected here.
+      expect((await reach('mina-laptop', timers)).status).toBe(503);
+      expect((await reach('team-mac', till)).status).toBe(503);
+      expect(await (await reach('mina-laptop', timers)).text()).toContain(offline ? 'Service is offline on team-mac' : 'MACHINE_OFFLINE');
+    };
+    await check(false);
+    for (const hostname of [till, timers]) await env.HOSTED_ROUTES.getByName(hostname).release(env.ACCOUNT_ID, 'team-mac', 0);
+    await check(true);
+  });
+});
+
+describe('what a laptop reads of the team', () => {
+  it('its own person’s settings, and the machines its person sees', async () => {
+    const mina = env.USER_SETTINGS.getByName('p-mina');
+    const before = await mina.get('test');
+    await mina.update('test', { ...before, expectedRevision: before.revision, git: { ...before.git, authorName: 'Mina', authorEmail: 'mina@crumb.example' } });
+    expect(await control('mina-laptop', 'settings.get')).toMatchObject({ http: 200, value: { git: { authorName: 'Mina', authorEmail: 'mina@crumb.example' } } });
+    expect(JSON.stringify((await control('team-mac', 'settings.get')).value)).not.toContain('mina@crumb.example');
+    const seen = async (machine: Machine) => z.array(z.object({ id: z.string() })).parse((await control(machine, 'catalog.machine.list')).value).map(item => item.id).sort();
+    expect(await seen('mina-laptop')).toEqual(['mina-laptop', 'team-mac']);
+    const all = ['maya-laptop', 'mina-laptop', 'sam-laptop', 'team-mac', 'theo-laptop'];
+    expect(await seen('maya-laptop')).toEqual(all);
+    expect(await seen('team-mac')).toEqual(all);
+  });
+
+  it('the browsers that may reach it: its person’s, Owners’ and Admins’, and those of members of projects it has work of', async () => {
+    await browser('mina-browser', 'p-mina');
+    await browser('sam-browser', 'p-sam');
+    await browser('maya-browser', null);
+    await browser('admin-browser', 'p-admin', 'admin');
+    await browser('newcomer-browser', 'p-newcomer');
+    const callers = async (machine: Machine) => z.array(deviceGrantRecordSchema).parse((await control(machine, 'devices.list')).value).map(grant => grant.binding.label).sort();
+    expect(await callers('mina-laptop')).toEqual(['admin-browser', 'maya-browser', 'mina-browser']);
+    // Sam, a Viewer in Oven Ops, reads the terminals of a workspace there on Mina's laptop. The newcomer is in no project.
+    await attach('mina-laptop', OVEN, TIMERS);
+    expect(await callers('mina-laptop')).toEqual(['admin-browser', 'maya-browser', 'mina-browser', 'sam-browser']);
+    expect(await callers('team-mac')).toEqual(['admin-browser', 'maya-browser', 'mina-browser', 'newcomer-browser', 'sam-browser']);
+  });
+
+  it('not the issues filed from every project, which are for whoever manages the source', async () => {
+    await env.ACCOUNT_STATE.getByName('account').fileIssue({ id: 'till-stuck', projectId: STOREFRONT, workspaceId: TILL, title: 'Till stuck', excerpt: 'it stuck', tool: null, model: 'unattributed', historyRef: `history://${TILL}`, createdAt: '2026-12-24T10:00:00.000Z', filedAt: '2026-12-24T10:00:00.000Z', filedBy: 'maya-browser' });
+    expect(await control('mina-laptop', 'account.issues.list')).toMatchObject({ http: 403 });
+    expect(await control('mina-laptop', 'account.issues.resolve', { id: 'till-stuck' })).toMatchObject({ http: 403 });
+    for (const machine of ['maya-laptop', 'team-mac'] as const) expect(await control(machine, 'account.issues.list')).toMatchObject({ http: 200, value: [{ id: 'till-stuck' }] });
+  });
+
+  it('the team’s plugin connections, not the Owner’s own, and reports only on one that may run on it', async () => {
+    const connections = env.USER_MCP_CONNECTIONS.getByName(env.ACCOUNT_ID);
+    const draft = (id: string, target: { kind: 'workspace' } | { kind: 'machine'; machineId: string }) => ({ id, label: id, enabled: true, target, transport: { type: 'stdio' as const, command: '/usr/bin/node', args: [], cwd: null, environment: [] }, timeoutMs: 1_000 });
+    await connections.create(env.ACCOUNT_ID, 'team', draft('ovens', { kind: 'workspace' }));
+    await connections.create(env.ACCOUNT_ID, 'team', draft('pinned', { kind: 'machine', machineId: 'team-mac' }));
+    await connections.create(env.ACCOUNT_ID, 'personal', draft('maya-notes', { kind: 'workspace' }));
+    const read = (machine: Machine, connectionId: string) => control(machine, 'mcp.connections.status', { connectionId });
+    const report = (machine: Machine, connectionId: string) => control(machine, 'mcp.connections.status', { connectionId, observedRevision: 1, status: 'ready' });
+    const audit = (machine: Machine, connectionId: string) => control(machine, 'mcp.audit.append', { connectionId, projectId: OVEN, type: 'tool-invocation', toolName: 'bake', outcome: 'started' });
+    expect(await read('mina-laptop', 'ovens')).toMatchObject({ http: 200, value: { id: 'ovens' } });
+    expect(await read('mina-laptop', 'pinned')).toMatchObject({ http: 200, value: { id: 'pinned' } });
+    expect(await read('mina-laptop', 'maya-notes')).toMatchObject({ http: 403 });
+    expect(await read('maya-laptop', 'maya-notes')).toMatchObject({ http: 200, value: { id: 'maya-notes' } });
+    for (const write of [report, audit]) {
+      expect(await write('mina-laptop', 'pinned')).toMatchObject({ http: 403 });
+      expect(await write('mina-laptop', 'maya-notes')).toMatchObject({ http: 403 });
+      expect(await write('mina-laptop', 'ovens')).toMatchObject({ http: 200 });
+      expect(await write('team-mac', 'pinned')).toMatchObject({ http: 200 });
+    }
+  });
+
+  it('a provider’s token only where its person manages providers', async () => {
+    await vault().putCredential({ id: 'primary', credential: { provider: 'openai-codex', access: 'provider-access', refresh: 'provider-refresh', expires: Date.now() + 3_600_000 } });
+    const access = async (machine: Machine) => {
+      const response = await worker.fetch(new Request(`https://auth.test/v1/users/${env.ACCOUNT_ID}/credentials/primary/access`, { method: 'POST', body: JSON.stringify(createCredentialAccessRequest({ userId: env.ACCOUNT_ID, machineId: machine, credentialId: 'primary', signingPrivateKey: keyOf(machine) })) }), env);
+      return response.status;
+    };
+    for (const machine of ['mina-laptop', 'theo-laptop', 'unlisted'] as const) expect(await access(machine), machine).toBe(403);
+    for (const machine of ['maya-laptop', 'team-mac'] as const) expect(await access(machine), machine).toBe(200);
+  });
+});
+
+describe('a teammate’s command on someone’s laptop', () => {
+  /** A command of Maya's the workspace sent `machine`'s checkout. */
+  const sent = (place: Checkout, attemptId: string, extra: Record<string, unknown>) => runInDurableObject(space(place.workspaceId), (_instance, state) => {
+    const dispatch = RuntimeToolDispatchSchema.parse({
+      version: 1, ...place, conversationId: 'conversation', conversationKind: 'main', taskId: 'task', requestId: attemptId, attemptId, principal: { principalId: env.ACCOUNT_ID, git: null },
+      tool: 'bash', args: { command: 'bake' }, deadlineAt: '2099-01-01T00:00:00.000Z', replay: 'unsafe', ...extra,
+    });
+    state.storage.sql.exec('INSERT INTO runtime_host_dispatch(id, dispatch, expires_at) VALUES (?, ?, ?)', attemptId, JSON.stringify(dispatch), Date.parse('2099-01-02T00:00:00.000Z'));
+  });
+  const secrets = () => env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  const rule = (name: string, roles: string[], delivery: { kind: 'shell'; minutes: number } | { kind: 'scripts' }) => secrets().setRule({ target: { scope: 'project', projectId: OVEN, name }, rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: OVEN, roles }], whileHolding: false, delivery, shellForbidden: false }, roleIds: ['lead', 'engineer', 'designer', 'contributor', 'viewer'], updatedBy: env.ACCOUNT_ID });
+
+  it('opens a cleared shell’s secret there only when the laptop’s person may use it too', async () => {
+    await index().claimHandle({ workspaceId: TIMERS, principalId: env.ACCOUNT_ID, via: 'claim' });
+    for (const [name, roles] of [['SHARED', ['engineer']], ['LEADS_ONLY', ['lead']]] as const) {
+      await secrets().put({ projectId: OVEN, name, value: `${name}-value`, updatedBy: env.ACCOUNT_ID });
+      await rule(name, [...roles], { kind: 'shell', minutes: 15 });
+    }
+    await secrets().setAsk({ projectId: OVEN, name: 'OWN_LOGIN', description: 'Your own login', updatedBy: env.ACCOUNT_ID });
+    await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_LOGIN', value: 'maya-login' });
+    await secrets().setAskRule({ projectId: OVEN, name: 'OWN_LOGIN', rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: OVEN, roles: ['engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID });
+    const maya: SecretUser = { actor: { principalId: env.ACCOUNT_ID, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Maya', roleIds: [], projectName: 'Oven Ops', roleNames: {} };
+    const shells = await secrets().openShells({ projectId: OVEN, workspaceId: TIMERS, names: ['SHARED', 'LEADS_ONLY', 'OWN_LOGIN'], minutes: 10, confirmedWith: null, user: maya });
+    const pull = async (machine: Machine) => {
+      const place = await attach(machine, OVEN, TIMERS);
+      const answers: Record<string, unknown> = {};
+      for (const shell of shells) {
+        const attemptId = `${machine}-${shell.name}`;
+        await sent(place, attemptId, { shells: [shell.id] });
+        answers[shell.name] = await control(machine, 'runtime.dispatch.secrets', { ...place, attemptId });
+      }
+      return answers;
+    };
+    expect(await pull('mina-laptop')).toMatchObject({
+      SHARED: { http: 200, value: { SHARED: 'SHARED-value' } },
+      LEADS_ONLY: { http: 400, message: expect.stringContaining('Mina’s computer gets only secrets Mina may use') },
+      OWN_LOGIN: { http: 400, message: 'OWN_LOGIN is Maya’s own, so it never goes to Mina’s computer' },
+    });
+    const everything = { SHARED: { http: 200 }, LEADS_ONLY: { http: 200, value: { LEADS_ONLY: 'LEADS_ONLY-value' } }, OWN_LOGIN: { http: 200, value: { OWN_LOGIN: 'maya-login' } } };
+    expect(await pull('team-mac')).toMatchObject(everything);
+    expect(await pull('maya-laptop')).toMatchObject(everything);
+  });
+
+  it('gives an approved script’s secrets there only when the laptop’s person may use them too', async () => {
+    await secrets().put({ projectId: OVEN, name: 'LEADS_ONLY', value: 'leads-value', updatedBy: env.ACCOUNT_ID });
+    await rule('LEADS_ONLY', ['lead'], { kind: 'scripts' });
+    const { scriptId } = await secrets().submitScript({
+      name: 'bake', description: 'Bakes', scope: 'project', submittedBy: env.ACCOUNT_ID, submittedVia: null,
+      declaration: { body: 'bake', manifest: { secrets: ['LEADS_ONLY'], inputs: [], prompts: [], network: [], profile: null } }, projectId: OVEN, projectName: 'Oven Ops', workspaceId: TIMERS, conversationId: null,
+    });
+    await runInDurableObject(secrets(), (_instance, state) => { state.storage.sql.exec("UPDATE approved_script_versions SET state = 'approved' WHERE script_id = ?", scriptId); });
+    const pull = async (machine: Machine) => {
+      const place = await attach(machine, OVEN, TIMERS), attemptId = `${machine}-bake`;
+      const { run, name, body } = await secrets().startScriptRun({ scriptId, n: 1, inputs: {}, attemptId, projectId: OVEN, workspaceId: TIMERS, principalId: env.ACCOUNT_ID, machineId: machine });
+      await sent(place, attemptId, { tool: 'script', args: { runId: run.runId, scriptId, name, n: 1, contentHash: `sha256:${'0'.repeat(64)}`, body, inputs: {} } });
+      return control(machine, 'runtime.script.secrets', { ...place, attemptId });
+    };
+    expect(await pull('mina-laptop')).toMatchObject({ http: 400, message: expect.stringContaining('Mina’s computer gets only secrets Mina may use') });
+    for (const machine of ['maya-laptop', 'team-mac'] as const) expect(await pull(machine)).toMatchObject({ http: 200, value: { LEADS_ONLY: 'leads-value' } });
+  });
+
+  it('reaches GitHub there as the team’s App, never with the teammate’s own token', async () => {
+    const token = vi.spyOn(GitHubAppDO.prototype, 'personRepositoryToken').mockResolvedValue({ token: 'ghs_oven', expiresAt: '2099-01-01T00:00:00.000Z', source: 'installation' });
+    const mina = await attach('mina-laptop', CRUMB, MENU), team = await attach('team-mac', CRUMB, MENU);
+    for (const [place, starter, used] of [[mina, env.ACCOUNT_ID, null], [mina, 'p-mina', 'p-mina'], [team, env.ACCOUNT_ID, env.ACCOUNT_ID]] as const) {
+      const machine = place.machineId, attemptId = `${machine}-${starter}`;
+      await sent(place, attemptId, { principal: { principalId: starter, git: null }, github: { mode: 'person' } });
+      expect(await control(machine, 'runtime.repository.githubToken', { ...place, access: 'read', attemptId })).toMatchObject({ http: 200 });
+      expect(token.mock.lastCall?.[0]).toBe(used);
+    }
+  });
+});

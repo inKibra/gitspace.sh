@@ -758,14 +758,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
     const rows = this.checkedRows(projectId, input.workspaceId, names, input.user, input);
-    const { keeper } = input;
-    if (keeper !== undefined) {
-      for (const entry of rows) {
-        if (entry.scope === 'personal') throw new Error(`${entry.row.name} is ${input.user.name}’s own, so it never goes to ${keeper.name}’s computer`);
-        const refused = this.refusal(entry, projectId, input.workspaceId, keeper, input);
-        if (refused !== null) throw new Error(`${keeper.name}’s computer gets only secrets ${keeper.name} may use. ${refused}`);
-      }
-    }
+    if (input.keeper !== undefined) for (const entry of rows) this.checkKeeper(entry, projectId, input.workspaceId, input.user, input.keeper, input);
     const approvals = rows.filter((entry) => this.sponsored(entry)).map(({ row }) => {
       const { sponsored } = input;
       if (sponsored === undefined) throw new Error(`${row.name} reaches this use only once its sponsor approves it with a passkey`);
@@ -780,6 +773,15 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const key = credentialProtocolBase64.decode(config.vault_key);
     return Promise.all(rows.map(async ({ scope, row }) => ({ name: row.name, scope, value: await open(row, key) })));
   }
+
+  /** Refuses a value on its way to someone else's own computer: `keeper`, whose computer it is, must pass the secret's
+   * rule too, and a value that is `user`'s own never goes there. */
+  private checkKeeper(entry: EffectiveRow, projectId: string, workspaceId: string | null, user: SecretUser, keeper: SecretUser, use: DeliveryUse): void {
+    if (entry.scope === 'personal') throw new Error(`${entry.row.name} is ${user.name}’s own, so it never goes to ${keeper.name}’s computer`);
+    const refused = this.refusal(entry, projectId, workspaceId, keeper, use);
+    if (refused !== null) throw new Error(`${keeper.name}’s computer gets only secrets ${keeper.name} may use. ${refused}`);
+  }
+
   /** Verifies an inbound webhook HMAC-SHA256 signature directly against a project/team secret without ever returning
    * the plaintext secret across DO boundaries. Supports `sha256=<hex>`, Slack `v0=<hex>` (signing `v0:<ts>:<body>`),
    * or raw hex, plus an optional ±5 minute timestamp replay window. */
@@ -983,12 +985,13 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * whose shells they are. A shell closed or ended since the command was sent, or another person's or workspace's, is
    * left out. `user` must still hold the workspace, and each secret must resolve from where it opened and pass its rule
    * for a shell of its minutes as the rule reads now (opened from a browser with a passkey); one refusal refuses them
-   * all, naming why. */
-  async shellValues(input: { projectId: string; workspaceId: string; ids: readonly string[]; user: SecretUser }): Promise<DeliveredSecret[]> {
+   * all, naming why. `keeper` is as in `materialize`: whose computer the values go to, when that is not `user`. */
+  async shellValues(input: { projectId: string; workspaceId: string; ids: readonly string[]; user: SecretUser; keeper?: SecretUser }): Promise<DeliveredSecret[]> {
     const projectId = validateProjectId(input.projectId);
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
     const user: SecretUser = { ...input.user, actor: { ...input.user.actor, device: 'browser' } };
+    const keeper: SecretUser | null = input.keeper === undefined ? null : { ...input.keeper, actor: { ...input.keeper.actor, device: 'browser' } };
     if (!user.actor.holding) throw new Error(`${user.name} no longer holds this workspace, so their cleared shells are closed`);
     const place = input.workspaceId === projectId ? null : input.workspaceId;
     const now = Date.now();
@@ -999,8 +1002,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     for (const shell of shells) {
       const entry = this.effectiveRows(projectId, place, [shell.secret_name], user.actor.principalId, null).find((candidate) => candidate.scope === shell.secret_scope);
       if (!entry) throw new Error(`${shell.secret_name} no longer reaches this workspace as the ${shell.secret_scope === 'personal' ? 'personal' : shell.secret_scope} secret its cleared shell opened`);
-      const refused = this.refusal(entry, projectId, place, user, { channel: 'shell', minutes: shell.minutes });
+      const use: DeliveryUse = { channel: 'shell', minutes: shell.minutes };
+      const refused = this.refusal(entry, projectId, place, user, use);
       if (refused !== null) throw new Error(refused);
+      if (keeper !== null) this.checkKeeper(entry, projectId, place, user, keeper, use);
       delivered.push({ name: shell.secret_name, scope: shell.secret_scope, value: await open(entry.row, key) });
     }
     return delivered;
@@ -1135,8 +1140,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * the run's version must still be approved and its script visible to the run's person (`ScriptLibrary.runVersion`),
    * then each secret its manifest names is delivered to `user` through the `script` channel (`materialize`, each
    * checked against its rule as it reads now in the run's own project, Q-V11; a workspace id equal to the project's is
-   * its project space). `user`: null for a run no person's; such a run's version uses no secret. */
-  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null; sponsor: SponsoredUse['sponsor'] }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
+   * its project space). `user`: null for a run no person's; such a run's version uses no secret. `keeper`: as in
+   * `materialize`. */
+  async scriptRunValues(input: { runId: string; attemptId: string; projectId: string; workspaceId: string; user: SecretUser | null; keeper?: SecretUser; sponsor: SponsoredUse['sponsor'] }): Promise<{ name: string; n: number; delivered: DeliveredSecret[] }> {
     const version = this.scripts.runVersion({
       runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId,
       principalId: input.user?.actor.principalId ?? null, holding: input.user?.actor.holding ?? false,
@@ -1145,7 +1151,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (input.user === null) throw new Error(`${version.name} uses secrets, and its run is no person’s`);
     const place = input.workspaceId === input.projectId ? null : input.workspaceId;
     const sponsored: SponsoredUse = { runKey: input.runId, use: { kind: 'script', label: `${version.name} v${version.n}` }, sponsor: input.sponsor };
-    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, sponsored, channel: 'script' });
+    const delivered = await this.materialize({ projectId: input.projectId, names: version.secrets, workspaceId: place, user: input.user, ...(input.keeper === undefined ? {} : { keeper: input.keeper }), sponsored, channel: 'script' });
     return { name: version.name, n: version.n, delivered };
   }
 

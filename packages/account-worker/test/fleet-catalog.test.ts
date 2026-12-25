@@ -36,6 +36,9 @@ describe('fleet machine metadata', () => {
     expect(await catalog.getMachine('machine-a')).not.toHaveProperty('owner');
     // A synchronous DO method's rejection reaches `rejects` only through a plain promise, as in sandbox-provisioner.test.ts.
     await expect(Promise.resolve(catalog.setMachineOwner('machine-b', 'p-ada'))).rejects.toThrow('Machine does not exist');
+    // A report adds no machine: one added this way would have no owner, and so count as the team's.
+    await expect(Promise.resolve(catalog.reportMachine({ id: 'machine-b', label: 'Laptop', state: 'online', rpcEndpoint: null, kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null }))).rejects.toThrow('not one of the team’s machines');
+    expect(await catalog.getMachine('machine-b')).toBeNull();
   });
 
   it('keeps live host telemetry in memory with a bounded load history and never persists it to SQLite', async () => {

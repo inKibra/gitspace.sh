@@ -55,11 +55,7 @@ export type SecretDeliveryInput = {
 export async function deliverSecrets(env: Env, accountId: string, input: SecretDeliveryInput): Promise<Record<string, string>> {
   if (input.names.length === 0) return {};
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
-  const { machineOwner } = input;
-  const [user, keeper] = await Promise.all([
-    secretUserAmong(env, accountId, people, input),
-    machineOwner === null || machineOwner === input.principalId ? null : secretUserAmong(env, accountId, people, { principalId: machineOwner, projectId: input.projectId, workspaceId: input.workspaceId }),
-  ]);
+  const [user, keeper] = await Promise.all([secretUserAmong(env, accountId, people, input), keeperAmong(env, accountId, people, input)]);
   const use: DeliveryUse = input.channel === 'autofill' ? { channel: 'autofill', site: input.site } : input.channel === 'connection' ? { channel: 'connection', team: input.team } : { channel: 'script' };
   // A command's or a binding's use is keyed by its place and purpose: the next such use reads the sponsor's approval.
   const sponsored: SponsoredUse = {
@@ -75,6 +71,13 @@ export async function deliverSecrets(env: Env, accountId: string, input: SecretD
   const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsored, ...use });
   await recordUses(env, accountId, input, delivered);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
+}
+
+/** Who must pass a secret's rule beside `principalId` because the values go to their own computer (`machineOwner`); null
+ * on a team machine, in the cloud, and when the computer is `principalId`'s. */
+async function keeperAmong(env: Env, accountId: string, people: readonly PersonView[], input: { principalId: string | null; machineOwner: string | null; projectId: string; workspaceId: string | null }): Promise<SecretUser | null> {
+  const { machineOwner, projectId, workspaceId } = input;
+  return machineOwner === null || machineOwner === input.principalId ? null : secretUserAmong(env, accountId, people, { principalId: machineOwner, projectId, workspaceId });
 }
 
 /** Bot `principalId`'s sponsor among `people`, null while it is blocked (and for a person, who has none). */
@@ -107,25 +110,32 @@ export async function askSponsor(env: Env, accountId: string, input: { projectId
 
 /** The values of a command's cleared shells `ids` (`ProjectSecretsDO.shellValues`), for `principalId`, whose shells
  * they are, in `projectId`'s workspace `workspaceId` (the project's id: its project space), pulled by machine
- * `machineId` for the command it was sent as `attemptId`. A `secret.use` row per value names the shell channel. */
-export async function deliverShellSecrets(env: Env, accountId: string, input: { principalId: string; machineId: string; projectId: string; workspaceId: string; ids: readonly string[]; attemptId: string }): Promise<Record<string, string>> {
+ * `machineId` for the command it was sent as `attemptId`. On someone else's own computer its owner must pass each
+ * secret's rule too (`machineOwner`). A `secret.use` row per value names the shell channel. */
+export async function deliverShellSecrets(env: Env, accountId: string, input: { principalId: string; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; ids: readonly string[]; attemptId: string }): Promise<Record<string, string>> {
   const place = input.workspaceId === input.projectId ? null : input.workspaceId;
-  const user = await secretUser(env, accountId, { principalId: input.principalId, projectId: input.projectId, workspaceId: place });
-  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).shellValues({ projectId: input.projectId, workspaceId: input.workspaceId, ids: input.ids, user });
+  const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
+  const at = { ...input, workspaceId: place };
+  const [user, keeper] = await Promise.all([secretUserAmong(env, accountId, people, at), keeperAmong(env, accountId, people, at)]);
+  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).shellValues({ projectId: input.projectId, workspaceId: input.workspaceId, ids: input.ids, user, ...(keeper === null ? {} : { keeper }) });
   await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'shell', purpose: input.attemptId }, delivered);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
 }
 
 /** The values of approved script run `runId`'s secrets (`ProjectSecretsDO.scriptRunValues`), for its person
  * `principalId` (null: no person's), in `projectId`'s workspace `workspaceId` (the project's id: its project space),
- * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. A `secret.use` row per value names the
- * script channel and the script's name. */
-export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; projectId: string; workspaceId: string; attemptId: string }): Promise<Record<string, string>> {
+ * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. On someone else's own computer its owner
+ * must pass each secret's rule too (`machineOwner`). A `secret.use` row per value names the script channel and the
+ * script's name. */
+export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; attemptId: string }): Promise<Record<string, string>> {
   const place = input.workspaceId === input.projectId ? null : input.workspaceId;
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
-  const user = input.principalId === null ? null : await secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place });
+  const [user, keeper] = await Promise.all([
+    input.principalId === null ? null : secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place }),
+    keeperAmong(env, accountId, people, { ...input, workspaceId: place }),
+  ]);
   const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({
-    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
+    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
   });
   if (input.principalId !== null) {
     await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'script', purpose: run.name }, run.delivered);

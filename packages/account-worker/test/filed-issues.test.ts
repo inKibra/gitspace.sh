@@ -4,6 +4,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { createSignedControlRequest, credentialProtocolBase64, signCredentialAuthorityGrant, type ControlOperation } from '@gitspace/protocol';
 import { FiledIssueSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { z } from 'zod';
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey as rootPrivateKey } from './setup.js';
 
 const commit = 'a'.repeat(40);
@@ -16,6 +17,7 @@ test('the ops client lists stored filed issues newest first and resolves one', a
     version: 1, userId: env.ACCOUNT_ID, machineId: 'machine-a', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(machineKey)),
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(5))), capabilities: ['space.control'], generation: 1,
   }, rootPrivateKey));
+  await listComputers(['machine-a']);
   const control = async (operation: ControlOperation, payload: Record<string, unknown>) => {
     const response = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: 'machine-a', operation, payload, signingPrivateKey: machineKey })) });
     expect(response.status).toBe(200);

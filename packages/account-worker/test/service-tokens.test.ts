@@ -7,6 +7,7 @@ import { RELAY_PROTOCOL_VERSION, createRelayAuthorization, createSignedControlRe
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { executionHash, serviceIngressContent, ServiceTokenGrantSchema, type LifecycleActor, type LifecycleMutation } from '@gitspace/protocol-environment';
+import { computer } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from '../src/service-tokens.js';
 
@@ -27,6 +28,7 @@ beforeEach(async () => {
   const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(VAULT_KEY) });
   await vault.registerDevice(grant);
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('lab'), state: 'offline' });
 });
 
 afterEach(async () => {

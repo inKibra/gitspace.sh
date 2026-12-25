@@ -1,4 +1,4 @@
-import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { computer, listComputers } from './machines.js';
 import { actAs } from './principals.js';
 import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
@@ -19,9 +19,7 @@ import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 afterEach(() => vi.restoreAllMocks());
-function computer(id: string): FleetMachineDefinition {
-  return { id, label: id, kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 0, operationId: null, error: null };
-}
+
 function platformState(status: string) {
   network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status } })));
 }
@@ -41,6 +39,7 @@ async function account() {
     capabilities: ['space.control', 'storage.access', 'credential.access'],
   }, root);
   await vault.registerDevice(grant);
+  await listComputers(['machine']);
   await vault.putCredential({ id: 'primary', credential: { provider: 'openai-codex', access: `secret-${handle}`, refresh: 'refresh-secret', expires: Date.now() + 3_600_000 } });
   await env.USER_SETTINGS.getByName(userId).setHandle('fixture', 0, handle);
   await env.DATA.put(`users/${userId}/releases/fixture/private.json`, `data-${handle}`);
@@ -89,7 +88,7 @@ it('serves startup catalog snapshots without waiting for or changing provider re
   const response = await SELF.fetch('https://auth.test/v1/control', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed('catalog.machine.list')),
   });
-  expect(await response.json()).toMatchObject({ status: 'ok', value: [machine] });
+  expect(await response.json()).toMatchObject({ status: 'ok', value: [{ id: 'machine' }, machine] });
   expect(await catalog.getMachine(machine.id)).toEqual(machine);
   expect(providerRequests).toBe(0);
 });
@@ -419,7 +418,6 @@ describe('account lifecycle authorization', () => {
     const secrets = env.PROJECT_SECRETS.getByName(a.userId);
     await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
     await secrets.put({ projectId, name: 'TOKEN', value: 'machine-secret-value', updatedBy: a.userId });
-    await env.FLEET_CATALOG.getByName(a.userId).putMachine(computer('machine'));
     const from = new Date().toISOString();
     const materialize = async (use: Record<string, unknown>) => (await SELF.fetch('https://auth.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed('secrets.materialize', { projectId, workspaceId: null, names: ['TOKEN'], ...use })),
@@ -468,6 +466,7 @@ describe('account lifecycle authorization', () => {
     const ask = (name: string, use: Record<string, unknown> = {}, place: Record<string, unknown> = { projectId, workspaceId }) => control('secrets.materialize', { ...place, names: [name], ...use });
 
     // Not one of the team's machines: nothing.
+    await catalog.removeMachine('machine');
     expect(await ask('SHARED')).not.toContain('shared-value');
 
     await catalog.putMachine(computer('machine'));

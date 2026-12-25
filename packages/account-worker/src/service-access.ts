@@ -1,13 +1,44 @@
+import { createHash } from 'node:crypto';
 import { accountObject } from './account-objects.js';
 import { domainsFromSettings, hostedServiceSuffix } from '@gitspace/protocol-environment/domains';
 import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller } from '@gitspace/protocol/service-access';
 import type { HostedRouteTarget } from './hosted-route-registry.js';
+import type { ProjectViewer } from './project-authority.js';
 import { forwardTunnelRequest, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION } from './relay-request.js';
 import { ServiceSessionSchema, sameServiceCaller, type ServiceSession } from './service-sessions.js';
 
 export function isHostedServiceHostname(env: Pick<Env, 'TENANT_ID' | 'SERVICE_DOMAIN'>, hostname: string): boolean {
   return hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID));
 }
+
+/** Whether `hostname` is a service URL of `workspaceId`: the last part before the team's (`serviceHostname` in
+ * account-machine) is the workspace's id as a DNS label, or where that is too long, a prefix of it and eight hex digits
+ * of its hash. */
+export function hostnameServesWorkspace(env: Pick<Env, 'TENANT_ID' | 'SERVICE_DOMAIN'>, hostname: string, workspaceId: string): boolean {
+  if (!isHostedServiceHostname(env, hostname)) return false;
+  const parts = hostname.slice(0, -hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID).length).split('--');
+  const part = parts.at(-1) ?? '';
+  if (parts.length < 2) return false;
+  const label = workspaceId.toLowerCase().replace(/[^a-z0-9-]/gu, '-').replace(/-+/gu, '-').replace(/^-|-$/gu, '') || 'x';
+  if (part === label) return true;
+  const digest = `-${createHash('sha256').update(label).digest('hex').slice(0, 8)}`;
+  return part.endsWith(digest) && part.length < label.length && label.startsWith(part.slice(0, -digest.length));
+}
+
+/** The service at `hostname`, live or offline, when `viewer` is in its workspace's project; null for no such service
+ * and for one they may not see alike. An Owner is in every project. */
+export async function visibleService(env: Env, viewer: ProjectViewer, hostname: string): Promise<HostedRouteTarget | null> {
+  if (!isHostedServiceHostname(env, hostname)) return null;
+  const registry = env.HOSTED_ROUTES.getByName(hostname);
+  const route = await registry.get();
+  const offline = route === null ? await registry.offline() : null;
+  const service = route ?? offline;
+  if (service?.tenant !== env.ACCOUNT_ID) return null;
+  if (viewer.accountRole !== 'owner' && await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) === null) return null;
+  return { route, offline };
+}
+/** What someone reads for a service `visibleService` answers null for. */
+export const NO_SUCH_SERVICE = 'No service is running at this address, or it belongs to a project you’re not in. A Lead of the project can add you.';
 
 /** A CDP `Fetch` URL pattern covering every hosted service URL. Its wildcards also match paths, so it only narrows. */
 export function hostedServiceUrlPattern(env: Pick<Env, 'TENANT_ID' | 'SERVICE_DOMAIN'>): string {

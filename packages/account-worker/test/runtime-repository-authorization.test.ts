@@ -12,6 +12,8 @@ import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { runtimeMachineControl } from '../src/account-runtime-control.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
+import { computer, listComputers } from './machines.js';
+import { actAs } from './principals.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { importedProjectRepository, settleCopiedProject } from '../src/cloud-workspace-lifecycle.js';
 import { ProjectAuthorityDO } from '../src/project-authority.js';
@@ -57,6 +59,7 @@ async function fixture(capabilities: Array<'storage.access' | 'space.control'>, 
       exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(37))),
     }, tenantRootPrivateKey));
   }
+  await listComputers(['assigned', 'unassigned']);
   const project = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
   const created = await project.bootstrap({ id: projectId, name: 'Repository authorization', repositoryReference, baseBranch: 'main', createdBy: 'assigned' });
   await project.setProjectLifecycle(created.revision, 'active');
@@ -197,7 +200,7 @@ describe('signed repository credential authority', () => {
       const routed = { ...env, SPACE_AUTHORITY: new Proxy(env.SPACE_AUTHORITY, { get: (target, key) => key === 'get' ? () => cold : key === 'idFromName' ? (name: string) => target.idFromName(name) : Reflect.get(target, key) }) };
       const request = (machineId: string, payload: Record<string, unknown>) => runtimeMachineControl(routed, createSignedControlRequest({
         userId: env.ACCOUNT_ID, machineId, operation: 'runtime.repository.credentials', payload: { projectId, scope: 'read', ...payload }, signingPrivateKey: signingKey,
-      }));
+      }), { id: machineId, label: machineId, owner: null });
       // A checkout's lease at its generation, and a git remote's, which names only the repository.
       await expect(request('assigned', { workspaceId, generation: 1 })).resolves.toEqual(lease);
       await expect(request('assigned', { repository: `workspace-${workspaceId}` })).resolves.toEqual(lease);
@@ -263,8 +266,16 @@ describe('signed checkout origin access', () => {
       hold: (principalId: string) => index.claimHandle({ workspaceId, principalId, via: 'claim' }),
       /** `principalId` takes the workspace's handle over from its holders. */
       takeOver: (principalId: string) => index.takeOverHandle({ workspaceId, principalId }),
-      /** The machine becomes `owner`'s own, whose SSH key pushes too; until then it is the team's. */
-      own: (owner: string) => env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ id: 'assigned', label: 'Assigned', kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: '/rpc', notes: '', lifecycleRevision: 1, operationId: null, error: null, owner }),
+      /** The machine becomes the own computer of `owner`, an Engineer of the project, whose SSH key pushes too; until
+       * then it is the team's. */
+      own: async (owner: string) => {
+        const project = await f.project.getProject();
+        if (!project) throw new Error('The fixture has no project');
+        await index.put(project);
+        await actAs(`${owner}-browser`, owner, 'member');
+        await index.putProjectMember({ projectId, principalId: owner, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+        await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine(computer('assigned', owner));
+      },
     };
   }
   /** A person's GitSpace commit identity, which their checkouts commit as when they set no Git identity of their own. */

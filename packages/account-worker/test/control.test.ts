@@ -7,6 +7,7 @@ import {
   credentialProtocolBase64,
   signCredentialAuthorityGrant,
 } from '@gitspace/protocol';
+import { listComputers } from './machines.js';
 
 const rootPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machineSigningPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 33);
@@ -41,6 +42,7 @@ describe('signed control transport', () => {
       capabilities: ['storage.access'],
       generation: 1,
     }, rootPrivateKey));
+    await listComputers(['machine-a']);
     const bytes = new TextEncoder().encode('portable-agent-state');
     const hash = await sha256(bytes);
     const key = 'releases/release-a/frontend/index.html';
@@ -81,6 +83,7 @@ describe('signed control transport', () => {
     const vault = env.CREDENTIALS.getByName(userId);
     await vault.bootstrap({ userId, rootPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(rootPrivateKey)), vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(7)) });
     await vault.registerDevice(signCredentialAuthorityGrant({ version: 1, userId, machineId: 'machine-a', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(machineSigningPrivateKey)), exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(machineExchangePrivateKey)), capabilities: ['storage.access'], generation: 1 }, rootPrivateKey));
+    await listComputers(['machine-a']);
     const bytes = new TextEncoder().encode('release file');
     const hash = await sha256(bytes);
     const download = (key: string, named: string) => SELF.fetch(`https://auth.test/v1/data/${key}`, { headers: { 'x-gitspace-control': signedHeader(createSignedControlRequest({ userId, machineId: 'machine-a', operation: 'data.get', payload: { key, hash: named }, signingPrivateKey: machineSigningPrivateKey })) } });
@@ -108,6 +111,7 @@ describe('signed control transport', () => {
       capabilities: ['storage.access'],
       generation: 1,
     }, rootPrivateKey));
+    await listComputers(['machine-a']);
     const key = 'releases/release-a/machine.bin';
     const bytes = new Uint8Array([1]);
     const hash = await sha256(bytes);
@@ -172,6 +176,7 @@ describe('signed control transport', () => {
         capabilities: ['storage.access'],
         generation: 1,
       }, rootPrivateKey));
+      await listComputers([machineId]);
     }
     const openSubscription = async (machineId: string, signingKey: Uint8Array): Promise<WebSocket> => {
       const subscription = createSignedControlRequest({ userId, machineId, operation: 'settings.subscribe', payload: {}, signingPrivateKey: signingKey });
@@ -220,6 +225,7 @@ describe('signed control transport', () => {
       exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(machineBExchangePrivateKey)),
       capabilities: ['storage.access', 'space.control'],
     })).toMatchObject({ status: 'ok', value: { machineId, generation: 1 } });
+    await listComputers([machineId]);
     const control = () => SELF.fetch('https://auth.test/v1/control', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -252,6 +258,7 @@ describe('signed request windows', () => {
       capabilities: ['storage.access'],
       generation: 1,
     }, rootPrivateKey));
+    await listComputers(['machine-a']);
     return { userId, vault };
   }
   async function signedUpload(userId: string, key: string, signedAgoMs: number) {

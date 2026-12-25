@@ -377,7 +377,7 @@ export class DeviceAuthorityView extends DeviceVerifier {
   }
 }
 
-function snapshotRegistry(snapshot: DeviceRegistrySnapshot): DeviceRegistry {
+export function snapshotRegistry(snapshot: DeviceRegistrySnapshot): DeviceRegistry {
   const machines = new Map(snapshot.machines.map((machine) => [machine.machineId, machine]));
   const devices = new Map(snapshot.devices.map((record) => [record.binding.deviceId, record]));
   const devicePrincipals = new Map((snapshot.devicePrincipals ?? []).map((row) => [row.deviceId, row.principalId]));

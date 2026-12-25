@@ -9,6 +9,7 @@ import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspac
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { executionHash, serviceIngressContent, type HostedIngressCredential, type LifecycleActor, type LifecycleMutation, type ServiceIngressRoute } from '@gitspace/protocol-environment';
 import { network } from './network.js';
+import { computer } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import type { ProjectAuthorityDO } from '../src/project-authority.js';
 
@@ -25,6 +26,7 @@ beforeEach(async () => {
   const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(49)) });
   await vault.registerDevice(grant);
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('desktop'), state: 'offline' });
 });
 
 afterEach(async () => {
@@ -255,7 +257,7 @@ describe('signed caller registration', () => {
     const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
     await authority.bootstrap({ id: projectId, name: 'Ingress', repositoryReference: null, baseBranch: 'main', createdBy: 'desktop' });
     const first = `api--ws-a--${env.TENANT_ID}-srv.gssh.dev`;
-    const renamed = `api--ws-renamed--${env.TENANT_ID}-srv.gssh.dev`;
+    const renamed = `api-v2--ws-a--${env.TENANT_ID}-srv.gssh.dev`;
     const runA = await provisioning(authority, 'ws-a');
     expect(await register('ws-a', 'provision', first)).toMatchObject({ status: 'error' });
     await runA('elsewhere', 'other-machine');
@@ -265,6 +267,8 @@ describe('signed caller registration', () => {
     expect(await ingress(first)).toBeNull();
     expect(await register('ws-a', 'provision', first)).toEqual({ status: 'ok', value: { hostnames: [first] } });
     expect(await ingress(first)).toEqual({ tenant: env.ACCOUNT_ID, workspaceId: 'ws-a', credentials: [{ kind: 'bearer', secret: 'HOOK_TOKEN', hashes: ['a'.repeat(64)] }] });
+    // Another workspace's URL is never this one's to register.
+    expect(await register('ws-a', 'provision', `api--ws-b--${env.TENANT_ID}-srv.gssh.dev`)).toMatchObject({ status: 'error', error: { message: expect.stringContaining('is not a URL of this workspace') } });
     // A registration replaces the workspace's earlier ones.
     expect(await register('ws-a', 'provision', renamed)).toMatchObject({ status: 'ok' });
     expect(await ingress(first)).toBeNull();

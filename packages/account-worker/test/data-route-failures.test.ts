@@ -5,6 +5,7 @@ import { createSignedControlRequest, credentialProtocolBase64, signCredentialAut
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const signingPrivateKey = new Uint8Array(32).fill(71);
@@ -23,6 +24,7 @@ async function enroll(): Promise<string> {
     signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signingPrivateKey)),
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(72))),
   }, tenantRootPrivateKey));
+  await listComputers(['publisher']);
   return userId;
 }
 

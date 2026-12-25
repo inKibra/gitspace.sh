@@ -61,7 +61,7 @@ it('a workspace URL stays with the first machine to start its declared service, 
   });
   expect(await registry.lease('tenant-a', 'project', beta, 'beta')).toMatchObject({ route: null, pointer: { machineId: 'machine-a' } });
   expect(await registry.get()).toBeNull();
-  expect(await registry.offline()).toEqual({ tenant: 'tenant-a', machine: 'alpha' });
+  expect(await registry.offline()).toEqual({ tenant: 'tenant-a', workspaceId: 'workspace', machine: 'alpha' });
   await registry.lease('tenant-a', 'project', alpha, 'alpha');
   expect(await registry.get()).toEqual({ tenant: 'tenant-a', ...alpha });
   expect(await registry.pin('tenant-a', 'project', beta, { hostname: WORKSPACE_URL, workspaceId: 'workspace', machineId: 'machine-b', machineLabel: 'beta', serviceName: 'app', source: 'declared', portName: 'http', setAt: new Date().toISOString(), setBy: 'pin' })).toMatchObject({ route: beta, pointer: { machineId: 'machine-b', setBy: 'pin' } });

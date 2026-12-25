@@ -56,6 +56,7 @@ export interface ResolvedHostedRoute extends HostedServiceRoute {
 /** A workspace URL whose target is not up: answered as offline on that machine. */
 export interface HostedRouteOffline {
   tenant: string;
+  workspaceId: string;
   machine: string;
 }
 
@@ -213,7 +214,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const stored = this.storedPointer();
     if (!stored) return null;
     const live = this.get(now);
-    return live && targets(stored.pointer, live) ? null : { tenant: stored.tenant, machine: stored.pointer.machineLabel };
+    return live && targets(stored.pointer, live) ? null : { tenant: stored.tenant, workspaceId: stored.pointer.workspaceId, machine: stored.pointer.machineLabel };
   }
 
   /**

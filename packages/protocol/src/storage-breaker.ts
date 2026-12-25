@@ -25,7 +25,8 @@ export function isStorageQuarantined(error: unknown): boolean {
   return error instanceof Error && (error.name === 'StorageQuarantinedError' || error.message.startsWith(QUARANTINED_PREFIX));
 }
 
-/** The control error code a machine receives for a request a paused workspace refused. */
+/** The control error code a machine receives for a request a paused workspace refused, or one its owner's role refused:
+ * the machine stops asking about that workspace (`machineRefusalResponse` in the account Worker). */
 export const WORKSPACE_PAUSED_CODE = 'WORKSPACE_PAUSED';
 
 export interface StorageBreakerStatus {

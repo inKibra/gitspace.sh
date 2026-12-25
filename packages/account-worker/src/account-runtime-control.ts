@@ -20,6 +20,7 @@ import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
+import type { AdmittedMachine } from './machine-access.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
  * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
@@ -87,8 +88,9 @@ export async function machineProjectBaseUpdate(env: Env, userId: string, machine
  * holder (`holderPush`, `GitHubAppDO.holderRepositoryToken`). With `attemptId`, a command this
  * attachment runs with `github` (`runtimeAttemptPerson`) gets a token for the GitHub origin git named (`repository`),
  * else the one `repoId` names: its person's, else the App's installation token, the only one for a command no person
- * started; on a team machine, an origin no installation covers takes a holder's (`GitHubAppDO.personRepositoryToken`). */
-async function checkoutOrigin(env: Env, userId: string, machine: string, operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
+ * started and for one someone else started on a person's own computer (`owner`), where only its owner's token goes; on
+ * a team machine, an origin no installation covers takes a holder's (`GitHubAppDO.personRepositoryToken`). */
+async function checkoutOrigin(env: Env, userId: string, machine: string, owner: AdmittedMachine['owner'], operation: 'runtime.repository.originAccess' | 'runtime.repository.githubToken', payload: Record<string, unknown>): Promise<MachineOriginAccess | GitHubRepositoryToken | GitHubAttemptToken> {
   if (userId !== env.ACCOUNT_ID) throw new Error('Origin access belongs to a different team');
   const token = operation === 'runtime.repository.githubToken' ? RuntimeGitHubTokenInputSchema.parse(payload) : null;
   const input = token ?? RuntimeOriginAccessInputSchema.parse(payload);
@@ -108,11 +110,12 @@ async function checkoutOrigin(env: Env, userId: string, machine: string, operati
   const reference = urls.find(entry => entry.id === repoId)?.url ?? null;
   // A team machine's SSH key only fetches (TEAMS-DESIGN §11): its pushes to an origin no installation covers go as a
   // holder of the workspace.
-  const team = (await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).profileMachine(machine))?.personal !== true;
+  const team = owner === null;
   const holders = token === null || team ? await workspaceHolders(env, input.workspaceId) : [];
   const attemptId = token?.attemptId;
   if (token && attemptId !== undefined) {
-    const principalId = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId }));
+    const starter = await acrossRelease(() => access.authority.runtimeAttemptPerson({ ...input, attemptId }));
+    const principalId = owner === null || owner.principalId === starter ? starter : null;
     const origins = list.flatMap(repo => {
       const url = urls.find(entry => entry.id === repo.repoId)?.url;
       const named = url === undefined || url === null ? null : githubRepositoryOf(url);
@@ -172,16 +175,16 @@ export async function observeRuntimeRequest<T>(caller: 'machine' | 'browser', op
   }
 }
 
-/** Called after authorizeControl verifies the signed envelope and operation-specific capability. */
-export function runtimeMachineControl(env: Env, request: SignedControlRequest): Promise<unknown> {
+/** Called after `admitMachine` admitted the signed envelope as `admitted`'s. */
+export function runtimeMachineControl(env: Env, request: SignedControlRequest, admitted: AdmittedMachine): Promise<unknown> {
   const { workspaceId, repository } = request.payload;
   // Machine git remotes name only the repository.
   const workspace = typeof workspaceId === 'string' ? workspaceId
     : typeof repository === 'string' && repository.startsWith('workspace-') ? repository.slice('workspace-'.length) : null;
-  return observeRuntimeRequest('machine', request.operation, workspace, () => dispatchMachineControl(env, request));
+  return observeRuntimeRequest('machine', request.operation, workspace, () => dispatchMachineControl(env, request, admitted));
 }
 
-async function dispatchMachineControl(env: Env, request: SignedControlRequest): Promise<unknown> {
+async function dispatchMachineControl(env: Env, request: SignedControlRequest, { owner }: AdmittedMachine): Promise<unknown> {
   const { operation, payload, userId, machineId } = request;
   const machine = RuntimeMachineIdSchema.parse(machineId);
   if ('machineId' in payload && payload.machineId !== machineId) throw new Error('Machine control identity mismatch');
@@ -241,7 +244,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       return code.credentials(repository, input.scope);
     });
   }
-  if (operation === 'runtime.repository.originAccess' || operation === 'runtime.repository.githubToken') return checkoutOrigin(env, userId, machine, operation, payload);
+  if (operation === 'runtime.repository.originAccess' || operation === 'runtime.repository.githubToken') return checkoutOrigin(env, userId, machine, owner, operation, payload);
   if (operation === 'runtime.dispatch.secrets') {
     // A command's cleared shells (TEAMS-DESIGN §12): only for a dispatch this workspace sent this machine's current
     // checkout with `shells`, as the person it was sent for, each shell open now and its secret allowed by its rule.
@@ -252,7 +255,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
     if (!attachment || attachment.state === 'detached') throw new Error('Cleared shells reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptShells(input));
-    return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
+    return deliverShellSecrets(env, userId, { principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, ids: sent.shells, attemptId: input.attemptId });
   }
   if (operation === 'runtime.script.secrets') {
     // An approved script run's secrets (TEAMS-DESIGN §14): only for a `script` dispatch this workspace sent this
@@ -265,7 +268,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest): 
       .find(item => item.attachmentId === input.attachmentId && item.machineId === machine && item.generation === input.generation);
     if (!attachment || attachment.state === 'detached') throw new Error('Approved script runs reach only a current assigned checkout');
     const sent = await acrossRelease(() => access.authority.runtimeAttemptScript(input));
-    return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId });
+    return deliverScriptRunSecrets(env, userId, { runId: sent.runId, principalId: sent.principalId, machineId: machine, machineOwner: owner?.principalId ?? null, projectId: input.projectId, workspaceId: input.workspaceId, attemptId: input.attemptId });
   }
   if (operation === 'runtime.script.prompt') {
     // An approved script run's prompt (ENVIRONMENT-DESIGN §5): only from a `script` dispatch this workspace sent this

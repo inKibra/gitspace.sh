@@ -15,6 +15,7 @@ import {
 } from '@gitspace/protocol';
 import { RuntimeAssignmentsResultSchema, RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
+import { computer } from './machines.js';
 import { Result } from 'better-result';
 import { z } from 'zod';
 import worker, { SpaceAuthorityDO, UserRelayDO } from '../src/index.js';
@@ -182,7 +183,10 @@ describe('relay presence', () => {
 
   it('idle machines that keep pinging hold no relay wake', async () => {
     const ids = ['idle-a', 'idle-b', 'idle-c'];
-    for (const id of ids) await env.CREDENTIALS.getByName(env.ACCOUNT_ID).registerDevice(grantFor(id));
+    for (const id of ids) {
+      await env.CREDENTIALS.getByName(env.ACCOUNT_ID).registerDevice(grantFor(id));
+      await fleet().putMachine({ ...computer(id), state: 'offline' });
+    }
     await settledRelay();
     const sockets = await Promise.all(ids.map(id => connect(undefined, id)));
     for (const socket of sockets) {

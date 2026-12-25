@@ -6,6 +6,7 @@ import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { describe, expect, it } from 'vitest';
 import { AccountGitLfsStore } from '../src/git-lfs-store.js';
 import { tenantStore } from '../src/tenant-store.js';
+import { listComputers } from './machines.js';
 
 async function fixture() {
   const userId = env.ACCOUNT_ID;
@@ -13,6 +14,7 @@ async function fixture() {
   await vault.bootstrap({ userId, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(7)) });
   const signingPrivateKey = new Uint8Array(32).fill(53);
   for (const machineId of ['writer', 'other-writer', 'storage-only']) await vault.registerManagedDevice({ userId, machineId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(signingPrivateKey)), exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(9))), capabilities: machineId === 'storage-only' ? ['storage.access'] : ['space.control', 'storage.access'] });
+  await listComputers(['writer', 'other-writer', 'storage-only']);
   const projectId = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
   await authority.bootstrap({ id: projectId, name: 'LFS control', repositoryReference: 'https://origin.invalid/repo.git', baseBranch: 'main', createdBy: 'writer' });

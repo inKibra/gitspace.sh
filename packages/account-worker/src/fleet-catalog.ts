@@ -1079,12 +1079,12 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   }
 
   /** A previous-release machine's startup report. It describes what the machine observes; its state comes from relay
-   * presence, and lifecycle intent, kind and provider stay account-owned. */
+   * presence, and lifecycle intent, kind, provider and owner stay account-owned. Pairing and provisioning add machines,
+   * so a report from one the catalog doesn't hold is refused: recorded here, it would be nobody's own and so the team's. */
   reportMachine(input: FleetMachineDefinition): FleetMachineDefinition {
     const current = this.storedMachine(input.id);
-    return this.putMachine(current
-      ? { ...current, label: input.label, rpcEndpoint: input.rpcEndpoint, notes: input.notes }
-      : { ...input, state: this.presenceConnected(input.id) ? 'online' : 'offline', kind: 'physical', provider: 'physical', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null });
+    if (!current) throw new Error('This computer is not one of the team’s machines. Pair it again from Settings › Machines.');
+    return this.putMachine({ ...current, label: input.label, rpcEndpoint: input.rpcEndpoint, notes: input.notes });
   }
 
   /** Gives a machine to `owner`, a principal of the account, or to the team (null). */
@@ -1245,6 +1245,13 @@ export class FleetCatalogDO extends BudgetedDurableObject {
   profileMachine(machineId: string): { label: string; personal: boolean } | null {
     const machine = this.storedMachine(machineId);
     return machine ? { label: machine.label, personal: (machine.owner ?? null) !== null } : null;
+  }
+
+  /** Whose machine this is, read for every signed request (`machine-access.ts`), so without asking the relay for its
+   * presence as `getMachine` does; `owner` is null for a team machine. Null for a machine the fleet lacks. */
+  machineEntry(machineId: string): { label: string; owner: string | null } | null {
+    const machine = this.storedMachine(machineId);
+    return machine ? { label: machine.label, owner: machine.owner ?? null } : null;
   }
 
   /** The enrolled team machines: a team approval approves a version on these. */

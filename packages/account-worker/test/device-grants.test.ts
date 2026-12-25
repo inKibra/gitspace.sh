@@ -12,6 +12,7 @@ import {
   type SignedDeviceInvite,
 } from '@gitspace/protocol';
 
+import { listComputers } from './machines.js';
 import { tenantRootPrivateKey as rootPrivateKey } from './setup.js';
 import { delegatedClient } from './fixtures/delegated-client.js';
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 33);
@@ -31,6 +32,7 @@ async function bootstrapUser(): Promise<string> {
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(5))),
     capabilities: ['space.control'], generation: 1,
   }, rootPrivateKey));
+  await listComputers(['machine-a']);
   return userId;
 }
 

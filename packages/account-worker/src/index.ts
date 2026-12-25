@@ -2,6 +2,9 @@ import { accountObject } from './account-objects.js';
 import { accountUrl, DOMAINS_PATH, domainsFromSettings } from '@gitspace/protocol-environment/domains';
 import { accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
+import { MACHINE_ACCESS_DENIED, machineOwner, machineRefusalResponse, machineStanding, ownerProjectRefusal } from './machine-access.js';
+import type { ProjectViewer } from './project-authority.js';
+import { projectRefusal } from './runtime-access.js';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import {
@@ -49,7 +52,7 @@ import { buildOpenIdConfiguration } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
-import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname } from './service-access.js';
+import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, NO_SUCH_SERVICE, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { SERVICE_TOKEN_REFRESH_PATH } from '@gitspace/protocol-environment';
@@ -140,6 +143,8 @@ interface RelaySocketAttachment extends SocketAttachment {
   notices?: boolean;
   /** One machine connection; the service WebSockets it carries are bound to it, not to a later connection. */
   connectionId?: string;
+  /** The principal whose own computer connected; absent for a team machine. The socket closes once they leave. */
+  owner?: string;
 }
 
 /** Machine and client endpoint sockets. */
@@ -182,23 +187,27 @@ function machineAuthorizationDeadline(grant: SignedCredentialAuthorityGrant): nu
   return deadline;
 }
 
-/** Current authority for a machine grant and its account, from the isolate's cached registry. */
+/** Current authority for a machine grant and its account, from the isolate's cached registry. `owner`, whose own
+ * computer it is, must still be on the team. */
 async function currentMachineAuthority(
   env: Env,
   grant: SignedCredentialAuthorityGrant,
   capability: 'space.control' | 'storage.access',
+  owner?: string,
 ): Promise<Response | null> {
   if (grant.grant.userId !== env.ACCOUNT_ID) return jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant belongs to another tenant');
   const result = await withDeviceAuthority(env, (view, now) => {
     const authorized = view.authorizeRelayGrant(grant, capability, now);
     if (authorized.status === 'error') return authorized;
     const account = accountStatus(env, view, env.ACCOUNT_ID);
-    return account.status === 'error' ? { ...account, miss: false } : authorized;
+    if (account.status === 'error') return { ...account, miss: false };
+    const owned = owner === undefined ? null : machineOwner(view, owner, grant.grant.machineId);
+    return owned?.status === 'error' ? owned : authorized;
   });
   if (result.status === 'ok') return null;
   const { code, message } = result.error;
   if (code === DEVICE_AUTHORITY_UNAVAILABLE || code === 'ACCOUNT_AUTHORITY_UNAVAILABLE') return jsonError(503, code, message);
-  if (code === 'ACCOUNT_UNAVAILABLE') return jsonError(403, code, message);
+  if (code === 'ACCOUNT_UNAVAILABLE' || code === MACHINE_ACCESS_DENIED) return jsonError(403, code, message);
   return jsonError(401, 'MACHINE_GRANT_REJECTED', message);
 }
 
@@ -285,7 +294,11 @@ async function authorizedMachineRequest(request: Request, env: Env, machineId: s
     return verified.error.expired ? jsonError(401, SIGNED_REQUEST_EXPIRED_CODE, SIGNED_REQUEST_EXPIRED_MESSAGE) : jsonError(401, 'UNAUTHORIZED', verified.error.message);
   }
   // WebSocket authority is checked inside the DO immediately before replacement.
-  return machineId === null ? currentMachineAuthority(env, signedGrant, 'storage.access') : null;
+  if (machineId !== null) return null;
+  const rejected = await currentMachineAuthority(env, signedGrant, 'storage.access');
+  if (rejected) return rejected;
+  const standing = await machineStanding(env, grant.machineId);
+  return standing.status === 'error' ? machineRefusalResponse(standing.error) : null;
 }
 
 
@@ -843,9 +856,13 @@ export class UserRelayDO extends BudgetedDurableObject {
       return jsonError(401, 'MACHINE_GRANT_REQUIRED', 'Machine credential grant is missing');
     }
     const authorizedUntil = machineGrant ? machineAuthorizationDeadline(machineGrant) : Infinity;
+    let owner: string | undefined;
     if (machineGrant) {
       const rejected = await currentMachineAuthority(this.env, machineGrant, 'space.control');
       if (rejected || authorizedUntil <= Date.now()) return rejected ?? jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant has expired');
+      const standing = await machineStanding(this.env, machineGrant.grant.machineId);
+      if (standing.status === 'error') return machineRefusalResponse(standing.error);
+      owner = standing.value.owner?.principalId;
       const query = new URL(request.url).searchParams;
       const version = query.get('machineProtocol');
       // `machineFeatures`: comma-separated; absent from machines that predate the report.
@@ -873,6 +890,7 @@ export class UserRelayDO extends BudgetedDurableObject {
         : {}),
       ...(machineGrant && query.get('notices') === RELAY_NOTICE_MODE ? { notices: true } : {}),
       ...(machineGrant ? { connectionId: crypto.randomUUID() } : {}),
+      ...(owner === undefined ? {} : { owner }),
     };
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server, [ENDPOINT_SOCKET_TAG, tag]);
@@ -1132,7 +1150,7 @@ export class UserRelayDO extends BudgetedDurableObject {
       return false;
     }
     const authorizedUntil = machineAuthorizationDeadline(attachment.machineGrant);
-    const rejected = await currentMachineAuthority(this.env, attachment.machineGrant, 'space.control');
+    const rejected = await currentMachineAuthority(this.env, attachment.machineGrant, 'space.control', attachment.owner);
     const rejection = rejected ? await authorityRejection(rejected) : null;
     if (rejection || authorizedUntil <= Date.now() || socket.readyState !== 1) {
       this.rejectMachineSocket(socket, rejection
@@ -1187,6 +1205,7 @@ export class UserRelayDO extends BudgetedDurableObject {
       ...(typeof raw?.heartbeatExpiresAt === 'number' ? { heartbeatExpiresAt: raw.heartbeatExpiresAt } : {}),
       ...(raw?.notices === true ? { notices: true } : {}),
       ...(typeof raw?.connectionId === 'string' ? { connectionId: raw.connectionId } : {}),
+      ...(typeof raw?.owner === 'string' ? { owner: raw.owner } : {}),
     };
   }
 }
@@ -1227,14 +1246,23 @@ export default {
       const rawBytes = new Uint8Array(await request.arrayBuffer());
       if (rawBytes.byteLength > 16_384) return jsonError(413, 'REQUEST_TOO_LARGE', 'OIDC token request exceeds size limit');
       const machineId = request.headers.get('x-gitspace-machine');
-      let subjectPrefix = 'device';
+      let subjectPrefix: string;
+      // Minting a workspace's token takes the project role `spaceApi.mintOidcToken` takes, the machine's owner's on a
+      // person's own computer. A team machine mints for the workspaces it works on.
+      let refusal: (projectId: string) => Promise<string | null> = async () => null;
       if (machineId) {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), `POST\n${url.pathname}${url.search}`, machineId, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        const standing = await machineStanding(env, machineId);
+        if (standing.status === 'error') return machineRefusalResponse(standing.error);
+        const { owner } = standing.value;
+        if (owner !== null) refusal = (projectId) => ownerProjectRefusal(env, owner, projectId, 'automations.enable');
         subjectPrefix = `machine:${machineId}`;
       } else {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.write'], browserOnly: false, accountScope: true }, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === 'RPC_FORBIDDEN' ? 403 : auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        const viewer: ProjectViewer = { principalId: auth.value.principalId, accountRole: auth.value.accountRole };
+        if (viewer.accountRole !== 'owner') refusal = async (projectId) => projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'automations.enable');
         subjectPrefix = `device:${auth.value.device.deviceId}`;
       }
       let parsedBody: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] } = {};
@@ -1244,6 +1272,8 @@ export default {
       }
       const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
       const view = JSON.parse(await space.spaceApiView()) as { projectId: string };
+      const refused = await refusal(view.projectId);
+      if (refused !== null) return jsonError(403, 'PROJECT_ROLE_FORBIDDEN', refused);
       const grant = await space.spaceApiMintOidcToken({ projectId: view.projectId, workspaceId }, {
         issuer: url.origin,
         subject: parsedBody.subject ? `workspace:${workspaceId}:${parsedBody.subject}` : `workspace:${workspaceId}:${subjectPrefix}`,
@@ -1266,7 +1296,14 @@ export default {
         caller = await space.spaceApiVerifyOidc(undefined, authHeader, url.origin);
       } else if (request.headers.has('x-gitspace-device')) {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: request.method, target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.read'], browserOnly: false, accountScope: true }, now));
-        if (auth.status === 'ok') caller = { kind: 'person', subject: auth.value.device.deviceId };
+        if (auth.status === 'ok') {
+          const { principalId, accountRole, device } = auth.value;
+          // A person calls the APIs of workspaces in their projects; an Owner is in every project.
+          if (accountRole !== 'owner' && await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(workspaceId, { principalId, accountRole }) === null) {
+            return jsonError(404, 'SPACE_NOT_FOUND', 'No workspace is at this address, or it belongs to a project you’re not in. A Lead of the project can add you.');
+          }
+          caller = { kind: 'person', subject: device.deviceId };
+        }
       }
       if (!caller) return jsonError(401, 'SPACE_API_UNAUTHORIZED', 'Valid ES256 OIDC Bearer token or signed GitSpace device header is required');
       let body: CodemodeJson = null;
@@ -1513,9 +1550,7 @@ export default {
         const parsed = z.object({ hostname: z.string(), state: z.string().uuid(), returnTo: z.string() }).safeParse(JSON.parse(new TextDecoder().decode(body)));
         if (!parsed.success || !isHostedServiceHostname(env, parsed.data.hostname) || !safeServiceReturn(parsed.data.returnTo)) return jsonError(400, 'SERVICE_APPROVAL_INVALID', 'Invalid service approval');
         // A workspace URL whose machine is offline is still approvable, so the browser reaches its offline answer.
-        const registry = env.HOSTED_ROUTES.getByName(parsed.data.hostname);
-        const tenant = (await registry.get())?.tenant ?? (await registry.offline())?.tenant;
-        if (tenant !== env.ACCOUNT_ID) return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', 'Service unavailable');
+        if (await visibleService(env, auth.value, parsed.data.hostname) === null) return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
         const ticket = await relay.serviceApprove({ ...parsed.data, deviceId: auth.value.device.deviceId });
         return Response.json({ status: 'ok', value: { callback: `https://${parsed.data.hostname}/__gitspace/auth?ticket=${encodeURIComponent(ticket)}` } });
       }
@@ -1562,15 +1597,21 @@ export default {
       const target = `${request.method}\n${url.pathname}${url.search}`;
       const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), target, machineId, now));
       if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+      const standing = await machineStanding(env, machineId);
+      if (standing.status === 'error') return machineRefusalResponse(standing.error);
       if (url.pathname.endsWith('/trust')) return Response.json(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust());
       const targetUrl = url.searchParams.get('url');
       if (!targetUrl) return jsonError(400, 'SERVICE_URL_REQUIRED', 'Service URL required');
+      const { owner } = standing.value;
+      // A person's own computer reaches the services of the projects they are in.
+      const service = owner === null ? undefined : URL.canParse(targetUrl) ? await visibleService(env, owner, new URL(targetUrl).hostname) : null;
+      if (service === null) return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
       const headers = new Headers(request.headers);
       const applicationAuthorization = headers.get('x-gitspace-service-authorization');
       headers.delete('x-gitspace-service-authorization');
       headers.delete('authorization');
       if (applicationAuthorization) headers.set('authorization', applicationAuthorization);
-      return fetchInternalService(env, { kind: 'device', accountId: env.ACCOUNT_ID, deviceId: machineId }, new Request(targetUrl, { method: request.method, headers, body: request.body, signal: request.signal }));
+      return fetchInternalService(env, { kind: 'device', accountId: env.ACCOUNT_ID, deviceId: machineId }, new Request(targetUrl, { method: request.method, headers, body: request.body, signal: request.signal }), undefined, service);
     }
     // The install's domains, for the browser app this Worker serves (public: they are in every URL it hands out).
     if (url.pathname === DOMAINS_PATH && request.method === 'GET') {
@@ -1584,7 +1625,6 @@ export default {
     }
 
     const artifact = ARTIFACT_PATH.exec(url.pathname);
-    const genericObject = url.pathname === '/objects';
     const tunnel = tunnelTarget(url);
     if (tunnel && request.method === 'OPTIONS') {
       const origin = request.headers.get('origin');
@@ -1633,10 +1673,6 @@ export default {
       rejected = role === 'machine'
         ? await authorizedMachineRequest(request, env, id)
         : authorizedRootRequest(request, env);
-    } else if (genericObject) {
-      rejected = request.headers.has(MACHINE_GRANT_HEADER)
-        ? await authorizedMachineRequest(request, env, null)
-        : authorizedRootRequest(request, env);
     } else if (artifact) {
       rejected = await authorizedMachineRequest(request, env, null);
     } else {
@@ -1644,24 +1680,6 @@ export default {
     }
     if (rejected) return rejected;
 
-    if (genericObject) {
-      const key = url.searchParams.get('key');
-      if (!key || new TextEncoder().encode(key).byteLength > 1024) return jsonError(400, 'INVALID_OBJECT_KEY', 'An object key within provider limits is required');
-      if (request.method === 'PUT') {
-        const object = await env.DATA.put(key, request.body ?? new Uint8Array(), { httpMetadata: { contentType: request.headers.get('content-type') ?? 'application/octet-stream' } });
-        return Response.json({ key, size: object.size, etag: object.httpEtag }, { status: 201 });
-      }
-      if (request.method === 'DELETE') {
-        await env.DATA.delete(key);
-        return new Response(null, { status: 204 });
-      }
-      if (request.method !== 'GET' && request.method !== 'HEAD') return jsonError(405, 'METHOD_NOT_ALLOWED', 'Object access supports GET, HEAD, PUT and DELETE');
-      const object = request.method === 'HEAD' ? await env.DATA.head(key) : await env.DATA.get(key);
-      if (!object) return jsonError(404, 'OBJECT_NOT_FOUND', 'Object is unavailable');
-      const headers = new Headers({ 'content-length': String(object.size), etag: object.httpEtag });
-      object.writeHttpMetadata(headers);
-      return new Response(request.method === 'HEAD' ? null : (object as R2ObjectBody).body, { headers });
-    }
     if (artifact) return handleArtifactRequest(request, env, artifact[1]!);
 
     const headers = new Headers(request.headers);
