@@ -268,6 +268,8 @@ export async function createMachineExecutor(options: {
     const behind = unapplied.get(key)?.version, known = newest.get(key)?.version;
     if (version && behind && known && behind.worktreeCommit === known.worktreeCommit && known.worktreeCommit !== version.worktreeCommit
       && !await gitCheckpointIncludes(target.root, version, known).catch(() => false)) return;
+    // Said before what stood is cleared and before the version counts as held: no report between shows the copy as fine.
+    await showPointerFiles(local, target, key);
     unapplied.delete(key);
     if (syncFailures.sync.delete(key)) showSyncFailure(local.attachment);
   };
@@ -1247,7 +1249,12 @@ export async function createMachineExecutor(options: {
     const live = saveCache(local, { ...cacheFor(journal.attachment(attachment.attachmentId) ?? local), state: 'live' });
     // Announcing the checkout ready is the last step of attaching it.
     enter('announcing the checkout ready');
-    const ready = await announceReady(live, commit, signal).catch(failedAttaching);
+    const ready = await announceReady(live, commit, signal).catch((error: unknown) => {
+      // Preparing the checkout marked it ready in the journal; it is not until the cloud agrees, which a report can still say.
+      const current = journal.attachment(attachment.attachmentId);
+      if (current?.attachment.generation === attachment.generation && current.attachment.state === 'ready') journal.installAttachment({ ...current, attachment: { ...current.attachment, state: 'attaching' } });
+      return failedAttaching(error);
+    });
     enter('ready');
     clearMaterializeFailure(ready.attachment);
     if (setupFailure !== null) recordFailure(ready, new AttachmentOperationFailure('setup', setupFailure));

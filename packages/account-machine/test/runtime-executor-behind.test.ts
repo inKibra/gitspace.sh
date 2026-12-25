@@ -430,6 +430,9 @@ test('a large file whose contents could not be downloaded holds nothing else bac
   expect(machines.failure()).toMatchObject({ since });
   await machines.restart();
   expect(machines.failure()?.message).toContain('front.jpg');
+  // No report in between shows the version as here and nothing missing.
+  const holding = machines.reports.filter(report => report.executionObservation.materializedCommit === version.worktreeCommit);
+  expect(holding.map(report => report.cache?.syncProblem?.includes('front.jpg') ?? false)).not.toContain(false);
   const object = join(machines.checkout, '.git', 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4));
   await mkdir(object, { recursive: true });
   await writeFile(join(object, oid), contents);
