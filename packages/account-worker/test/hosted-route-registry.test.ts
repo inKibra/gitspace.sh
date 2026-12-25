@@ -97,5 +97,5 @@ it('keeps a workspace URL\'s signed callers with the workspace it serves and ans
   expect((await pointed.resolve('GET', '/hooks/a')).ingress).toBeNull();
   expect((await pointed.resolve('POST', '/other')).ingress).toBeNull();
   await pointed.clear('tenant-a', 'workspace');
-  expect(await pointed.resolve('POST', '/hooks/a')).toEqual({ route: null, offline: null, ingress: null });
+  expect(await pointed.resolve('POST', '/hooks/a')).toEqual({ route: null, offline: null, ingress: null, publicShare: null, githubShare: null, hasLinkShares: false });
 });

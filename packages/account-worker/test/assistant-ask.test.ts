@@ -105,7 +105,7 @@ describe('assistant.ask (A11)', () => {
       },
       (body) => {
         const { placement } = ViewSchema.parse(JSON.parse(toolResults(body).at(-1) ?? ''));
-        return { calls: [{ name: 'suggest_change', arguments: { tool: found[0]?.name ?? '', arguments: { projectId, spaceId: workspaceId, expectedGeneration: placement?.generation ?? 0 }, why: 'Its work is done.' } }] };
+        return { calls: [{ name: 'suggest_change', arguments: { tool: found[0]?.name ?? '', arguments: { projectId, workspaceId, expectedGeneration: placement?.generation ?? 0 }, why: 'Its work is done.' } }] };
       },
       () => ({ text: 'I suggested archiving Oven check.' }),
     ]);
@@ -114,7 +114,7 @@ describe('assistant.ask (A11)', () => {
     // schema.
     const readOnly = new Set(buildReadOnlyCatalog({ capabilities: PROMPTING, scope: { kind: 'user' } }).map((entry) => entry.name));
     expect(found[0]?.name).toBe('gitspace_workspace_archive');
-    expect(found[0]?.inputSchema?.required).toEqual(expect.arrayContaining(['projectId', 'spaceId', 'expectedGeneration']));
+    expect(found[0]?.inputSchema?.required).toEqual(expect.arrayContaining(['projectId', 'workspaceId', 'expectedGeneration']));
     expect(found.filter((entry) => readOnly.has(entry.name))).toEqual([]);
     const archive = { projectId, spaceId: workspaceId, expectedGeneration: 0 };
     expect(answered.suggestions).toEqual([{ tool: 'gitspace_workspace_archive', arguments: archive, why: 'Its work is done.' }]);
