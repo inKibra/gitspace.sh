@@ -103,7 +103,7 @@ import { releaseWorkspaceCaches } from './workspace-cache-actions.js';
 import { useWorkspaceAutomations } from './goal/useWorkspaceAutomations.js';
 import { ACCOUNT_GROUP, openFirstPaintCache, workspaceGroup } from './first-paint-cache.js';
 import { useKeptPanes } from './kept-panes.js';
-import { PaneContext } from './pane.js';
+import { PaneContext, type Pane } from './pane.js';
 import { Toasts, useToasts, type Toast } from './toasts.js';
 import { GhostLayer } from './ghost/GhostWindow.js';
 import { SERVICE_USAGE_DAYS } from './ServiceUsage.js';
@@ -506,6 +506,9 @@ const OPERATION_FOLLOW_MS = 1_000;
 const OPERATION_FOLLOW_LIMIT_MS = 10 * 60_000;
 const AccountWorkActionsContext = createContext<AccountWorkActions | null>(null);
 
+/** The frame while Settings covers it. */
+const COVERED_FRAME: Pane = { search: null, root: { current: null } };
+
 /** The account frame survives settings, machine availability, and every pane replacement. */
 function AccountFrame({ children }: { children: ReactNode }) {
   const location = useProductLocation();
@@ -623,7 +626,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
   }, [viewer, directoryProjects]);
   return <PersonalStarsProvider><RecentSessionsProvider><PhasePermissionContext.Provider value={phasePermissionRefusal}><AccountWorkActionsContext.Provider value={actions}><OpenCreateWorkspaceContext.Provider value={openCreateWorkspace}><AccountSidebarContext.Provider value={setRuntimeSidebar}><AccountDirectoryContext.Provider value={accountDirectory}><ProjectGraphsContext.Provider value={graphs}><BoardBesideContext.Provider value={beside}><HandleProvider><InboxProvider><StackToasts>
     {graphReaders}
-    {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : <SidebarProvider className="gitspace-shell" persist={false} width="19rem">
+    {/* Settings covers the frame, which stays mounted and quiet under it, as a hidden pane does. */}
+    <PaneContext.Provider value={fullPage ? COVERED_FRAME : null}><RegionShown.Provider value={!fullPage}><SidebarProvider className={fullPage ? 'hidden' : 'gitspace-shell'} inert={fullPage} shortcut={fullPage ? null : undefined} persist={false} width="19rem">
       <ChatterVolumesProvider projectIds={sidebarProjects.map((project) => project.id)}>
       <AppSidebar {...(live ?? globalSidebar)} view={frameView} onView={navigate} selected={(route === 'agent' || route === 'board') && projectId ? { projectId, workspaceId } : null} projects={sidebarProjects} machines={(machineValues ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} onSelectProject={(id) => selectInspection(id, null)} onSelectWorkspace={(workspace) => selectInspection(workspace.projectId, workspace.id)} onOpenCommandK={() => setCommandKOpen(true)} onOpenSettings={(page) => navigateProductUrl(settingsUrl(page ?? 'profile'))}
         releasePendingSpaceId={releasePendingSpaceId}
@@ -652,8 +656,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
       {/* The whole board leaves no room beside it: the page shows only with a workspace open beside the board. */}
       <SidebarInset className={`min-w-0 overflow-hidden ${route === 'board' && !projectId ? 'hidden' : ''}`}>
         {!live ? <SidebarInsetTopbar><nav aria-label="Location" className="min-w-0"><span aria-current="page" className="truncate text-body font-medium">{frameView === 'agent' || frameView === 'board' ? projectValues.find((project) => project.id === projectId)?.name ?? 'Your account' : PRODUCT_ROUTE_LABELS[frameView]}</span></nav></SidebarInsetTopbar> : null}
-        {children}
-        {lfsTransition.dialog}
+        <KeptWorkspaces />
+        {fullPage ? null : <>{children}{lfsTransition.dialog}</>}
       </SidebarInset>
       <CreateWorkspaceDialog key={newWorkspaceRequest ? `${newWorkspaceRequest.projectId}:${newWorkspaceRequest.phase ?? 'plan'}:${newWorkspaceRequest.sourceKind ?? 'base'}:${newWorkspaceRequest.sourceRef ?? ''}:${newWorkspaceRequest.contextChoice ?? 'none'}` : 'closed'} projectId={newWorkspaceRequest?.projectId ?? null} initialPhase={newWorkspaceRequest?.phase} initialSourceKind={newWorkspaceRequest?.sourceKind} initialSourceRef={newWorkspaceRequest?.sourceRef} initialContextChoice={newWorkspaceRequest?.contextChoice} repositories={projectValues.find((project) => project.id === newWorkspaceRequest?.projectId)?.repositories} workspaces={sidebarProjects.flatMap((project) => project.workspaces.map((workspace) => ({ ...workspace, ...(sidebarWorkspaceSummary(workspace) ?? { holder: { kind: 'unknown' as const } }), phase: workspace.definition?.phase ?? null })))} pending={createPending} error={createError} onOpenChange={(open) => { if (!open && !createPendingRef.current) { setNewWorkspaceRequest(null); setCreateError(null); } }} onSubmit={async (input) => {
         if (createPendingRef.current) return;
@@ -663,7 +667,8 @@ function AccountFrame({ children }: { children: ReactNode }) {
         finally { createPendingRef.current = false; setCreatePending(false); }
       }} />
       <GhostLayer onOpenWorkspace={selectInspection} />
-    </SidebarProvider>}
+    </SidebarProvider></RegionShown.Provider></PaneContext.Provider>
+    {fullPage ? <div className="gitspace-shell flex">{children}{lfsTransition.dialog}</div> : null}
     <CommandKModal
       open={commandKOpen}
       onClose={() => setCommandKOpen(false)}
@@ -680,25 +685,41 @@ function AccountFrame({ children }: { children: ReactNode }) {
 
 const noopSetSidebar: NonNullable<ContextType<typeof AccountSidebarContext>> = () => {};
 
-function LiveWorkspace() {
-  const location = useProductLocation();
+/** Whether the project directory lists `projectId`. A workspace opens at once: the directory, when it arrives, only says
+ * whether its project exists. */
+function useProjectListing(projectId: string) {
   const projects = useAccountProjects();
-  const projectId = location.searchParams.get('project') ?? '';
-  const workspaceId = location.searchParams.get('workspace');
-  const projectValues = useRetainedQueryValue(projects, 'projects');
-  useOriginCheck(projectValues?.find((project) => project.id === projectId) ?? null);
-  if (!projectId) return <AccountWork />;
-  if (!projectValues && projects.state === 'failure') return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(projects.error, 'Load project directory')} action={<Button variant="ghost" onClick={() => void projects.refetch()}>Retry</Button>} /></PageCanvas>;
-  // The workspace opens at once; the directory, when it arrives, only says whether the project exists.
-  if (projectValues && !projectValues.some((project) => project.id === projectId)) return <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas>;
-  return <WorkspacePanes projectId={projectId} workspaceId={workspaceId === projectId ? null : workspaceId} search={location.search} />;
+  const listed = useRetainedQueryValue(projects, 'projects');
+  const project = listed?.find((candidate) => candidate.id === projectId) ?? null;
+  const failure = !listed && projects.state === 'failure' ? projects.error : null;
+  return { project, failure, missing: listed !== undefined && project === null, refetch: projects.refetch };
 }
 
-/** The workspace on screen, over the last ones visited: those stay mounted, hidden and quiet (`pane.ts`), so going back
- * to one shows it as it was left. One archived or deleted meanwhile is dropped. */
-function WorkspacePanes({ projectId, workspaceId, search }: { projectId: string; workspaceId: string | null; search: string }) {
+/** What the page shows for an address in a project: nothing over the workspace itself (`KeptWorkspaces`). */
+function LiveWorkspace() {
+  const projectId = useProductLocation().searchParams.get('project') ?? '';
+  const { project, failure, missing, refetch } = useProjectListing(projectId);
+  useOriginCheck(project);
+  if (!projectId) return <AccountWork />;
+  if (failure) return <PageCanvas><EmptyState title="Project directory unavailable" description={rpcErrorMessage(failure, 'Load project directory')} action={<Button variant="ghost" onClick={() => void refetch()}>Retry</Button>} /></PageCanvas>;
+  return missing ? <PageCanvas><EmptyState title="Project not found" description="Choose another project from the sidebar." /></PageCanvas> : null;
+}
+
+/** The workspace the address opens, over the last ones visited: those stay mounted, hidden and quiet (`pane.ts`), so going
+ * back to one shows it as it was left, also from Settings and the account's other pages. One archived or deleted meanwhile
+ * is dropped. */
+function KeptWorkspaces() {
+  const location = useProductLocation();
   const account = useContext(AccountDirectoryContext);
-  const panes = useKeptPanes({ projectId, workspaceId }, (pane) => {
+  const settings = useRetainedQueryValue(useAccountSettings(), 'account-settings');
+  const projectId = location.searchParams.get('project') ?? '';
+  const named = location.searchParams.get('workspace');
+  const workspaceId = named === projectId ? null : named;
+  const { failure, missing } = useProjectListing(projectId);
+  const route = productRouteFromLocation(location);
+  const open = projectId !== '' && (route === 'agent' || route === 'board') && failure === null && !missing
+    && location.searchParams.get('mode') !== 'onboarding' && settings?.onboardingComplete !== false;
+  const panes = useKeptPanes(open ? { projectId, workspaceId } : null, (pane) => {
     const project = account?.projects.find((candidate) => candidate.id === pane.projectId);
     if (account && !account.loading && (!project || project.lifecycle === 'archived' || project.lifecycle === 'deleting')) return true;
     const listed = account?.directory[pane.projectId];
@@ -706,8 +727,8 @@ function WorkspacePanes({ projectId, workspaceId, search }: { projectId: string;
     const workspace = listed.workspaces.find((candidate) => candidate.id === pane.workspaceId);
     return !workspace || workspace.closedAt !== null;
   });
-  const shown = sessionKey(projectId, workspaceId);
-  return panes.map((pane) => <WorkspacePane key={pane.key} projectId={pane.projectId} workspaceId={pane.workspaceId} search={pane.key === shown ? search : null} />);
+  const shown = open ? sessionKey(projectId, workspaceId) : null;
+  return panes.map((pane) => <WorkspacePane key={pane.key} projectId={pane.projectId} workspaceId={pane.workspaceId} search={pane.key === shown ? location.search : null} />);
 }
 
 /** One workspace's view; `search` is the address bar's query while it is on screen, null while it is hidden. */
@@ -1664,7 +1685,10 @@ function AccountWork() {
   const viewer = useViewer();
   const joinable = useAccountDirectorySnapshot().value?.joinable ?? [];
   if (!account || !actions) throw new Error('Account work pages require the account directory and actions');
-  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={actions} operations={operations}
+  // New project is offered once the viewer is known to be allowed one.
+  const { onCreateProject, ...work } = actions;
+  const createsProjects = viewer !== null && whyAccount(viewer.accountRole, 'account.team') === null;
+  return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={createsProjects ? { ...work, onCreateProject } : work} operations={operations}
     joinable={viewer ? { projects: joinable, accountRole: viewer.accountRole, onJoin: projectMembersApi.join } : undefined} />;
 }
 

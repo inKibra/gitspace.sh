@@ -12,7 +12,7 @@ import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import type * as Device from './device.js';
 import { LiveApp } from './LiveApp.js';
 import { liveNotices } from './live-notices.js';
-import { navigateProductUrl, selectInspection } from './routes.js';
+import { navigateProductUrl, selectInspection, setProductRoute } from './routes.js';
 
 type Answer = { status: 'ok'; value: unknown } | { status: 'error'; error: unknown };
 type Procedure = ((input: unknown) => Promise<Answer>) & { path: string };
@@ -109,11 +109,11 @@ async function go(id: string, link: Record<string, string> = {}): Promise<void> 
   await vi.waitFor(() => expect(pane(id)?.textContent).toContain(`Reply in ${id}`), { timeout: 20_000 });
 }
 /** The cloud changed a workspace's runtime and said so. */
-async function change(id: string, documents: RuntimeSnapshot['documents']): Promise<void> {
+async function change(id: string, documents: RuntimeSnapshot['documents'], conversations?: RuntimeSnapshot['conversations']): Promise<void> {
   const before = runtimes.get(id);
   if (!before) throw new Error(`No runtime ${id}`);
   const cursor = before.cursor + 1;
-  runtimes.set(id, { ...before, cursor, documents });
+  runtimes.set(id, { ...before, cursor, documents, conversations: conversations ?? before.conversations });
   await act(async () => liveNotices.receive({ project: project.id, workspace: id, resource: 'runtime', version: cursor }));
   await vi.waitFor(() => expect(reads('runtime.watch', id).at(-1)?.input.after).toBe(cursor - 1));
 }
@@ -141,6 +141,13 @@ beforeEach(async () => {
   await act(async () => root.render(<LiveApp />));
   await vi.waitFor(() => expect(pane('oven')?.textContent).toContain('Reply in oven'), { timeout: 20_000 });
 });
+/** Loads the page again at `address`, with the answers set since. */
+async function reopen(address: string): Promise<void> {
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  window.history.replaceState(null, '', address);
+  await act(async () => root.render(<LiveApp />));
+}
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
@@ -162,6 +169,54 @@ it('shows a kept workspace again as it was left: the same page, its Inspector op
   expect(pane('oven')?.querySelector('[data-virtual-transcript]')).toBe(transcript);
   expect(pane('oven')?.querySelector('aside[aria-label="Inspector"]')).toBe(inspector);
   expect({ whole: wholeReads('oven'), pages: pages('oven').length }).toEqual(before);
+});
+
+it('keeps the workspace through Settings and the account’s other pages, quiet under them', async () => {
+  await act(async () => pane('oven')?.querySelector<HTMLButtonElement>('button[aria-label="Open Inspector"]')?.click());
+  const left = pane('oven');
+  const before = { whole: wholeReads('oven'), pages: pages('oven').length };
+  for (const route of ['settings', 'projects', 'machines'] as const) {
+    await act(async () => navigateProductUrl(setProductRoute(new URL('/', window.location.origin), route)));
+    expect([pane('oven')?.className, pane('oven')?.inert]).toEqual(['hidden', true]);
+    await go('oven');
+    expect(pane('oven')).toBe(left);
+    expect(pane('oven')?.querySelector('aside[aria-label="Inspector"]')).toBeTruthy();
+  }
+  expect({ whole: wholeReads('oven'), pages: pages('oven').length }).toEqual(before);
+});
+
+it('shows an agent’s next failure after one was dismissed, though it says the same and the run between was never seen', async () => {
+  const fail = (id: string, reply: string) => change(id, {}, [{ id: `${id}-main`, parentId: null, title: 'Workspace agent', status: 'failed', error: 'The provider refused the request (HTTP 401).', messages: [{ id: reply, role: 'assistant', content: [], createdAt: stamp }] }]);
+  const dismiss = () => act(async () => container.querySelector<HTMLButtonElement>('section[aria-label="Notifications"] button[aria-label="Dismiss"]')?.click());
+  await go('till');
+  await go('oven');
+  for (const id of ['oven', 'till']) await fail(id, 'first');
+  await vi.waitFor(() => expect(toasts()).toContain('HTTP 401'));
+  await dismiss();
+  expect(toasts()).not.toContain('HTTP 401');
+  await go('till');
+  expect(toasts()).toContain('HTTP 401');
+  await go('oven');
+  expect(toasts()).not.toContain('HTTP 401');
+  await fail('oven', 'second');
+  await vi.waitFor(() => expect(toasts()).toContain('HTTP 401'));
+});
+
+it.each([['member', false], ['owner', true]] as const)('offers New project to a person who may create one: a team %s', async (accountRole, offered) => {
+  const user = { version: 1, revision: 2, onboardingComplete: true, profile: { displayName: 'Maya', handle: 'maya' }, git: { authorName: '', authorEmail: '' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'browser' };
+  rpc.answers.set('settings.state', () => ({ user, runtime: { generation: 1, content: '', checksum: '', updatedAt: stamp, updatedBy: 'browser' }, git: null, accountId: 'maya', principalId: 'mina', accountRole }));
+  await reopen('/projects');
+  await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toContain('Projects'));
+  const offers = () => [...container.querySelectorAll('button')].some((button) => button.textContent === 'New project');
+  if (offered) await vi.waitFor(() => expect(offers()).toBe(true));
+  else expect(offers()).toBe(false);
+});
+
+it('gives Starred and Recent their own height in the sidebar, which the projects below never squeeze', async () => {
+  rpc.answers.set('people.stars', () => ({ workspaceIds: ['oven', 'till'] }));
+  await reopen(`/?project=${project.id}&workspace=oven`);
+  await vi.waitFor(() => expect(container.querySelector('[data-sidebar-sticky-shortcuts]')?.textContent).toContain('Workspace till'));
+  expect(container.querySelector('[data-sidebar-sticky-shortcuts]')?.classList).toContain('shrink-0');
 });
 
 it('keeps a hidden workspace current and quiet: its toast waits for it, and the address bar’s message is not its own', async () => {

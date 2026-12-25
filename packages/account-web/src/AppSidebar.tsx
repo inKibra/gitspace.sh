@@ -48,6 +48,7 @@ import type { ProjectGraph } from './sidebar/project-graph.js';
 import { baseResetPosition, stackPosition } from './sidebar/StackChain.js';
 import { headRefusal, phaseRefusal, pickRefusal, type PickKind } from './sidebar/stack-rules.js';
 import { StackToasts, useStackToast } from './sidebar/stack-toast.js';
+import { usePaneActive } from './pane.js';
 import { FilterBar } from './sidebar/FilterBar.js';
 import { GROUP_BYS, listEntries, matches, readCollapsedGroups, readCollapsedStacks, relationsOf, restackItems, rowItem, runsOf, STATE_COLOR, storeCollapsedGroups, storeCollapsedStacks, type RowItem, type SidebarFilter, type SidebarGroupBy } from './sidebar/rows.js';
 import { HandleChips, useHandle } from './handle.js';
@@ -1016,8 +1017,10 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       if (source.stackedOn !== chosen.id) edit?.(source, { ...relationsOf(source), stackedOn: chosen.id }, `${source.name} on ${chosen.name}`);
     },
   };
+  // Settings covers the sidebar, which stays mounted: its keys are not the sidebar's.
+  const onScreen = usePaneActive();
   useEffect(() => {
-    if (!mode) return;
+    if (!mode || !onScreen) return;
     const key = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') leave();
       // Enter applies the draft; it does not also click the focused row.
@@ -1036,6 +1039,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   useEffect(() => { if (!isResizing && width !== wanted) queueMicrotask(() => setWidth(wanted)); });
   // B opens and folds the board; on the board, Escape outside the workspace closes the workspace beside it.
   useEffect(() => {
+    if (!onScreen) return;
     const key = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || mode) return;
       const target = event.target;
@@ -1115,7 +1119,8 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
       : <>
         <SidebarContent data-return-scroll="sidebar">
           {filters}
-          {(starredItems.length > 0 || recentItems.length > 0) ? <div data-sidebar-sticky-shortcuts className="sticky top-0 z-20 max-h-[38vh] overflow-y-auto border-b border-border bg-background pb-1.5 shadow-[0_6px_14px_-6px_rgba(0,0,0,0.45)]">
+          {/* A short window has no room to hold these above the projects: they scroll away with the filters. */}
+          {(starredItems.length > 0 || recentItems.length > 0) ? <div data-sidebar-sticky-shortcuts className="sticky top-0 z-20 max-h-[38vh] shrink-0 overflow-y-auto border-b border-border bg-background pb-1.5 shadow-[0_6px_14px_-6px_rgba(0,0,0,0.45)] [@media(max-height:600px)]:static [@media(max-height:600px)]:max-h-none">
           {starredItems.length > 0 ? <SidebarGroup collapsible>
             <SidebarGroupLabel>Starred</SidebarGroupLabel>
             <ul className="flex flex-col gap-0.5 px-1">

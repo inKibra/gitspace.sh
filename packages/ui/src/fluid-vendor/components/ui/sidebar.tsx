@@ -13,6 +13,7 @@ import {
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { motion, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
+import { useRegionOpen } from "@/lib/region-context";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { useSurface, SurfaceProvider } from "@/lib/surface-context";
 import { surfaceClasses } from "@/lib/surface-classes";
@@ -212,6 +213,7 @@ const Sidebar = forwardRef<HTMLDivElement, SidebarProps>(
     ref
   ) => {
     const { isMobile, openMobile, setOpenMobile, width, registerSide } = useSidebar();
+    const sheetOpen = useRegionOpen(openMobile, setOpenMobile);
 
     // The provider mirrors the side into the default shortcut ("[" / "]")
     // and the rail handle.
@@ -255,7 +257,7 @@ const Sidebar = forwardRef<HTMLDivElement, SidebarProps>(
     return (
       <>
         {isMobile && (
-          <SidebarSheet side={side} open={openMobile} onClose={() => setOpenMobile(false)}>
+          <SidebarSheet side={side} open={sheetOpen} onClose={() => setOpenMobile(false)}>
             {children}
           </SidebarSheet>
         )}
