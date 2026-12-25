@@ -342,7 +342,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
       await runtime.wake();
       await runtime.harness.close(BACKGROUND_CONTEXT);
     });
-    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl }); };
+    const answer = async (questionId: string, choice: RuntimeLifecycleApprovalAnswer, lifecycleControl: boolean) => { await placement.runtimeAnswer({ ...identity, questionId, answer: choice }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: lifecycleControl, lifecycleControl, automationsRefusal: null }); };
     const questions = async () => RuntimeSnapshotSchema.parse(await (await placement.runtimeSnapshot(identity)).json()).questions;
     const audited = vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit');
     await answer('declined', 'not-now', false);
@@ -353,7 +353,7 @@ describe('cloud lifecycle inspection and explicit authorization', () => {
     expect((await placement.getLifecycleState(identity)).approvals).toMatchObject([{ scope, executionHash: hash, approvedBy: fixture.userId }]);
     expect((await questions()).map(question => question.answer)).toEqual(['not-now', scope, null]);
     // The approver of a lifecycle run and the person who decides a plan are each recorded; declining a run is not.
-    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: true, lifecycleControl: true });
+    await placement.runtimeAnswer({ ...identity, questionId: 'plan', answer: { approved: false, note: 'Pin the lockfile first.' } }, { deviceId: fixture.deviceId, principalId: fixture.userId, kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal: null });
     await vi.waitFor(() => expect(audited.mock.calls.map(([change]) => change).filter(change => change.action.startsWith('approval.')).map(change => [change.action, change.actor, change.detail])).toEqual([
       ['approval.lifecycle', fixture.userId, { executions: [hash], scope, workspace: expect.any(String) }],
       ['approval.plan', fixture.userId, { question: 'plan', decision: 'rejected', workspace: expect.any(String) }],
@@ -2634,6 +2634,40 @@ describe('project actions by project role', () => {
     expect((await call(lead, 'runtime.session', intoShip)).text).toContain('reached the session');
     expect((await call(admin, 'runtime.session', intoShip)).text).toContain('reached the session');
     expect((await call(owner, 'runtime.session', intoShip)).text).toContain('reached the session');
+  });
+
+  it('lets a bot move or start work in Ship only as the one rule says: while someone who may ship holds the workspace', async () => {
+    const owner = await account(capabilities);
+    const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+    const [bot, lead] = await Promise.all([member([[projectId, 'lead']]), member([[projectId, 'lead']])]);
+    await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind='bot' WHERE principal_id=?", bot.principalId); });
+    invalidateDeviceAuthority();
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeSession').mockImplementation(() => Promise.reject(new Error('reached the session')));
+    const ship = ['runtime.session', { projectId, workspaceId: spaceId, command: { type: 'setWorkspacePhase', phase: 'ship' } }] as const;
+    const held = 'only while a project Lead, an Admin or an Owner holds it';
+    await hold(spaceId, [bot.principalId]);
+    expect((await call(bot, ...ship)).text).toContain(held);
+    expect(await call(bot, 'workspace.create', { projectId, name: 'Bake', branch: 'bake', phase: 'ship', sourceKind: 'base', sourceRef: '' })).toMatchObject({ status: 403, text: expect.stringContaining(held) });
+    await hold(spaceId, [lead.principalId]);
+    expect((await call(bot, ...ship)).text).toContain('reached the session');
+  });
+
+  it('takes the permission to enable automations to save one that is on, and only the one to propose them to save one that is off', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const [engineer, lead] = [await member([[projectId, 'engineer']]), await member([[projectId, 'lead']])];
+    const draft = { name: 'Audit', trigger: { kind: 'manual' }, conditions: [], action: { kind: 'messageProjectAgent', instruction: 'Audit.' }, enabled: true };
+    const refused = refusal(`Your project role in ${name(projectId)} (Engineer) can't enable automations`);
+    expect(await call(engineer, 'automations.create', { projectId, draft })).toEqual(refused);
+    const saved = await call(engineer, 'automations.create', { projectId, draft: { ...draft, enabled: false } });
+    expect(saved.status, saved.text).toBe(200);
+    const [stored] = (await env.PROJECT_AUTOMATIONS.getByName(`${env.ACCOUNT_ID}:${projectId}`).list(projectId)).automations.filter((automation) => automation.name === 'Audit');
+    expect(stored?.enabled).toBe(false);
+    const update = { projectId, automationId: stored?.id, draft };
+    expect(await call(engineer, 'automations.update', update)).toEqual(refused);
+    expect((await call(lead, 'automations.update', update)).status).toBe(200);
+    // One that runs is not changed by someone who could not have switched it on.
+    expect(await call(engineer, 'automations.update', { ...update, draft: { ...draft, action: { kind: 'messageProjectAgent', instruction: 'Audit it all.' } } })).toEqual(refused);
   });
 
   it('names the person who sent a prompt and, for an API client, the client by its device label', async () => {

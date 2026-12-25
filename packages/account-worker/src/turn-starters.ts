@@ -1,8 +1,10 @@
 // Who started each turn of a workspace and every prompt it took (TEAMS-DESIGN §4, §6): a person's prompt starts a turn
 // or, as a steer, joins the running one. An agent acts as its turn's starter (`acting-person.ts`); a turn with no
 // starter (an automation's, the project agent's, a machine's, or one taken before starters were recorded) is the system's.
+import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
-import type { ProjectAction } from '@gitspace/protocol/teams';
+import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
+import type { AccountRole, ProjectAction } from '@gitspace/protocol/teams';
 import { RuntimeGitIdentitySchema, type RuntimeToolDispatch, type RuntimeTurnPerson } from '@gitspace/protocol-runtime';
 import type { WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { workspaceHolders, type ActingPerson } from './acting-person.js';
@@ -136,50 +138,62 @@ function gitSpaceIdentity(principalId: string, profile: { readonly displayName: 
   return { name, email: `${local}@users.${host}` };
 }
 
-/** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, an Admin may also move
- * into Ship, a person off the team nothing, a bot never ships on its own authority, anyone else what their project role allows. */
-export async function principalRefusal(env: Env, principalId: string, projectId: string, action: ProjectAction): Promise<string | null> {
-  if (principalId === env.ACCOUNT_ID) return null;
+/** What `principalId` is on the team; null once they left it. */
+async function teamMember(env: Env, principalId: string): Promise<{ kind: 'person' | 'bot'; accountRole: AccountRole } | null> {
+  if (principalId === env.ACCOUNT_ID) return { kind: 'person', accountRole: 'owner' };
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
   const principal = view.registry?.principals?.find(record => record.principalId === principalId);
-  if (!principal || principal.status === 'removed') return 'The person who started this turn is no longer on the team';
-  if (action === 'phase.ship' && principal.kind === 'bot') return 'Bots can only move a workspace into Ship while a project Lead or Admin holds the handle';
-  const accountRole = principal.accountRole ?? 'owner';
-  if (accountRole === 'owner') return null;
-  if (action === 'phase.ship' && accountRole === 'admin') return null;
-  return projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess({ principalId, accountRole }, projectId), action);
+  return !principal || principal.status === 'removed' ? null : { kind: principal.kind === 'bot' ? 'bot' : 'person', accountRole: principal.accountRole ?? 'owner' };
 }
 
-/** Whether `principalId` is registered as a bot principal on this account. */
-export async function isBotPrincipal(env: Env, principalId: string): Promise<boolean> {
-  if (principalId === env.ACCOUNT_ID) return false;
-  const view = await deviceAuthority(env).current();
-  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-  return view.registry?.principals?.find(record => record.principalId === principalId)?.kind === 'bot';
+const LEFT_TEAM = 'The person who started this turn is no longer on the team';
+
+/** Why `principalId` may not do `action` in the project, or null: an Owner may do everything, a person off the team
+ * nothing, anyone else what their project role allows. A phase move is `phaseRefusal`'s. */
+export async function principalRefusal(env: Env, principalId: string, projectId: string, action: Exclude<ProjectAction, `phase.${WorkspacePhase}`>): Promise<string | null> {
+  const member = await teamMember(env, principalId);
+  if (member === null) return LEFT_TEAM;
+  if (member.accountRole === 'owner') return null;
+  return projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess({ principalId, accountRole: member.accountRole }, projectId), action);
 }
 
-export const SHIP_BOT_REFUSAL = 'Only a project Lead or Admin can move a workspace into Ship, and bots can only do so while a Lead or Admin holds the handle.';
+export const SHIP_HOLDER_REFUSAL = 'A bot or an automation’s turn moves a workspace into Ship only while a project Lead, an Admin or an Owner holds it';
 
-/** Null when at least one active human handle holder on `workspaceId` is a project Lead, Admin, or Owner (may move into
- * Ship in `projectId`); else `SHIP_BOT_REFUSAL`. Bots holding a handle never satisfy this check. */
-export async function shipHolderRefusal(env: Env, projectId: string, workspaceId: string): Promise<string | null> {
-  const holders = await workspaceHolders(env, workspaceId);
-  if (holders.length === 0) return SHIP_BOT_REFUSAL;
-  const view = await deviceAuthority(env).current();
-  if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
-  const principals = view.registry?.principals ?? [];
-  const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
-  for (const holderId of holders) {
-    if (holderId === env.ACCOUNT_ID) return null;
-    const principal = principals.find(record => record.principalId === holderId);
-    if (!principal || principal.status === 'removed' || principal.kind !== 'person') continue;
-    const accountRole = principal.accountRole ?? 'owner';
-    if (accountRole === 'owner' || accountRole === 'admin') return null;
-    const access = await index.projectAccess({ principalId: holderId, accountRole }, projectId);
-    if (access.status === 'member' && projectRefusal(access, 'phase.ship') === null) return null;
+/** A move of a workspace into `phase`, or the start of one there. `by`: a person or bot, themselves or through the turn
+ * they started; `system`, a turn no person started; `automation`, an automation, script or Space API acting without a
+ * turn. `workspaceId`: the workspace moved, or the one whose agent starts another; null when neither is there. */
+export interface PhaseMove {
+  projectId: string;
+  phase: WorkspacePhase;
+  by: { principalId: string } | 'system' | 'automation';
+  workspaceId: string | null;
+}
+
+/**
+ * Why a phase move is refused, or null: the one rule every way into a phase asks. Into Ship go Owners, Admins and
+ * project roles that may (Lead by default), and with them the turns they start; a bot, or a turn no person started,
+ * while one of those people holds the workspace; an automation never. Any other phase takes a person's or bot's project
+ * role, and is open to the system.
+ */
+export async function phaseRefusal(env: Env, move: PhaseMove): Promise<string | null> {
+  const { projectId, phase, by } = move, ship = phase === 'ship';
+  if (by === 'automation') return ship ? AUTOMATION_SHIP_REFUSAL : null;
+  if (by === 'system') return ship ? shipHolderRefusal(env, move) : null;
+  const member = await teamMember(env, by.principalId);
+  if (member === null) return LEFT_TEAM;
+  if (ship && member.kind === 'bot') return shipHolderRefusal(env, move);
+  if (member.accountRole === 'owner' || (ship && member.accountRole === 'admin')) return null;
+  return projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess({ principalId: by.principalId, accountRole: member.accountRole }, projectId), `phase.${phase}`);
+}
+
+/** Null while a person who may move the workspace into Ship holds it; a bot holding it counts for nothing. */
+async function shipHolderRefusal(env: Env, { projectId, workspaceId }: PhaseMove): Promise<string | null> {
+  for (const holder of workspaceId === null ? [] : await workspaceHolders(env, workspaceId)) {
+    const member = await teamMember(env, holder);
+    if (member?.kind === 'person' && await phaseRefusal(env, { projectId, phase: 'ship', by: { principalId: holder }, workspaceId }) === null) return null;
   }
-  return SHIP_BOT_REFUSAL;
+  return SHIP_HOLDER_REFUSAL;
 }
 
 /** Appends a prompt's or phase move's row, best effort (Q-A6): a failed append is tried again, and a last failure is

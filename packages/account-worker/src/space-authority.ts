@@ -1459,8 +1459,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
    * lifecycle control, before the card records the answer and the agent hears it. Approving the batch card of the project
    * agent or a stack's head (`project-answers.ts`) sends each of its answers, as that agent's for this person, before the
    * card records the decision; that agent hears each answer's outcome. Only an open question takes an answer. A
-   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6). */
-  async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean }) {
+   * lifecycle approval and a decided plan write their approver's audit row (best effort, Q-A6). `automationsRefusal`:
+   * why the person may not switch an automation on, which approving its card does. */
+  async runtimeAnswer(raw: unknown, actor: { deviceId: string; principalId: string; kind: LifecycleActor['kind']; canApprove: boolean; lifecycleControl: boolean; automationsRefusal: string | null }) {
     const input = RuntimeAnswerInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const asked = (await runtime.snapshot()).questions.find(item => item.id === input.questionId);
@@ -1530,6 +1531,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       const note = decision.data.note?.trim() || null;
       let replyText: string;
       if (decision.data.approved) {
+        if (actor.automationsRefusal !== null) throw new Error(actor.automationsRefusal);
         const outcome = await automations.approve({ projectId: payload.data.projectId, automationId: payload.data.automationId, revision: payload.data.revision, by: { principalId: actor.principalId, name: personName } });
         if (outcome.status !== 'ok') throw new Error('Automation proposal could not be approved (it may have been superseded)');
         replyText = `Codemode automation "${payload.data.name}" approved and switched on by ${personName}.${note ? ` Note: ${note}` : ''}`;

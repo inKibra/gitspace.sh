@@ -16,7 +16,7 @@ import { handleRefusal, requireVisibleWorkspace } from './runtime-access.js';
 import { SESSION_COMMAND_CLASS, type ProjectAction } from '@gitspace/protocol/teams';
 import type { ProjectViewer } from './project-authority.js';
 import { observeRuntimeRequest } from './account-runtime-control.js';
-import { isBotPrincipal, shipHolderRefusal } from './turn-starters.js';
+import { phaseRefusal } from './turn-starters.js';
 import { clientLabel, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -94,6 +94,7 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
         deviceId, principalId, kind: device.kind,
         canApprove: deviceHasCapability(device, 'operator.decide') && deviceCanAdminister(device, 'account.admin') && refusal('phase.code') === null,
         lifecycleControl: deviceCanAdminister(device, 'lifecycle.control') && refusal('environment.approve') === null,
+        automationsRefusal: refusal('automations.enable'),
       }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'answer cloud conversation', message: message(error) })); }
   }));
@@ -102,24 +103,17 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
       const command = input.command, gate = SESSION_COMMAND_CLASS[command.type];
       const { authority, device, refusal } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, gate === 'read' ? 'rpc.read' : 'session.prompt', currentDevice);
       if ((gate === 'phase' || gate === 'settings' || gate === 'instructions') && !deviceCanAdminister(device, 'account.admin')) throw new Error('This session command requires team administration');
-      // A phase move needs its target phase; the project's Instructions are the environment's; agents, settings and
-      // inference are the project's settings; comments are the commenting role's.
-      const action: ProjectAction | null = gate === 'read' ? null
-        : command.type === 'setWorkspacePhase' ? `phase.${command.phase}`
-          : gate === 'instructions' ? 'environment.approve'
-            : gate === 'settings' ? 'project.settings'
-              : gate === 'comment' ? 'chatter.post' : 'workspace.claim';
-      const shipping = command.type === 'setWorkspacePhase' && command.phase === 'ship';
-      if (shipping && await isBotPrincipal(env, principalId)) {
-        const botRefused = await shipHolderRefusal(env, input.projectId, input.workspaceId);
-        if (botRefused !== null) throw new Error(botRefused);
-      } else {
-        const adminShips = shipping && (viewer.accountRole === 'owner' || viewer.accountRole === 'admin');
-        const refused = action === null || adminShips ? null : refusal(action);
-        if (refused !== null) throw new Error(refused);
-      }
+      // A phase move has its own rule (`phaseRefusal`); the project's Instructions are the environment's; agents, settings
+      // and inference are the project's settings; comments are the commenting role's.
+      const action: ProjectAction | null = gate === 'read' || command.type === 'setWorkspacePhase' ? null
+        : gate === 'instructions' ? 'environment.approve'
+          : gate === 'settings' ? 'project.settings'
+            : gate === 'comment' ? 'chatter.post' : 'workspace.claim';
+      const refused = command.type === 'setWorkspacePhase' ? await phaseRefusal(env, { projectId: input.projectId, phase: command.phase, by: { principalId }, workspaceId: input.workspaceId })
+        : action === null ? null : refusal(action);
+      if (refused !== null) throw new Error(refused);
       // Driving needs the handle; a phase move needs it unless the role assigns holders (carried Q3), or an Admin/Owner moves to Ship.
-      const bypassHandleForAdminShip = shipping && (viewer.accountRole === 'owner' || viewer.accountRole === 'admin');
+      const bypassHandleForAdminShip = command.type === 'setWorkspacePhase' && command.phase === 'ship' && (viewer.accountRole === 'owner' || viewer.accountRole === 'admin');
       if (gate === 'drive' || (gate === 'phase' && !bypassHandleForAdminShip && refusal('workspace.assign') !== null)) {
         const unheld = await handleRefusal(env, userId, viewer, input.workspaceId);
         if (unheld !== null) throw new Error(unheld);

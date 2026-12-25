@@ -66,7 +66,8 @@ import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
-import { appendAuditBestEffort } from './turn-starters.js';
+import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
+import { appendAuditBestEffort, phaseRefusal } from './turn-starters.js';
 import { scopedDeviceRefusal, scopedProcedure } from './scoped-device.js';
 import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
@@ -797,7 +798,7 @@ async function projectRoleRefusal(env: Env, userId: string, items: readonly { pa
     if (!isGitSpaceProcedurePath(item.path) || teamReaches(item.path, item.input, viewer.accountRole)) return [];
     const actions = projectActionsFor(item.path, item.input);
     if (actions.length === 0) return [];
-    return [{ actions, ...namedTargets(item.input) }];
+    return [{ path: item.path, actions, ...namedTargets(item.input) }];
   });
   if (calls.length === 0) return null;
   const index = accountObject(env.USER_PROJECTS, userId);
@@ -809,7 +810,14 @@ async function projectRoleRefusal(env: Env, userId: string, items: readonly { pa
       const held = access.get(projectId);
       if (held?.status !== 'member') continue;
       for (const action of call.actions) {
-        if (action === 'phase.ship' && caller.bot) return { code: 'PROJECT_ROLE_FORBIDDEN', message: 'Only a project Lead or Admin can move a workspace into Ship, and bots can only do so while a Lead or Admin holds the handle.' };
+        if (call.path === 'workspace.create' && action.startsWith('phase.')) {
+          const phase = WorkspacePhaseSchema.parse(action.slice('phase.'.length));
+          const why = await phaseRefusal(env, { projectId, phase, by: { principalId: caller.principalId }, workspaceId: null });
+          if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };
+          continue;
+        }
+        // Approving a Review Guide takes who may move the work into Ship, never a bot.
+        if (action === 'phase.ship' && caller.bot) return { code: 'PROJECT_ROLE_FORBIDDEN', message: 'A bot can’t approve a Review Guide: a person who may move the workspace into Ship does' };
         if (action === 'phase.ship' && caller.accountRole === 'admin') continue;
         const why = projectRefusal(held, action);
         if (why !== null) return { code: 'PROJECT_ROLE_FORBIDDEN', message: why };

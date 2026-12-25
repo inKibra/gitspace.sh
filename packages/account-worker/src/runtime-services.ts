@@ -15,6 +15,7 @@ import { readWorkspaceMetadata } from './workspace-metadata.js';
 import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
+import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { RuntimeAgentLifecycleRunArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeLifecycleDispatchArgumentsSchema, RuntimeEnvironmentArgumentsSchema, RuntimeMachinesArgumentsSchema, RuntimeSpaceArtifactsArgumentsSchema, RuntimeDriveTransferStoredSchema, RuntimeSpacePhaseArgumentsSchema, RuntimeReadArgumentsSchema, RuntimeWriteArgumentsSchema, RuntimeEditArgumentsSchema, RuntimeChatterPostArgumentsSchema, RuntimeChatterReadArgumentsSchema, RuntimeChatterTopicArgumentsSchema, RuntimeSlackPostArgumentsSchema, RuntimeGhostAskArgumentsSchema, RuntimeHistoryReadArgumentsSchema, RuntimeHistorySearchArgumentsSchema, RuntimeWebFetchArgumentsSchema, RuntimeWebSearchArgumentsSchema, GHOST_AGENT_LIVE_MAX } from '@gitspace/protocol-runtime';
 import type { GhostAgentRequest } from './ghost.js';
 import { fetchWeb, renderWebFetchPage, windowWebFetchPage } from 'agents/webfetch';
@@ -51,11 +52,11 @@ import { PROCESS_CONTROL_UNADMITTED, PROCESS_MACHINE_DETACHED, RuntimeBlocksArgu
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { mintServiceToken, sha256Hex } from './service-tokens.js';
 import { changeAgentWorkspace, claimFreeWorkspaceHandle, setCloudWorkspacePhase } from './cloud-workspace-lifecycle.js';
-import { appendAuditBestEffort, principalRefusal, shipHolderRefusal, turnCommitCredits } from './turn-starters.js';
+import { appendAuditBestEffort, phaseRefusal, principalRefusal, turnCommitCredits } from './turn-starters.js';
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, defaultMachines, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
+import { actingFor, defaultMachines, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -956,6 +957,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       tokens: Math.ceil((text?.length ?? 0) / 4), fullTokens: Math.ceil(hearing.fullCharacters / 4),
     };
   }
+  /** Refuses a turn that may not move this workspace into `phase`, or start another there (`phaseRefusal`): the agent
+   * acts as whoever started its turn, else as the system. Answers who that is. */
+  async function admitPhase(conversationId: string, phase: WorkspacePhase): Promise<ActingPerson> {
+    const starter = await actingFor(ctx.storage, conversationId);
+    const refused = await phaseRefusal(env, { projectId: identity.projectId, phase, by: starter.system ? 'system' : starter, workspaceId: identity.workspaceId });
+    if (refused !== null) throw new Error(starter.system ? refused : `This turn moves as the person who started it. ${refused}`);
+    return starter;
+  }
   /** The storage key marking that `conversationId` submitted an approved script, so only such conversations read
    * decisions before each request. */
   const scriptSubmitterKey = (conversationId: string) => `script-submitter:${conversationId}`;
@@ -1378,6 +1387,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           }
           case 'unlink': return completed(input, { unlinked: await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).unlink({ projectId: identity.projectId, subject: args.subject }) });
           default: {
+            // A workspace created in a phase is moved into it.
+            if (args.method === 'create' && args.phase !== undefined) await admitPhase(input.conversationId, args.phase);
             const { recipient } = await callingHolder();
             return completed(input, await changeAgentWorkspace(env, identity, args, `conversation:${input.conversationId}`, recipient));
           }
@@ -1479,16 +1490,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'space_phase') {
         const parsedPhase = RuntimeSpacePhaseArgumentsSchema.parse(input.args).phase;
         const phase = parsedPhase === 'work' ? 'code' : parsedPhase;
-        // The agent moves as the person who started its turn, with their project role; a turn no person started is the
-        // system's, which may move it. Moving into Ship additionally requires a Lead or Admin to hold the handle, even
-        // for system/automation turns.
-        const starter = await actingFor(ctx.storage, input.conversationId);
-        if (phase === 'ship') {
-          const holderRefused = await shipHolderRefusal(env, identity.projectId, identity.workspaceId);
-          if (holderRefused !== null) throw new Error(holderRefused);
-        }
-        const refused = starter.system ? null : await principalRefusal(env, starter.principalId, identity.projectId, `phase.${phase}`);
-        if (refused !== null) throw new Error(`This turn moves as the person who started it. ${refused}`);
+        const starter = await admitPhase(input.conversationId, phase);
         const workspace = await setCloudWorkspacePhase(env, env.ACCOUNT_ID, identity, phase, undefined, { principalId: starter.principalId, via: starter.via, deviceId: starter.deviceId, requestId: starter.turnId });
         await options.runtime().session(input.conversationId, { type: 'setWorkspacePhase', phase });
         return completed(input, workspace);

@@ -30,6 +30,7 @@ import { workspaceAdmissions } from './admissions.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { ProjectSecretsDO } from '../src/project-secrets.js';
 import { actAs } from './principals.js';
+import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { inferenceKey } from '../src/acting-person.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { personalSkills, teamSkills } from '../src/user-skills.js';
@@ -577,40 +578,56 @@ test('an automation\'s turn moves the phase as the system, after a Designer\'s t
   audited.mockRestore();
 });
 
-test('an agent\'s space_phase only moves into Ship while a Lead or Admin holds the workspace handle', async () => {
+test('an agent moves into Ship as whoever started its turn; a bot\'s turn, or one nobody started, only while someone who may ship holds the workspace', async () => {
   const { identity, people } = await starterProject('starter-ship-gate');
-  await actAs('device-lead', 'principal-lead', 'member');
-  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: identity.projectId, principalId: 'principal-lead', roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-  await actAs('device-admin', 'principal-admin', 'admin');
-  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: identity.projectId, principalId: 'principal-admin', roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  for (const [principalId, accountRole, roleId] of [['principal-lead', 'member', 'lead'], ['principal-admin', 'admin', 'engineer'], ['principal-bot', 'member', 'engineer']] as const) {
+    await actAs(`device-${principalId}`, principalId, accountRole);
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: identity.projectId, principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  }
+  await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET kind='bot' WHERE principal_id='principal-bot'"); });
+  invalidateDeviceAuthority();
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`starter-ship-gate:${crypto.randomUUID()}`), async (instance, ctx) => {
     const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
     const { runtime, root, invoke, text } = await ownerFixture(instance, ctx, identity);
     const { run } = await workspaceAdmissions(ctx, identity);
+    const { workspaceId } = identity;
+    const turnOf = async (principalId: string) => {
+      const requestId = `turn-${crypto.randomUUID()}`;
+      await recordPrompt(ctx.storage, runtime, { requestId, text: 'Ship it', steer: false, actor: { principalId, via: null, deviceId: `device-${principalId}` }, ...identity }, () => run(String(root.id), requestId));
+    };
+    const refusedShip = async (why: string) => {
+      for (const [tool, args] of [['space_phase', { phase: 'ship' }], ['space_workspace', { method: 'create', name: 'Shipped child', branch: 'shipped-child', sourceKind: 'base', sourceRef: '', phase: 'ship' }]] as const) {
+        const attempt = await invoke(tool, args);
+        expect([tool, attempt.status], text(attempt)).toEqual([tool, 'failed']);
+        expect(text(attempt), tool).toContain(why);
+      }
+    };
+    const ships = async () => {
+      const attempt = await invoke('space_phase', { phase: 'ship' });
+      expect(attempt.status, text(attempt)).toBe('completed');
+      expect((await invoke('space_phase', { phase: 'code' })).status).toBe('completed');
+    };
+    const held = 'only while a project Lead, an Admin or an Owner holds it';
     try {
-      // 1. Free workspace (system/automation turn) — refused.
-      const freeAttempt = await invoke('space_phase', { phase: 'ship' });
-      expect(freeAttempt.status, text(freeAttempt)).toBe('failed');
-      expect(text(freeAttempt)).toContain('Lead or Admin');
-      // 2. Engineer holds handle — refused even when Engineer started the turn.
-      await index.claimHandle({ workspaceId: identity.workspaceId, principalId: people.engineer, via: 'claim' });
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-eng-ship', text: 'Ship it', steer: false, actor: { principalId: people.engineer, via: null, deviceId: `device-${people.engineer}` }, ...identity }, () => run(String(root.id), 'turn-eng-ship'));
-      const engAttempt = await invoke('space_phase', { phase: 'ship' });
-      expect(engAttempt.status, text(engAttempt)).toBe('failed');
-      expect(text(engAttempt)).toContain('Lead or Admin');
-      // 3. Lead takes handle and starts the turn — allowed!
-      await index.releaseHandle({ workspaceId: identity.workspaceId, principalId: people.engineer });
-      await index.assignHandle({ workspaceId: identity.workspaceId, principalId: 'principal-lead', by: env.ACCOUNT_ID });
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-lead-ship', text: 'Ship it', steer: false, actor: { principalId: 'principal-lead', via: null, deviceId: 'device-lead' }, ...identity }, () => run(String(root.id), 'turn-lead-ship'));
-      const leadAttempt = await invoke('space_phase', { phase: 'ship' });
-      expect(leadAttempt.status, text(leadAttempt)).toBe('completed');
-      // Reset back to review and verify Admin (even with Engineer project role) holding handle allows Ship!
-      await invoke('space_phase', { phase: 'review' });
-      await index.releaseHandle({ workspaceId: identity.workspaceId, principalId: 'principal-lead' });
-      await index.assignHandle({ workspaceId: identity.workspaceId, principalId: 'principal-admin', by: env.ACCOUNT_ID });
-      await recordPrompt(ctx.storage, runtime, { requestId: 'turn-admin-ship', text: 'Ship it', steer: false, actor: { principalId: 'principal-admin', via: null, deviceId: 'device-admin' }, ...identity }, () => run(String(root.id), 'turn-admin-ship'));
-      const adminAttempt = await invoke('space_phase', { phase: 'ship' });
-      expect(adminAttempt.status, text(adminAttempt)).toBe('completed');
+      // A turn nobody started, as an automation's is.
+      await refusedShip(held);
+      await index.assignHandle({ workspaceId, principalId: people.engineer, by: env.ACCOUNT_ID });
+      await refusedShip(held);
+      await index.assignHandle({ workspaceId, principalId: 'principal-lead', by: env.ACCOUNT_ID });
+      await ships();
+      // An Engineer's turn is refused as the Engineer, whoever holds the workspace; a bot's goes while the Lead does.
+      await turnOf(people.engineer);
+      await refusedShip('This turn moves as the person who started it. Your project role in Starter rule (Engineer) can\'t move into Ship');
+      await turnOf('principal-bot');
+      await ships();
+      await index.releaseHandle({ workspaceId, principalId: 'principal-lead' });
+      await refusedShip(held);
+      // Nobody holds it: the turns of people who may ship themselves need nobody to.
+      await index.releaseHandle({ workspaceId, principalId: people.engineer });
+      for (const principalId of ['principal-lead', 'principal-admin', env.ACCOUNT_ID]) {
+        await turnOf(principalId);
+        await ships();
+      }
     } finally { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
@@ -873,6 +890,12 @@ async function withFleet(machines: Array<{ label: string; online?: boolean; agen
 }
 const machineId = (ids: Record<string, string>, label: string) => { const id = ids[label]; if (!id) throw new Error(`No fixture machine ${label}`); return id; };
 
+/** A turn of the first Owner's, whose default machine `withFleet` sets: a turn nobody started prefers no machine. */
+async function startTurn(ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, runtime: WorkspaceRuntime, conversationId: string) {
+  const { run } = await workspaceAdmissions(ctx, identity);
+  await recordPrompt(ctx.storage, runtime, { requestId: 'turn-owner', text: 'Go', steer: false, actor: { principalId: env.ACCOUNT_ID, via: null, deviceId: 'device-owner' }, ...identity }, () => run(conversationId, 'turn-owner'));
+}
+
 /** One agent `machines attach` call in a fresh workspace; `earlier` attachments are this workspace's history and
  * `repositories` its repository list (one at `.` when omitted). */
 async function attachInFreshWorkspace(args: { machine?: string; needs?: string[] }, earlier: Array<{ machineId: string; capabilities: string[] }> = [], repositories?: WorkspaceRepository[]) {
@@ -888,6 +911,7 @@ async function attachInFreshWorkspace(args: { machine?: string; needs?: string[]
         const record = RuntimeAttachmentSchema.parse({ ...fixture.identity, attachmentId: `earlier-${index}`, machineId: item.machineId, generation: index, state: 'detached', checkout: { kind: 'shared', branch: 'main' }, capabilities: item.capabilities, updatedAt: new Date().toISOString() });
         ctx.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', record.attachmentId, JSON.stringify(record), 'fixture');
       }
+      await startTurn(ctx, fixture.identity, fixture.runtime, String(fixture.root.id));
       const result = await fixture.invoke('machines', { op: 'attach', ...args });
       if (result.status === 'completed') outcome = JSON.parse(fixture.text(result));
       else error = fixture.text(result);
@@ -924,6 +948,22 @@ test('machines attach finds a machine by its platform, and a miss names what the
     }
     expect(await attachInFreshWorkspace({ needs: ['ios'] })).toMatchObject({ error: 'No online machine offers ios. Online: Desktop (linux-x64), MacBook-Pro-2.local (darwin-arm64).', requested: [] });
     expect(await attachInFreshWorkspace({ machine: 'MacBook' })).toMatchObject({ error: 'No machine is named MacBook. This team\'s machines: Desktop, MacBook-Pro-2.local.', requested: [] });
+  });
+});
+
+test('an agent\'s machines detach ends what a person\'s does: the machine\'s assignments, with its service URLs and their shares, and its place in the fleet', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`machines-detach:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const fixture = await ownerFixture(instance, ctx);
+    const done: unknown[] = [];
+    vi.spyOn(instance, 'publishMachineAssignments').mockImplementation(async () => { done.push(['assignments', fixture.runtime.attachments.list().map(item => item.state)]); });
+    vi.spyOn(instance, 'releaseMachines').mockImplementation(async (_workspace, machineIds) => { done.push(['released', machineIds]); });
+    try {
+      const record = RuntimeAttachmentSchema.parse({ ...fixture.identity, attachmentId: 'oven-checkout', machineId: 'oven-mac', generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: ['bash'], updatedAt: new Date().toISOString() });
+      ctx.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', record.attachmentId, JSON.stringify(record), 'fixture');
+      const result = await fixture.invoke('machines', { op: 'detach', attachmentId: 'oven-checkout', generation: 1 });
+      expect(result.status, fixture.text(result)).toBe('completed');
+      expect(done).toEqual([['assignments', ['detached']], ['released', ['oven-mac']]]);
+    } finally { await fixture.runtime.snapshot(); await fixture.runtime.harness.close(BACKGROUND_CONTEXT); }
   });
 });
 
@@ -965,6 +1005,7 @@ test('machines attach takes a person\'s own machine only into a workspace they h
   const attach = (args: { machine?: string }) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-machine:${crypto.randomUUID()}`), async (instance, ctx) => {
     const fixture = await ownerFixture(instance, ctx, identity);
     try {
+      await startTurn(ctx, identity, fixture.runtime, String(fixture.root.id));
       const result = await fixture.invoke('machines', { op: 'attach', ...args });
       return { status: result.status, text: fixture.text(result), requested: fixture.attachRequests };
     } finally { await fixture.runtime.snapshot(); await fixture.runtime.harness.close(BACKGROUND_CONTEXT); }
