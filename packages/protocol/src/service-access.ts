@@ -72,6 +72,9 @@ export const ServiceShareViewSchema = z.object({
   mode: ServiceShareModeSchema,
   createdAt: z.string().datetime(),
   createdBy: z.string().min(1),
+  createdByName: z.string().min(1),
+  /** Whether the reader may end it: they made it, or may share a service outside the team. */
+  revocable: z.boolean(),
   expiresAt: z.string().datetime().nullable(),
   revokedAt: z.string().datetime().nullable(),
   repositories: z.array(z.string().min(1)),
@@ -86,6 +89,8 @@ export const ServiceSharesViewSchema = z.object({
   url: z.string().url(),
   repositories: z.array(z.string().min(1)),
   shares: z.array(ServiceShareViewSchema),
+  /** Why the reader may not make each kind of share; null where they may. */
+  refusals: z.object({ public: z.string().nullable(), link: z.string().nullable(), github: z.string().nullable() }).strict(),
 }).strict();
 export type ServiceSharesView = z.infer<typeof ServiceSharesViewSchema>;
 

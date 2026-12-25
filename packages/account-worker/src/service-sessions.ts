@@ -13,6 +13,10 @@ export const ServiceSessionCallerSchema = z.discriminatedUnion('kind', [
 export type ServiceSessionCaller = z.infer<typeof ServiceSessionCallerSchema>;
 export const ServiceSessionSchema = z.object({ sessionId: z.string().uuid(), caller: ServiceSessionCallerSchema, hostname: z.string(), expiresAt: z.number() });
 export type ServiceSession = z.infer<typeof ServiceSessionSchema>;
+/** A visitor's request let in by a share: the relay ends it, and a WebSocket it opened, when the share or the visitor's
+ * cookie ends (`endsAt`, in ms). */
+export const ServiceVisitSchema = z.object({ shareId: z.string().min(1), endsAt: z.number().int() });
+export type ServiceVisit = z.infer<typeof ServiceVisitSchema>;
 export type ServiceDeviceAuthority = { expiresAt: number | null };
 export type ServiceWorkspace = { projectId: string; workspaceId: string };
 export const SERVICE_COOKIE = '__Host-gitspace-service';

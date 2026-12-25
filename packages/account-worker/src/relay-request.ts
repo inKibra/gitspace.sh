@@ -7,6 +7,7 @@ export const INTERNAL_TUNNEL_MACHINE = 'x-gitspace-tunnel-machine';
 export const INTERNAL_TUNNEL_PATH = 'x-gitspace-tunnel-path';
 export const INTERNAL_SIGNED_TARGET = 'x-gitspace-signed-target';
 export const INTERNAL_SERVICE_SESSION = 'x-gitspace-service-session';
+export const INTERNAL_SERVICE_VISIT = 'x-gitspace-service-visit';
 export const INTERNAL_TUNNEL_BODY_PROOF = 'x-gitspace-tunnel-body-proof';
 
 export const TUNNEL_MAX_BODY_BYTES = 64 * 1024 * 1024;

@@ -1,7 +1,8 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { env, exports } from 'cloudflare:workers';
-import { runInDurableObject } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
 import {
   RELAY_PROTOCOL_VERSION,
   createRelayAuthorization,
@@ -11,8 +12,14 @@ import {
 } from '@gitspace/protocol';
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
+import type { ProjectViewer } from '../src/project-authority.js';
+import { CredentialVaultDO } from '../src/application.js';
+import { GitHubAppDO } from '../src/github-app.js';
+import { fetchInternalService } from '../src/service-access.js';
 import { SERVICE_STATE_COOKIE } from '../src/service-sessions.js';
-import { createServiceShare, revokeServiceShare, serviceSharesView } from '../src/service-shares.js';
+import { completeServiceGitHubSignIn, createServiceShare, revokeServiceShare, serviceSharesView, sharesOutsideTeam } from '../src/service-shares.js';
+import { computer } from './machines.js';
+import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const PROJECT = 'shares-project';
@@ -20,6 +27,11 @@ const WORKSPACE = 'ws-shares';
 const URL_HOST = `web--${WORKSPACE}--${env.TENANT_ID}-srv.gssh.dev`;
 const VAULT_KEY = new Uint8Array(32).fill(53);
 const machineKey = Uint8Array.from({ length: 32 }, (_, index) => 140 + index);
+const OWNER: ProjectViewer = { principalId: env.ACCOUNT_ID, accountRole: 'owner' };
+const LEAD: ProjectViewer = { principalId: 'p-shares-lead', accountRole: 'member' };
+const ENGINEER: ProjectViewer = { principalId: 'p-shares-engineer', accountRole: 'member' };
+const ADMIN: ProjectViewer = { principalId: 'p-shares-admin', accountRole: 'admin' };
+const PERMISSION = 'can\'t share a running service outside the team. An Owner or Admin gives a role “Share a running service outside the team” in Settings › People & roles.';
 const grant = signCredentialAuthorityGrant({
   version: 1,
   userId: env.ACCOUNT_ID,
@@ -60,6 +72,7 @@ async function connectMachine(): Promise<Forwarded[]> {
   socket.accept();
   const { publicKey } = await env.ACCOUNT_STATE.getByName(env.ACCOUNT_ID).browserTrust();
   const forwarded: Forwarded[] = [];
+  const upgrades = new Set<string>();
   socket.addEventListener('message', event => {
     const message = tunnelRequestMessageSchema.parse(JSON.parse(String(event.data)));
     if (message.type === 'tunnel.request.start') {
@@ -74,9 +87,13 @@ async function connectMachine(): Promise<Forwarded[]> {
         target: message.path,
       })?.caller;
       forwarded.push({ method: message.method, path: message.path, headers, caller });
+      if (headers.get('upgrade') === 'websocket') {
+        upgrades.add(message.requestId);
+        socket.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.websocket.open', requestId: message.requestId }));
+      }
     } else if (message.type === 'tunnel.request.chunk') {
       decodeTunnelChunk(message.data);
-    } else if (message.type === 'tunnel.request.end') {
+    } else if (message.type === 'tunnel.request.end' && !upgrades.has(message.requestId)) {
       socket.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.start', requestId: message.requestId, status: 200, headers: [] }));
       socket.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.chunk', requestId: message.requestId, data: encodeTunnelChunk(new TextEncoder().encode('ok-from-service')) }));
       socket.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.response.end', requestId: message.requestId }));
@@ -86,13 +103,18 @@ async function connectMachine(): Promise<Forwarded[]> {
 }
 
 async function seedProjectAndRoute(): Promise<void> {
-  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${PROJECT}`).bootstrap({
+  const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${PROJECT}`).bootstrap({
     id: PROJECT,
     name: 'Shares Project',
     repositoryReference: 'https://github.com/acme/banking-core',
     baseBranch: 'main',
     createdBy: 'principal-1',
   });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.put(project);
+  for (const [viewer, roleId] of [[LEAD, 'lead'], [ENGINEER, 'engineer'], [ADMIN, 'engineer']] as const) {
+    await index.putProjectMember({ projectId: PROJECT, principalId: viewer.principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+  }
   await env.HOSTED_ROUTES.getByName(URL_HOST).lease(
     env.ACCOUNT_ID,
     PROJECT,
@@ -118,9 +140,18 @@ beforeEach(async () => {
   const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID);
   await vault.bootstrap({ userId: env.ACCOUNT_ID, rootPublicKey: env.AUTH_PUBLIC_KEY, vaultKey: credentialProtocolBase64.encode(VAULT_KEY) });
   await vault.registerDevice(grant);
+  await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('lab-shares'), state: 'offline' });
 });
 
+const share = (viewer: ProjectViewer, mode: 'public' | 'link' | 'github', ttlSeconds: number | null = 3600) =>
+  createServiceShare(env, viewer, { projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode, ttlSeconds });
+const endAll = () => env.HOSTED_ROUTES.getByName(URL_HOST).clearShares(env.ACCOUNT_ID, WORKSPACE);
+/** What GitHub says of the project's repository. */
+const repositoryIs = (visibility: 'private' | 'public' | 'unread') => vi.spyOn(GitHubAppDO.prototype, 'repositoryIsPublic')
+  .mockImplementation(async () => { if (visibility === 'unread') throw new Error('GitHub could not be reached'); return visibility === 'public'; });
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   await runInDurableObject(env.RELAY.getByName(env.RELAY_NAME), async (_instance, state) => {
     for (const socket of state.getWebSockets()) socket.close(1000, 'test complete');
     await state.storage.deleteAlarm();
@@ -138,12 +169,12 @@ describe('3-mode hosted service sharing', () => {
     expect(before.headers.get('location')).toContain('/service-access');
 
     // Enforce hard 4h public cap.
-    await expect(createServiceShare(env, {
-      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'public', ttlSeconds: 5 * 3600, createdBy: 'principal-1',
+    await expect(createServiceShare(env, OWNER, {
+      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'public', ttlSeconds: 5 * 3600,
     })).rejects.toThrow(/4 hours/i);
 
-    const created = await createServiceShare(env, {
-      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'public', ttlSeconds: 3600, createdBy: 'principal-1',
+    const created = await createServiceShare(env, OWNER, {
+      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'public', ttlSeconds: 3600,
     });
     expect(created.share.mode).toBe('public');
     expect(created.share.shareUrl).toBe(`https://${URL_HOST}`);
@@ -167,7 +198,7 @@ describe('3-mode hosted service sharing', () => {
     expect(forwarded[1]?.method).toBe('POST');
 
     // Revoking immediately closes public access.
-    await revokeServiceShare(env, PROJECT, WORKSPACE, URL_HOST, created.share.id);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, created.share.id);
     const after = await exports.default.fetch(new Request(`https://${URL_HOST}/hello`, { redirect: 'manual' }));
     expect(after.status).toBe(303);
     expect(after.headers.get('location')).toContain('/service-access');
@@ -177,12 +208,12 @@ describe('3-mode hosted service sharing', () => {
     const forwarded = await connectMachine();
     await seedProjectAndRoute();
 
-    const created = await createServiceShare(env, {
-      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'link', ttlSeconds: 7200, label: 'PM demo', createdBy: 'principal-1',
+    const created = await createServiceShare(env, OWNER, {
+      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'link', ttlSeconds: 7200, label: 'PM demo',
     });
     expect(created.share.shareUrl).toMatch(new RegExp(`^https://${URL_HOST}/__gitspace/share/[A-Za-z0-9_-]{43}$`));
     // Subsequent list calls never re-expose the one-time token URL.
-    const listed = await serviceSharesView(env, PROJECT, WORKSPACE, URL_HOST);
+    const listed = await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST);
     expect(listed.shares[0]?.shareUrl).toBeNull();
 
     // Bare URL stays private.
@@ -206,7 +237,7 @@ describe('3-mode hosted service sharing', () => {
     expect(forwarded[0]?.headers.get('cookie')).toBe('app_session=keep-me');
 
     // Revoking immediately rejects the existing cookie.
-    await revokeServiceShare(env, PROJECT, WORKSPACE, URL_HOST, created.share.id);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, created.share.id);
     const afterRevoke = await exports.default.fetch(new Request(`https://${URL_HOST}/app`, {
       headers: { cookie: `${SERVICE_SHARE_COOKIE}=${shareCookie}` },
       redirect: 'manual',
@@ -219,8 +250,8 @@ describe('3-mode hosted service sharing', () => {
     const forwarded = await connectMachine();
     await seedProjectAndRoute();
 
-    const created = await createServiceShare(env, {
-      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'github', ttlSeconds: null, createdBy: 'principal-1',
+    const created = await createServiceShare(env, OWNER, {
+      projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'github', ttlSeconds: null,
     });
     expect(created.share.repositories).toEqual(['acme/banking-core']);
 
@@ -270,7 +301,7 @@ describe('3-mode hosted service sharing', () => {
     expect(forwarded[0]?.headers.get('x-gitspace-share-github-login')).toBe('octocat');
 
     // Revoking immediately rejects the cookie.
-    await revokeServiceShare(env, PROJECT, WORKSPACE, URL_HOST, created.share.id);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, created.share.id);
     const afterRevoke = await exports.default.fetch(new Request(`https://${URL_HOST}/dashboard`, {
       headers: { cookie: `${SERVICE_SHARE_COOKIE}=${ghCookie}` },
       redirect: 'manual',
@@ -278,4 +309,151 @@ describe('3-mode hosted service sharing', () => {
     expect(afterRevoke.status).toBe(303);
     expect(afterRevoke.headers.get('location')).toContain('/service-access');
   });
+});
+
+describe('who may share a service outside the team', () => {
+  beforeEach(async () => { await seedProjectAndRoute(); await endAll(); });
+
+  it('is one rule: a public link, a private link, and GitHub access unless a repository is known to be private', () => {
+    expect([sharesOutsideTeam('public', 'private'), sharesOutsideTeam('link', 'private'), sharesOutsideTeam('github', 'private'), sharesOutsideTeam('github', 'public'), sharesOutsideTeam('github', 'unknown')])
+      .toEqual([true, true, false, true, true]);
+  });
+
+  it('a public or private link takes the permission, which a Lead has and an Engineer lacks; an Admin goes by their role in the project', async () => {
+    for (const mode of ['public', 'link'] as const) {
+      expect((await share(LEAD, mode)).share).toMatchObject({ mode, createdBy: LEAD.principalId, revocable: true });
+      for (const viewer of [ENGINEER, ADMIN]) await expect(share(viewer, mode)).rejects.toThrow(`Your project role in Shares Project (Engineer) ${PERMISSION}`);
+    }
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: PROJECT, principalId: ADMIN.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    for (const mode of ['public', 'link'] as const) expect((await share(ADMIN, mode)).share.mode).toBe(mode);
+    expect((await serviceSharesView(env, ENGINEER, PROJECT, WORKSPACE, URL_HOST)).refusals.public).toContain(PERMISSION);
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).refusals).toEqual({ public: null, link: null, github: null });
+  });
+
+  it('GitHub access takes it only when no repository is known to be private; one GitHub could not be asked about counts as public', async () => {
+    repositoryIs('private');
+    for (const viewer of [ENGINEER, LEAD, ADMIN]) {
+      await endAll();
+      expect((await share(viewer, 'github', null)).share).toMatchObject({ mode: 'github', expiresAt: null });
+    }
+    for (const visibility of ['public', 'unread'] as const) {
+      vi.restoreAllMocks();
+      repositoryIs(visibility);
+      await endAll();
+      for (const viewer of [ENGINEER, ADMIN]) await expect(share(viewer, 'github')).rejects.toThrow(PERMISSION);
+      expect((await share(LEAD, 'github')).share.mode).toBe('github');
+    }
+  });
+
+  it('a role gets it in the role editor', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const role = await index.createProjectRole({ name: `Presenter ${crypto.randomUUID()}`, description: 'Shows work', allowed: ['workspace.claim', 'services.share'] });
+    await index.putProjectMember({ projectId: PROJECT, principalId: ENGINEER.principalId, roleId: role.roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    expect((await share(ENGINEER, 'link')).share.mode).toBe('link');
+  });
+
+  it('whoever made a share ends it, and so does anyone with the permission; everyone in the project sees who made it', async () => {
+    repositoryIs('private');
+    const leads = await share(LEAD, 'link');
+    await expect(revokeServiceShare(env, ENGINEER, PROJECT, WORKSPACE, URL_HOST, leads.share.id)).rejects.toThrow('Someone else made this share.');
+    const engineers = await share(ENGINEER, 'github');
+    expect((await serviceSharesView(env, ENGINEER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => [entry.createdBy, entry.revocable]).sort())
+      .toEqual([[ENGINEER.principalId, true], [LEAD.principalId, false]]);
+    // Losing the role keeps the share, and its maker may still end it.
+    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: PROJECT, principalId: LEAD.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    expect((await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => entry.createdBy).sort()).toEqual([ENGINEER.principalId, LEAD.principalId]);
+    expect((await revokeServiceShare(env, LEAD, PROJECT, WORKSPACE, URL_HOST, leads.share.id)).shares.map(entry => entry.id)).toEqual([engineers.share.id]);
+    expect((await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, engineers.share.id)).shares).toEqual([]);
+  });
+
+  it('new GitHub access, which replaces what there is, does not end someone else’s without the permission', async () => {
+    repositoryIs('private');
+    const leads = await share(LEAD, 'github', null);
+    await expect(share(ENGINEER, 'github')).rejects.toThrow('Someone else already set up GitHub access');
+    expect((await serviceSharesView(env, LEAD, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => entry.id)).toEqual([leads.share.id]);
+  });
+
+  it('a repository that turns public ends an Engineer’s GitHub share at the next sign-in, and leaves a Lead’s; one that can’t be read lets nobody new in', async () => {
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'octocat' });
+    network.use(http.get('https://api.github.com/repos/acme/banking-core', () => HttpResponse.json({ id: 7 })));
+    const signIn = () => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/sign-in?hostname=${URL_HOST}&state=${crypto.randomUUID()}&returnTo=%2F`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
+    const visibility = repositoryIs('private');
+    await share(ENGINEER, 'github', null);
+    expect((await signIn()).status).toBe(303);
+    visibility.mockRejectedValue(new Error('GitHub could not be reached'));
+    expect((await signIn()).status).toBe(403);
+    expect((await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares).toHaveLength(1);
+    visibility.mockResolvedValue(true);
+    const refused = await signIn();
+    expect([refused.status, await refused.text()]).toEqual([403, 'This share has ended: the project’s repositories are public now. Ask whoever sent it for a new one.']);
+    expect((await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares).toEqual([]);
+    await share(LEAD, 'github', null);
+    expect((await signIn()).status).toBe(303);
+  });
+});
+
+describe('a share as an attacker meets it', () => {
+  beforeEach(async () => { await seedProjectAndRoute(); await endAll(); });
+  const redeem = async (url: string | null) => extractCookie(await exports.default.fetch(new Request(url ?? '', { redirect: 'manual' })), SERVICE_SHARE_COOKIE) ?? '';
+
+  it.each(['revoked', 'expired'] as const)('closes a visitor’s open WebSocket once the share is %s, not only the next request', async (ending) => {
+    await connectMachine();
+    const created = await share(OWNER, 'link');
+    const cookie = await redeem(created.share.shareUrl);
+    const response = await exports.default.fetch(new Request(`https://${URL_HOST}/socket`, { headers: { origin: `https://${URL_HOST}`, upgrade: 'websocket', cookie: `${SERVICE_SHARE_COOKIE}=${cookie}` } }));
+    expect(response.status).toBe(101);
+    const client = response.webSocket;
+    if (!client) throw new Error('Missing service WebSocket');
+    client.accept();
+    const { promise: closed, resolve } = Promise.withResolvers<CloseEvent>();
+    client.addEventListener('close', resolve, { once: true });
+    if (ending === 'revoked') await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, created.share.id);
+    else {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_001);
+      await runDurableObjectAlarm(env.RELAY.getByName(env.RELAY_NAME));
+    }
+    expect((await closed).code).toBe(1008);
+  });
+
+  it('a cookie works on its own URL only, not altered, and not on another service of the workspace', async () => {
+    await connectMachine();
+    const cookie = await redeem((await share(OWNER, 'link')).share.shareUrl);
+    const visit = (host: string, value: string) => exports.default.fetch(new Request(`https://${host}/app`, { redirect: 'manual', headers: { cookie: `${SERVICE_SHARE_COOKIE}=${value}` } }));
+    expect((await visit(URL_HOST, cookie)).status).toBe(200);
+    const [payload = '', signature = ''] = cookie.split('.');
+    const longer = btoa(JSON.stringify({ ...JSON.parse(atob(payload.replaceAll('-', '+').replaceAll('_', '/'))), exp: Date.now() + 1e12 })).replace(/=+$/u, '');
+    expect((await visit(URL_HOST, `${longer}.${signature}`)).status).toBe(303);
+    const other = URL_HOST.replace(/^web--/u, 'admin--');
+    const registry = env.HOSTED_ROUTES.getByName(other);
+    await registry.lease(env.ACCOUNT_ID, PROJECT, { hostname: other, workspaceId: WORKSPACE, serviceName: 'admin', source: 'declared', machineId: 'lab-shares', ingress: 'http://127.0.0.1:4000', portName: 'http', port: 4000, generation: 1, leaseExpiresAt: new Date(Date.now() + 3_600_000).toISOString(), health: 'healthy', updatedAt: new Date().toISOString() }, 'lab-shares');
+    expect((await visit(other, cookie)).status).toBe(303);
+  });
+
+  it('nobody but GitSpace says who a visitor is: the share headers of any other request never reach the service', async () => {
+    const forwarded = await connectMachine();
+    const response = await fetchInternalService(env, { kind: 'cloud', accountId: env.ACCOUNT_ID, projectId: PROJECT, workspaceId: WORKSPACE },
+      new Request(`https://${URL_HOST}/`, { headers: { 'x-gitspace-share-mode': 'github', 'x-gitspace-share-github-login': 'octocat' } }));
+    expect(response.status).toBe(200);
+    expect([forwarded[0]?.headers.get('x-gitspace-share-mode'), forwarded[0]?.headers.get('x-gitspace-share-github-login')]).toEqual([null, null]);
+  });
+
+  it('an unfinished service sign-in does not take another GitHub sign-in’s callback', async () => {
+    const pending = btoa(JSON.stringify({ oauthState: 'ours', hostname: URL_HOST, state: crypto.randomUUID(), returnTo: '/' }));
+    const url = new URL('/github/callback?state=theirs&code=abc', env.ACCOUNT_URL);
+    expect(await completeServiceGitHubSignIn(new Request(url, { headers: { cookie: `__Host-gitspace-service-github-sign-in=${pending}` } }), env, url)).toBeNull();
+  });
+});
+
+it('an install that ran the first version of shares keeps them, made without the permission', async () => {
+  const registry = env.HOSTED_ROUTES.getByName(`old--${WORKSPACE}--${env.TENANT_ID}-srv.gssh.dev`);
+  const row = { id: 'share-1', expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+  await runInDurableObject(registry, (_instance, state) => {
+    state.storage.sql.exec('DROP TABLE service_shares');
+    state.storage.sql.exec(`CREATE TABLE service_shares (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, workspace_id TEXT NOT NULL, mode TEXT NOT NULL, token_hash TEXT, repositories_json TEXT NOT NULL DEFAULT '[]',
+      label TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT)`);
+    state.storage.sql.exec("INSERT INTO service_shares VALUES(?,?,?,'github',NULL,'[\"acme/banking-core\"]',NULL,'p-1','2026-12-20T00:00:00.000Z',?,NULL)", row.id, env.ACCOUNT_ID, WORKSPACE, row.expires_at);
+  });
+  // The abort rejects the call that made it; the next call starts the object again on what it stored.
+  await runInDurableObject(env.HOSTED_ROUTES.get(registry.id), (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+  expect(await runInDurableObject(env.HOSTED_ROUTES.get(registry.id), (_instance, state) => state.storage.sql.exec('SELECT id, expires_at, outside FROM service_shares').toArray())).toEqual([{ ...row, outside: 0 }]);
 });

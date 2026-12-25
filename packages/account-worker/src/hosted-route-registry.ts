@@ -63,6 +63,7 @@ interface ServiceShareRow extends Record<string, SqlStorageValue> {
   created_at: string;
   expires_at: string | null;
   revoked_at: string | null;
+  outside: number;
 }
 
 interface ServiceShareKeyRow extends Record<string, SqlStorageValue> {
@@ -93,13 +94,15 @@ export interface StoredServiceShare {
   createdAt: string;
   expiresAt: string | null;
   revokedAt: string | null;
+  /** Whether it was made by someone who may share a service outside the team (`service-shares.ts`). */
+  outside: boolean;
 }
 
 export interface ActivePublicShare {
   id: string;
   tenant: string;
   workspaceId: string;
-  expiresAt: string | null;
+  expiresAt: string;
 }
 
 export interface ActiveGitHubShare {
@@ -108,6 +111,9 @@ export interface ActiveGitHubShare {
   workspaceId: string;
   repositories: string[];
   expiresAt: string | null;
+  /** Whether it was made by someone who may share a service outside the team: if not, it ends once every repository is
+   * public. */
+  outside: boolean;
 }
 
 export interface ValidatedShareCookie {
@@ -116,7 +122,8 @@ export interface ValidatedShareCookie {
   workspaceId: string;
   mode: 'link' | 'github';
   githubLogin?: string;
-  expiresAt: string | null;
+  /** When the visit ends: the cookie's own expiry or the share's, whichever is sooner. */
+  endsAt: number;
 }
 export interface ResolvedHostedRoute extends HostedServiceRoute {
   tenant: string;
@@ -249,7 +256,8 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
           created_by TEXT NOT NULL,
           created_at TEXT NOT NULL,
           expires_at TEXT,
-          revoked_at TEXT
+          revoked_at TEXT,
+          outside INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS service_shares_active ON service_shares(tenant, workspace_id, mode, revoked_at);
         CREATE INDEX IF NOT EXISTS service_shares_token ON service_shares(token_hash);
@@ -270,6 +278,8 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
           used_at TEXT
         )
       `);
+      // Installs that ran the first version of shares lack the column; what they hold counts as made without the permission.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(service_shares)').toArray().some(column => column.name === 'outside')) this.ctx.storage.sql.exec('ALTER TABLE service_shares ADD COLUMN outside INTEGER NOT NULL DEFAULT 0');
     });
   }
 
@@ -504,8 +514,8 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     ).toArray().length > 0;
   }
 
-  /** Ends a deleted or archived workspace's URL: its pointer and signed callers go and its route stops answering. */
-  clear(tenant: string, workspaceId: string): void {
+  /** Ends a deleted or archived workspace's URL: its pointer, signed callers and shares go and its route stops answering. */
+  async clear(tenant: string, workspaceId: string): Promise<void> {
     this.ctx.storage.sql.exec("DELETE FROM pointer WHERE id=1 AND tenant=? AND json_extract(pointer_json, '$.workspaceId')=?", tenant, workspaceId);
     this.ctx.storage.sql.exec(
       "UPDATE active_route SET lease_expires_at='1970-01-01T00:00:00.000Z' WHERE id=1 AND tenant=? AND json_extract(route_json, '$.workspaceId')=?",
@@ -513,7 +523,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
       workspaceId,
     );
     this.clearIngress(tenant, workspaceId);
-    this.clearShares(tenant, workspaceId, new Date().toISOString());
+    await this.clearShares(tenant, workspaceId, new Date().toISOString());
   }
 
   /** Returns the owning workspace for this hostname (from its pointer or active route), or null if unassigned. */
@@ -524,7 +534,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     return route ? { tenant: route.tenant, workspaceId: route.workspaceId } : null;
   }
 
-  createShare(input: {
+  async createShare(input: {
     id: string;
     tenant: string;
     workspaceId: string;
@@ -535,7 +545,8 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     createdBy: string;
     createdAt: string;
     expiresAt: string | null;
-  }): StoredServiceShare {
+    outside: boolean;
+  }): Promise<StoredServiceShare> {
     const current = this.owner(input.createdAt);
     if (!current || current.tenant !== input.tenant || current.workspaceId !== input.workspaceId) {
       throw new Error('This service URL does not belong to this workspace');
@@ -543,25 +554,25 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     if (input.expiresAt !== null && input.expiresAt <= input.createdAt) {
       throw new Error('Share expiry must be in the future');
     }
-    this.ctx.storage.transactionSync(() => {
+    const superseded = this.ctx.storage.transactionSync(() => {
       // Public and GitHub modes are single-active-policy per hostname: creating a new one supersedes any earlier one.
-      if (input.mode === 'public' || input.mode === 'github') {
-        this.ctx.storage.sql.exec(
-          'UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND mode=? AND revoked_at IS NULL',
-          input.createdAt, input.tenant, input.workspaceId, input.mode,
-        );
-      }
+      const earlier = input.mode === 'link' ? [] : this.ctx.storage.sql.exec<{ id: string }>(
+        'UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND mode=? AND revoked_at IS NULL RETURNING id',
+        input.createdAt, input.tenant, input.workspaceId, input.mode,
+      ).toArray();
       this.ctx.storage.sql.exec(
-        `INSERT INTO service_shares(id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        `INSERT INTO service_shares(id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
         input.id, input.tenant, input.workspaceId, input.mode, input.tokenHash,
-        JSON.stringify(input.repositories), input.label, input.createdBy, input.createdAt, input.expiresAt,
+        JSON.stringify(input.repositories), input.label, input.createdBy, input.createdAt, input.expiresAt, input.outside ? 1 : 0,
       );
+      return earlier.map(row => row.id);
     });
+    await this.endVisits(superseded);
     return {
       id: input.id, tenant: input.tenant, workspaceId: input.workspaceId, mode: input.mode,
       repositories: input.repositories, label: input.label, createdBy: input.createdBy,
-      createdAt: input.createdAt, expiresAt: input.expiresAt, revokedAt: null,
+      createdAt: input.createdAt, expiresAt: input.expiresAt, revokedAt: null, outside: input.outside,
     };
   }
 
@@ -569,7 +580,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const current = this.owner(now);
     if (!current || current.tenant !== tenant || current.workspaceId !== workspaceId) return [];
     return this.ctx.storage.sql.exec<ServiceShareRow>(
-      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside
        FROM service_shares
        WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
        ORDER BY created_at DESC`,
@@ -577,19 +588,29 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     ).toArray().map(row => this.parseShareRow(row));
   }
 
-  revokeShare(tenant: string, workspaceId: string, shareId: string, revokedAt = new Date().toISOString()): boolean {
-    return this.ctx.storage.sql.exec(
+  /** Ends a share and what its visitors have open. Ending an ended one again closes what a failed try left open. */
+  async revokeShare(tenant: string, workspaceId: string, shareId: string, revokedAt = new Date().toISOString()): Promise<boolean> {
+    const revoked = this.ctx.storage.sql.exec(
       'UPDATE service_shares SET revoked_at=? WHERE id=? AND tenant=? AND workspace_id=? AND revoked_at IS NULL RETURNING id',
       revokedAt, shareId, tenant, workspaceId,
     ).toArray().length > 0;
+    if (this.ctx.storage.sql.exec('SELECT 1 FROM service_shares WHERE id=? AND tenant=? AND workspace_id=?', shareId, tenant, workspaceId).toArray().length) await this.endVisits([shareId]);
+    return revoked;
   }
 
-  clearShares(tenant: string, workspaceId: string, revokedAt = new Date().toISOString()): void {
+  async clearShares(tenant: string, workspaceId: string, revokedAt = new Date().toISOString()): Promise<void> {
     this.ctx.storage.sql.exec(
       'UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL',
       revokedAt, tenant, workspaceId,
     );
     this.ctx.storage.sql.exec('DELETE FROM service_share_tickets WHERE tenant=? AND workspace_id=?', tenant, workspaceId);
+    await this.endVisits(this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM service_shares WHERE tenant=? AND workspace_id=?', tenant, workspaceId).toArray().map(row => row.id));
+  }
+
+  /** The relay closes the requests and WebSockets visitors opened with these shares: a cookie is checked on each request,
+   * but an open WebSocket makes no more of them. */
+  private async endVisits(shareIds: string[]): Promise<void> {
+    if (shareIds.length) await this.env.RELAY.getByName(this.env.RELAY_NAME).endServiceShares(shareIds);
   }
 
   /** Returns the active GitHub share for this hostname regardless of caller auth (used by the public sign-in gate). */
@@ -597,7 +618,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const current = this.owner(now);
     if (!current || current.tenant !== tenant) return null;
     const row = this.ctx.storage.sql.exec<ServiceShareRow>(
-      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside
        FROM service_shares
        WHERE tenant=? AND workspace_id=? AND mode='github' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
        ORDER BY created_at DESC LIMIT 1`,
@@ -605,7 +626,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     ).toArray()[0];
     if (!row) return null;
     const parsed = this.parseShareRow(row);
-    return { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt };
+    return { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt, outside: parsed.outside };
   }
 
   /** Redeems a link-share token hash into a signed HttpOnly cookie value scoped to this hostname. */
@@ -613,7 +634,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const current = this.owner(now);
     if (!current || current.tenant !== tenant) return null;
     const row = this.ctx.storage.sql.exec<ServiceShareRow>(
-      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside
        FROM service_shares
        WHERE tenant=? AND workspace_id=? AND mode='link' AND token_hash=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
        LIMIT 1`,
@@ -691,7 +712,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const current = this.owner(now);
     if (!current || current.tenant !== tenant || current.workspaceId !== parsed.workspaceId) return null;
     const row = this.ctx.storage.sql.exec<ServiceShareRow>(
-      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside
        FROM service_shares
        WHERE id=? AND tenant=? AND workspace_id=? AND mode=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
        LIMIT 1`,
@@ -701,7 +722,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     return {
       shareId: row.id, tenant: row.tenant, workspaceId: row.workspace_id, mode: parsed.mode,
       ...(parsed.githubLogin ? { githubLogin: parsed.githubLogin } : {}),
-      expiresAt: row.expires_at,
+      endsAt: Math.min(parsed.exp, row.expires_at === null ? Infinity : Date.parse(row.expires_at)),
     };
   }
 
@@ -711,7 +732,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     const workspaceId = stored?.pointer.workspaceId ?? route?.workspaceId ?? null;
     if (!tenant || !workspaceId) return { publicShare: null, githubShare: null, hasLinkShares: false };
     const rows = this.ctx.storage.sql.exec<ServiceShareRow>(
-      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at
+      `SELECT id, tenant, workspace_id, mode, token_hash, repositories_json, label, created_by, created_at, expires_at, revoked_at, outside
        FROM service_shares
        WHERE tenant=? AND workspace_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
        ORDER BY created_at DESC`,
@@ -722,8 +743,8 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     let hasLinkShares = false;
     for (const row of rows) {
       const parsed = this.parseShareRow(row);
-      if (parsed.mode === 'public' && !publicShare) publicShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, expiresAt: parsed.expiresAt };
-      else if (parsed.mode === 'github' && !githubShare) githubShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt };
+      if (parsed.mode === 'public' && parsed.expiresAt !== null && !publicShare) publicShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, expiresAt: parsed.expiresAt };
+      else if (parsed.mode === 'github' && !githubShare) githubShare = { id: parsed.id, tenant: parsed.tenant, workspaceId: parsed.workspaceId, repositories: parsed.repositories, expiresAt: parsed.expiresAt, outside: parsed.outside };
       else if (parsed.mode === 'link') hasLinkShares = true;
     }
     return { publicShare, githubShare, hasLinkShares };
@@ -741,6 +762,7 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
       createdAt: row.created_at,
       expiresAt: row.expires_at,
       revokedAt: row.revoked_at,
+      outside: row.outside === 1,
     };
   }
 

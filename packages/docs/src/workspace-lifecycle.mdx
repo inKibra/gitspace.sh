@@ -71,6 +71,20 @@ Declare long-running services in `.gitspace/services.json`, with a name, command
 
 For processes of their own, agents use the `proc` tool. See [Agent workflow](/agent-workflow#run-commands-and-processes).
 
+### Share a running service
+
+**Share** beside a workspace URL lets in people who have no access to the workspace:
+
+| Kind | Who gets in | How long |
+| --- | --- | --- |
+| **Open lease** | Everyone who opens the URL, webhooks included. | Up to 4 hours |
+| **Share link** | Everyone who has the link, without signing in. GitSpace shows the link once. | Up to 7 days |
+| **GitHub repo access** | People who sign in with GitHub and can read every GitHub repository of the project. | Up to 7 days, or until revoked |
+
+The first two need the project permission **Share a running service outside the team**, which Leads have; Owners and Admins can give it to another role in **Settings › People & roles**. So does GitHub repo access when every repository of the project is public, because then anyone with a GitHub account would get in. If the repositories turn public later, GitHub access set up without the permission ends.
+
+The list under **Manage sharing** shows who made each share. Whoever made it can revoke it, and so can anyone with the permission. Revoking a share, or its end, also closes the connections its visitors have open.
+
 ## Release, archive and delete
 
 **Release machine caches**, in a workspace's sidebar menu, asks each attached machine to detach. It keeps the cloud workspace and its conversations; attach a machine again whenever you need one. **Detach** in **Machines** releases one machine.

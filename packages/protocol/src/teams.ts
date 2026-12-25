@@ -29,7 +29,7 @@ export type ProjectAction =
   | 'workspace.create' | 'workspace.claim' | 'workspace.ask' | 'workspace.takeover' | 'workspace.assign'
   | 'workspace.archive' | 'workspace.delete' | 'notes.delete'
   | 'phase.plan' | 'phase.code' | 'phase.review' | 'phase.ship'
-  | 'environment.approve'
+  | 'environment.approve' | 'services.share'
   | 'secrets.view' | 'secrets.edit' | 'secrets.rules' | 'connections.edit'
   | 'automations.propose' | 'automations.enable'
   | 'chatter.post' | 'chatter.pin' | 'chatter.close';
@@ -70,6 +70,9 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
   ] },
   { title: 'Environment', description: 'Approve environment requests: workspace scripts and browser sites. Anyone with a role in the project may propose an Environment revision.', rows: [
     { action: 'environment.approve', label: 'Approve environment requests', phrase: 'approve environment requests' },
+  ] },
+  { title: 'Services', description: 'A link anybody can open, a private link, or GitHub access while every repository of the project is public. Sharing with people who can read a private repository needs only the right to claim workspaces.', rows: [
+    { action: 'services.share', label: 'Share a running service outside the team', phrase: 'share a running service outside the team' },
   ] },
   { title: 'Secrets & connections', description: 'Values are write-only; seeing means names, rules and use.', rows: [
     { action: 'secrets.view', label: 'See project secrets and their rules', phrase: 'see project secrets' },
@@ -599,8 +602,10 @@ export const PROCEDURE_POLICY = {
   'environment.rotateServiceTokenKey': environment,
   'environment.revokeServiceToken': environment,
   'environment.serviceShares': visible,
+  // The handler asks for `services.share` when the share lets in people outside the team, and lets whoever made one, or
+  // may make such, end it (`service-shares.ts`).
   'environment.createServiceShare': workspaceWrite,
-  'environment.revokeServiceShare': workspaceWrite,
+  'environment.revokeServiceShare': visible,
   // A Lead saves, rolls back and decides proposals (`project.settings`), and so do Owners and Admins in every project,
   // members of it or not (`whyInstructions`); anyone with a role in the project reads and proposes, which the handler
   // checks (Q-E8).

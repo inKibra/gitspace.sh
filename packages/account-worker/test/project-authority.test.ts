@@ -641,6 +641,25 @@ describe('UserProjectIndexDO', () => {
       await index.remove('harbor');
       expect(await runInDurableObject(index, (_instance, state) => state.storage.sql.exec("SELECT principal_id FROM project_members WHERE project_id='harbor'").toArray())).toEqual([]);
     });
+
+    it('upgrade: roles stored before the share permission keep exactly what they had, without it; a Lead has it, and an Engineer nobody edited does not', async () => {
+      const index = await account('memberships-share-upgrade');
+      const allowed = async (roleId: string): Promise<string[]> => {
+        await index.putProjectMember({ projectId: 'orchard', principalId: member.principalId, roleId, joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+        const access = await index.projectAccess(member, 'orchard');
+        return access.status === 'member' ? access.role.allowed : [];
+      };
+      expect(await allowed('lead')).toContain('services.share');
+      for (const roleId of ['engineer', 'designer', 'contributor', 'viewer']) expect(await allowed(roleId), roleId).not.toContain('services.share');
+      // Every action develop's role editor could store.
+      const before = ['members.manage', 'project.settings', 'workspace.create', 'workspace.claim', 'workspace.ask', 'workspace.takeover', 'workspace.assign', 'workspace.archive', 'workspace.delete', 'notes.delete', 'phase.plan', 'phase.code', 'phase.review', 'phase.ship',
+        'environment.approve', 'secrets.view', 'secrets.edit', 'secrets.rules', 'connections.edit', 'automations.propose', 'automations.enable', 'chatter.post', 'chatter.pin', 'chatter.close'];
+      await runInDurableObject(index, (_instance, state) => {
+        state.storage.sql.exec("INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES('engineer','Engineer','Edited',0,?),('custom-everything','Everything','Added',1,?)", JSON.stringify(before), JSON.stringify(before));
+      });
+      expect(await allowed('engineer')).toEqual(before);
+      expect(await allowed('custom-everything')).toEqual(before);
+    });
   });
 
   it('letting go of a workspace closes its person\'s cleared shells there; a take-over closes those of who it replaced; leaving the team closes all of theirs', async () => {

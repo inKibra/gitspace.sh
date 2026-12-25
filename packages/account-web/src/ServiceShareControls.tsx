@@ -47,6 +47,12 @@ function shareBadgeText(share: ServiceShareView): string {
   return share.label ? `Link · ${share.label}` : `Link · ${formatRemaining(share.expiresAt)}`;
 }
 
+const MODES = [
+  { mode: 'public', label: 'Open lease (Public URL)', detail: 'Anyone with the direct URL can access this service until the lease expires. Allows webhooks and cross-origin callbacks.' },
+  { mode: 'link', label: 'Share link (Private token URL)', detail: 'Generates an unguessable URL that sets a browser cookie scoped to this service. Direct visits to the bare URL stay private.' },
+  { mode: 'github', label: 'GitHub repo access', detail: '' },
+] as const satisfies readonly { mode: ServiceShareMode; label: string; detail: string }[];
+
 function ShareServiceDialog({
   spaceId,
   hostname,
@@ -60,7 +66,8 @@ function ShareServiceDialog({
   onUpdated(next: ServiceSharesView): void;
   onClose(): void;
 }) {
-  const [mode, setMode] = useState<ServiceShareMode>('public');
+  // The first kind this person may make.
+  const [mode, setMode] = useState<ServiceShareMode>(() => MODES.find(option => view.refusals[option.mode] === null && (option.mode !== 'github' || view.repositories.length > 0))?.mode ?? 'public');
   const [publicTtl, setPublicTtl] = useState<number>(SERVICE_SHARE_DEFAULT_PUBLIC_TTL_S);
   const [linkTtl, setLinkTtl] = useState<number>(SERVICE_SHARE_DEFAULT_LINK_TTL_S);
   const [githubTtl, setGithubTtl] = useState<number | null>(null);
@@ -69,7 +76,7 @@ function ShareServiceDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const hasRepos = view.repositories.length > 0;
+  const refusals: Record<ServiceShareMode, string | null> = { ...view.refusals, github: view.repositories.length === 0 ? 'Unavailable: this project has no GitHub repository attached.' : view.refusals.github };
   const ttlSeconds = mode === 'public' ? publicTtl : mode === 'link' ? linkTtl : githubTtl;
 
   const create = (): void => {
@@ -121,31 +128,16 @@ function ShareServiceDialog({
       </section> : <div className="space-y-3 text-caption">
         <fieldset className="space-y-2">
           <legend className="text-xs font-medium text-foreground">Sharing mode</legend>
-          <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2.5">
-            <input type="radio" name="share-mode" value="public" checked={mode === 'public'} onChange={() => setMode('public')} className="mt-0.5" />
-            <span>
-              <span className="block font-medium text-foreground">Open lease (Public URL)</span>
-              <span className="block text-muted-foreground">Anyone with the direct URL can access this service until the lease expires. Allows webhooks and cross-origin callbacks.</span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2.5">
-            <input type="radio" name="share-mode" value="link" checked={mode === 'link'} onChange={() => setMode('link')} className="mt-0.5" />
-            <span>
-              <span className="block font-medium text-foreground">Share link (Private token URL)</span>
-              <span className="block text-muted-foreground">Generates an unguessable URL that sets a browser cookie scoped to this service. Direct visits to the bare URL stay private.</span>
-            </span>
-          </label>
-          <label className={`flex items-start gap-2 rounded-md border border-border p-2.5 ${hasRepos ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
-            <input type="radio" name="share-mode" value="github" checked={mode === 'github'} disabled={!hasRepos} onChange={() => setMode('github')} className="mt-0.5" />
-            <span>
-              <span className="block font-medium text-foreground">GitHub repo access</span>
-              <span className="block text-muted-foreground">
-                {hasRepos
-                  ? `Forces GitHub sign-in and verifies read access to ${view.repositories.join(', ')} (no GitSpace account needed).`
-                  : 'Unavailable: this project has no GitHub repository attached.'}
+          {MODES.map(option => {
+            const refusal = refusals[option.mode];
+            return <label key={option.mode} className={`flex items-start gap-2 rounded-md border border-border p-2.5 ${refusal === null ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
+              <input type="radio" name="share-mode" value={option.mode} checked={mode === option.mode} disabled={refusal !== null} onChange={() => setMode(option.mode)} className="mt-0.5" />
+              <span>
+                <span className="block font-medium text-foreground">{option.label}</span>
+                <span className="block text-muted-foreground">{refusal ?? (option.mode === 'github' ? `Forces GitHub sign-in and verifies read access to ${view.repositories.join(', ')} (no GitSpace account needed).` : option.detail)}</span>
               </span>
-            </span>
-          </label>
+            </label>;
+          })}
         </fieldset>
         <div className="space-y-1">
           <label className="block text-xs font-medium text-foreground" htmlFor="service-share-ttl">Duration</label>
@@ -174,9 +166,9 @@ function ShareServiceDialog({
           {view.shares.map(share => <li key={share.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5">
             <span className="flex flex-wrap items-center gap-1.5">
               <Badge size="compact" color={share.mode === 'public' ? 'orange' : 'blue'}>{shareBadgeText(share)}</Badge>
-              <span className="text-muted-foreground">{share.expiresAt ? `expires ${new Date(share.expiresAt).toLocaleString()}` : 'no expiry'}</span>
+              <span className="text-muted-foreground">by {share.createdByName} · {share.expiresAt ? `expires ${new Date(share.expiresAt).toLocaleString()}` : 'no expiry'}</span>
             </span>
-            <Button variant="ghost" size="compact" disabled={busy} onClick={() => revoke(share.id)}>Revoke</Button>
+            {share.revocable ? <Button variant="ghost" size="compact" disabled={busy} onClick={() => revoke(share.id)}>Revoke</Button> : null}
           </li>)}
         </ul>
       </section> : null}
@@ -184,7 +176,7 @@ function ShareServiceDialog({
       {error ? <p role="alert" className="text-caption text-destructive">{error}</p> : null}
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
-        {created ? null : <Button variant="primary" loading={busy} disabled={busy || (mode === 'github' && !hasRepos)} onClick={create}>
+        {created ? null : <Button variant="primary" loading={busy} disabled={busy || refusals[mode] !== null} onClick={create}>
           {mode === 'public' ? 'Enable public lease' : mode === 'link' ? 'Create share link' : 'Enable GitHub sign-in'}
         </Button>}
       </DialogFooter>

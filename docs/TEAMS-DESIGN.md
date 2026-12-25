@@ -217,10 +217,12 @@ Voice, the Advanced runtime settings and Defaults leave the wizard; they stay se
 - The permission matrix, per role:
   - **Workspaces:** create, claim a free workspace, ask a holder for the handle, take over a held workspace, assign
     holders, archive, delete.
-  - **Phase moves, per target phase:** move into Plan, Code, Review, Ship. For example only Engineer and Lead may move
-    into Code or Ship.
+  - **Phase moves, per target phase:** move into Plan, Work, Review, Ship. Only Leads move into Ship by default, and so
+    do Owners and Admins; an agent or a bot does only while a Lead, Admin or Owner holds the workspace.
   - **Environment:** edit the project's Instructions and approve environment proposals (Leads; any member may propose,
     see `ENVIRONMENT-DESIGN.md`).
+  - **Services:** share a running service outside the team (Leads by default): a public link, a private link, or GitHub
+    access while every repository of the project is public. Whoever made a share may also end it.
   - **Secrets and connections:** see; edit project secrets; edit project connections. Each is its own permission.
   - **Automations:** propose; enable and pause.
   - **Chatter:** post; pin and rename topics; close topics.

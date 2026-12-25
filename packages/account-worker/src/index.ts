@@ -46,7 +46,7 @@ import {
 import { WORKER_VERSION_HEADER } from '@gitspace/protocol/deployment';
 import application, { REQUEST_MAX_BYTES } from './application.js';
 import { CHANNEL_PREFIX, releaseFile } from './channel.js';
-import { forwardTunnelRequest, relayRequest, tunnelTarget, verifiedTunnelBody, TUNNEL_MAX_BODY_BYTES, TunnelBodyProofSchema, INTERNAL_TUNNEL_BODY_PROOF, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION } from './relay-request.js';
+import { forwardTunnelRequest, relayRequest, tunnelTarget, verifiedTunnelBody, TUNNEL_MAX_BODY_BYTES, TunnelBodyProofSchema, INTERNAL_TUNNEL_BODY_PROOF, INTERNAL_TUNNEL_MACHINE, INTERNAL_TUNNEL_PATH, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
 import { handleMcpRequest } from './mcp-server.js';
 import { buildOpenIdConfiguration } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
@@ -58,7 +58,7 @@ import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
 import { SERVICE_SHARE_COOKIE } from '@gitspace/protocol/service-access';
 import { SERVICE_TOKEN_REFRESH_PATH } from '@gitspace/protocol-environment';
-import { ServiceSessions, ServiceSessionSchema, sameServiceCaller, type ServiceSession, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_COOKIE, SERVICE_SESSION_MS, SERVICE_STATE_COOKIE } from './service-sessions.js';
+import { ServiceSessions, ServiceSessionSchema, ServiceVisitSchema, sameServiceCaller, type ServiceSession, type ServiceVisit, type ServiceWorkspace, serviceCookie, safeServiceReturn, SERVICE_COOKIE, SERVICE_SESSION_MS, SERVICE_STATE_COOKIE } from './service-sessions.js';
 import { AccountBrowserRelay, BROWSER_SCRIPT_PATH, browserRelayArchive } from './browser-relay.js';
 import { browserProjectManager, browserTeam, teamBrowserManager, type BrowserUse, type BrowserViewer } from './browser-owners.js';
 import { BROWSER_UPLOAD_PATH, browserRouteReply, readBrowserSignedRequest, serveBrowserUpload, type BrowserSignedRequest, type BrowserUploadStep } from './browser-upload.js';
@@ -112,6 +112,7 @@ const INTERNAL_HEADERS: Record<string, true> = {
   [INTERNAL_TUNNEL_PATH]: true,
   [INTERNAL_SIGNED_TARGET]: true,
   [INTERNAL_SERVICE_SESSION]: true,
+  [INTERNAL_SERVICE_VISIT]: true,
   [INTERNAL_TUNNEL_BODY_PROOF]: true,
 };
 const ARTIFACT_PATH = /^\/artifacts\/([a-f0-9]{64})$/u;
@@ -131,6 +132,7 @@ const HOP_BY_HOP_HEADERS: Record<string, true> = {
 interface PendingTunnel {
   socket: WebSocket;
   session?: ServiceSession;
+  visit?: ServiceVisit;
   method: string;
   origin: string | null;
   resolve: (response: Response) => void;
@@ -163,6 +165,7 @@ const ServiceSocketAttachmentSchema = z.object({
   machineId: z.string(),
   connectionId: z.string(),
   session: ServiceSessionSchema.optional(),
+  visit: ServiceVisitSchema.optional(),
 });
 type ServiceSocketAttachment = z.infer<typeof ServiceSocketAttachmentSchema>;
 
@@ -421,7 +424,23 @@ export class UserRelayDO extends BudgetedDurableObject {
       if (service?.session && revoked.has(service.session.sessionId)) closeOpenSocket(socket, 1008, 'Service authorization expired');
     }
   }
+  /** Ends what visitors opened with these shares, once each is revoked. A share's expiry ends them by the alarm. */
+  async endServiceShares(shareIds: readonly string[]): Promise<void> {
+    const ended = new Set(shareIds);
+    for (const [requestId, pending] of this.pendingTunnels) {
+      if (pending.visit && ended.has(pending.visit.shareId)) await this.failTunnel(requestId, new Error('This share has ended'), 401, 'SERVICE_SHARE_ENDED');
+    }
+    for (const socket of this.ctx.getWebSockets(SERVICE_SOCKET_TAG)) {
+      const visit = serviceSocketAttachment(socket)?.visit;
+      if (visit && ended.has(visit.shareId)) closeOpenSocket(socket, 1008, 'This share has ended');
+    }
+    await this.scheduleAlarm();
+  }
   private async serviceTunnelAuthorized(requestId: string, pending: PendingTunnel): Promise<boolean> {
+    if (pending.visit && pending.visit.endsAt <= Date.now()) {
+      await this.failTunnel(requestId, new Error('This share has ended'), 401, 'SERVICE_SHARE_ENDED');
+      return false;
+    }
     if (!pending.session) return true;
     const session = await this.serviceSessions.validate(pending.session.sessionId, pending.session.hostname).catch(() => null);
     if (session && sameServiceCaller(session.caller, pending.session.caller)) return true;
@@ -429,6 +448,10 @@ export class UserRelayDO extends BudgetedDurableObject {
     return false;
   }
   private async serviceSocketAuthorized(socket: WebSocket, service: ServiceSocketAttachment): Promise<boolean> {
+    if (service.visit && service.visit.endsAt <= Date.now()) {
+      closeOpenSocket(socket, 1008, 'This share has ended');
+      return false;
+    }
     if (!service.session) return true;
     const session = await this.serviceSessions.validate(service.session.sessionId, service.session.hostname).catch(() => null);
     if (session && sameServiceCaller(session.caller, service.session.caller)) return true;
@@ -770,7 +793,7 @@ export class UserRelayDO extends BudgetedDurableObject {
           if (!connectionId) throw new Error('Machine connection has no identity');
           if (!await this.serviceTunnelAuthorized(message.requestId, pending)) return;
           const [client, server] = Object.values(new WebSocketPair());
-          server.serializeAttachment({ role: 'service', requestId: message.requestId, machineId: attachment.id, connectionId, ...(pending.session ? { session: pending.session } : {}) } satisfies ServiceSocketAttachment);
+          server.serializeAttachment({ role: 'service', requestId: message.requestId, machineId: attachment.id, connectionId, ...(pending.session ? { session: pending.session } : {}), ...(pending.visit ? { visit: pending.visit } : {}) } satisfies ServiceSocketAttachment);
           this.ctx.acceptWebSocket(server, [SERVICE_SOCKET_TAG, `tunnel:${message.requestId}`, `tunnel-connection:${connectionId}`]);
           pending.responseStarted = true;
           pending.resolve(new Response(null, { status: 101, webSocket: client }));
@@ -930,6 +953,12 @@ export class UserRelayDO extends BudgetedDurableObject {
       if (!current || !sameServiceCaller(current.caller, parsed.data.caller) || current.hostname !== request.headers.get('x-forwarded-host')) return jsonError(401, 'SERVICE_SESSION_REJECTED', 'Service session expired');
       session = current;
     }
+    let visit: ServiceVisit | undefined;
+    const rawVisit = request.headers.get(INTERNAL_SERVICE_VISIT);
+    if (rawVisit !== null) {
+      try { visit = ServiceVisitSchema.parse(JSON.parse(rawVisit)); }
+      catch { return jsonError(401, 'SERVICE_SHARE_REJECTED', 'Invalid share visit'); }
+    }
     let machine: WebSocket | undefined;
     for (const socket of this.ctx.getWebSockets(`endpoint:machine:${machineId}`)) {
       if (await this.authorizeSocket(socket)) {
@@ -946,6 +975,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     const pending: PendingTunnel = {
       socket: machine,
       session,
+      visit,
       method: request.method,
       origin,
       resolve,
@@ -958,6 +988,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     // A machine with work in flight is watched until the work ends: its silence fails the work by its heartbeat lease.
     const machineAttachment = this.socketAttachment(machine);
     await this.armBy(machineAttachment ? this.heartbeatExpiresAt(machine, machineAttachment) : undefined);
+    await this.armBy(visit?.endsAt);
 
     try {
       const tunnelHeaders = new Headers(filteredHeaders(request.headers, true));
@@ -1067,7 +1098,7 @@ export class UserRelayDO extends BudgetedDurableObject {
   async alarm(): Promise<void> {
     await Promise.all(this.ctx.getWebSockets(ENDPOINT_SOCKET_TAG).map((socket) => this.authorizeSocket(socket)));
     await this.closeServiceSessions(await this.serviceSessions.sweep());
-    for (const [requestId, pending] of this.pendingTunnels) if (pending.session) await this.serviceTunnelAuthorized(requestId, pending);
+    for (const [requestId, pending] of this.pendingTunnels) if (pending.session || pending.visit) await this.serviceTunnelAuthorized(requestId, pending);
     for (const socket of this.ctx.getWebSockets(SERVICE_SOCKET_TAG)) {
       const service = serviceSocketAttachment(socket);
       if (service) await this.serviceSocketAuthorized(socket, service);
@@ -1081,11 +1112,16 @@ export class UserRelayDO extends BudgetedDurableObject {
     await this.scheduleAlarm();
   }
 
-  /** The earliest deadline any work names: a service session's or ticket's expiry, a machine grant's expiry, the
-   * heartbeat lease of a machine carrying a tunnel or service WebSocket, the presence check after a restart, a failed
-   * presence report's next try, and the browser relay's share deadlines. Null when nothing is due. */
+  /** The earliest deadline any work names: a service session's or ticket's expiry, the end of a share a visitor's
+   * request or WebSocket came in by, a machine grant's expiry, the heartbeat lease of a machine carrying a tunnel or
+   * service WebSocket, the presence check after a restart, a failed presence report's next try, and the browser
+   * relay's share deadlines. Null when nothing is due. */
   private async nextDeadline(): Promise<number | null> {
     let next = await this.serviceSessions.nextExpiry() ?? Infinity;
+    for (const pending of this.pendingTunnels.values()) if (pending.visit) next = Math.min(next, pending.visit.endsAt);
+    for (const socket of this.ctx.getWebSockets(SERVICE_SOCKET_TAG)) {
+      if (socket.readyState === 1) next = Math.min(next, serviceSocketAttachment(socket)?.visit?.endsAt ?? Infinity);
+    }
     for (const socket of this.ctx.getWebSockets(ENDPOINT_SOCKET_TAG)) {
       const attachment = this.socketAttachment(socket);
       if (socket.readyState !== 1 || attachment?.role !== 'machine') continue;
@@ -1464,7 +1500,7 @@ export default {
       // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile).
       if (resolved?.publicShare && resolved.publicShare.tenant === env.ACCOUNT_ID && !url.pathname.startsWith('/__gitspace/')) {
         return forwardSharedServiceRequest(env, request, resolved, {
-          workspaceId: resolved.publicShare.workspaceId, mode: 'public', shareId: resolved.publicShare.id,
+          workspaceId: resolved.publicShare.workspaceId, mode: 'public', shareId: resolved.publicShare.id, endsAt: Date.parse(resolved.publicShare.expiresAt),
         });
       }
       // Modes 2 & 3: One-time share-link or GitHub-share callback redemption onto a hostname-scoped HttpOnly cookie.
@@ -1502,7 +1538,7 @@ export default {
         const share = await env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, shareCookieValue);
         if (share) {
           return forwardSharedServiceRequest(env, request, resolved, {
-            workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}),
+            workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}),
           });
         }
       }

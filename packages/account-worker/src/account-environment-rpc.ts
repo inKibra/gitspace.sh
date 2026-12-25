@@ -267,7 +267,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   const serviceShares = server.implement(getWorkspaceServiceSharesContract).handler(async ({ input, errors }) => {
     try {
       const { projectId } = await authorityFor(input.spaceId);
-      return ok(await serviceSharesView(env, projectId, input.spaceId, input.hostname));
+      return ok(await serviceSharesView(env, viewer, projectId, input.spaceId, input.hostname));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'read service shares', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -275,9 +275,8 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   const createShare = server.implement(createWorkspaceServiceShareContract).handler(async ({ input, errors }) => {
     try {
       const { projectId } = await authorityFor(input.spaceId);
-      return ok(await createServiceShare(env, {
-        projectId, spaceId: input.spaceId, hostname: input.hostname, mode: input.mode,
-        ttlSeconds: input.ttlSeconds, label: input.label, createdBy: principalId,
+      return ok(await createServiceShare(env, viewer, {
+        projectId, spaceId: input.spaceId, hostname: input.hostname, mode: input.mode, ttlSeconds: input.ttlSeconds, label: input.label,
       }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'create service share', message: error instanceof Error ? error.message : String(error) }));
@@ -286,7 +285,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
   const revokeShare = server.implement(revokeWorkspaceServiceShareContract).handler(async ({ input, errors }) => {
     try {
       const { projectId } = await authorityFor(input.spaceId);
-      return ok(await revokeServiceShare(env, projectId, input.spaceId, input.hostname, input.shareId));
+      return ok(await revokeServiceShare(env, viewer, projectId, input.spaceId, input.hostname, input.shareId));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'revoke service share', message: error instanceof Error ? error.message : String(error) }));
     }

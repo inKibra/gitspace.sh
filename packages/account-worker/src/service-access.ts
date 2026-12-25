@@ -1,11 +1,16 @@
 import { createHash } from 'node:crypto';
 import { accountObject } from './account-objects.js';
 import { domainsFromSettings, hostedServiceSuffix } from '@gitspace/protocol-environment/domains';
-import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller } from '@gitspace/protocol/service-access';
+import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller, type ServiceShareMode } from '@gitspace/protocol/service-access';
 import type { HostedRouteTarget } from './hosted-route-registry.js';
 import type { ProjectViewer } from './project-authority.js';
-import { forwardTunnelRequest, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION } from './relay-request.js';
-import { ServiceSessionSchema, sameServiceCaller, type ServiceSession } from './service-sessions.js';
+import { forwardTunnelRequest, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
+import { ServiceSessionSchema, sameServiceCaller, type ServiceSession, type ServiceVisit } from './service-sessions.js';
+
+/** What a service reads about a visitor a share let in: the kind of share, and for GitHub access who signed in. */
+const SHARE_MODE_HEADER = 'x-gitspace-share-mode';
+const SHARE_GITHUB_LOGIN_HEADER = 'x-gitspace-share-github-login';
+export interface SharedVisitor { visit: ServiceVisit; mode: ServiceShareMode; githubLogin?: string }
 
 export function isHostedServiceHostname(env: Pick<Env, 'TENANT_ID' | 'SERVICE_DOMAIN'>, hostname: string): boolean {
   return hostname.endsWith(hostedServiceSuffix(domainsFromSettings(env), env.TENANT_ID));
@@ -53,8 +58,9 @@ export async function isWorkspaceServiceHostname(env: Env, workspace: { projectI
   return !!route && route.tenant === env.ACCOUNT_ID && route.workspaceId === scope.workspaceId && Date.parse(route.leaseExpiresAt) > Date.now();
 }
 
-/** Internal callers supply identity established by their owner, never request headers. A caller that already resolved the hostname passes its target. */
-export async function fetchInternalService(env: Env, rawCaller: ServiceCaller, request: Request, session?: ServiceSession, resolved?: HostedRouteTarget): Promise<Response> {
+/** Internal callers supply identity established by their owner, never request headers. A caller that already resolved the hostname passes its target.
+ * `visitor`: the request came in by a share, whose end ends it. */
+export async function fetchInternalService(env: Env, rawCaller: ServiceCaller, request: Request, session?: ServiceSession, resolved?: HostedRouteTarget, visitor?: SharedVisitor): Promise<Response> {
   const caller = ServiceCallerSchema.parse(rawCaller);
   const url = new URL(request.url);
   if (caller.accountId !== env.ACCOUNT_ID || !isHostedServiceHostname(env, url.hostname) || !['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return new Response('Service access denied', { status: 403 });
@@ -68,6 +74,15 @@ export async function fetchInternalService(env: Env, rawCaller: ServiceCaller, r
   const target = `${url.pathname}${url.search}`;
   const headers = new Headers(request.headers);
   headers.delete(INTERNAL_SERVICE_SESSION);
+  headers.delete(INTERNAL_SERVICE_VISIT);
+  // Said by GitSpace alone: anyone else a service lets in could otherwise claim to be a GitHub user.
+  headers.delete(SHARE_MODE_HEADER);
+  headers.delete(SHARE_GITHUB_LOGIN_HEADER);
+  if (visitor) {
+    headers.set(INTERNAL_SERVICE_VISIT, JSON.stringify(visitor.visit));
+    headers.set(SHARE_MODE_HEADER, visitor.mode);
+    if (visitor.githubLogin) headers.set(SHARE_GITHUB_LOGIN_HEADER, visitor.githubLogin);
+  }
   if (session) {
     const metadata = ServiceSessionSchema.parse(session);
     if (!sameServiceCaller(metadata.caller, caller) || metadata.hostname !== url.hostname || metadata.expiresAt <= Date.now()) return new Response('Service session mismatch', { status: 403 });
