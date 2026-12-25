@@ -59,6 +59,8 @@ export interface CloudWorkspaceRequest {
   context?: WorkspaceContextHandoff;
   /** Optional initial prompt submitted to start the new workspace right after creation/context handoff. */
   prompt?: string;
+  /** Bypass the 1-PR-per-workspace duplicate guard only when intentionally creating a parallel workspace for an already-linked PR. */
+  forceDuplicate?: boolean;
 }
 /** Where one of a new workspace's repositories starts. */
 interface ResolvedSource {
@@ -472,6 +474,22 @@ export async function createCloudWorkspace(env: Env, userId: string, input: Clou
     throw new Error('Workspace context handoff (clone or select) requires sourceKind "workspace" or "base"');
   }
   const sourceRef = sourceWorkspace ? sourceWorkspace.id : checkedSourceRef(project, input);
+  // Hard invariant: 1 PR -> <= 1 workspace by default. Never silently create a duplicate workspace for an already-tracked PR.
+  if (input.sourceKind === 'pull-request' && !input.forceDuplicate) {
+    const prNumber = Number(sourceRef);
+    const links = Number.isInteger(prNumber) && prNumber > 0
+      ? (await accountObject(env.PROJECT_AUTOMATIONS, `${userId}:${project.id}`).list(project.id)).links
+      : [];
+    const linked = links.find(l => l.subject.kind === 'pullRequest' && l.subject.number === prNumber);
+    const linkedWs = linked ? worktrees.find(w => w.id === linked.workspaceId) : undefined;
+    const directWs = linkedWs ?? worktrees.find(w => w.sourceKind === 'pull-request' && w.sourceRef === sourceRef);
+    if (directWs) {
+      const action = directWs.lifecycle === 'archived'
+        ? `Reopen it with workspace.restore({ workspaceId: "${directWs.id}" }) and continue there`
+        : `Reuse workspace "${directWs.id}" (${directWs.name}, phase: ${directWs.phase ?? 'plan'}) instead of creating a duplicate`;
+      throw new Error(`PR #${sourceRef} already has workspace "${directWs.id}" (${directWs.name}, ${directWs.lifecycle}, phase: ${directWs.phase ?? 'plan'}). ${action}. Pass forceDuplicate: true only if you intentionally want a second parallel workspace for the same PR.`);
+    }
+  }
   const dependsOn = [...new Set(input.dependsOn ?? [])].filter(id => id !== sourceWorkspace?.id);
   for (const id of dependsOn) {
     if (!worktrees.some(workspace => workspace.id === id)) throw new Error(`Dependency workspace ${id} does not exist in project ${project.id}`);

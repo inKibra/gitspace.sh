@@ -5,7 +5,8 @@ import { contractDigest, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
-import { gitspaceContract, inspectorGuideRevisionsContract, runtimeSubmitContract } from '@gitspace/protocol/rpc-contract';
+import { DEFAULT_GITSPACE_SKILLS } from '@gitspace/protocol/skills-contract';
+import { gitspaceContract, inspectorGuideRevisionsContract, listSkillsContract, runtimeSubmitContract } from '@gitspace/protocol/rpc-contract';
 import { buildToolCatalog, normalizeToolInput } from '../src/catalog.js';
 import { deriveBranchFromName } from '../src/ergonomics.js';
 import { createGitSpaceMcpHandler } from '../src/index.js';
@@ -29,8 +30,12 @@ function collectNestedDefsRefs(node: unknown, out: string[] = []): string[] {
 }
 
 describe('MCP tool ergonomics & schema hygiene', () => {
-  test('every published MCP tool input and output schema has zero nested $defs refs and validates cleanly', () => {
+  test('every published MCP tool input and output schema has zero nested $defs refs, zero top-level anyOf, and validates cleanly', () => {
     for (const entry of catalog) {
+      const inputSchema = entry.tool.inputSchema as Record<string, unknown>;
+      expect(inputSchema.type, `${entry.name} root type`).toBe('object');
+      expect(inputSchema.properties, `${entry.name} root properties`).toBeDefined();
+      expect(Array.isArray(inputSchema.anyOf), `${entry.name} must not emit top-level anyOf`).toBe(false);
       expect(collectNestedDefsRefs(entry.tool.inputSchema), `${entry.name} input`).toEqual([]);
       expect(collectNestedDefsRefs(entry.tool.outputSchema), `${entry.name} output`).toEqual([]);
       // Ensure CfWorkerJsonSchemaValidator compiles and runs on every tool's inputSchema without throwing
@@ -89,11 +94,10 @@ describe('MCP tool ergonomics & schema hygiene', () => {
       expect(Object.hasOwn(props, 'spaceId'), toolName).toBe(true);
     }
 
-    // Read-only inspector.guide.get: only workspaceId needed (no expectedGeneration!)
+    // Read-only inspector.guide.get: canonical workspaceId required in flat root schema (no top-level anyOf!)
     const guideEntry = byName.get('gitspace_inspector_guide_get')!;
     const checkGuide = validator.getValidator(guideEntry.tool.inputSchema as never);
     expect(checkGuide({ workspaceId: 'ws-1' }).valid).toBe(true);
-    expect(checkGuide({ spaceId: 'ws-1' }).valid).toBe(true);
     expect(checkGuide({}).valid).toBe(false);
 
     const guideRawSchema = procedureJsonRepresentation('inspector.guide.get').inputSchema;
@@ -178,8 +182,11 @@ describe('MCP tool ergonomics & schema hygiene', () => {
       seen.push({ path: 'inspector.guide.revisions', input });
       return ok([]);
     });
+    const listSkills = server.implement(listSkillsContract).handler(async () =>
+      ok(DEFAULT_GITSPACE_SKILLS.map((skill) => ({ ...skill, revision: 1 }))),
+    );
     const rpc = createFetchHandler({
-      router: server.router({ runtime: { submit }, inspector: { guide: { revisions } } }),
+      router: server.router({ runtime: { submit }, inspector: { guide: { revisions } }, skills: { list: listSkills } }),
       endpoint: '/rpc',
       contractVersion: contractDigest(gitspaceContract),
       createContext: () => ({}),
@@ -205,8 +212,45 @@ describe('MCP tool ergonomics & schema hygiene', () => {
       const revLegacy = await client.callTool({ name: 'gitspace_inspector_guide_revisions', arguments: { spaceId: 'ws-legacy' } });
       expect(revLegacy.isError).not.toBe(true);
       expect(seen[2]).toEqual({ path: 'inspector.guide.revisions', input: { spaceId: 'ws-legacy' } });
+
+      // Expose gitspace://skills/working-with-workspaces via MCP resources
+      const resources = await client.listResources();
+      expect(resources.resources.some((r) => r.uri === 'gitspace://skills/working-with-workspaces')).toBe(true);
+      const skill = await client.readResource({ uri: 'gitspace://skills/working-with-workspaces' });
+      const text = skill.contents[0] && 'text' in skill.contents[0] ? skill.contents[0].text : '';
+      expect(text).toContain('1 PR → ≤ 1 active workspace');
+      expect(text).toContain('inspector.traces.attach');
+      expect(text).toContain('ghost.ask');
     } finally {
       await client.close();
     }
+  });
+
+  test('exposes ghost.ask, inspector.traces.attach, forceDuplicate, and replace with flat schemas', () => {
+    const ghostEntry = byName.get('gitspace_ghost_ask')!;
+    expect(ghostEntry).toBeDefined();
+    expect(ghostEntry.tool.inputSchema.type).toBe('object');
+    expect(Array.isArray(ghostEntry.tool.inputSchema.anyOf)).toBe(false);
+    expect(validator.getValidator(ghostEntry.tool.inputSchema as never)({ projectId: 'proj-1', question: 'Why did phase 1 switch?' }).valid).toBe(true);
+    const decodedGhost = procedureJsonRepresentation('ghost.ask').decodeInput(
+      normalizeToolInput('ghost.ask', { projectId: 'proj-1', question: 'Why?' }, procedureJsonRepresentation('ghost.ask').inputSchema),
+    );
+    expect(decodedGhost).toMatchObject({ projectId: 'proj-1', workspaceId: null, question: 'Why?' });
+
+    const attachEntry = byName.get('gitspace_inspector_traces_attach')!;
+    expect(attachEntry).toBeDefined();
+    expect(attachEntry.tool.inputSchema.type).toBe('object');
+    expect(validator.getValidator(attachEntry.tool.inputSchema as never)({
+      projectId: 'proj-1',
+      workspaceId: 'ws-1',
+      title: 'Design handoff',
+      turns: [{ prompt: 'Let us design trace sync', assistant: 'Using SQLite in SpaceContextDO' }],
+    }).valid).toBe(true);
+
+    const createProps = (byName.get('gitspace_workspace_create')!.tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+    expect(createProps.forceDuplicate).toBeDefined();
+
+    const linkProps = (byName.get('gitspace_automations_link')!.tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+    expect(linkProps.replace).toBeDefined();
   });
 });

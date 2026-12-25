@@ -50,6 +50,7 @@ import type { AppView } from './routes.js';
 import type { SkillView } from '@gitspace/protocol/skills-contract';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { AskBlockView } from './chat/AskCards.js';
+import { OutsideJournalOpenContext } from './chat/EventCards.js';
 import { TurnTranscript } from './chat/TurnTranscript.js';
 import { VirtualTranscript } from './VirtualTranscript.js';
 import { TranscriptTurnTimeline } from './TranscriptTurnTimeline.js';
@@ -246,7 +247,7 @@ export interface GitSpaceShellProps {
   /** Opens the Inspector docked beside the conversation on first render. */
   defaultInspectorOpen?: boolean;
   /** `guideSection`: open the Change Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
-  renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | undefined, resource: ResourceRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }) => ReactNode;
+  renderInspector?: (onClose: () => void, initialView: 'environment' | 'browser' | 'goal' | undefined, resource: ResourceRequest | undefined, openTerminal: (name: string) => void, guideSection?: { entity: string; serial: number }, driveFocus?: { anchor: CommentAnchor; serial: number }, outsideTranscript?: { traceId: string; serial: number }) => ReactNode;
   renderEnvironmentStatus?: (onInspect: () => void, onRevealTerminal: (name: string) => void) => ReactNode;
   /** The project's Chatter button, in the header next to Ask a ghost; its pane drops down under it. */
   chatter?: ReactNode;
@@ -958,6 +959,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const [resourceRequest, setResourceRequest] = useState<{ spaceId: string; request: ResourceRequest } | null>(null);
   const [guideSection, setGuideSection] = useState<{ spaceId: string; entity: string; serial: number } | null>(null);
   const [driveFocus, setDriveFocus] = useState<{ spaceId: string; anchor: CommentAnchor; serial: number } | null>(null);
+  const [outsideTranscript, setOutsideTranscript] = useState<{ spaceId: string; traceId: string; serial: number } | null>(null);
   const [inspectorWidth, setInspectorWidth] = useState(() => {
     if (typeof window === 'undefined') return 560;
     const stored = Number(window.localStorage.getItem('gitspace:inspector-width'));
@@ -1051,6 +1053,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   // A section of the Change Guide, or the section of a Guide comment's entity: the Inspector finds the section among the
   // guide's, since a section id may itself contain `:`.
   const openGuideEntity = (entity: string): void => { setGuideSection((current) => ({ spaceId: workspace.id, entity, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
+  const openOutsideTranscript = (traceId: string): void => { setOutsideTranscript((current) => ({ spaceId: workspace.id, traceId, serial: (current?.serial ?? 0) + 1 })); setInspectorSection(undefined); setInspectorOpen(true); };
   // A comment on the Goal opens the Goal tab: the Inspector follows its initial view when it changes, so it is cleared
   // for a frame first and a second link to the Goal opens it again. A comment on a drive doc opens its file.
   const openDocument = (anchor: CommentAnchor): void => {
@@ -1168,7 +1171,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     }
     if (renderInspector) { setResourceRequest({ spaceId: workspace.id, request }); setInspectorSection(undefined); setInspectorOpen(true); }
   };
-  const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector || onSelectWorkspace || onSelectProject ? openResource : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}>
+  const content = <GhostWorkspace.Provider value={ghostHere}><BlockReferences.Provider value={referenceTargets}><ResourceFiles.Provider value={resolveResourceFile ?? null}><ResourceNavigation.Provider value={renderInspector || onSelectWorkspace || onSelectProject ? openResource : null}><GuideSectionNavigation.Provider value={renderInspector ? (id: string) => openGuideEntity(`section:${id}`) : null}><DocumentNavigation.Provider value={renderInspector ? openDocument : null}><OutsideJournalOpenContext.Provider value={renderInspector ? openOutsideTranscript : null}>
     {/* Beside the board, the header's sidebar toggle folds the board back to the list instead of hiding the sidebar. */}
     <div data-workspace-panel className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" onClickCapture={beside ? (event) => {
       if (!(event.target instanceof Element) || !event.target.closest('[data-sidebar="trigger"]')) return;
@@ -1224,7 +1227,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
               </div>
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}
-              {inspectorOpen && renderInspector ? <aside className="inspector-pane flex min-w-0 flex-col bg-surface-2" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
+              {inspectorOpen && renderInspector ? <aside className="inspector-pane flex min-w-0 flex-col bg-surface-2" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
               {ghostPlacement === 'dock' ? <GhostDock here={ghostHere} /> : null}
             </div>
             {terminalOpen && terminals ? <><TerminalResizeHandle height={terminalHeight} onHeight={setTerminalHeight} /><section className="min-h-0 min-w-0 overflow-hidden"><WorkspaceTerminals key={terminals.spaceId} {...terminals} requestedName={requestedTerminal?.spaceId === workspace.id ? requestedTerminal.name : terminals.requestedName} onAttachMachine={renderInspector ? openEnvironment : undefined} onClose={() => setTerminalOpen(false)} /></section></> : null}
@@ -1248,7 +1251,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
         setNewWorkspaceFor(null);
       } catch (failure) { setCreateError(rpcErrorMessage(failure, 'Create workspace')); } finally { createPendingRef.current = false; setCreatePending(false); }
     }} /> : null}
-  </DocumentNavigation.Provider></GuideSectionNavigation.Provider></ResourceNavigation.Provider></ResourceFiles.Provider></BlockReferences.Provider></GhostWorkspace.Provider>;
+  </OutsideJournalOpenContext.Provider></DocumentNavigation.Provider></GuideSectionNavigation.Provider></ResourceNavigation.Provider></ResourceFiles.Provider></BlockReferences.Provider></GhostWorkspace.Provider>;
   return accountSidebar ? content : <SidebarProvider className="gitspace-shell" persist={false} width="19rem"><AppSidebar {...sidebar} /><SidebarInset className="overflow-hidden">{content}</SidebarInset></SidebarProvider>;
 }
 

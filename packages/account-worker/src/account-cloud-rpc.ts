@@ -2,6 +2,9 @@ import { accountObject, principalObject } from './account-objects.js';
 import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-rpc';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
+import { GhostAskResultSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { requireVisibleWorkspace } from './runtime-access.js';
 import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import {
   credentialProtocolBase64, deviceCanAdminister, deviceHasCapability, requiredAdministrativeCapability, requiredCapability, requiresImageSelectionControl, requiresOperatorDecision, RPC_DEVICE_HEADER, verifyDeviceGrantRecord,
@@ -22,7 +25,7 @@ import {
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
-import { stackStatusContract } from '@gitspace/protocol/rpc-contract';
+import { ghostAskContract, stackStatusContract } from '@gitspace/protocol/rpc-contract';
 import { contractDigest, err, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { readRpcEnvelope, type RpcEnvelope } from '@gitspace/protocol/rpc-envelope';
@@ -585,6 +588,45 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     } catch (error) { return err(errors.OperationFailed({ operation: 'assign inference profile', message: message(error) })); }
   });
 
+  const ghostAsk = server.implement(ghostAskContract).handler(async ({ input, errors }) => {
+    try {
+      const targetWorkspaceId = input.workspaceId ?? input.projectId;
+      const visible = await requireVisibleWorkspace(env, userId, viewer, RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: targetWorkspaceId }), false);
+      const isFollowUp = Boolean(input.ghostId);
+      const ghostId = input.ghostId ?? crypto.randomUUID();
+      let open: { workspaceId: string; workspace: string; conversationId: string | null; until: number | null; archived: boolean; profileId: string } | null = null;
+      if (!isFollowUp) {
+        const [inference, wsMeta] = await Promise.all([
+          vault.ensureInference(),
+          accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getWorkspace(targetWorkspaceId),
+        ]);
+        const profileId = inference.assignments.find((a: { projectId: string; profileId: string }) => a.projectId === input.projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
+        open = {
+          workspaceId: targetWorkspaceId,
+          workspace: wsMeta?.name ?? targetWorkspaceId,
+          conversationId: input.conversationId ?? null,
+          until: input.until ?? null,
+          archived: visible.workspace.lifecycle !== 'active',
+          profileId,
+        };
+      }
+      const reply = await accountObject(env.GHOSTS, `${userId}:ghost:${ghostId}`).ask({
+        ghostId,
+        asker: { projectId: input.projectId, workspaceId: targetWorkspaceId, conversationId: `mcp:${viewer.principalId}` },
+        question: input.question,
+        open,
+      });
+      if (reply.status === 'answered') return ok(GhostAskResultSchema.parse(reply.result));
+      if (reply.status === 'faded') return err(errors.OperationFailed({ operation: 'ghost.ask', message: 'This ghost has faded (expired after inactivity). Omit ghostId to open a fresh ghost.' }));
+      return err(errors.OperationFailed({ operation: 'ghost.ask', message: reply.message }));
+    } catch (error) {
+      const msg = message(error);
+      if (msg.includes('not found') || msg.includes('does not belong') || msg.includes('unavailable')) {
+        return err(errors.WorkspaceNotFound({ workspaceId: input.workspaceId ?? input.projectId }));
+      }
+      return err(errors.OperationFailed({ operation: 'ghost.ask', message: msg }));
+    }
+  });
   const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, confirmation);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
@@ -607,6 +649,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     github: githubCloudProcedures(env, principalId),
     slack: slackCloudProcedures(env, principalId, currentDevice),
     assistant: assistantCloudProcedures(env, deviceId, viewer),
+    ghost: { ask: ghostAsk },
     mcp: { ...configuration.mcp, composio: { ...configuration.mcp.composio, setup: { get: getComposio, put: setComposio, delete: deleteComposio } } },
     inspector: inspectorCloudProcedures(env, userId, viewer, currentDevice),
     environment: { ...environmentCloudProcedures(env, userId, deviceId, viewer, currentDevice), state: environmentState },

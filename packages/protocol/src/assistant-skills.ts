@@ -24,7 +24,7 @@ Answer in a few lines: what the agent is doing or waiting on, the phase, and any
 2. \`gitspace_automations_runs\` with the project id shows the recent runs for the pull request's events (opened, reviews, checks) and what each did.
 3. With the linked workspace, \`gitspace_inspector_view\` and \`gitspace_inspector_overview\` give its review counts and Change Guide; \`gitspace_workspace_stack_status\` gives its branch position.
 
-Say which workspace owns the pull request and what happened last. When no workspace is linked, say so; GitSpace does not read the pull request's review state from GitHub here.`),
+Say which workspace owns the pull request and what happened last. Never suggest creating a second workspace for a PR that already has an active or archived workspace: prompt the active workspace directly or reopen the archived one (\`workspace.restore\`). When no workspace is linked, say so; GitSpace does not read the pull request's review state from GitHub here.`),
   'assistant-find-workspace': gitSpaceSkill('assistant-find-workspace', 'Find which workspace is doing something: match the asker\'s words against workspace names, branches and goals.', `
 1. \`gitspace_project_list\` with \`lifecycle: 'active'\` lists the projects the asker can see.
 2. For each project, \`gitspace_inspector_view\` with \`workspaceId: null\` lists its workspaces with names and branches.
@@ -34,7 +34,7 @@ Name every workspace that matches, with its project, and say why it matched. Whe
   'assistant-suggest-change': gitSpaceSkill('assistant-suggest-change', 'Suggest a change the asker asks for: find the tool that makes it, read the values its arguments need, and keep it for the asker to make.', `
 1. \`find_changes\` with the asker's words ("archive workspace", "rename project") lists the tools that make such a change, each with its inputSchema; search a tool's exact name for one listed without its schema.
 2. Read every value its arguments need with \`call_tool\`, never guessing one: \`gitspace_project_list\` with \`lifecycle: 'active'\` gives project ids and each project's \`revision\` (an \`expectedRevision\`); \`gitspace_inspector_view\` with \`workspaceId: null\` lists a project's workspaces, and with a workspace id gives its definition's \`revision\` and \`placement\`, whose \`generation\` is an \`expectedGeneration\` (0 when \`placement\` is null).
-3. \`suggest_change\` with the tool, those arguments and one sentence why. A refusal says what to fix. A secret value never goes in a suggestion: the asker enters it in GitSpace.
+3. \`suggest_change\` with the tool, those arguments and one sentence why. For work on an existing PR or follow-up on a prior effort, prefer prompting or reopening (\`workspace.restore\`) the existing workspace over \`workspace.create\`; never create a duplicate workspace for an already-linked PR. A refusal says what to fix. A secret value never goes in a suggestion: the asker enters it in GitSpace.
 
 Say what you suggested and that the asker makes it; never say it was done.`),
 };

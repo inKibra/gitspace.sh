@@ -52,6 +52,8 @@ export const GhostReadSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('search'), query: z.string(), hits: z.number().int().nonnegative().nullable() }),
   z.strictObject({ kind: z.literal('read'), from: entry.nullable(), to: entry.nullable() }),
   z.strictObject({ kind: z.literal('drive'), url: z.string(), generation: z.number().int().nonnegative().nullable() }),
+  z.strictObject({ kind: z.literal('journal'), entries: z.number().int().nonnegative() }),
+  z.strictObject({ kind: z.literal('traces'), count: z.number().int().nonnegative(), traceId: z.string().nullable() }),
 ]);
 export type GhostRead = z.infer<typeof GhostReadSchema>;
 

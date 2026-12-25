@@ -148,6 +148,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list', 'automations.codemodeChannels', 'automations.codemodeReceipts', 'spaceApi.get', 'spaceApi.test',
   'chatter.topics', 'chatter.issues', 'chatter.volumes', 'chatter.hearings', 'chatter.digestPreview',
   'skills.list',
+  'ghost.ask',
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list', 'inspector.traces.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',
   'inspector.repository.treePage', 'inspector.repository.status', 'inspector.repository.diff',

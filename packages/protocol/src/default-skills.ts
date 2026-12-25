@@ -302,6 +302,35 @@ Use \`codemode({ code: '...' })\`. A fresh cloud Worker isolate exposes this con
 - \`mcp.call({ name, args })\`
 
 Search before guessing names. Describe unfamiliar tools before calling them. Compose loops, filtering, joins, pagination, and bounded aggregation in one codemode execution so intermediate results stay out of model context. An empty grant set produces an empty catalog. Provider and MCP credentials are never exposed. There is no \`space\` object: older conversations used \`space.create(...)\` and similar in a removed eval tool; call \`tools.space_workspace\`, \`tools.space_goal\` and the other space_* tools instead.`);
+const WORKING_WITH_WORKSPACES = gitSpaceSkill('working-with-workspaces', 'Coordinate GitSpace workspaces cleanly from external agents, CLIs, and peer workspaces: cohesive effort scoping, 1 PR per workspace, context transfer via traces, and delegating repo/PR lifecycle to the workspace.', `
+GitSpace workspaces are autonomous engineering environments with their own cloud checkouts, machines, services, Journal, Drive, Review Guide, and phase lifecycle (\`Plan\` → \`Code\` → \`Review\` → \`Ship\`). Treat a workspace as a peer owner, never as a dumb subagent.
+
+## 1. Scope workspaces by cohesive effort, not one-off tasks
+
+- **One workspace per cohesive effort**: one feature, one vertical slice, or one themed bug-fix batch (\`1 workspace → 1..N PRs\` over the life of the effort).
+- **Follow-up, QA bugs, or Phase 2 on the same effort**: reuse or reopen the existing workspace (\`workspace.restore\` if archived, move back to \`Plan\` or \`Code\`, sync branch from base, attach any follow-up PR). A shipped workspace already holds the highest-signal Journal, decisions, Review Guide, and Ghost history.
+- **Parallel or sequential slices on the same effort**: fork or stack from the existing workspace (\`sourceKind: 'workspace'\`, \`stackedOn\` when merge order depends on it, or \`relatedTo\` when independent) instead of spawning a context-free duplicate.
+- **Standalone new workspace**: only for a genuinely separate effort/subsystem with no prior workspace.
+- **Hard invariant — \`1 PR → ≤ 1 active workspace\`**: NEVER create a second workspace for a pull request that already has one, even just to review it. Check \`automations.list\` and \`inspector.view({ workspaceId: null })\` first. \`workspace.create\` refuses duplicates unless \`forceDuplicate: true\`, and \`automations.link\` refuses stealing an active workspace's PR unless \`replace: true\` (which posts a notice in the losing workspace).
+
+## 2. Transfer context faithfully, then set direction — let the workspace plan
+
+- **Never write brittle micromanaged subagent handoffs** from stale local context. The workspace has the live checkout, cloud machines, tests, services, and its own \`Plan\` phase.
+- **Transfer the real context first**:
+  - If you made local commits: run \`inspector.traces.bootstrap\` once to install commit-anchored trace sync so every commit pushes its scrubbed transcript to the workspace Journal & Main Chat.
+  - If you are handing off a conversation or design discussion with no commits yet: call \`inspector.traces.attach\` with the relevant turns so the workspace agent, its Ghost, and human reviewers see the full rationale verbatim (server-scrubbed for secrets).
+- **Then send a concise direction prompt** (\`workspace.prompt\`): state the desired outcome, non-negotiable constraints, what context is attached (trace/Drive/PR), and the expected checkpoint (e.g. "inspect the codebase, propose a plan, stop for approval"). Let the workspace figure out the implementation plan.
+
+## 3. Delegate repo & PR lifecycle to the workspace
+
+- **Do not run \`gh pr merge\`, push branches, rebase, or resolve PR reviews behind the workspace's back** when the workspace can do it. Tell the workspace to merge, rebase, fix CI, attach its PR, refresh its Review Guide, or move to \`Ship\` so its Journal, Review Guide, and automation links stay in sync.
+- **Keep pure read-only inspection and lightweight control-plane calls direct**: checking status (\`inspector.overview\`, \`inspector.journal.list\`, \`automations.list\`), archiving a duplicate, or asking a Ghost do not need to wake the workspace agent.
+
+## 4. Ask a Ghost instead of paging raw transcripts
+
+- When you need to know *why* a workspace made a decision, what happened in an earlier phase, or what an external CLI session did on a commit, call \`ghost.ask({ projectId, workspaceId, question })\`.
+- A Ghost reads the workspace's conversation transcript (BM25 search + read), Drive files, curated Inspector Journal, and synced external traces in one call and answers with inline citations — far cleaner and cheaper than paging raw \`inspector.transcriptPage\` JSON.`);
+
 /** The `gitspace-ui` skill, built on first read: `uiBlockPrompt` renders every block component's JSON Schema, about
  * 8 ms of the account worker's startup when built at module load. */
 let gitspaceUiSkill: string | undefined;
@@ -317,6 +346,7 @@ export const DEFAULT_SKILLS: Readonly<Record<string, string>> = {
   'workspace-services': WORKSPACE_SERVICES,
   'workspace-lifecycle': WORKSPACE_LIFECYCLE,
   'integration-code-mode': INTEGRATION_CODE_MODE,
+  'working-with-workspaces': WORKING_WITH_WORKSPACES,
   get 'gitspace-ui'() { return gitspaceUiSkill ??= gitSpaceSkill('gitspace-ui', UI_SKILL_DESCRIPTION, uiBlockPrompt()); },
 };
 
