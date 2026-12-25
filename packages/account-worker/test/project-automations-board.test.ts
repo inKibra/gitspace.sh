@@ -3,7 +3,8 @@
 // under a webhook's loop guard. And `ctx.board()`, the project's own rows for a script granted `board: read`.
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AutomationDraftInput, AutomationTrigger } from '@gitspace/protocol/automations-contract';
+import { z } from 'zod';
+import { parseAutomationMessage, type AutomationDraftInput, type AutomationTrigger } from '@gitspace/protocol/automations-contract';
 import { CodemodeAllowSchema } from '@gitspace/protocol/codemode-unit';
 import { project } from './assistant-fixtures.js';
 import { ask, index, report, workspaces } from './board-fixtures.js';
@@ -59,8 +60,11 @@ describe('automations on the board', () => {
     expect(first?.timeline[0]?.label).toBe('On the board: oven is waiting for an answer');
     expect(second?.state).not.toBe('skipped');
     await expect.poll(() => vi.mocked(SpaceAuthorityDO.prototype.runtimeAutomationSubmit).mock.calls.length).toBeGreaterThan(0);
-    expect(vi.mocked(SpaceAuthorityDO.prototype.runtimeAutomationSubmit).mock.calls[0]?.[0]).toMatchObject({
-      text: `Automation "Questions" (on the board: oven is waiting for an answer):\n\noven (${new URL('/', env.ACCOUNT_URL).href}?project=${projectId}&workspace=${id('oven')}) is waiting for an answer: Rye or wheat?`,
+    const [submitted] = vi.mocked(SpaceAuthorityDO.prototype.runtimeAutomationSubmit).mock.calls[0] ?? [];
+    const sent = parseAutomationMessage(z.object({ text: z.string() }).parse(submitted).text);
+    expect(sent).toMatchObject({
+      name: 'Questions', source: 'board', trigger: 'oven is waiting for an answer', events: [],
+      instruction: `Automation "Questions" (on the board: oven is waiting for an answer):\n\noven (${new URL('/', env.ACCOUNT_URL).href}?project=${projectId}&workspace=${id('oven')}) is waiting for an answer: Rye or wheat?`,
     });
     // The project's runs reach the account's overview.
     expect((await index().automationOverview({ principalId: env.ACCOUNT_ID, accountRole: 'owner' }, 20)).runs.filter((run) => run.automationId === automation.id)).toHaveLength(2);
@@ -193,7 +197,7 @@ describe('automations on the board', () => {
     await expect.poll(async () => (await runs(granted.id)).length).toBe(1);
     await expect.poll(async () => (await runs(hidden.id)).map((run) => [run.state, run.outcome])).toEqual([['failed', 'Failed: ctx.board is not granted by allow.board']]);
     const message = await runInDurableObject(automations, (_instance, state) => state.storage.sql.exec<{ message: string }>('SELECT message FROM automation_runs WHERE automation_id=?', granted.id).one().message);
-    const [, rows = ''] = message.split(' | ');
+    const [, rows = ''] = parseAutomationMessage(message)?.instruction.split(' | ') ?? [];
     expect(JSON.parse(rows).toSorted((left: { name: string }, right: { name: string }) => left.name.localeCompare(right.name))).toEqual([
       expect.objectContaining({ projectId, workspaceId: id('menu'), name: 'menu', state: 'question', waitingOn: { kind: 'ask', title: 'Seeds?' } }),
       expect.objectContaining({ projectId, workspaceId: id('oven'), name: 'oven', state: 'failed' }),

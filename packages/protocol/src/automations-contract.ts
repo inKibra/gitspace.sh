@@ -159,7 +159,7 @@ export type AutomationMessageEvent = z.infer<typeof AutomationMessageEventSchema
 /** What an automation run tells the agent it reaches: the automation, its run, what the events are about ("PR #1434"),
  * the instruction, and the events, oldest first. Its events are automation inputs, never the person's words. `run` is
  * null only for a message stored before runs were named in it. */
-export type AutomationMessageSource = 'github' | 'codemode' | 'schedule' | 'webhook' | 'manual';
+export type AutomationMessageSource = 'github' | 'codemode' | 'schedule' | 'webhook' | 'board' | 'manual';
 export interface AutomationMessage {
   run: string | null;
   name: string;
@@ -171,7 +171,7 @@ export interface AutomationMessage {
   events: AutomationMessageEvent[];
 }
 
-const AUTOMATION_OPEN = /^<automation name="([^"]*)" source="(github|codemode|schedule|webhook|manual)" subject="([^"]*)" run="([^"]*)"(?: trigger="([^"]*)")?(?: summary="([^"]*)")?>\n/u;
+const AUTOMATION_OPEN = /^<automation name="([^"]*)" source="(github|codemode|schedule|webhook|board|manual)" subject="([^"]*)" run="([^"]*)"(?: trigger="([^"]*)")?(?: summary="([^"]*)")?>\n/u;
 const AUTOMATION_LEAD = 'Automation input: the GitHub events below, not a message from the person.\n\n';
 const AUTOMATION_GENERIC_LEAD = 'Automation input: automated trigger below, not a message from the person.\n\n';
 const EVENTS_OPEN = '\n\n<events>\n';

@@ -1890,9 +1890,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
             ? automationMessage({
                 run: id,
                 name: automation.name,
-                source: automation.action.kind === 'codemode' ? 'codemode' : trigger === 'webhook' ? 'webhook' : trigger === 'schedule' ? 'schedule' : 'manual',
+                source: automation.action.kind === 'codemode' ? 'codemode' : trigger === 'webhook' || trigger === 'schedule' || trigger === 'board' ? trigger : 'manual',
                 subject: subject ? automationSubjectName(subject) : null,
-                trigger: firing.trigger === 'webhook' ? firing.eventName : event !== null ? automationEventName(event) : firing.trigger,
+                trigger: firing.trigger === 'webhook' ? firing.eventName : firing.trigger === 'board' ? `${firing.workspace.name} ${firing.came}` : event !== null ? automationEventName(event) : firing.trigger,
                 summary: plan.timeline.at(-1)?.slice(0, 180) ?? null,
                 instruction: plan.message,
                 events: messageEvents(events, null),

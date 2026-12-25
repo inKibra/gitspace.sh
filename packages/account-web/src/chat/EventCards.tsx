@@ -272,6 +272,7 @@ const AUTOMATION_SOURCE_TAG: Record<AutomationMessage['source'], string> = {
   codemode: 'Codemode',
   webhook: 'Webhook',
   schedule: 'Schedule',
+  board: 'Board',
   manual: 'Manual',
 };
 
