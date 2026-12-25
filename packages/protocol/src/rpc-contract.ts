@@ -28,6 +28,10 @@ import { AUDIT_GROUPS } from './audit.js';
 import { EnvironmentRevisionSchema, EnvironmentRevisionsViewSchema, EnvironmentSnapshotSchema } from './environment-revisions.js';
 import { CreateServiceShareResultSchema, ServiceShareModeSchema, ServiceSharesViewSchema } from './service-access.js';
 import {
+  MAIL_DIRECTIONS, MAIL_FOLDERS, MAIL_SCOPES, MailAddressCodec, MailBlockedEntryCodec, MailConfigViewCodec,
+  MailContactRuleCodec, MailMessageDetailCodec, MailMessageSummaryCodec, mailRpcErrors,
+} from './mail-contract.js';
+import {
   ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
   RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
 } from './approved-scripts.js';
@@ -4638,6 +4642,112 @@ export const gitspaceContract = gitspaceRpc.contract({
     read: readWorkspaceTerminalContract,
     send: sendWorkspaceTerminalContract,
     stop: stopWorkspaceTerminalContract,
+  },
+  mail: {
+    config: gitspaceRpc.procedure().input(wire.object({})).output(MailConfigViewCodec).errors(mailRpcErrors).query(),
+    contacts: {
+      list: gitspaceRpc.procedure()
+        .input(wire.object({ projectId: wire.optional(wire.nullable(wire.string)) }))
+        .output(wire.object({ account: wire.array(MailContactRuleCodec), project: wire.array(MailContactRuleCodec) }))
+        .errors(mailRpcErrors).query(),
+      upsert: gitspaceRpc.procedure()
+        .input(wire.object({
+          scope: wire.enum(MAIL_SCOPES),
+          projectId: wire.optional(wire.nullable(wire.string)),
+          id: wire.optional(wire.string),
+          pattern: wire.string,
+          label: wire.string,
+          direction: wire.enum(MAIL_DIRECTIONS),
+          requireAuth: wire.optional(wire.boolean),
+        }))
+        .output(wire.object({ contact: MailContactRuleCodec }))
+        .errors(mailRpcErrors).mutation(),
+      remove: gitspaceRpc.procedure()
+        .input(wire.object({
+          scope: wire.enum(MAIL_SCOPES),
+          projectId: wire.optional(wire.nullable(wire.string)),
+          id: wire.string,
+        }))
+        .output(wire.object({ removed: wire.boolean }))
+        .errors(mailRpcErrors).mutation(),
+    },
+    addresses: {
+      list: gitspaceRpc.procedure()
+        .input(wire.object({ projectId: wire.string, workspaceId: wire.string }))
+        .output(wire.object({ domain: wire.nullable(wire.string), addresses: wire.array(MailAddressCodec) }))
+        .errors(mailRpcErrors).query(),
+      create: gitspaceRpc.procedure()
+        .input(wire.object({ projectId: wire.string, workspaceId: wire.string, label: wire.optional(wire.string) }))
+        .output(wire.object({ address: MailAddressCodec }))
+        .errors(mailRpcErrors).mutation(),
+      close: gitspaceRpc.procedure()
+        .input(wire.object({ projectId: wire.string, workspaceId: wire.string, addressId: wire.string }))
+        .output(wire.object({ closed: wire.boolean }))
+        .errors(mailRpcErrors).mutation(),
+    },
+    messages: {
+      list: gitspaceRpc.procedure()
+        .input(wire.object({
+          projectId: wire.string,
+          workspaceId: wire.string,
+          folder: wire.optional(wire.enum(MAIL_FOLDERS)),
+          addressId: wire.optional(wire.string),
+          tag: wire.optional(wire.string),
+          query: wire.optional(wire.string),
+          limit: wire.optional(wire.number),
+        }))
+        .output(wire.object({ messages: wire.array(MailMessageSummaryCodec) }))
+        .errors(mailRpcErrors).query(),
+      read: gitspaceRpc.procedure()
+        .input(wire.object({
+          projectId: wire.string,
+          workspaceId: wire.string,
+          messageId: wire.string,
+          includeRaw: wire.optional(wire.boolean),
+        }))
+        .output(wire.object({ message: MailMessageDetailCodec }))
+        .errors(mailRpcErrors).query(),
+      send: gitspaceRpc.procedure()
+        .input(wire.object({
+          projectId: wire.string,
+          workspaceId: wire.string,
+          from: wire.optional(wire.string),
+          to: wire.array(wire.string),
+          cc: wire.optional(wire.array(wire.string)),
+          bcc: wire.optional(wire.array(wire.string)),
+          subject: wire.string,
+          text: wire.optional(wire.string),
+          html: wire.optional(wire.string),
+          attachments: wire.optional(wire.array(wire.object({ driveUrl: wire.string, filename: wire.optional(wire.string) }))),
+        }))
+        .output(wire.object({ message: MailMessageSummaryCodec }))
+        .errors(mailRpcErrors).mutation(),
+      saveAttachment: gitspaceRpc.procedure()
+        .input(wire.object({
+          projectId: wire.string,
+          workspaceId: wire.string,
+          messageId: wire.string,
+          attachmentId: wire.string,
+          drivePath: wire.optional(wire.string),
+        }))
+        .output(wire.object({ driveUrl: wire.string, filename: wire.string, mimeType: wire.string, size: wire.number }))
+        .errors(mailRpcErrors).mutation(),
+    },
+    blocked: {
+      list: gitspaceRpc.procedure()
+        .input(wire.object({
+          projectId: wire.string,
+          workspaceId: wire.string,
+          addressId: wire.optional(wire.string),
+          limit: wire.optional(wire.number),
+        }))
+        .output(wire.object({ blocked: wire.array(MailBlockedEntryCodec) }))
+        .errors(mailRpcErrors).query(),
+      dismiss: gitspaceRpc.procedure()
+        .input(wire.object({ projectId: wire.string, workspaceId: wire.string, id: wire.string }))
+        .output(wire.object({ dismissed: wire.boolean }))
+        .errors(mailRpcErrors).mutation(),
+    },
   },
   incidents: { record: recordIncidentContract },
 });

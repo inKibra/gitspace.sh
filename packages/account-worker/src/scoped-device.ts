@@ -94,6 +94,16 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'spaceApi.resetChannel': spaceTarget,
   'spaceApi.mintOidcToken': spaceTarget,
   'spaceApi.rotateOidcKeys': spaceTarget,
+  // Workspace Mail & Project Contacts.
+  'mail.addresses.list': spaceTarget,
+  'mail.addresses.create': spaceTarget,
+  'mail.addresses.close': spaceTarget,
+  'mail.messages.list': spaceTarget,
+  'mail.messages.read': spaceTarget,
+  'mail.messages.send': spaceTarget,
+  'mail.messages.saveAttachment': spaceTarget,
+  'mail.blocked.list': spaceTarget,
+  'mail.blocked.dismiss': spaceTarget,
   // Environment reads scoped to a project/workspace.
   'environment.state': spaceTarget,
   'environment.get': spaceTarget,

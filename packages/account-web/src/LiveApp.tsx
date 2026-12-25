@@ -36,6 +36,8 @@ import { ScriptApprovalPage } from './scripts/ScriptApprovalCard.js';
 import { PersonalStarsProvider } from './personal-stars.js';
 import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-sessions.js';
 import { ProjectSettingsPage } from './settings/project.js';
+import { ProjectContactsPage } from './settings/mail-contacts.js';
+import { MailSurface } from './inspector/MailSurface.js';
 import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
@@ -263,6 +265,11 @@ export function LiveInspector({
     generation: artifactValue.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? 0,
   })) : [];
   const artifactUpload = artifactUploadRpcClient(request, (artifact) => artifactValue?.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? generation);
+  const [mailCount, setMailCount] = useState(0);
+  const mailViewer = useViewer();
+  const mailDirectory = useAccountDirectorySnapshot().value;
+  const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
+  const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.id === 'lead';
 
   return <>{overviewRead.refreshing ? <p role="status" className="sr-only">Refreshing Inspector…</p> : null}<Inspector
     overview={overviewValue}
@@ -381,6 +388,8 @@ export function LiveInspector({
     threads={threadsValue ?? []}
     services={[]}
     runtimeServices={<ScrollArea className="min-h-0 flex-1" viewportClassName="h-full"><RuntimeServices snapshot={runtimeContext.snapshot} machines={(serviceMachineValues ?? []).map(machine => ({ id: machine.id, label: machine.label }))} /><SpaceApiPanel projectId={projectId} spaceId={spaceId} /></ScrollArea>}
+    mail={<MailSurface projectId={projectId} workspaceId={spaceId} canEditContacts={canEditMailContacts} onOpenProjectContacts={() => navigateProductUrl(projectSettingsUrl(projectId, 'contacts'))} onCountChange={setMailCount} />}
+    mailCount={mailCount}
     issues={{ issues: workspaceIssues.issues, error: workspaceIssues.error, onAct: workspaceIssues.act, onFile: workspaceIssues.file }}
     subagents={runtimeInspector.subagents}
     onStopSubagent={async conversationId => {
@@ -1654,9 +1663,11 @@ function AccountProjectSettings({ projectId, page }: { projectId: string; page: 
   const outside = project ? undefined : joinable.find((candidate) => candidate.projectId === projectId);
   const name = project?.name ?? outside?.name ?? projectId;
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
+  const canEditContacts = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin' || viewerRole?.id === 'lead';
   const surfaces = {
     plugins: <AccountPlugins projects={scoped} providers={null} />,
     secrets: <ProjectSecretsPage {...accountSecretsApi} access={secretAccess} projects={scoped} />,
+    contacts: <ProjectContactsPage projectId={projectId} projectName={name} canEdit={canEditContacts} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
       access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
       scripts={<ProjectScriptsSection projectId={projectId} projectName={name} />}

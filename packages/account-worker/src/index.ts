@@ -91,6 +91,9 @@ export { StorageMigrationDO } from './storage-migration.js';
 export { GhostDO } from './ghost.js';
 export { ProjectChatterDO } from './project-chatter.js';
 export { AccountAuditDO } from './audit-log.js';
+export { MailboxRegistryDO } from './mailbox-registry.js';
+export { WorkspaceMailboxDO } from './workspace-mailbox.js';
+import { handleInboundEmail, type InboundEmailMessage } from './account-mail-rpc.js';
 export { AssistantThreadDO } from './assistant-thread.js';
 declare const GITSPACE_WORKER_SHA: string | undefined;
 const WORKER_VERSION = typeof GITSPACE_WORKER_SHA === 'string' ? GITSPACE_WORKER_SHA : 'channel';
@@ -1676,5 +1679,8 @@ export default {
     }
 
     return env.RELAY.getByName(env.RELAY_NAME).fetch(relayRequest(request, headers));
+  },
+  async email(message: unknown, env: Env): Promise<void> {
+    await handleInboundEmail(message as InboundEmailMessage, env);
   },
 } satisfies ExportedHandler<Env>;

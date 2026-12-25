@@ -561,6 +561,19 @@ export const PROCEDURE_AUDIT = {
   'terminals.send': unrecorded('Keystrokes; the terminal’s opening and closing are recorded'),
   'terminals.stop': resource,
   'incidents.record': unrecorded('Reports a failure the caller saw'),
+  'mail.config': null,
+  'mail.contacts.list': null,
+  'mail.contacts.upsert': setting,
+  'mail.contacts.remove': setting,
+  'mail.addresses.list': null,
+  'mail.addresses.create': resource,
+  'mail.addresses.close': resource,
+  'mail.messages.list': null,
+  'mail.messages.read': null,
+  'mail.messages.send': resource,
+  'mail.messages.saveAttachment': resource,
+  'mail.blocked.list': null,
+  'mail.blocked.dismiss': unrecorded('Dismissing a blocked-sender entry in one workspace mailbox'),
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, AuditSpec | null>>;
 
 /** The log keeps a row a year (Q-A2): the teams mock's “Kept for a year”. */

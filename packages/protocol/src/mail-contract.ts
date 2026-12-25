@@ -1,0 +1,293 @@
+import { defineErrors, type InputOf } from 'result-rpc';
+import { z } from 'zod';
+import { wire } from './json-wire.js';
+
+// Workspace Mailboxes & Contacts (default-deny inbound & outbound mail allowlist).
+// Purely tenant-agnostic: inbound domain and transport (AWS SES / Resend / Cloudflare bridge) come from deployment config.
+
+export const MAIL_DIRECTIONS = ['receive', 'send', 'both'] as const;
+export type MailDirection = (typeof MAIL_DIRECTIONS)[number];
+export const MAIL_SCOPES = ['account', 'project'] as const;
+export type MailScope = (typeof MAIL_SCOPES)[number];
+export const MAIL_FOLDERS = ['inbox', 'sent'] as const;
+export type MailFolder = (typeof MAIL_FOLDERS)[number];
+
+export const MAX_ADDRESSES_PER_WORKSPACE = 20;
+export const MAX_MESSAGES_PER_WORKSPACE = 500;
+export const MAX_BLOCKED_PER_WORKSPACE = 100;
+export const MAX_SEND_PER_HOUR = 30;
+export const MAX_RAW_MAIL_BYTES = 10 * 1024 * 1024;
+export const MAX_INLINE_BODY_CHARS = 256 * 1024;
+
+const CONTACT_PATTERN = /^(?:\*@(?:(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)|[^\s@<>(),;:"\\]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)$/iu;
+
+/** True when `raw` is a valid exact email (`user@example.com`), domain wildcard (`*@example.com`), or subdomain wildcard (`*@*.example.com`). */
+export function isValidContactPattern(raw: string): boolean {
+  return CONTACT_PATTERN.test(raw.trim().toLowerCase());
+}
+
+/** Normalize a Contact pattern (`*@domain.tld`, `*@*.domain.tld`, or `user@domain.tld`). Throws on invalid syntax. */
+export function normalizeContactPattern(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!CONTACT_PATTERN.test(clean)) {
+    throw new Error(`Invalid contact pattern "${raw}": use an exact email (user@example.com), domain wildcard (*@example.com), or subdomain wildcard (*@*.example.com)`);
+  }
+  return clean;
+}
+
+/** Extract bare lowercase `local@domain` from either `Name <user@host>` or `user@host`. */
+export function bareEmailAddress(raw: string): string {
+  const angle = /<([^>]+)>/u.exec(raw);
+  return (angle ? angle[1]! : raw).trim().toLowerCase();
+}
+
+/** Split a recipient address into `{ baseLocal, tag, domain }` (supporting Gmail-style `local+tag@domain`). */
+export function parseSubaddressedEmail(raw: string): { local: string; baseLocal: string; tag: string | null; domain: string } | null {
+  const bare = bareEmailAddress(raw);
+  const at = bare.lastIndexOf('@');
+  if (at <= 0 || at === bare.length - 1) return null;
+  const local = bare.slice(0, at);
+  const domain = bare.slice(at + 1);
+  const plus = local.indexOf('+');
+  const baseLocal = plus === -1 ? local : local.slice(0, plus);
+  const tag = plus === -1 ? null : (local.slice(plus + 1) || null);
+  if (!baseLocal) return null;
+  return { local, baseLocal, tag, domain };
+}
+
+/** Check whether `email` matches a Contact pattern (`*@domain` or exact email) for the given direction. */
+export function matchesContactRule(
+  email: string,
+  rule: { pattern: string; direction: MailDirection },
+  direction: 'receive' | 'send',
+): boolean {
+  if (rule.direction !== 'both' && rule.direction !== direction) return false;
+  const bare = bareEmailAddress(email);
+  const at = bare.lastIndexOf('@');
+  if (at <= 0) return false;
+  const domain = bare.slice(at + 1);
+  const pattern = rule.pattern.trim().toLowerCase();
+  if (pattern.startsWith('*@*.')) {
+    const suffix = `.${pattern.slice(4)}`;
+    return domain.endsWith(suffix) && domain.length > suffix.length;
+  }
+  if (pattern.startsWith('*@')) return domain === pattern.slice(2);
+  return bare === pattern;
+}
+
+/** Extract a 4-8 digit verification code or verification/reset URL from plain text as a UI convenience. */
+export function extractVerificationHints(text: string): { codes: string[]; links: string[] } {
+  const codes = new Set<string>();
+  const contextCode = /(?:code|otp|pin|passcode|verification|confirm)[^0-9]{0,24}\b(\d{4,8})\b/giu;
+  for (const match of text.matchAll(contextCode)) {
+    if (match[1]) codes.add(match[1]);
+  }
+  if (codes.size === 0) {
+    const standalone = /^\s*(\d{6})\s*$/gmu;
+    for (const match of text.matchAll(standalone)) {
+      if (match[1]) codes.add(match[1]);
+    }
+  }
+  const links = new Set<string>();
+  for (const match of text.matchAll(/https?:\/\/[^\s<>()"']+/gu)) {
+    const url = match[0].replace(/[.,;!?]+$/u, '');
+    if (url.length <= 2048) links.add(url);
+    if (links.size >= 8) break;
+  }
+  return { codes: [...codes].slice(0, 4), links: [...links] };
+}
+
+/** Parse RFC 8601 `Authentication-Results` header lines for SPF / DKIM / DMARC pass status. */
+export function parseAuthenticationResults(headerValue: string | null): {
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+  authenticated: boolean;
+  summary: string;
+} {
+  if (!headerValue || !headerValue.trim()) {
+    return { spf: null, dkim: null, dmarc: null, authenticated: false, summary: 'Unverified' };
+  }
+  const lower = headerValue.toLowerCase();
+  const pick = (mech: string) => {
+    const matches = [...lower.matchAll(new RegExp(`\\b${mech}=(pass|fail|softfail|neutral|none|temperror|permerror|bestguesspass)\\b`, 'gu'))];
+    if (!matches.length) return null;
+    if (matches.some((m) => m[1] === 'pass')) return 'pass';
+    return matches[0]![1] ?? null;
+  };
+  const spf = pick('spf');
+  const dkim = pick('dkim');
+  const dmarc = pick('dmarc');
+  const authenticated = spf === 'pass' || dkim === 'pass' || dmarc === 'pass';
+  const parts: string[] = [];
+  if (spf === 'pass') parts.push('SPF');
+  if (dkim === 'pass') parts.push('DKIM');
+  if (dmarc === 'pass' && parts.length === 0) parts.push('DMARC');
+  const summary = parts.length > 0
+    ? `${parts.join(' + ')} pass`
+    : [spf ? `SPF ${spf}` : null, dkim ? `DKIM ${dkim}` : null].filter(Boolean).join(' · ') || 'Unverified';
+  return { spf, dkim, dmarc, authenticated, summary };
+}
+
+// ---- Wire codecs & RPC contracts -------------------------------------------------------------------------------
+
+export const MailContactRuleCodec = wire.object({
+  id: wire.string,
+  scope: wire.enum(MAIL_SCOPES),
+  projectId: wire.nullable(wire.string),
+  pattern: wire.string,
+  label: wire.string,
+  direction: wire.enum(MAIL_DIRECTIONS),
+  requireAuth: wire.boolean,
+  createdAt: wire.string,
+  createdBy: wire.nullable(wire.string),
+});
+export type MailContactRule = InputOf<typeof MailContactRuleCodec>;
+
+export const MailAddressCodec = wire.object({
+  id: wire.string,
+  projectId: wire.string,
+  workspaceId: wire.string,
+  localPart: wire.string,
+  address: wire.string,
+  label: wire.string,
+  state: wire.enum(['active', 'closed'] as const),
+  createdAt: wire.string,
+  closedAt: wire.nullable(wire.string),
+});
+export type MailAddress = InputOf<typeof MailAddressCodec>;
+
+export const MailAttachmentCodec = wire.object({
+  id: wire.string,
+  filename: wire.string,
+  mimeType: wire.string,
+  size: wire.number,
+  contentId: wire.nullable(wire.string),
+  savedDriveUrl: wire.nullable(wire.string),
+});
+export type MailAttachment = InputOf<typeof MailAttachmentCodec>;
+
+export const MailMessageSummaryCodec = wire.object({
+  id: wire.string,
+  folder: wire.enum(MAIL_FOLDERS),
+  addressId: wire.string,
+  tag: wire.nullable(wire.string),
+  from: wire.string,
+  fromName: wire.string,
+  to: wire.string,
+  subject: wire.string,
+  snippet: wire.string,
+  authSummary: wire.string,
+  receivedAt: wire.string,
+  unread: wire.boolean,
+  attachments: wire.array(MailAttachmentCodec),
+});
+export type MailMessageSummary = InputOf<typeof MailMessageSummaryCodec>;
+
+export const MailMessageDetailCodec = wire.object({
+  id: wire.string,
+  folder: wire.enum(MAIL_FOLDERS),
+  addressId: wire.string,
+  tag: wire.nullable(wire.string),
+  from: wire.string,
+  fromName: wire.string,
+  to: wire.string,
+  cc: wire.array(wire.string),
+  subject: wire.string,
+  authSummary: wire.string,
+  authDetail: wire.nullable(wire.string),
+  receivedAt: wire.string,
+  unread: wire.boolean,
+  text: wire.nullable(wire.string),
+  html: wire.nullable(wire.string),
+  raw: wire.nullable(wire.string),
+  headers: wire.record(wire.string),
+  extractedCodes: wire.array(wire.string),
+  extractedLinks: wire.array(wire.string),
+  attachments: wire.array(MailAttachmentCodec),
+});
+export type MailMessageDetail = InputOf<typeof MailMessageDetailCodec>;
+
+export const MailBlockedEntryCodec = wire.object({
+  id: wire.string,
+  addressId: wire.nullable(wire.string),
+  from: wire.string,
+  to: wire.string,
+  authSummary: wire.string,
+  reason: wire.string,
+  receivedAt: wire.string,
+});
+export type MailBlockedEntry = InputOf<typeof MailBlockedEntryCodec>;
+
+export const MailConfigViewCodec = wire.object({
+  inboundDomain: wire.nullable(wire.string),
+  inboundEnabled: wire.boolean,
+  outboundEnabled: wire.boolean,
+  inboundAdapter: wire.nullable(wire.string),
+  outboundProvider: wire.nullable(wire.string),
+});
+export type MailConfigView = InputOf<typeof MailConfigViewCodec>;
+
+export const mailRpcErrors = defineErrors('gitspace-mail', {
+  MailUnavailable: { data: wire.object({ message: wire.string }), httpStatus: 503, retry: 'never' },
+  MailForbidden: { data: wire.object({ message: wire.string }), httpStatus: 403, retry: 'never' },
+  MailInvalidInput: { data: wire.object({ message: wire.string }), httpStatus: 400, retry: 'never' },
+  MailNotFound: { data: wire.object({ message: wire.string }), httpStatus: 404, retry: 'never' },
+  MailRecipientBlocked: { data: wire.object({ message: wire.string, blocked: wire.array(wire.string) }), httpStatus: 403, retry: 'never' },
+  MailRateLimited: { data: wire.object({ message: wire.string }), httpStatus: 429, retry: 'transient' },
+});
+
+/** Zod schema for `space_mail` cloud agent tool arguments. */
+export const SpaceMailToolArgsSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('contacts').describe('List the merged Account and Project Contacts allowlist.') }),
+  z.object({ op: z.literal('addresses').describe('List this workspace\'s minted email addresses.') }),
+  z.object({
+    op: z.literal('create').describe('Mint a new email address for this workspace (supports automatic +tag aliases).'),
+    label: z.string().max(40).optional().describe('Optional human-readable label (e.g. "primary", "member-2").'),
+  }),
+  z.object({
+    op: z.literal('list').describe('List messages in this workspace mailbox.'),
+    folder: z.enum(MAIL_FOLDERS).optional().describe('Mailbox folder: "inbox" (default) or "sent".'),
+    address: z.string().optional().describe('Filter to messages for one workspace email address.'),
+    tag: z.string().optional().describe('Filter to messages delivered to a specific +tag alias (e.g. "otp").'),
+    from: z.string().optional().describe('Substring filter on sender address or display name.'),
+    subject: z.string().optional().describe('Substring filter on email subject.'),
+    since: z.string().optional().describe('ISO-8601 timestamp; only return messages received at or after this time.'),
+    limit: z.number().int().min(1).max(100).optional().describe('Maximum number of messages to return (default 25, max 100).'),
+  }),
+  z.object({
+    op: z.literal('wait').describe('Wait for the next matching inbound email without polling.'),
+    address: z.string().optional().describe('Match messages sent to this workspace email address.'),
+    tag: z.string().optional().describe('Match messages delivered to this +tag alias (e.g. "otp").'),
+    from: z.string().optional().describe('Substring match on sender address.'),
+    subject: z.string().optional().describe('Substring match on email subject.'),
+    since: z.string().optional().describe('ISO-8601 timestamp; match messages received at or after this time.'),
+    timeoutSec: z.number().min(1).max(60).optional().describe('Maximum seconds to wait (1–60, default 30).'),
+  }),
+  z.object({
+    op: z.literal('read').describe('Read one email\'s headers, text/HTML body, extracted codes/links, and attachments (untrusted external data).'),
+    id: z.string().min(1).describe('Message ID returned by list or wait.'),
+    includeRaw: z.boolean().optional().describe('Include raw RFC-5322 source from storage when true.'),
+  }),
+  z.object({
+    op: z.literal('save_attachment').describe('Save one email attachment to this workspace\'s Drive.'),
+    messageId: z.string().min(1).describe('Message ID containing the attachment.'),
+    attachmentId: z.string().min(1).describe('Attachment ID from the message\'s attachments list.'),
+    drivePath: z.string().optional().describe('Optional relative path inside workspace Drive (default "mail/<filename>").'),
+  }),
+  z.object({
+    op: z.literal('send').describe('Send an email from a workspace address to allowlisted Send Contacts.'),
+    from: z.string().optional().describe('Workspace sender address; defaults to the first active workspace address.'),
+    to: z.union([z.string().min(1), z.array(z.string().min(1)).min(1).max(20)]).describe('One or more allowlisted recipient email addresses.'),
+    cc: z.array(z.string().min(1)).max(20).optional().describe('Optional allowlisted CC recipient addresses.'),
+    bcc: z.array(z.string().min(1)).max(20).optional().describe('Optional allowlisted BCC recipient addresses.'),
+    subject: z.string().min(1).max(300).describe('Email subject line.'),
+    text: z.string().max(MAX_INLINE_BODY_CHARS).optional().describe('Plain-text body (required unless html is provided).'),
+    html: z.string().max(MAX_INLINE_BODY_CHARS).optional().describe('Optional HTML body.'),
+    attachments: z.array(z.object({
+      driveUrl: z.string().min(1).describe('Workspace Drive URI (e.g. drive://workspace/report.pdf).'),
+      filename: z.string().max(180).optional().describe('Optional attachment filename override.'),
+    })).max(10).optional().describe('Optional attachments read from workspace Drive.'),
+  }),
+]);
+export type SpaceMailToolArgs = z.infer<typeof SpaceMailToolArgsSchema>;

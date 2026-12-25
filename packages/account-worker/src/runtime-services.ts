@@ -60,6 +60,7 @@ import { redactKnown } from '@gitspace/protocol/redact';
 import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
 import { closeScriptPrompts } from './script-prompts.js';
 import { readProjectWorkspaces } from './workspace-board.js';
+import { executeSpaceMailTool } from './account-mail-rpc.js';
 import { cutForAgent } from '@gitspace/protocol-workspace';
 import { layoutNeeds, machineCapabilities } from './runtime-attachments.js';
 import { compareCloudHistory, readCloudBaseTips, readCloudStackPositions, readCloudWorkspaceBase } from './cloud-stack-status.js';
@@ -1461,6 +1462,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           case 'runs': return completed(input, await space.spaceApiReceipts(identity, args.limit ?? 25));
           case 'disable': return completed(input, JSON.parse(await space.spaceApiDisable(identity)));
         }
+      }
+      if (input.tool === 'space_mail') {
+        return completed(input, await executeSpaceMailTool(env, identity, input.args));
       }
       if (input.tool === 'space_phase') {
         const parsedPhase = RuntimeSpacePhaseArgumentsSchema.parse(input.args).phase;

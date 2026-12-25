@@ -26,6 +26,12 @@ interface Env {
   GHOSTS: DurableObjectNamespace<import('./src/index').GhostDO>;
   AUDIT_LOG: DurableObjectNamespace<import('./src/index').AccountAuditDO>;
   ASSISTANT_THREADS: DurableObjectNamespace<import('./src/index').AssistantThreadDO>;
+  MAILBOX_REGISTRY: DurableObjectNamespace<import('./src/index').MailboxRegistryDO>;
+  WORKSPACE_MAILBOX: DurableObjectNamespace<import('./src/index').WorkspaceMailboxDO>;
+  /** Configured inbound domain for workspace mailboxes (e.g. `inbox.example.com`). Unset disables minting. */
+  INBOUND_MAIL_DOMAIN?: string;
+  /** Outbound `send_email` binding (Cloudflare Email Service / Cell SES or Resend provider). */
+  EMAIL?: { send(message: Record<string, unknown>): Promise<{ messageId: string }> };
   DATA: R2Bucket;
   BLOBS: R2Bucket;
   ARTIFACTS: Artifacts;

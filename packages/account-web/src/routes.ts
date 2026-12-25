@@ -37,7 +37,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 };
 
 /** Settings' pages, in the order its nav lists them. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'agent', 'passkeys', 'mcp', 'my-inference', 'my-secrets', 'my-scripts', 'people', 'audit', 'inference', 'plugins', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'runtime', 'domains', 'source', 'github'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'git', 'defaults', 'agent', 'passkeys', 'mcp', 'my-inference', 'my-secrets', 'my-scripts', 'people', 'audit', 'inference', 'plugins', 'skills', 'secrets', 'mail', 'approved-scripts', 'machines', 'machine-profiles', 'runtime', 'domains', 'source', 'github'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
@@ -55,6 +55,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   plugins: 'Plugins',
   skills: 'Skills',
   secrets: 'Secrets & values',
+  mail: 'Mail & Contacts',
   'approved-scripts': 'Approved scripts',
   machines: 'Machines',
   'machine-profiles': 'Machine profiles',
@@ -80,7 +81,7 @@ const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inferenc
 const LEGACY_SECTION_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'passkeys', hostnames: 'domains' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'contacts', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
   members: 'Members',
@@ -88,6 +89,7 @@ export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string>
   inference: 'Inference',
   plugins: 'Plugins',
   secrets: 'Secrets',
+  contacts: 'Contacts',
   environment: 'Environment',
   automations: 'Automations',
 };

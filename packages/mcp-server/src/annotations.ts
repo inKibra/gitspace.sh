@@ -1432,5 +1432,71 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "inspector.view": {
     "readOnlyHint": true,
     "openWorldHint": false
+  },
+  "mail.config": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.contacts.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.contacts.upsert": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "mail.contacts.remove": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "mail.addresses.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.addresses.create": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "mail.addresses.close": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "mail.messages.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.messages.read": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.messages.send": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+  },
+  "mail.messages.saveAttachment": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "mail.blocked.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mail.blocked.dismiss": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
   }
 };

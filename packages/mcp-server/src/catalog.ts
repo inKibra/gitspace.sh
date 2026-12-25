@@ -129,6 +129,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'inspector.artifacts.file': 'a file download link',
   'environment.runLog': 'lifecycle run output',
   'mcp.composio.catalog': 'a bulk third-party catalog',
+  'mail.messages.read': 'untrusted full email body content',
 };
 /** Read-only tools reviewed for the assistant. A new read-only tool must be added here or to `ASSISTANT_DENY`. */
 export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntries([
@@ -153,6 +154,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'inspector.artifacts.list', 'inspector.artifacts.shares.list',
   'project.list', 'project.remote.checkInterval', 'project.operation',
   'space.view', 'workspace.stackStatus', 'workspace.handle.read', 'workspace.notes.list',
+  'mail.config', 'mail.contacts.list', 'mail.addresses.list', 'mail.messages.list', 'mail.blocked.list',
 ].map((path) => [path, true]));
 
 /** A path the assistant's read-only catalog may hold for some grant: a reviewed read-only query that runs in the
