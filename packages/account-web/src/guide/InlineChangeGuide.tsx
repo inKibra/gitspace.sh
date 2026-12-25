@@ -1,4 +1,4 @@
-// Inline Change Guide rendered directly inside Main Chat whenever an agent writes or updates the Review Guide
+// Inline Review Guide rendered directly inside Main Chat whenever an agent writes or updates it
 // (`space_guide put` / `putSection`). Shows the exact same <GuideDocument> pinned in Inspector -> Review Guide,
 // sharing the live CommentLayer, ComposerStaging, and diff loader so reviewers read and comment right in chat.
 import type { ChangeGuideView, GoalRecordView, RepositoryDiffView } from '@gitspace/protocol';
@@ -12,7 +12,7 @@ import { guideNotes } from '../comments/document-notes.js';
 import { GuideDocument } from './GuideDocument.js';
 
 export interface InlineGuideBridge {
-  /** Loads the latest Change Guide and Goal for this workspace. */
+  /** Loads the latest Review Guide and Goal for this workspace. */
   load(): Promise<{ guide: ChangeGuideView | null; goal: GoalRecordView | null }>;
   /** Loads a repository diff for one exhibit in the guide revision. */
   loadDiff(path: string, revision: number): Promise<RepositoryDiffView>;

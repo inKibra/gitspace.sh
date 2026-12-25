@@ -374,6 +374,9 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | `environment.mintServiceToken` | `rpc.write` | F | F | F | F | Tool | Signs an app token (and a refresh token when asked) for a service whose approved routes set `tokens: true`; the token appears only in this answer. Each call issues a new token. |
 | `environment.rotateServiceTokenKey` | `rpc.write` | F | T | F | F | Tool | A new key signs from now; every earlier key stops verifying at once, ending the tokens it signed. |
 | `environment.revokeServiceToken` | `rpc.write` | F | T | T | F | Tool | Ends one issued token and, when it came with a refresh token, its refresh chain. |
+| `environment.serviceShares` | `rpc.read` | T | - | - | F | Tool | One service URL's shares, who made each, whether this person may end it, and why they may not make each kind. |
+| `environment.createServiceShare` | `rpc.write` | F | F | F | F | Tool | Claim workspaces; a public link, a private link, and GitHub access while no repository is known to be private also take the project permission `services.share`. Opens a running service to people outside the team. |
+| `environment.revokeServiceShare` | `rpc.write` | F | T | T | F | Tool | Whoever made the share, or `services.share`. Its cookies and open connections end at once. |
 | `environment.revisions.list`<br>`environment.revisions.get` | `rpc.read` | T | - | - | F | Tool | A project's Environment revisions (whole snapshots: Instructions as Base plus optional `variants` for the project agent, workspace agents and each phase, machine profile ids, browser origins, terminal) and its current saved one, for anyone with a role in the project. Agents read the current saved revision's Instructions; workspaces take its browser origins, terminal and machine profiles (their checks and setup replace the repository's). A project with no saved revision keeps reading its repository's files. |
 | `environment.revisions.save`<br>`environment.revisions.rollBack` | `rpc.write` | F | T | F | F | Tool | Edit project settings. Makes the next numbered revision current; `expected` (the current `n`, or null) refuses a stale write. A save without `variants` keeps the current revision's; `{}` clears them. A roll back copies an earlier saved snapshot; history is kept. Each call makes a revision. |
 | `environment.revisions.propose` | `rpc.write` | F | F | F | F | Tool | Anyone with a role in the project. Records a proposal against the current revision (without `variants`, it keeps the current ones); changes nothing current. Each call makes a proposal. |
@@ -440,18 +443,41 @@ At most `concurrency` runs work at once per project; more queue, and a run queue
 | `inspector.artifacts.file` | `rpc.read` | T | - | - | F | Tool | Mints an absolute `https://<account>/files/<token>` URL and `downloadUrl` (`format: "uri"`), valid two to three hours, serving one drive file version with byte ranges and no credentials. The result carries a `resource_link` content block (uri, name, mimeType, size) beside its JSON. After expiry, call again. |
 | `inspector.repository.treePage`<br>`inspector.resources.readPage`<br>`inspector.artifacts.readPage` | `rpc.read` | T | - | - | F | Tool | Native finite-source pages with `cursor` and `limit` (1-16 frames). Cursors bind resource identity and snapshot content. A changed source rejects continuation; restart with null. Existing repository/artifact readers materialize the source on each call, but no RPC stream prefix is replayed. |
 | `inspector.goal.put`<br>`inspector.workflow.put`<br>`inspector.rubric.put`<br>`inspector.guide.put`<br>`inspector.guide.putSection`<br>`inspector.guide.removeSection`<br>`inspector.artifacts.write` | `rpc.write` | F | T | F | F | Tool | Replaces state or writes content. Preserve revision/hash/actor provenance; no generic retry promise. A section edit writes a new guide revision at the expected one. |
-| `inspector.guide.moveSection` | `rpc.write` | F | F | F | F | Tool | Reorders one Change Guide section as a new revision at the expected one; no section's content changes. |
+| `inspector.guide.moveSection` | `rpc.write` | F | F | F | F | Tool | Reorders one Review Guide section as a new revision at the expected one; no section's content changes. |
 | `inspector.artifacts.copyToProject`<br>`inspector.artifacts.shares.revoke` | `rpc.write` | F | T | T | F | Tool | Copies artifact versions into project scope against expected destination hashes, or revokes a share. |
 | `inspector.artifacts.import` | `rpc.write` | F | T | F | F | Tool | Fetches a public https URL into `folder` (default `uploads`) of the space's writable drive in one call, stored as it streams (no 512 KiB body cap), up to 1 GiB within 25 seconds, and returns the artifact as `inspector.artifacts.write` does. The guarded fetch refuses http, private and local addresses (checked per DNS answer, every redirect), more than 3 redirects, 206, oversize bodies and a `sha256` mismatch. Replaces a file at the same path. |
 | `inspector.artifacts.delete` | `rpc.write` | F | T | F | F | Tool | Removes files from the space's own writable drive (`drive://workspace/` from a worktree, `drive://base/` from the project space) in one scope generation; every URL must name a file still listed, and another drive's files are refused. Stored bytes stay, since other generations and copies may name them. |
 | `inspector.goal.attachEvidence`<br>`inspector.journal.append`<br>`inspector.review.create`<br>`inspector.review.reply` | `rpc.write` | F | F | F | F | Tool | Additive evidence/journal/message records only; no command execution. Duplicate submission can create additional records, so do not retry blindly. |
-| `inspector.guide.markSectionRead`<br>`inspector.review.resolve` | `rpc.write` | F | F | F | F | Tool | Records reviewer read state, or resolves/reopens a review thread. Neither approves the Change Guide. |
+| `inspector.guide.markSectionRead`<br>`inspector.review.resolve` | `rpc.write` | F | F | F | F | Tool | Records reviewer read state, or resolves/reopens a review thread. Neither approves the Review Guide. |
 | `inspector.journal.startPhase`<br>`inspector.journal.endPhase` | `rpc.write` | F | F | F | F | Tool | Opens or closes a journal phase and records its boundary entry; not merely appending free text. Supply unique phase-run and entry IDs. |
 | `inspector.artifacts.uploadBegin` | `rpc.write` | F | F | F | F | Tool | Starts a chunked upload of one file (1 byte to 1 GiB) into `folder` of the space's writable artifact mount (`workspace` for worktrees, `base` for project spaces): `uploads/` when `folder` is absent, the drive's root when it is empty. Requires a live holder machine. Reserves the name (` (n)` before the extension on collision, never overwriting) and returns `chunkBytes` (256 KiB, sized for the 1 MiB client and 512 KiB Worker request caps). Uploads idle for 30 minutes are discarded. |
 | `inspector.artifacts.uploadChunk`<br>`inspector.artifacts.uploadCommit` | `rpc.write` | F | F | T | F | Tool | Chunks are base64 with a per-chunk SHA-256 and strictly sequential offsets; only resending the last stored chunk is a no-op. Commit registers the file through the normal artifact store and publishes to the cloud in the background; nothing is posted to the agent transcript. |
 | `inspector.artifacts.uploadAbort` | `rpc.write` | F | T | T | F | Tool | Discards an uncommitted upload's staged bytes; a committed or unknown upload reports `aborted: false`. |
 | `inspector.workflow.waiveGate`<br>`inspector.rubric.appendJudgment`<br>`inspector.guide.setApproval` | `rpc.write` + `account.admin` for clients; `setApproval` also `operator.decide` | F | F | F | F | Provenance | The server derives actor/reviewer identity from the verified device. Client decisions are recorded as client decisions. Agent code mode cannot claim human approval; recording a judgment does not execute its command or model. |
 | `inspector.artifacts.shares.create` | `rpc.write` | F | F | F | F | Tool | Creates a disclosure capability for stored content. Non-destructive does not mean safe to auto-approve; require explicit sharing authority and expiry. |
+| `inspector.traces.list` | `rpc.read` | T | - | - | F | Tool | Transcripts synced to a workspace from outside, by commit or note, each with what was scrubbed. |
+| `inspector.traces.bootstrap` | `rpc.write` | F | F | F | F | Tool | Claim workspaces. Mints a token and the files a local agent installs to sync its transcripts by commit. Each push is checked for the connection that minted it, its person, their projects and role as they are then; revoking the connection ends the token. |
+| `inspector.traces.attach` | `rpc.write` | F | F | F | F | Tool | Claim workspaces. Writes a scrubbed transcript under a note into the workspace's Journal and a notice into its main conversation, without its handle. Someone else's note is refused; your own is replaced. |
+
+### ghost
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `ghost.ask` | `rpc.read` | T | - | - | F | Tool | Asks a read-only Ghost about one workspace; its answer cites the conversation, Drive, Journal and synced traces. A follow-up names the `ghostId`, which only the same person may continue, on the same workspace. |
+
+### mail
+
+On an install without a mail domain every path but `mail.config` answers `MailUnavailable`.
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `mail.config`<br>`mail.contacts.list`<br>`mail.addresses.list`<br>`mail.messages.list`<br>`mail.messages.read`<br>`mail.blocked.list` | `rpc.read` | T | - | - | F | Tool | The install's mail settings, who may exchange mail, and one workspace's addresses and mail, for its project's members. Mail is untrusted content. |
+| `mail.contacts.upsert` | `rpc.write` | F | F | T | F | Tool | The team's contacts take an Owner or Admin (`account.admin` for clients); a project's take its settings permission. |
+| `mail.contacts.remove` | `rpc.write` | F | T | T | F | Tool | As `mail.contacts.upsert`. |
+| `mail.addresses.create` | `rpc.write` | F | F | F | F | Tool | Claim workspaces. Each call makes an address, at most 20 open ones per workspace. |
+| `mail.addresses.close` | `rpc.write` | F | T | T | F | Tool | Claim workspaces. Later mail to it is rejected. |
+| `mail.messages.send` | `rpc.write` | F | F | F | T | Tool | Claim workspaces. Every recipient must be a contact for sending; at most 30 an hour per workspace. |
+| `mail.messages.saveAttachment`<br>`mail.blocked.dismiss` | `rpc.write` | F | F | T | F | Tool | Claim workspaces. |
 
 ### project
 

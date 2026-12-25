@@ -47,7 +47,7 @@ The space_* tools are called from a codemode script, as \`tools.<name>(args)\`; 
 
 ## Write (Story First: Why → So What → Proof → Code)
 
-- \`title\`: an outcome headline ("Isolate corrupt briefs so one bad record never silences a clinic"), never a generic commit title ("Refactor wire parser").
+- \`title\`: an outcome headline ("Isolate corrupt orders so one bad row never stops a kitchen"), never a generic commit title ("Refactor wire parser").
 - \`intro\`: **3 crisp beats** a non-author reads in 20 seconds:
   1. **The problem / Why now:** what was broken, slow, painful, or missing for real users or operators (include real incident details, ticket context, numbers, or logs).
   2. **The "so what" (outcome):** what measurably improves once this ships — backed by concrete proof (inline \`MetricDelta\`, \`MediaCompare\`, \`LogTable\`, \`BeforeAfter\`, or visual captures).
@@ -122,7 +122,7 @@ To change an existing guide, edit one section at a time instead of re-sending th
 
 ## Hard rules
 
-- **Reviews are read-only by default:** when writing or updating a Review Guide / Change Guide on a PR review workspace, never edit repository files, commit, or push fixes unless someone asks you to fix. Report findings clearly in the guide and chat.
+- **Reviews are read-only by default:** when writing or updating a Review Guide on a PR review workspace, never edit repository files, commit, or push fixes unless someone asks you to fix. Report findings clearly in the guide and chat.
 - HEAD and \`baseCommit\` are the checkout's; the guide's diffs compare against \`baseCommit\`.
 - Every changed file appears in some section's exhibits; leftovers go in one mechanical section.
 - Reader order is authoritative.

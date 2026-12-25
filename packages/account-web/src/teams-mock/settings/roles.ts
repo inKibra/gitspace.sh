@@ -104,7 +104,7 @@ const PROJECT_ALL = PROJECT_PERMISSIONS.flatMap((group) => group.rows.map((row) 
 const BASE: readonly ProjectAction[] = ['workspace.create', 'workspace.claim', 'workspace.ask', 'workspace.archive', 'phase.plan', 'automations.propose', 'chatter.post'];
 const DEFAULT_PROJECT_ROLES: readonly ProjectRole[] = [
   { id: 'lead', name: 'Lead', description: 'Fixed, with every permission: manages the project’s members and their roles, takes over and assigns, every phase, approvals, secrets and their rules, connections, automations.', fixed: true, custom: false, allowed: new Set(PROJECT_ALL) },
-  { id: 'engineer', name: 'Engineer', description: 'Builds: moves into Plan, Code and Review, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
+  { id: 'engineer', name: 'Engineer', description: 'Builds: moves into Plan, Work and Review, approves environment requests, adds and rotates secrets.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.code', 'phase.review', 'environment.approve', 'secrets.view', 'secrets.edit', 'chatter.pin', 'chatter.close']) },
   { id: 'designer', name: 'Designer', description: 'Plans and reviews; may not move into Code or Ship.', fixed: false, custom: false,
     allowed: new Set<ProjectAction>([...BASE, 'phase.review', 'secrets.view', 'chatter.pin']) },
