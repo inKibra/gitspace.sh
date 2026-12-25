@@ -10,6 +10,7 @@ import {
 import { SpaceContextDO } from '../src/space-context.js';
 import {
   createTraceBootstrap,
+  formatSyncedTraceNotice,
   mintTraceSyncToken,
   serveTraceSyncBundle,
   serveTraceSyncManifest,
@@ -124,5 +125,36 @@ describe('account-worker trace-sync (real Miniflare env + SpaceContextDO SQLite 
     expect(saved.journal).toHaveLength(1);
     expect(saved.journal[0]?.phaseRunId).toBe('commit-e3a91c2');
     expect(saved.journal[0]?.createdBy).toBe('u-alice:claude-code');
+
+    // Main Chat breadcrumb formatter emits the OutsideSyncRow payload for both commit and note anchors
+    const commitNotice = formatSyncedTraceNotice(saved.commitRecord);
+    expect(commitNotice.startsWith('<!--gitspace:outside-sync:')).toBe(true);
+    expect(commitNotice.endsWith('-->')).toBe(true);
+    const parsedCommit = JSON.parse(commitNotice.slice('<!--gitspace:outside-sync:'.length, -'-->'.length)) as Record<string, unknown>;
+    expect(parsedCommit).toMatchObject({
+      transcriptId: 'commit-e3a91c2',
+      anchorKind: 'commit',
+      anchorLabel: 'e3a91c2',
+      author: 'Alice',
+      tool: 'claude-code',
+      tone: 'blue',
+    });
+
+    const noteNotice = formatSyncedTraceNotice({
+      ...saved.commitRecord,
+      id: 'note-handoff1',
+      sourceCli: 'mcp',
+      authorLabel: 'Brad · mcp',
+      anchor: { kind: 'note', noteId: 'handoff1', label: 'Architecture handoff' },
+    });
+    const parsedNote = JSON.parse(noteNotice.slice('<!--gitspace:outside-sync:'.length, -'-->'.length)) as Record<string, unknown>;
+    expect(parsedNote).toMatchObject({
+      transcriptId: 'note-handoff1',
+      anchorKind: 'note',
+      anchorLabel: 'Architecture handoff',
+      author: 'Brad',
+      tool: 'mcp',
+      tone: 'violet',
+    });
   });
 });

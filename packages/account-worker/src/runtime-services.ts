@@ -1373,7 +1373,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
               if (recipient && target && target.kind === 'worktree') await claimFreeWorkspaceHandle(env, env.ACCOUNT_ID, identity.projectId, target.id, target.name, recipient);
             }
             const by = identity.workspaceId === baseWorkspaceId ? 'the project agent' : `the agent of ${(await authority().getWorkspace(identity.workspaceId))?.name ?? identity.workspaceId}`;
-            return completed(input, automationValue(await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).link({ projectId: identity.projectId, subject: args.subject, workspaceId, source: 'agent', detail: by })));
+            return completed(input, automationValue(await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).link({ projectId: identity.projectId, subject: args.subject, workspaceId, source: 'agent', detail: by, ...(args.replace === undefined ? {} : { replace: args.replace }) })));
           }
           case 'unlink': return completed(input, { unlinked: await accountObject(env.PROJECT_AUTOMATIONS, `${env.ACCOUNT_ID}:${identity.projectId}`).unlink({ projectId: identity.projectId, subject: args.subject }) });
           default: {

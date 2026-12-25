@@ -15,7 +15,7 @@ import {
 } from './ghost-store.js';
 
 const ICON = { width: 14, height: 14, strokeWidth: 1.75 };
-const READ_ICON: Record<GhostRead['kind'], typeof SearchSm> = { search: SearchSm, read: BookOpen01, drive: File02 };
+const READ_ICON: Record<GhostRead['kind'], typeof SearchSm> = { search: SearchSm, read: BookOpen01, drive: File02, journal: BookOpen01, traces: ClockRewind };
 const SUGGESTIONS = ['What is it doing now?', 'What has been decided so far?', 'Where did it leave off?'];
 /** From a point in time (a compaction row, or any entry with `until`). */
 const UNTIL_SUGGESTIONS = ['What did this summary leave out?', 'What did the agent know at this point?', 'What was it about to do next?'];

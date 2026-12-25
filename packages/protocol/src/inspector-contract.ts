@@ -891,6 +891,7 @@ export const RuntimeWorkspaceCreateArgumentsSchema = RuntimeDispatchSelectionSch
   goal: goalAgentDraftSchema.optional().describe('Its first goal.'), workflow: workflowAgentDraftSchema.optional().describe('Its first workflow.'), rubric: rubricAgentDraftSchema.optional().describe('Its first rubric.'),
   context: WorkspaceContextHandoffSchema.optional().describe('Conversation context to inherit when sourceKind is workspace (from that workspace) or base (from the project agent): none (default), clone (from latest compaction + ghost_ask pointer), or select (picked transcript entry IDs/ranges, optional compaction/drive docs + ghost_ask pointer).'),
   prompt: z.string().trim().min(1).max(32_768).optional().describe('Optional initial prompt submitted to start the new workspace right after creation (and context clone/select, if any).'),
+  forceDuplicate: z.boolean().optional().describe('Bypass the 1-PR-per-workspace duplicate guard only when intentionally creating a parallel workspace for an already-linked PR.'),
 }).strict();
 export const RuntimeWorkspaceMutationArgumentsSchema = z.discriminatedUnion('method', [
   RuntimeWorkspaceCreateArgumentsSchema,
@@ -926,7 +927,7 @@ export const RuntimeWorkspaceQuestionsArgumentsSchema = z.discriminatedUnion('me
  * one, gets the project's events about it through its automations; one subject has one workspace. */
 export const RuntimeWorkspaceLinkArgumentsSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('links').describe('The project\'s subject links: which workspace each pull request, issue or branch belongs to.') }).strict(),
-  z.object({ method: z.literal('link').describe('Link a subject to a workspace, so its events reach it.'), subject: AutomationSubjectRefSchema, workspaceId: otherWorkspace }).strict(),
+  z.object({ method: z.literal('link').describe('Link a subject to a workspace, so its events reach it.'), subject: AutomationSubjectRefSchema, workspaceId: otherWorkspace, replace: z.boolean().optional().describe('Move the link off another active workspace (which notifies the losing workspace); refused without replace: true when another active workspace owns it.') }).strict(),
   z.object({ method: z.literal('unlink').describe('Remove a subject\'s link.'), subject: AutomationSubjectRefSchema }).strict(),
 ]);
 export const RuntimeWorkspaceArgumentsSchema = z.union([

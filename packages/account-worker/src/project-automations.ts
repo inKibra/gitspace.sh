@@ -1288,15 +1288,16 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     return { people: authors.filter(author => !isBotLogin(author.login)), bots: authors.filter(author => isBotLogin(author.login)) };
   }
 
-  /** A person or an agent links a pull request, issue or branch to a workspace, replacing any link it had. A link to a
+  /** Links a pull request, issue or branch to a workspace. Refuses silently stealing a link from another active
+   * workspace unless `replace: true`, and posts a passive notice in the losing workspace when a link moves. A link to a
    * closed workspace reopens it. */
-  async link(input: { projectId: string; subject: AutomationSubjectRef; workspaceId: string; source: 'person' | 'agent'; detail: string }): Promise<AutomationOutcome<AutomationLinkView>> {
+  async link(input: { projectId: string; subject: AutomationSubjectRef; workspaceId: string; source: 'person' | 'agent'; detail: string; replace?: boolean }): Promise<AutomationOutcome<AutomationLinkView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
-      const workspace = await accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`).getWorkspace(input.workspaceId);
+      const authority = accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${projectId}`);
+      const workspace = await authority.getWorkspace(input.workspaceId);
       if (!workspace || workspace.kind !== 'worktree' || workspace.lifecycle === 'deleting') refuse('workspaceId', `Workspace ${input.workspaceId} is not a workspace of this project`);
       if (workspace.lifecycle !== 'active' && workspace.lifecycle !== 'archived') refuse('workspaceId', `Workspace ${workspace.name} is ${workspace.lifecycle}; link an active or closed workspace`);
-      if (workspace.lifecycle === 'archived') await this.reopen(projectId, workspace.id);
       const repositories = await this.repositories(projectId);
       const named = input.subject.kind === 'branch' ? undefined : input.subject.repository;
       const index = named === undefined ? 0 : repositoryIndex(repositories, named);
@@ -1306,9 +1307,27 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const known = this.linkRow(key);
       const subject: AutomationSubject = known ? AutomationSubjectSchema.parse(JSON.parse(known.subject_json))
         : { kind: input.subject.kind, number: input.subject.kind === 'branch' ? null : input.subject.number, branch: input.subject.kind === 'branch' ? input.subject.branch : null, title: '', url: null };
+      const subjectLabel = subject.kind === 'pullRequest' ? `PR #${subject.number}` : subject.kind === 'issue' ? `issue #${subject.number}` : `branch ${subject.branch}`;
+      let displacedWorkspaceId: string | null = null;
+      if (known && known.workspace_id !== workspace.id) {
+        const previous = await authority.getWorkspace(known.workspace_id);
+        if (previous && previous.kind === 'worktree' && previous.lifecycle === 'active') {
+          if (!input.replace) {
+            refuse('subject', `${subjectLabel} is already linked to active workspace "${previous.id}" (${previous.name}, phase: ${previous.phase ?? 'plan'}). Reuse that workspace instead, or pass replace: true to move the link to "${workspace.id}" (which notifies "${previous.id}").`);
+          }
+          displacedWorkspaceId = previous.id;
+        }
+      }
+      if (workspace.lifecycle === 'archived') await this.reopen(projectId, workspace.id);
       this.putLink(subject, qualifier, workspace.id, input.source, input.detail, Date.now());
       if (subject.kind === 'pullRequest' && subject.number !== null) await this.readPullRequest(projectId, repositories[index] ?? '', qualifier, subject.number);
       await this.changed(projectId);
+      if (displacedWorkspaceId) {
+        const noticeText = `${subjectLabel} link moved to workspace "${workspace.name}" (${workspace.id}) by ${input.detail}.`;
+        await accountObject(this.env.SPACE_AUTHORITY, `${this.env.ACCOUNT_ID}:${displacedWorkspaceId}`)
+          .runtimeWorkspaceNotice({ projectId, workspaceId: displacedWorkspaceId }, noticeText, 'Link moved')
+          .catch(() => {});
+      }
       const row = this.linkRow(key);
       if (!row) throw new Error(`The link for ${key} was not stored`);
       return linkView(row, repositories);

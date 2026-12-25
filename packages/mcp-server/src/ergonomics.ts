@@ -20,6 +20,7 @@ export const TOOL_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
 
 /** Procedures whose nullable `workspaceId` selects the project base space when `null` / omitted. */
 const NULLABLE_BASE_SPACE_PATHS = new Set([
+  'ghost.ask',
   'inspector.view',
   'inspector.transcriptPage',
   'inspector.transcriptContent',
@@ -96,15 +97,15 @@ export function ergonomicInputSchema(path: string, rawSchema: JsonSchema, readOn
   const original = located.target;
   const props: Record<string, unknown> = { ...(original.properties as Record<string, unknown>) };
   let required = Array.isArray(original.required) ? [...(original.required as string[])] : [];
-  let changed = false;
-  let workspaceAnyOf = false;
+  let changed = located.wrapped;
 
   const hasSpaceId = Object.hasOwn(props, 'spaceId');
   const hasWorkspaceId = Object.hasOwn(props, 'workspaceId');
   const hasProjectId = Object.hasOwn(props, 'projectId');
   const baseSpaceDefault = hasProjectId && (NULLABLE_BASE_SPACE_PATHS.has(path) || defaultsWorkspaceToProject(path));
 
-  // 1. Standardize on `workspaceId` and allow `spaceId` as a deprecated alias.
+  // 1. Standardize on canonical `workspaceId` (no top-level anyOf, which breaks MCP/TS schema renderers into `unknown`).
+  //    `normalizeToolInput` continues to accept legacy `spaceId` aliases silently at runtime.
   if (hasSpaceId && !hasWorkspaceId) {
     const spaceSchema = props.spaceId;
     const wasRequired = required.includes('spaceId');
@@ -126,7 +127,7 @@ export function ergonomicInputSchema(path: string, rawSchema: JsonSchema, readOn
     for (const key of Object.keys(props)) delete props[key];
     Object.assign(props, ordered);
     required = required.filter((field) => field !== 'spaceId');
-    if (wasRequired && !baseSpaceDefault) workspaceAnyOf = true;
+    if (wasRequired && !baseSpaceDefault && !required.includes('workspaceId')) required.push('workspaceId');
     changed = true;
   } else if (hasWorkspaceId && !hasSpaceId) {
     const wasRequired = required.includes('workspaceId');
@@ -137,9 +138,8 @@ export function ergonomicInputSchema(path: string, rawSchema: JsonSchema, readOn
         : 'Workspace ID (slug-hex).',
     );
     props.spaceId = { type: 'string', description: 'Deprecated alias for workspaceId.' };
-    if (wasRequired) {
+    if (wasRequired && baseSpaceDefault) {
       required = required.filter((field) => field !== 'workspaceId');
-      if (!baseSpaceDefault) workspaceAnyOf = true;
     }
     changed = true;
   }
@@ -189,21 +189,14 @@ export function ergonomicInputSchema(path: string, rawSchema: JsonSchema, readOn
 
   if (!changed) return rawSchema;
 
-  const updatedObject: JsonSchema = { ...original, properties: props, required };
-  if (workspaceAnyOf) {
-    const constraint = { anyOf: [{ required: ['workspaceId'] }, { required: ['spaceId'] }] };
-    if (Array.isArray(updatedObject.allOf)) updatedObject.allOf = [...updatedObject.allOf, constraint];
-    else if (updatedObject.anyOf !== undefined) updatedObject.allOf = [constraint];
-    else updatedObject.anyOf = constraint.anyOf;
-  }
+  const updatedObject: JsonSchema = { ...original, type: 'object', properties: props, required };
+  delete updatedObject.$ref;
 
+  // Unwrap top-level Zod `$gitspace: "wire"` union envelopes so every published MCP tool exposes a clean root
+  // `{ type: "object", properties, required }` schema without top-level `anyOf` (which clients render as `unknown`).
   if (!located.wrapped) return updatedObject;
-
-  // Zod-backed schemas (`runtimeWire`) carry both an expanded `anyOf` and a root `$ref` to the unmodified `$defs` copy.
-  // Drop the redundant root `$ref` so validators apply the ergonomic `anyOf[0]` constraints instead of the old copy.
-  const result: JsonSchema = { ...rawSchema, anyOf: [updatedObject, ...(rawSchema.anyOf as unknown[]).slice(1)] };
-  delete result.$ref;
-  return result;
+  const defs = rawSchema.$defs && typeof rawSchema.$defs === 'object' ? { $defs: rawSchema.$defs } : {};
+  return { ...updatedObject, ...defs };
 }
 
 /**

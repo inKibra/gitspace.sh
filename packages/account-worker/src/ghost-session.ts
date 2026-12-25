@@ -53,6 +53,8 @@ function instructions(ready: GhostReady): string {
     'What you can read, and nothing else:',
     `- history_search and history_read: this one conversation's transcript${target.until === null ? '' : ` up to entry ${target.until}`}. Not other conversations, and not the sessions of subagents it started: a subagent entry shows what the subagent was asked and what it returned; its own transcript is another session.`,
     `- read: this workspace's drive as it was at ${ready.driveAsOf}, and this conversation's kept tool outputs (result://).`,
+    `- journal_read: this workspace's curated Inspector Journal (phase starts/ends, decisions, surprises, artifacts, and linked external trace sync entries).`,
+    `- traces_read: synced external agent traces (commit-anchored CLI sessions and note-anchored MCP context transfers) attached to this workspace.`,
     'Rules:',
     '- Answer only from what you read, in this answer or earlier ones. When the record does not say, say so plainly, and that you can only answer from this one session.',
     '- Look before you answer. A question your reads so far do not settle needs new reads: search with several phrasings at once (names, file paths, error text, the words the person used), follow a search\'s cursor to older history when it finds little, and read the entries you will cite whole. When asked to look again, look further or search better, never restate an earlier answer: search new terms and older history, and say what you searched.',

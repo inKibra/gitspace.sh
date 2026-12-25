@@ -101,6 +101,7 @@ import {
 import { SkillListScopeCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
 import { CreditsViewSchema } from './credits.js';
+import { GhostAskResultSchema } from '@gitspace/protocol-runtime';
 import {
   listSyncedTracesInputSchema,
   syncedTraceRecordSchema,
@@ -1087,6 +1088,8 @@ export const createWorkspaceContract = gitspaceRpc
     context: wire.optional(runtimeWire(WorkspaceContextHandoffSchema, 'gitspace/workspace-context-handoff/v1')),
     /** Optional initial prompt submitted right after creation (and context clone/select, if any). */
     prompt: wire.optional(wire.string),
+    /** Bypass the 1-PR-per-workspace duplicate guard only when intentionally spinning up a second workspace for an already-linked PR. */
+    forceDuplicate: wire.optional(wire.boolean),
   }))
   .output(wire.object({ workspace: WorkspaceViewCodec, operation: ProjectOperationViewCodec }))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
@@ -3613,10 +3616,10 @@ export const runAutomationOnEventContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** A person links a pull request, issue or branch to a workspace; it replaces any link the subject had. */
+/** Links a pull request, issue or branch to a workspace; refuses stealing from another active workspace unless `replace: true`. */
 export const linkAutomationSubjectContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ ...automationProject, subject: AutomationSubjectRefCodec, workspaceId: wire.string }))
+  .input(wire.object({ ...automationProject, subject: AutomationSubjectRefCodec, workspaceId: wire.string, replace: wire.optional(wire.boolean) }))
   .output(AutomationLinkViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3893,6 +3896,47 @@ export const inspectorTracesListContract = gitspaceRpc
   .input(runtimeWire(listSyncedTracesInputSchema, 'gitspace/list-synced-traces-input/v1'))
   .output(runtimeWire(z.array(syncedTraceRecordSchema), 'gitspace/synced-trace-records/v1'))
   .errors(inspectorReadErrors)
+  .query();
+
+/** Attaches a scrubbed note-anchored conversation trace from an external MCP client directly onto a workspace Journal & Main Chat. */
+export const inspectorTracesAttachContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    projectId: wire.string,
+    workspaceId: wire.string,
+    title: wire.string,
+    noteId: wire.optional(wire.string),
+    sourceCli: wire.optional(wire.enum(['claude-code', 'omp', 'codex', 'cursor', 'mcp'])),
+    model: wire.optional(wire.nullable(wire.string)),
+    turns: wire.array(wire.object({
+      prompt: wire.string,
+      thinking: wire.optional(wire.nullable(wire.string)),
+      assistant: wire.optional(wire.nullable(wire.string)),
+      tools: wire.optional(wire.array(wire.object({
+        tool: wire.string,
+        target: wire.optional(wire.nullable(wire.string)),
+        status: wire.optional(wire.enum(['done', 'error'])),
+        output: wire.optional(wire.nullable(wire.string)),
+      }))),
+    })),
+  }))
+  .output(runtimeWire(syncedTraceRecordSchema, 'gitspace/synced-trace-record/v1'))
+  .errors(inspectorMutationErrors)
+  .mutation();
+
+/** Asks a read-only Ghost about a workspace's transcript, drive, Journal, and synced external traces. */
+export const ghostAskContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({
+    projectId: wire.string,
+    workspaceId: wire.optional(wire.nullable(wire.string)),
+    question: wire.string,
+    ghostId: wire.optional(wire.nullable(wire.string)),
+    conversationId: wire.optional(wire.nullable(wire.string)),
+    until: wire.optional(wire.nullable(wire.integer({ min: 0 }))),
+  }))
+  .output(runtimeWire(GhostAskResultSchema, 'gitspace/ghost-ask-result/v1'))
+  .errors({ WorkspaceNotFound: rpcErrors.workspaceNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
 export const inspectorReviewThreadsContract = gitspaceRpc
@@ -4599,6 +4643,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     link: { preview: slackLinkPreviewContract, confirm: slackLinkConfirmContract, remove: slackLinkRemoveContract },
   },
   assistant: { ask: assistantAskContract },
+  ghost: { ask: ghostAskContract },
   mcp: {
     connections: {
       list: listMcpConnectionsContract,
@@ -4701,6 +4746,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     traces: {
       bootstrap: inspectorTracesBootstrapContract,
       list: inspectorTracesListContract,
+      attach: inspectorTracesAttachContract,
     },
     guide: {
       put: inspectorPutChangeGuideContract,

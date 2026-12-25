@@ -332,6 +332,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await (await this.getRuntime(identity)).notice(text, undefined, 'Project');
   }
 
+  /** Any workspace: a passive notice line in the main conversation that does not start a turn. */
+  async runtimeWorkspaceNotice(raw: unknown, text: string, title = 'Notice'): Promise<void> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    await (await this.getRuntime(identity)).notice(text, undefined, title);
+  }
+
   /** This workspace's metadata. One that predates workspaces holding their own reads its project once to seed it;
    * every later decision is local. */
   private async metadata(identity: RuntimeIdentity): Promise<WorkspaceMetadata> {

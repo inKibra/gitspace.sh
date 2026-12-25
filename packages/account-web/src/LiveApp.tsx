@@ -31,6 +31,7 @@ import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
 import { environmentAccess, ProjectEnvironment } from './environment/ProjectEnvironment.js';
 import { Inspector } from './inspector/index.js';
+import { SyncedTraceTranscript } from './inspector/SyncedTraceTranscript.js';
 import type { InspectorDrive } from './inspector/DriveSurface.js';
 import { useWorkspaceIssues } from './inspector/useWorkspaceIssues.js';
 import { SpaceApiPanel } from './inspector/SpaceApiPanel.js';
@@ -166,6 +167,7 @@ export function LiveInspector({
   const readKey = JSON.stringify([projectId, spaceId, generation]);
   const repository = useRepositoryTree(spaceId, generation, repositoryMode, readKey, runtimeAvailable && secondaryQueries.repository);
   const journal = useResultQuery(rpcClient.inspector.journal.list, request, { enabled: secondaryQueries.journal });
+  const traces = useResultQuery(rpcClient.inspector.traces.list, { projectId, workspaceId: spaceId }, { enabled: secondaryQueries.journal });
   const threads = useResultQuery(rpcClient.inspector.review.list, request, { enabled: secondaryQueries.threads });
   const goalAutomations = useWorkspaceAutomations(projectId);
   const workspaceIssues = useWorkspaceIssues(runtimeContext.snapshot.projectId, runtimeContext.snapshot.workspaceId);
@@ -173,7 +175,22 @@ export function LiveInspector({
   const artifactValue = useRetainedQueryValue(artifactCatalog, readKey);
   const repositoryValue = useRetainedQueryValue(repository, JSON.stringify([readKey, repositoryMode]));
   const journalValue = useRetainedQueryValue(journal, readKey);
+  const tracesValue = useRetainedQueryValue(traces, readKey);
   const threadsValue = useRetainedQueryValue(threads, readKey);
+  const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
+  const [journalFocusSerial, setJournalFocusSerial] = useState<number>(0);
+  const outsideTranscript = runtimeContext.outsideTranscript;
+  useEffect(() => {
+    if (!outsideTranscript) return;
+    setSecondaryQueries((current) => (current.journal ? current : { ...current, journal: true }));
+    setActiveTraceId(outsideTranscript.traceId);
+    setJournalFocusSerial((current) => current + 1);
+  }, [outsideTranscript?.serial, outsideTranscript?.traceId]);
+  useEffect(() => { setActiveTraceId(null); }, [readKey]);
+  const activeTrace = useMemo(() => {
+    if (!activeTraceId || !tracesValue?.length) return null;
+    return tracesValue.find((trace) => trace.id === activeTraceId || trace.journalEntryId === activeTraceId || (trace.anchor.kind === 'commit' && trace.anchor.sha.startsWith(activeTraceId))) ?? null;
+  }, [activeTraceId, tracesValue]);
   const [repositoryFile, setRepositoryFile] = useState<RepositoryFileView | null>(null);
   const [repositoryDiff, setRepositoryDiff] = useState<RepositoryDiffView | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -203,7 +220,7 @@ export function LiveInspector({
   // to start over, so reads slower than the cursor never land. Coalesce: one refresh at a time plus a dirty bit.
   // Mounting already reads, so only cursors after mount refresh.
   useEventRefresh(refreshToken === mountedRefreshToken.current ? null : refreshToken, () => Promise.all([
-    overview.refetch(), journal.refetch(), threads.refetch(), artifactCatalog.refetch(),
+    overview.refetch(), journal.refetch(), traces.refetch(), threads.refetch(), artifactCatalog.refetch(),
     ...(runtimeAvailable ? [repository.refetch()] : []),
   ]));
 
@@ -314,6 +331,9 @@ export function LiveInspector({
     repositoryFile={repositoryFile}
     repositoryDiff={repositoryDiff}
     journalEntries={journalValue ?? []}
+    journalTranscript={activeTrace ? <SyncedTraceTranscript trace={activeTrace} onBack={() => setActiveTraceId(null)} /> : undefined}
+    onOpenJournalTranscript={(transcriptId) => setActiveTraceId(transcriptId)}
+    journalFocusSerial={journalFocusSerial || undefined}
     artifactReferences={artifactReferences}
     drive={artifactValue ? {
       files: artifactValue.artifacts,

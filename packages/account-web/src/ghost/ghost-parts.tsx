@@ -39,6 +39,8 @@ export function citeLabel(cite: GhostCite): string {
 export function readLabel(read: GhostRead): string {
   if (read.kind === 'search') return `searched “${read.query}”${read.hits === null ? '' : ` · ${read.hits} ${read.hits === 1 ? 'hit' : 'hits'}`}`;
   if (read.kind === 'read') return read.from === null ? 'reading the transcript' : read.from === read.to ? `read entry ${read.from}` : `read transcript ${read.from}–${read.to}`;
+  if (read.kind === 'journal') return `read journal (${read.entries} ${read.entries === 1 ? 'entry' : 'entries'})`;
+  if (read.kind === 'traces') return read.traceId ? `read synced trace ${read.traceId}` : `listed synced traces (${read.count})`;
   return `read ${read.url}`;
 }
 

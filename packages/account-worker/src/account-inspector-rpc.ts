@@ -27,6 +27,7 @@ import {
   inspectorJournalContract,
   inspectorTracesBootstrapContract,
   inspectorTracesListContract,
+  inspectorTracesAttachContract,
   inspectorReviewThreadsContract,
   inspectorPutGoalContract,
   inspectorAttachRequirementEvidenceContract,
@@ -63,7 +64,8 @@ import { InspectorConflictError, InspectorStateError } from './space-context.js'
 import { InspectorCloudArtifacts, InspectorGenerationConflict, InspectorWorkspaceMissing, readInspectorContext, readInspectorTranscript } from './account-inspector-data.js';
 import { readInspectorTranscriptContent, readInspectorTranscriptPage } from './account-inspector-data.js';
 import { createGuideShare, guideShareView } from './guide-shares.js';
-import { createTraceBootstrap } from './trace-sync.js';
+import { createTraceBootstrap, defenseInDepthScrub, formatSyncedTraceNotice } from './trace-sync.js';
+import { syncedTraceRecordSchema, TRACE_SYNC_CLIENT_VERSION, TRACE_SYNC_SCHEMA_VERSION, type SyncedTraceRecord } from '@gitspace/protocol/trace-sync';
 import { cloudRepositoryDiff, cloudRepositoryFile, cloudRepositoryFileAt, cloudRepositoryStatus, cloudRepositoryTree, guideCommits, guideState, reviewAnchorContextOf, withCloudCheckout, withGuideCheckout, withPinnedCloudCheckout, type CloudCheckout } from './cloud-repository.js';
 import type { RepositoryMode } from '@gitspace/protocol/inspector-contract';
 import { locate, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
@@ -809,6 +811,82 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
       return err(errors.OperationFailed({ operation: 'Inspector listTraces', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  const attachTrace = server.implement(inspectorTracesAttachContract).handler(async ({ input, errors }) => {
+    try {
+      const source = await visibleContext(input.workspaceId, input.projectId);
+      const device = await currentDevice();
+      const sourceCli = input.sourceCli ?? 'mcp';
+      const authorLabel = `${device?.label || principalId} · ${sourceCli}`;
+      const noteId = input.noteId?.trim() || `note-${crypto.randomUUID().slice(0, 12)}`;
+      const anchor = { kind: 'note' as const, noteId, label: input.title.trim().slice(0, 120) || 'Context handoff' };
+      const normalizedTurns = input.turns.map((turn, idx) => ({
+        id: `t${idx + 1}`,
+        prompt: turn.prompt,
+        ...(turn.thinking ? { thinking: turn.thinking } : {}),
+        ...(turn.assistant ? { assistant: turn.assistant } : {}),
+        tools: (turn.tools ?? []).map((tool, tIdx) => ({
+          id: `t${idx + 1}-tool${tIdx + 1}`,
+          tool: tool.tool,
+          target: tool.target ?? '',
+          status: tool.status ?? 'done',
+          output: tool.output ?? '',
+        })),
+      }));
+      const scrubbed = defenseInDepthScrub({
+        schemaVersion: TRACE_SYNC_SCHEMA_VERSION,
+        clientVersion: TRACE_SYNC_CLIENT_VERSION,
+        sourceCli,
+        ...(input.model ? { model: input.model } : {}),
+        projectId: source.identity.projectId,
+        workspaceId: source.identity.spaceId,
+        anchor,
+        turns: normalizedTurns,
+        scrubReceipt: {
+          scrubbedCount: 0,
+          droppedFileReads: 0,
+          droppedSensitivePaths: 0,
+          droppedSensitiveCommands: 0,
+          truncatedOutputs: 0,
+          failedLinesDropped: 0,
+          categories: [],
+        },
+        agentTrace: [],
+      });
+      const record: SyncedTraceRecord = syncedTraceRecordSchema.parse({
+        id: `note-${noteId.slice(0, 12)}`,
+        projectId: source.identity.projectId,
+        spaceId: source.identity.spaceId,
+        schemaVersion: TRACE_SYNC_SCHEMA_VERSION,
+        sourceCli,
+        model: input.model ?? null,
+        authorId: principalId,
+        authorLabel,
+        authProof: 'Attached via MCP note trace · no handle lock required',
+        anchor,
+        turns: scrubbed.turns,
+        scrubReceipt: scrubbed.scrubReceipt,
+        agentTrace: [],
+        journalEntryId: null,
+        createdAt: new Date().toISOString(),
+      });
+      const saved = await source.context.putSyncedTrace(source.identity, record);
+      await source.authority.appendEvent({
+        scope: 'workspace',
+        entity: 'journal',
+        entityId: source.identity.spaceId,
+        revision: 0,
+        operation: 'updated',
+        payload: { spaceId: source.identity.spaceId, traceId: saved.id, anchorKind: saved.anchor.kind },
+      });
+      await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`)
+        .runtimeWorkspaceNotice({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace')
+        .catch(() => {});
+      return ok(saved);
+    } catch (error) {
+      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
+      return err(errors.OperationFailed({ operation: 'Inspector attachTrace', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
   return {
     view, transcript, transcriptPage, transcriptContent, availability, overview,
     goal: { put: putGoal, attachEvidence },
@@ -816,7 +894,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     workflow: { put: putWorkflow, waiveGate },
     rubric: { put: putRubric, appendJudgment },
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
-    traces: { bootstrap: bootstrapTraces, list: listTraces },
+    traces: { bootstrap: bootstrapTraces, list: listTraces, attach: attachTrace },
     guide: {
       put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },

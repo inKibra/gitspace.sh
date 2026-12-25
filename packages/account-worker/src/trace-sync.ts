@@ -334,8 +334,33 @@ function normalizeRepoSlug(raw: string): string {
     .replace(/^\/+|\/+$/gu, '');
 }
 
+export function formatSyncedTraceNotice(record: SyncedTraceRecord): string {
+  const authorParts = record.authorLabel.split(' · ');
+  const author = authorParts[0]?.trim() || record.authorId;
+  const tool = record.sourceCli;
+  const anchorKind = record.anchor.kind;
+  const anchorLabel = record.anchor.kind === 'commit'
+    ? record.anchor.sha.slice(0, 7)
+    : record.anchor.label;
+  const turns = `${record.turns.length} turn${record.turns.length === 1 ? '' : 's'}`;
+  const baseSummary = record.anchor.kind === 'commit'
+    ? `${record.anchor.message} (${turns})`
+    : `${record.turns[0]?.prompt.slice(0, 96) || record.anchor.label} (${turns})`;
+  const scrubbed = record.scrubReceipt.scrubbedCount > 0 ? ` · ${record.scrubReceipt.scrubbedCount} scrubbed` : '';
+  const payload = {
+    transcriptId: record.id,
+    anchorKind,
+    anchorLabel,
+    author,
+    tool,
+    summary: `${baseSummary}${scrubbed}`,
+    tone: anchorKind === 'commit' ? 'blue' : 'violet',
+  };
+  return `<!--gitspace:outside-sync:${JSON.stringify(payload)}-->`;
+}
+
 /** Defense-in-depth server-side scrub so no unredacted secret can ever persist even from a custom client. */
-function defenseInDepthScrub(req: z.infer<typeof traceSyncIngestRequestSchema>) {
+export function defenseInDepthScrub(req: z.infer<typeof traceSyncIngestRequestSchema>) {
   const ctx = createScrubContext();
   const turns = req.turns.map((turn) => ({
     ...turn,
@@ -491,6 +516,9 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
     operation: 'updated',
     payload: { spaceId: inspector.identity.spaceId, traceId: saved.id, anchorKind: saved.anchor.kind },
   });
+  await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${inspector.identity.spaceId}`)
+    .runtimeWorkspaceNotice({ projectId: inspector.identity.projectId, workspaceId: inspector.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace')
+    .catch(() => {});
 
   return Response.json({
     status: 'ok',

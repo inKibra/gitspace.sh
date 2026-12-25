@@ -122,7 +122,9 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'inspector.availability': spaceTarget,
   'inspector.overview': spaceIdTarget,
   'inspector.journal.list': spaceIdTarget,
+  'ghost.ask': spaceTarget,
   'inspector.traces.list': workspaceTarget,
+  'inspector.traces.attach': spaceTarget,
   'inspector.traces.bootstrap': (input) => {
     if (!input || typeof input !== 'object') return null;
     const rec = input as { projectId?: unknown; workspaceId?: unknown };
