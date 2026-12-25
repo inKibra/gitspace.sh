@@ -390,4 +390,12 @@ export function selectInspection(projectId: string, workspaceId: string | null):
   navigateProductUrl(inspectionUrl(projectId, workspaceId));
 }
 
+/** `href` as an address this page opens in place, a project or one of its workspaces in this account; null for any other. */
+export function inspectionLink(href: string): URL | null {
+  if (typeof window === 'undefined') return null;
+  let url: URL;
+  try { url = new URL(href, window.location.href); } catch { return null; }
+  return url.origin === window.location.origin && url.pathname === productPath('agent') && url.searchParams.has('project') && productRouteFromLocation(url) === 'agent' ? url : null;
+}
+
 export const ACCOUNT_DIRECTORY_CHANGED = 'gitspace:account-directory-changed';

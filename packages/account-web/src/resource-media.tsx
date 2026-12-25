@@ -6,6 +6,7 @@ import { formatBytes } from './inspector/artifact-upload.js';
 import { useMediaPin, useResourceFile } from './resource-files.js';
 import { MarkdownResourceLink, ResourceLink } from './ResourceNavigation.js';
 import { BlockReferences } from './blocks/references.js';
+import { inspectionLink, navigateProductUrl } from './routes.js';
 
 /** An image as a thumbnail that opens full size. */
 export function TranscriptImage({ alt, label, src }: { alt: string; label: string; src: string }) {
@@ -145,10 +146,17 @@ export function MarkdownResourceMedia(props: Record<string, unknown>) {
   return typeof props.uri === 'string' ? <ResourceMedia uri={props.uri} alt={typeof props.alt === 'string' ? props.alt : undefined} /> : null;
 }
 
-/** A resource link in Markdown; image links preview on hover and `workspace://` links carry a real copyable URL. */
+/** A resource link in Markdown; image links preview on hover and `workspace://` links carry a real copyable URL. A link to
+ * one of this account's workspaces or messages opens it in place; with a modifier key, as the browser does. */
 export function MarkdownResourceAnchor(props: Record<string, unknown> & { href?: string; children?: ReactNode }) {
   const targets = useContext(BlockReferences);
   const uri = props.href ? resourceUriFromHref(props.href) : null;
+  const address = props.href && !uri ? inspectionLink(props.href) : null;
+  if (address) return <a href={address.href} onClick={(event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigateProductUrl(address);
+  }}>{props.children}</a>;
   const resource = uri ? parseResourceUri(uri) : null;
   if (uri && resource?.kind === 'workspace') {
     const targetProject = resource.projectId ?? targets?.projectId ?? null;

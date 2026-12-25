@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type MouseEvent, type ReactNode } from 'react';
 import { parseResourceUri, resolveResourceReference, resourceLinkHref, resourceUriFromHref } from '@gitspace/protocol/resource-uri';
+import { inspectionLink } from './routes.js';
 
 /** `diff`: open a `repo://` file's changes against the workspace's base rather than the file. `hash`: a drive file's
  * earlier version (`sha256:…`), the one a ghost read. */
@@ -71,11 +72,12 @@ export function rehypeResourceLinks({ documentUri }: { documentUri?: string } = 
   };
 }
 
-/** Select the internal renderer only after the ordinary sanitizer and URL hardener run. */
+/** Select the internal renderer only after the ordinary sanitizer and URL hardener run: for a resource, and for a link to
+ * one of this account's own workspaces or messages. */
 export function rehypeResourceAnchors() {
   return (tree: MarkdownNode): void => {
     const visit = (node: MarkdownNode): void => {
-      if (node.tagName === 'a' && typeof node.properties?.href === 'string' && resourceUriFromHref(node.properties.href)) {
+      if (node.tagName === 'a' && typeof node.properties?.href === 'string' && (resourceUriFromHref(node.properties.href) || inspectionLink(node.properties.href))) {
         node.tagName = 'gitspace-resource';
       }
       node.children?.forEach(visit);
