@@ -974,7 +974,7 @@ export const RuntimeSpaceApiArgumentsSchema = z.union([
   }).strict(),
   z.object({
     method: z.literal('mintOidcToken').describe('Mint a short-lived ES256 OIDC JWT (aud=space-api:<workspaceId>) for a local workspace service/process to call this Space API.'),
-    subject: z.string().trim().min(1).max(120).describe('Service/process subject name (e.g. "ccl-dupaco-console").'),
+    subject: z.string().trim().min(1).max(120).describe('Service/process subject name (e.g. "orders-riverbend-console").'),
     ttlSeconds: z.number().int().min(60).max(3_600).optional().describe('Token lifetime in seconds (default 900, max 3600).'),
   }).strict(),
   z.object({ method: z.literal('state').describe('List all channel states and armed timers on this workspace\'s Space API.') }).strict(),

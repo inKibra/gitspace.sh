@@ -3,7 +3,7 @@
 //   - runtime-workspace-do/src/artifacts-snapshot.ts (publishSnapshotPack CAS check, lines 185-186)
 //   - account-worker/src/space-authority.ts (base-branch split-brain self-heal, lines 669-686)
 //
-// Models the real Dec 12, 2026 production incident (labs-brad-ccl-dupaco):
+// Models a production incident of Dec 12, 2026:
 //   1. Both DO SQLite (`doRef`) and Artifacts (`artifactsRef`) start at commit 1 (51bd3230).
 //   2. A publication advances `artifactsRef` via git-receive-pack CAS (1 -> 2, i.e. ddf2e712).
 //   3. Before `storage.transactionSync()` updates `doRef`, the DO throws ("holds a transaction",
@@ -217,7 +217,7 @@ module checkpoint_publication_buggy {
 
   // Safety / anti-wedge invariant: without any foreign writer, a DO publication should NEVER
   // fail with "Snapshot conflict: checkpoint ref has advanced".
-  // EXPECTED: VIOLATED in _buggy (exact Dec 12 labs-brad-ccl-dupaco trace).
+  // EXPECTED: VIOLATED in _buggy (the exact Dec 12 trace).
   val inv_noSelfInflictedConflict: bool = not(rejectedAsConflict)
 }
 

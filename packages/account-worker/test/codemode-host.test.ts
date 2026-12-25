@@ -157,13 +157,13 @@ test('executeCodemodeUnit enforces maxModelCalls cap inside isolate', async () =
 test('SpaceApiController enforces versionHash approval, bearer tokens, multi-tenant state, dry-run isolation, and timers', async () => {
   await runInDurableObject(env.SPACE_AUTHORITY.getByName(`space-api:${crypto.randomUUID()}`), async (_instance, ctx) => {
     const api = new SpaceApiController(ctx.storage, env.CODEMODE_LOADER, {
-      projectId: 'banking-ai-core',
-      workspaceId: 'labs-brad-ccl',
+      projectId: 'riverbend-bakery',
+      workspaceId: 'labs-maya-orders',
     });
     api.initTables();
 
     const draft = {
-      description: 'Multi-tenant CCL scoring and certification mini-API',
+      description: 'Multi-tenant Orders scoring and certification mini-API',
       routes: ['/score-source', '/tenants/:id/status'],
       visibility: 'workspace' as const,
       enabled: true,
@@ -177,7 +177,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
           }
           const scores = await ctx.judgeBatch(req.body.items);
           const note = await ctx.completion({ prompt: 'summarize' });
-          await ctx.artifacts.write('ccl/' + req.channel + '.json', JSON.stringify({ scores, note }));
+          await ctx.artifacts.write('orders/' + req.channel + '.json', JSON.stringify({ scores, note }));
           const next = { runs: state.runs + 1, lastNote: note, lastCount: scores.length };
           return {
             state: next,
@@ -205,7 +205,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     // 1. Dry-run before approval: returns output, NEVER writes artifacts or live channel state
     const dry = await api.testDraft({
       draft,
-      request: { route: '/score-source', method: 'POST', channel: 'dupaco', body: { items: [{ a: 1 }, { a: 2 }] } },
+      request: { route: '/score-source', method: 'POST', channel: 'riverbend', body: { items: [{ a: 1 }, { a: 2 }] } },
       services,
     });
     expect(dry.ok).toBe(true);
@@ -215,60 +215,60 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     expect(api.channels()).toHaveLength(0);
 
     // 2. Propose & approve gated by exact versionHash
-    const proposed = await api.propose({ draft, proposedBy: 'workspace:labs-brad-ccl', reason: 'Host CCL scorer' });
+    const proposed = await api.propose({ draft, proposedBy: 'workspace:labs-maya-orders', reason: 'Host Orders scorer' });
     expect(proposed.enabled).toBe(false);
     expect(proposed.proposal?.versionHash).toBe(await codemodeVersionHash({ ...draft, allow: draft.allow, maxModelCalls: 4, timeoutMs: 10_000 }));
-    await expect(api.approve({ versionHash: 'sha256:wrong', approvedBy: 'brad' })).rejects.toThrow('mismatch');
-    const approved = await api.approve({ versionHash: proposed.proposal!.versionHash, approvedBy: 'brad' });
+    await expect(api.approve({ versionHash: 'sha256:wrong', approvedBy: 'maya' })).rejects.toThrow('mismatch');
+    const approved = await api.approve({ versionHash: proposed.proposal!.versionHash, approvedBy: 'maya' });
     // 3. ES256 OIDC JWT mint, JWKS verification, audience isolation, jti revocation, and key rotation
-    const issuer = 'https://work.infspace.dev';
+    const issuer = 'https://studio.crumbco.example';
     expect(buildOpenIdConfiguration(issuer)).toMatchObject({
       issuer,
-      jwks_uri: 'https://work.infspace.dev/.well-known/jwks.json',
+      jwks_uri: 'https://studio.crumbco.example/.well-known/jwks.json',
       id_token_signing_alg_values_supported: ['ES256'],
     });
     const keySet = await api.jwks();
     expect(keySet.keys).toHaveLength(1);
     expect(keySet.keys[0]?.alg).toBe('ES256');
 
-    const grant = await api.mintOidcToken({ issuer, subject: 'workspace:labs-brad-ccl:service:ccl-dupaco-console', ttlSeconds: 900 });
-    expect(grant.audience).toBe(spaceApiAudience('labs-brad-ccl'));
+    const grant = await api.mintOidcToken({ issuer, subject: 'workspace:labs-maya-orders:service:orders-riverbend-console', ttlSeconds: 900 });
+    expect(grant.audience).toBe(spaceApiAudience('labs-maya-orders'));
     const verified = await api.verifyOidcBearer(`Bearer ${grant.token}`, { issuer });
     expect(verified).toMatchObject({
       kind: 'oidc',
       jti: grant.jti,
-      sub: 'workspace:labs-brad-ccl:service:ccl-dupaco-console',
-      aud: 'space-api:labs-brad-ccl',
-      projectId: 'banking-ai-core',
-      workspaceId: 'labs-brad-ccl',
+      sub: 'workspace:labs-maya-orders:service:orders-riverbend-console',
+      aud: 'space-api:labs-maya-orders',
+      projectId: 'riverbend-bakery',
+      workspaceId: 'labs-maya-orders',
     });
     // Wrong audience / cross-workspace token is cryptographically rejected
     const wrongAud = await api.mintOidcToken({ issuer, subject: 'other', audience: spaceApiAudience('other-workspace') });
     expect(await api.verifyOidcBearer(`Bearer ${wrongAud.token}`, { issuer })).toBeNull();
     expect(await api.verifyOidcBearer('Bearer invalid.jwt.here', { issuer })).toBeNull();
-    // 4. Live multi-tenant requests isolate channel state per tenant ('dupaco' vs 'safe1')
+    // 4. Live multi-tenant requests isolate channel state per tenant ('riverbend' vs 'harbor')
     const res1 = await api.handleRequest({
-      request: { route: '/score-source', method: 'POST', channel: 'dupaco', body: { items: [{ a: 1 }] } },
+      request: { route: '/score-source', method: 'POST', channel: 'riverbend', body: { items: [{ a: 1 }] } },
       services,
     });
     expect(res1.status).toBe(200);
     expect(res1.body).toEqual({ ok: true, runs: 1, note: 'all sources verified' });
     expect(writtenArtifacts).toHaveLength(1);
-    expect(writtenArtifacts[0]!.path).toBe('ccl/dupaco.json');
+    expect(writtenArtifacts[0]!.path).toBe('orders/riverbend.json');
 
-    const statusDupaco = await api.handleRequest({
-      request: { route: '/tenants/dupaco/status', method: 'GET', channel: 'dupaco' },
+    const statusRiverbend = await api.handleRequest({
+      request: { route: '/tenants/riverbend/status', method: 'GET', channel: 'riverbend' },
       services,
     });
-    expect(statusDupaco.body).toEqual({ tenant: 'dupaco', runs: 1 });
+    expect(statusRiverbend.body).toEqual({ tenant: 'riverbend', runs: 1 });
 
-    const statusSafe1 = await api.handleRequest({
-      request: { route: '/tenants/safe1/status', method: 'GET', channel: 'safe1' },
+    const statusHarbor = await api.handleRequest({
+      request: { route: '/tenants/harbor/status', method: 'GET', channel: 'harbor' },
       services,
     });
-    expect(statusSafe1.body).toEqual({ tenant: 'safe1', runs: 0 });
+    expect(statusHarbor.body).toEqual({ tenant: 'harbor', runs: 0 });
 
-    // 5. Due timer fires onTimer and updates dupaco state + records receipt
+    // 5. Due timer fires onTimer and updates riverbend state + records receipt
     const nextAt = api.nextTimerAt();
     expect(nextAt).not.toBeNull();
     const timerReceipts = await api.fireDueTimers(services, nextAt! + 1);
@@ -276,7 +276,7 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
     // 6. jti revocation and key rotation immediately invalidate existing OIDC tokens
     api.revokeOidcJti(grant.jti, grant.expiresAt);
     expect(await api.verifyOidcBearer(`Bearer ${grant.token}`, { issuer })).toBeNull();
-    const fresh = await api.mintOidcToken({ issuer, subject: 'workspace:labs-brad-ccl:service:ccl-dupaco-console' });
+    const fresh = await api.mintOidcToken({ issuer, subject: 'workspace:labs-maya-orders:service:orders-riverbend-console' });
     expect(await api.verifyOidcBearer(`Bearer ${fresh.token}`, { issuer })).not.toBeNull();
     await api.rotateOidcKeys();
     expect(await api.verifyOidcBearer(`Bearer ${fresh.token}`, { issuer })).toBeNull();
@@ -286,11 +286,11 @@ test('SpaceApiController enforces versionHash approval, bearer tokens, multi-ten
 test('HTTP routes serve /.well-known/openid-configuration, per-space JWKS, and OIDC-authenticated /api/spaces/:id/api/*', async () => {
   const workspaceId = `space-http-${crypto.randomUUID().slice(0, 8)}`;
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
-  const id = { projectId: 'banking-ai-core', workspaceId };
+  const id = { projectId: 'riverbend-bakery', workspaceId };
 
   // Activate a simple Space API on this workspace
   await space.spaceApiSaveDirect(id, {
-    approvedBy: 'brad',
+    approvedBy: 'maya',
     draft: {
       description: 'HTTP OIDC echo + counter API',
       routes: ['/ping'],
@@ -306,7 +306,7 @@ test('HTTP routes serve /.well-known/openid-configuration, per-space JWKS, and O
     },
   });
 
-  const origin = 'https://work.infspace.dev';
+  const origin = 'https://studio.crumbco.example';
   // 1. Account-level and workspace-level OIDC discovery + JWKS
   const disc = await SELF.fetch(`${origin}/.well-known/openid-configuration`);
   expect(disc.status).toBe(200);
@@ -322,22 +322,22 @@ test('HTTP routes serve /.well-known/openid-configuration, per-space JWKS, and O
 
   // 3. Mint short-lived ES256 OIDC JWT and call /api/spaces/:id/api/ping
   const grant = await space.spaceApiMintOidcToken(id, { issuer: origin, subject: `workspace:${workspaceId}:service:console` });
-  const ok1 = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping?channel=dupaco`, {
+  const ok1 = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping?channel=riverbend`, {
     method: 'POST',
     headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ msg: 'hello' }),
   });
   expect(ok1.status).toBe(200);
-  expect(await ok1.json()).toEqual({ pong: true, hits: 1, sub: `workspace:${workspaceId}:service:console`, tenant: 'dupaco', msg: 'hello' });
+  expect(await ok1.json()).toEqual({ pong: true, hits: 1, sub: `workspace:${workspaceId}:service:console`, tenant: 'riverbend', msg: 'hello' });
 
-  // 4. Second request increments durable DO SQLite state on channel 'dupaco'
+  // 4. Second request increments durable DO SQLite state on channel 'riverbend'
   const ok2 = await SELF.fetch(`${origin}/api/spaces/${workspaceId}/api/ping`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${grant.token}`, 'x-gitspace-channel': 'dupaco', 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${grant.token}`, 'x-gitspace-channel': 'riverbend', 'content-type': 'application/json' },
     body: JSON.stringify({ msg: 'again' }),
   });
   expect(ok2.status).toBe(200);
-  expect(await ok2.json()).toMatchObject({ pong: true, hits: 2, tenant: 'dupaco', msg: 'again' });
+  expect(await ok2.json()).toMatchObject({ pong: true, hits: 2, tenant: 'riverbend', msg: 'again' });
 });
 
 test('CodemodeStateStore 4-layer loop guard blocks hopDepth>1, cooldown, 3-wake breaker, and resets on human interaction', async () => {
@@ -374,7 +374,7 @@ test('CodemodeStateStore 4-layer loop guard blocks hopDepth>1, cooldown, 3-wake 
 
 test('HTTP POST /api/projects/:projectId/webhooks/:automationId enforces HMAC-SHA256 edge auth, dedupe, and synchronous handshake response', async () => {
   const projectId = `proj-wh-${crypto.randomUUID().slice(0, 8)}`;
-  const origin = 'https://work.infspace.dev';
+  const origin = 'https://studio.crumbco.example';
   const secretName = 'RATE_WEBHOOK_SECRET';
   const secretValue = 'super-secret-signing-key-2026';
 
@@ -405,7 +405,7 @@ test('HTTP POST /api/projects/:projectId/webhooks/:automationId enforces HMAC-SH
       },
       enabled: true,
     },
-    by: { principalId: 'u-admin', name: 'Brad' },
+    by: { principalId: 'u-admin', name: 'Maya' },
   });
   expect(created.status).toBe('ok');
   if (created.status !== 'ok') return;
