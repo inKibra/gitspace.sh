@@ -55,7 +55,7 @@ import { appendAuditBestEffort, principalRefusal, shipHolderRefusal, turnCommitC
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
+import { actingFor, defaultMachines, lifecycleRequester, personalPrincipals, workspaceHolders } from './acting-person.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -385,10 +385,6 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text }] };
   }
-  /** The named machine; else the account default machine when online and permitted; else any online permitted machine
-   * offering `needs`: its tools and platform (`machineCapabilities`). Its attachment is requested without waiting for
-   * setup, and the conversation hears when it is ready. A machine agents may not attach becomes a question to the user
-   * instead. A person's or bot's own machine joins only a workspace its owner holds (TEAMS-DESIGN §7, P5). */
   /** Single-flight coalescing for concurrent auto-attach calls (`machine === undefined`) so parallel tool calls on a
    * cold workspace pick and attach one machine instead of fanning out across the pool (specs/machine-attachment.qnt). */
   const inFlightAutoAttach = new Map<string, Promise<MachineAttachOutcome>>();
@@ -409,6 +405,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     inFlightAutoAttach.set(key, promise);
     return promise;
   }
+  /** The named machine; else the machine the acting person, then the other holders, chose as their default when it is
+   * online and permitted; else any online permitted machine offering `needs`: its tools and platform
+   * (`machineCapabilities`). Its attachment is requested without waiting for setup, and the conversation hears when it is
+   * ready. A machine agents may not attach becomes a question to the user instead. A person's or bot's own machine joins
+   * only a workspace its owner holds (TEAMS-DESIGN §7, P5). */
   async function attachMachineOnce(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
@@ -442,9 +443,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (alreadyReady) return { state: 'ready', machineId: alreadyReady.machineId, label: fleet.find(machine => machine.id === alreadyReady.machineId)?.label ?? alreadyReady.machineId, attachmentId: alreadyReady.attachmentId, generation: alreadyReady.generation };
       const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
-      // the default machine of the actor, then of the other holders, oldest hold first, then the team's (the account id's).
-      const people = [...new Set([...await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId)), env.ACCOUNT_ID])];
-      const defaults = (await Promise.all(people.map(async principalId => (await principalObject(env.USER_SETTINGS, principalId).get('runtime')).defaults.machineId))).filter(id => id !== null && id !== undefined);
+      // Machines ready for the project's machine profiles first (a soft preference: with none ready, the rest in order);
+      // then the default machine of the actor, then of the other holders, oldest hold first; the rest by load, in turn.
+      const defaults = await defaultMachines(env, identity.workspaceId, await actingFor(ctx.storage, conversationId));
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
       const profiles = (await acrossRelease(() => authority().currentEnvironment()))?.snapshot.profiles ?? [];
       const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);

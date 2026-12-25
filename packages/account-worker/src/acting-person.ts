@@ -5,7 +5,7 @@
 // kept their actor) runs as the system.
 import { z } from 'zod';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
-import { accountObject } from './account-objects.js';
+import { accountObject, principalObject } from './account-objects.js';
 
 /** Who an admission runs as: `turnId` is the request id of the turn they started. */
 export const AdmissionActorSchema = z.object({ principalId: z.string(), via: z.string().nullable(), deviceId: z.string().nullable(), turnId: z.string() });
@@ -62,14 +62,22 @@ export async function workspaceHolders(env: Env, workspaceId: string): Promise<s
   return (await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders ?? [];
 }
 
-/** Whose personal skills, default machines and plugin connections a conversation acting as `actor` in `workspaceId`
- * uses (TEAMS-DESIGN §7), first preferred: the actor, then the workspace's other handle holders, oldest hold first.
- * None for the system, which uses team resources only. The team's are the account id's, which are also the Owner's,
- * except plugin connections, where the account's store marks each one the team's or the first Owner's own (`scope`),
- * and skills, where the first Owner's own are a separate object (`personalObjectName`). */
+/** Whose personal skills, default machines (`defaultMachines`) and plugin connections a conversation acting as `actor`
+ * in `workspaceId` uses (TEAMS-DESIGN §7), first preferred: the actor, then the workspace's other handle holders,
+ * oldest hold first. None for the system, which uses team resources only. The team's are the account id's, which are
+ * also the Owner's, except plugin connections, where the account's store marks each one the team's or the first Owner's
+ * own (`scope`), and skills, where the first Owner's own are a separate object (`personalObjectName`). */
 export async function personalPrincipals(env: Env, workspaceId: string, actor: ActingPerson): Promise<string[]> {
   if (actor.system) return [];
   return [...new Set([actor.principalId, ...await workspaceHolders(env, workspaceId)])];
+}
+
+/** The machines a conversation acting as `actor` in `workspaceId` prefers when none is named: the default machines of
+ * `personalPrincipals`, in their order. Empty for an automation and for people who chose none: nobody else's choice,
+ * the first Owner's included, counts for them. */
+export async function defaultMachines(env: Env, workspaceId: string, actor: ActingPerson): Promise<string[]> {
+  const settings = await Promise.all((await personalPrincipals(env, workspaceId, actor)).map((principalId) => principalObject(env.USER_SETTINGS, principalId).get('runtime')));
+  return settings.flatMap(({ defaults }) => defaults.machineId ?? []);
 }
 
 /** How long a workspace object pays with the holders it last read (Q-P2): a holder who let go stops paying within it. */
