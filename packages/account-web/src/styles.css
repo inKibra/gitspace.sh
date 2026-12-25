@@ -14,8 +14,11 @@ body:has(.gitspace-shell) { overflow: hidden; }
 :root {
   --app-safe-area-inset-top: env(safe-area-inset-top, 0px);
   --app-safe-area-inset-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--app-viewport-bottom, 0px)));
-  --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + 0.75rem);
+  /* Below the page's top bar, so a notice covers none of its buttons. */
+  --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + 3.75rem);
 }
+/* Below the open Inspector's tabs too. */
+:root:has([data-workspace-pane]:not(.hidden) .inspector-pane) { --app-notice-top: calc(var(--app-viewport-top, 0px) + var(--app-safe-area-inset-top) + 6.5rem); }
 .gitspace-shell {
   box-sizing: border-box;
   width: 100%;

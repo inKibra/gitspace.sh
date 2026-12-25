@@ -186,8 +186,9 @@ export interface GitSpaceShellProps {
   baseSpace: ProjectAgentView;
   workspaces: WorkspaceView[];
   projects?: readonly ProjectLifecycleView[];
-  /** `retry`: the agent's model request failed and is tried again `at` (an ISO time); `error` says why it failed. */
-  mainAgent: { id: string; title: string; state: AgentSessionRenderState; model: string; recovering?: boolean; controlsAvailable?: boolean; errorMessage?: string | null; failed?: boolean; retry?: { at: string; error: string } | null } | null;
+  /** `retry`: the agent's model request failed and is tried again `at` (an ISO time); `error` says why it failed.
+   * `failureId`: which failure `errorMessage` is of, so that dismissing one does not silence the next. */
+  mainAgent: { id: string; title: string; state: AgentSessionRenderState; model: string; recovering?: boolean; controlsAvailable?: boolean; errorMessage?: string | null; failureId?: string; failed?: boolean; retry?: { at: string; error: string } | null } | null;
   turns: TurnBlock[];
   transcript?: TranscriptHistory;
   /** `saved`: the rows shown are this browser's saved copy, not yet replaced by the server's. */
@@ -504,7 +505,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   useToasts([
     history?.error ? { key: `transcript-history:${history.error}`, tone: 'error', persistent: true, message: `Transcript history could not be loaded: ${history.error}`, action: { label: 'Retry transcript', onClick: history.onRetry, pending: history.loading } } : null,
     mainAgent?.errorMessage || mainAgent?.failed ? {
-      key: `agent-failure:${mainAgent.errorMessage ?? ''}`, tone: 'error', persistent: true,
+      key: `agent-failure:${mainAgent.failureId ?? ''}:${mainAgent.errorMessage ?? ''}`, tone: 'error', persistent: true,
       message: `Agent failure: ${mainAgent.errorMessage ?? 'No failure reason was recorded for this session.'}${continueError ? ` · ${continueError}` : ''}`,
       action: mainAgent.failed && onContinueAgent && !running ? { label: 'Continue', onClick: () => void continueRun(), pending: continuing } : undefined,
     } : null,
