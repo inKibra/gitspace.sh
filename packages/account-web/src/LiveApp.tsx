@@ -194,6 +194,11 @@ export function LiveInspector({
   const [repositoryFile, setRepositoryFile] = useState<RepositoryFileView | null>(null);
   const [repositoryDiff, setRepositoryDiff] = useState<RepositoryDiffView | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [mailCount, setMailCount] = useState(0);
+  const mailViewer = useViewer();
+  const mailDirectory = useAccountDirectorySnapshot().value;
+  const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
+  const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.allowed.includes('project.settings') === true;
   const mountedRefreshToken = useRef(refreshToken);
   const repositoryRequest = useRef<AbortController | null>(null);
   const repositoryScope = useRef(readKey);
@@ -286,11 +291,6 @@ export function LiveInspector({
     generation: artifactValue.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? 0,
   })) : [];
   const artifactUpload = artifactUploadRpcClient(request, (artifact) => artifactValue?.scopes.find((scope) => scope.workspaceId === (artifact.workspaceId ?? projectId))?.generation ?? generation);
-  const [mailCount, setMailCount] = useState(0);
-  const mailViewer = useViewer();
-  const mailDirectory = useAccountDirectorySnapshot().value;
-  const mailProjectRole = mailDirectory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
-  const canEditMailContacts = mailViewer?.accountRole === 'owner' || mailViewer?.accountRole === 'admin' || mailProjectRole?.allowed.includes('project.settings') === true;
 
   return <>{overviewRead.refreshing ? <p role="status" className="sr-only">Refreshing Inspector…</p> : null}<Inspector
     overview={overviewValue}

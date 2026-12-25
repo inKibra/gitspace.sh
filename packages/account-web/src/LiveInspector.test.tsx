@@ -22,7 +22,7 @@ const viewer = vi.hoisted((): { current: Synchronization.Viewer | null } => ({ c
 vi.mock('./rpc-client.js', () => ({
   homeRpcUrl: '/rpc',
   rpcClient: {
-    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, review: { list: 'threads' }, guide: { markSectionRead } },
+    inspector: { overview: 'overview', artifacts: { list: 'artifacts' }, journal: { list: 'journal' }, traces: { list: 'traces' }, review: { list: 'threads' }, guide: { markSectionRead } },
     automations: { list: 'automations', exceptions: { list: 'automation-exceptions' } },
     environment: { get: 'environment' },
     runtime: { snapshot: 'snapshot', session: runtimeSession },
@@ -38,6 +38,7 @@ vi.mock('./SynchronizationProvider.js', async () => ({
   SynchronizationProvider: () => null,
   useAccountMachines: () => ({ state: 'pending', refetch: async () => {} }),
   useProjectChanges: () => null,
+  useAccountDirectorySnapshot: () => ({ value: undefined }),
   useEnvironmentSynchronization: () => ({ value: undefined }),
   useViewer: () => viewer.current,
   useEventRefresh: (await vi.importActual<typeof Synchronization>('./SynchronizationProvider.js')).useEventRefresh,
