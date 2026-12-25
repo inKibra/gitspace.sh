@@ -74,12 +74,15 @@ import {
   type WorkflowView,
 } from '@gitspace/protocol/inspector-contract';
 import { extractBlocks, mapBlockColours, validateMarkdownBlocks } from '@gitspace/protocol/gitspace-ui';
-import { syncedTraceRecordSchema, type SyncedTraceRecord } from '@gitspace/protocol/trace-sync';
+import { SYNCED_TRACES_LISTED, syncedTraceRecordSchema, syncedTraceSummarySchema, type SyncedTraceRecord, type SyncedTraceSummary } from '@gitspace/protocol/trace-sync';
 import { BOARD_JOURNAL_ENTRIES, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { acrossRelease } from './release-worker.js';
 
+/** How much of a trace's first prompt and last answer a listing carries. */
+const TRACE_EXCERPT = 240;
+export interface SyncedTraceListing { summary: SyncedTraceSummary; firstPrompt: string; lastAssistant: string }
 interface MetaRow extends Record<string, SqlStorageValue> {
   project_id: string;
   space_id: string;
@@ -852,19 +855,22 @@ export class SpaceContextDO extends BudgetedDurableObject {
     `));
   }
 
-  /** Stores a trace, or its newer version from the same author; null when the anchor holds someone else's, which stays. */
-  async putSyncedTrace(identity: InspectorIdentity, raw: SyncedTraceRecord): Promise<SyncedTraceRecord | null> {
+  /** Stores a trace, or its newer version from the same author. One author never replaces another's: a second author's
+   * trace of the same commit or note is kept beside the first, under an id of its own. */
+  async putSyncedTrace(identity: InspectorIdentity, raw: SyncedTraceRecord): Promise<SyncedTraceRecord> {
     const id = this.requireIdentity(identity);
-    const record = syncedTraceRecordSchema.parse({ ...raw, projectId: id.projectId, spaceId: id.spaceId });
+    const parsed = syncedTraceRecordSchema.parse({ ...raw, projectId: id.projectId, spaceId: id.spaceId });
+    const kept = (traceId: string) => this.ctx.storage.sql.exec<{ journal_entry_id: string | null; author_id: string }>(
+      'SELECT journal_entry_id, author_id FROM inspector_synced_traces WHERE trace_id = ?', traceId,
+    ).toArray()[0];
+    const first = kept(parsed.id);
+    const others = first !== undefined && first.author_id !== parsed.authorId;
+    const record = others ? { ...parsed, id: `${parsed.id.slice(0, 90)}-${parsed.authorId.replace(/[^A-Za-z0-9]/gu, '').slice(-12)}` } : parsed;
+    const existing = others ? kept(record.id) : first;
     const anchorKey = record.anchor.kind === 'commit' ? record.anchor.sha : record.anchor.noteId;
     const journalEntryId = record.journalEntryId ?? `trace-${record.id}`;
     const shortLabel = record.anchor.kind === 'commit' ? `Commit ${record.anchor.sha.slice(0, 7)} · ${record.anchor.message}` : `Note · ${record.anchor.label}`;
     const scrubNote = `${record.turns.length} turn${record.turns.length === 1 ? '' : 's'} synced (${record.scrubReceipt.scrubbedCount} scrubbed, ${record.scrubReceipt.droppedFileReads} file reads omitted)`;
-    const existing = this.ctx.storage.sql.exec<{ journal_entry_id: string | null; author_id: string }>(
-      'SELECT journal_entry_id, author_id FROM inspector_synced_traces WHERE trace_id = ?',
-      record.id,
-    ).toArray()[0];
-    if (existing && existing.author_id !== record.authorId) return null;
 
     let storedJournalId = existing?.journal_entry_id ?? null;
     if (!storedJournalId) {
@@ -903,17 +909,34 @@ export class SpaceContextDO extends BudgetedDurableObject {
     return stored;
   }
 
-  async listSyncedTraces(identity: InspectorIdentity, commitSha?: string): Promise<SyncedTraceRecord[]> {
+  /** The newest traces, oldest first, each without its text but for the start of its first prompt and last answer: SQLite
+   * leaves the turns out, so a list never holds a whole trace. */
+  async listSyncedTraces(identity: InspectorIdentity, commitSha?: string): Promise<SyncedTraceListing[]> {
     this.requireIdentity(identity);
-    const rows = commitSha
-      ? this.ctx.storage.sql.exec<{ value_json: string }>(
-        "SELECT value_json FROM inspector_synced_traces WHERE anchor_kind = 'commit' AND anchor_key LIKE ? ORDER BY created_at ASC",
-        `${commitSha}%`,
-      ).toArray()
-      : this.ctx.storage.sql.exec<{ value_json: string }>(
-        'SELECT value_json FROM inspector_synced_traces ORDER BY created_at ASC',
-      ).toArray();
-    return rows.map((row) => parseJson(syncedTraceRecordSchema, row.value_json));
+    const rows = this.ctx.storage.sql.exec<{ head: string; turns: number; first_prompt: string; last_assistant: string }>(
+      `SELECT json_remove(value_json, '$.turns', '$.agentTrace') AS head, json_array_length(value_json, '$.turns') AS turns,
+         substr(coalesce(json_extract(value_json, '$.turns[0].prompt'), ''), 1, ${TRACE_EXCERPT}) AS first_prompt,
+         substr(coalesce(json_extract(value_json, '$.turns[#-1].assistant'), ''), 1, ${TRACE_EXCERPT}) AS last_assistant
+       FROM inspector_synced_traces ${commitSha ? "WHERE anchor_kind = 'commit' AND anchor_key LIKE ?" : ''} ORDER BY created_at DESC LIMIT ${SYNCED_TRACES_LISTED}`,
+      ...(commitSha ? [`${commitSha}%`] : []),
+    ).toArray().reverse();
+    return rows.map((row) => ({
+      summary: syncedTraceSummarySchema.parse({ ...parseJson(z.looseObject({}), row.head), turnCount: row.turns }),
+      firstPrompt: row.first_prompt, lastAssistant: row.last_assistant,
+    }));
+  }
+
+  /** One trace whole, by its id, its Journal entry's id, or the start (7 or more characters) of its commit's hash. */
+  async getSyncedTrace(identity: InspectorIdentity, trace: string): Promise<SyncedTraceRecord | null> {
+    this.requireIdentity(identity);
+    const commit = /^[a-f0-9]{7,64}$/u.test(trace) ? `${trace}%` : '';
+    const [row] = this.ctx.storage.sql.exec<{ value_json: string }>(
+      `SELECT value_json FROM inspector_synced_traces
+       WHERE trace_id = ? OR journal_entry_id = ? OR (anchor_kind = 'commit' AND anchor_key LIKE ?)
+       ORDER BY trace_id = ? DESC, created_at DESC LIMIT 1`,
+      trace, trace, commit, trace,
+    ).toArray();
+    return row ? parseJson(syncedTraceRecordSchema, row.value_json) : null;
   }
 
   private migrateToSecond(version: number): void {

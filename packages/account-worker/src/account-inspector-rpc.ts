@@ -1,4 +1,5 @@
 import { accountObject } from './account-objects.js';
+import { acrossRelease } from './release-worker.js';
 import { authorPrincipals } from './device-authority.js';
 import { inspectorArtifactFileContract, inspectorReadArtifactPageContract, inspectorReadResourcePageContract, inspectorRepositoryTreePageContract } from '@gitspace/protocol/rpc-contract';
 import { snapshotPage } from '@gitspace/protocol/snapshot-page';
@@ -26,6 +27,7 @@ import {
   inspectorOverviewContract,
   inspectorJournalContract,
   inspectorTracesBootstrapContract,
+  inspectorTracesGetContract,
   inspectorTracesListContract,
   inspectorTracesAttachContract,
   inspectorReviewThreadsContract,
@@ -805,10 +807,22 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   const listTraces = server.implement(inspectorTracesListContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.workspaceId, input.projectId);
-      return ok(await source.context.listSyncedTraces(source.identity, input.commitSha));
+      const listed = await acrossRelease(() => source.context.listSyncedTraces(source.identity, input.commitSha));
+      return ok(listed.map(({ summary }) => summary));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       return err(errors.OperationFailed({ operation: 'Inspector listTraces', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const getTrace = server.implement(inspectorTracesGetContract).handler(async ({ input, errors }) => {
+    try {
+      const source = await visibleContext(input.workspaceId, input.projectId);
+      const trace = await acrossRelease(() => source.context.getSyncedTrace(source.identity, input.trace));
+      if (!trace) return err(errors.InspectorState({ resource: 'trace', message: 'This workspace has no such synced transcript' }));
+      return ok(trace);
+    } catch (error) {
+      if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
+      return err(errors.OperationFailed({ operation: 'Inspector getTrace', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const attachTrace = server.implement(inspectorTracesAttachContract).handler(async ({ input, errors }) => {
@@ -869,8 +883,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         journalEntryId: null,
         createdAt: new Date().toISOString(),
       });
-      const saved = await source.context.putSyncedTrace(source.identity, record);
-      if (saved === null) return err(errors.OperationFailed({ operation: 'Inspector attachTrace', message: 'Someone else already attached a trace to this note; use another noteId' }));
+      const saved = await acrossRelease(() => source.context.putSyncedTrace(source.identity, record));
       await source.authority.appendEvent({
         scope: 'workspace',
         entity: 'journal',
@@ -879,8 +892,8 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         operation: 'updated',
         payload: { spaceId: source.identity.spaceId, traceId: saved.id, anchorKind: saved.anchor.kind },
       });
-      await accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`)
-        .runtimeWorkspaceNotice({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace')
+      await acrossRelease(() => accountObject(env.SPACE_AUTHORITY, `${userId}:${source.identity.spaceId}`)
+        .runtimeWorkspaceNotice({ projectId: source.identity.projectId, workspaceId: source.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace'))
         .catch(() => {});
       return ok(saved);
     } catch (error) {
@@ -895,7 +908,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     workflow: { put: putWorkflow, waiveGate },
     rubric: { put: putRubric, appendJudgment },
     journal: { list: journal, startPhase, endPhase, append: appendJournal },
-    traces: { bootstrap: bootstrapTraces, list: listTraces, attach: attachTrace },
+    traces: { bootstrap: bootstrapTraces, list: listTraces, get: getTrace, attach: attachTrace },
     guide: {
       put: putGuide, putSection: putGuideSection, removeSection: removeGuideSection, moveSection: moveGuideSection, markSectionRead, setApproval, diff: guideDiff, revisions: guideRevisions, get: getGuide,
       shares: { list: listGuideShares, create: createGuideShareHandler, revoke: revokeGuideShare },

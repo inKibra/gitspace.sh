@@ -19,6 +19,7 @@ import {
   TRACE_SYNC_CLIENT_BUNDLE_SOURCE,
   verifyTraceSyncToken,
 } from '../src/trace-sync.js';
+import { personGitIdentity } from '../src/turn-starters.js';
 import { client, project, vault, type TestClient } from './assistant-fixtures.js';
 import { index, workspaces } from './board-fixtures.js';
 
@@ -58,7 +59,6 @@ describe('account-worker trace-sync (real Miniflare env + SpaceContextDO SQLite 
     const { token, expiresAt } = await mintTraceSyncToken(env, {
       authorId: 'u-alice',
       authorLabel: 'Alice',
-      authorEmail: 'alice@example.com',
       device: 'device-alice',
       projectId: 'project-crumb',
       ttlDays: 14,
@@ -66,12 +66,11 @@ describe('account-worker trace-sync (real Miniflare env + SpaceContextDO SQLite 
     expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
     const grant = await verifyTraceSyncToken(env, token);
     expect(grant.authorId).toBe('u-alice');
-    expect(grant.authorEmail).toBe('alice@example.com');
     expect(grant.projectId).toBe('project-crumb');
 
     const bootstrap = await createTraceBootstrap(
       env,
-      { authorId: 'u-bob', authorLabel: 'Bob', authorEmail: 'bob@example.com', device: 'device-bob' },
+      { authorId: 'u-bob', authorLabel: 'Bob', device: 'device-bob' },
       { client: 'claude-code', scope: 'repo', projectId: 'project-crumb', ttlDays: 30 },
     );
     expect(bootstrap.files.map((f) => f.path)).toEqual([
@@ -125,10 +124,17 @@ describe('account-worker trace-sync (real Miniflare env + SpaceContextDO SQLite 
     });
 
     const { commitRecord } = saved;
-    if (!commitRecord) throw new Error('The trace was refused');
     expect(commitRecord.journalEntryId).toBe('trace-commit-e3a91c2');
     expect(saved.byCommit).toHaveLength(1);
-    expect(saved.byCommit[0]?.turns[0]?.assistant).toContain('e3a91c2');
+    // The list names the trace without its text; it is read whole by its id, its Journal entry or its commit.
+    expect(saved.byCommit[0]).toEqual({
+      summary: { ...Object.fromEntries(Object.entries(commitRecord).filter(([field]) => field !== 'turns' && field !== 'agentTrace')), turnCount: 1 },
+      firstPrompt: 'Keep order_id across a timed-out retry', lastAssistant: 'Committed e3a91c2; all 24 tests pass.',
+    });
+    for (const name of ['commit-e3a91c2', 'trace-commit-e3a91c2', 'e3a91c2']) {
+      expect(await runInDurableObject(stub, (context: SpaceContextDO) => context.getSyncedTrace(identity, name))).toEqual(commitRecord);
+    }
+    expect(await runInDurableObject(stub, (context: SpaceContextDO) => context.getSyncedTrace(identity, 'commit-other'))).toBeNull();
     expect(saved.journal).toHaveLength(1);
     expect(saved.journal[0]?.phaseRunId).toBe('commit-e3a91c2');
     expect(saved.journal[0]?.createdBy).toBe('u-alice:claude-code');
@@ -193,7 +199,12 @@ describe('what a trace token may write', () => {
   const tokenOf = async (from: TestClient) => (await mintTraceSyncToken(env, { authorId: from.principalId, authorLabel: 'Claude Code', device: from.deviceId, ttlDays: 30 })).token;
   const stored = async (projectId: string, workspaceId: string) => {
     const { context, identity } = await readInspectorContext(env, env.ACCOUNT_ID, workspaceId, projectId);
-    return await context.listSyncedTraces(identity);
+    const traces = [];
+    for (const { summary } of await context.listSyncedTraces(identity)) {
+      const trace = await context.getSyncedTrace(identity, summary.id);
+      if (trace) traces.push(trace);
+    }
+    return traces;
   };
   const tracesIn = async (names: readonly string[]) => {
     const maya = await client();
@@ -201,10 +212,16 @@ describe('what a trace token may write', () => {
     return { maya, projectId, id: await workspaces(projectId, names) };
   };
 
-  it('writes to a workspace of its person’s projects, and says that nobody checked the commit’s author', async () => {
+  it('writes to a workspace of its person’s projects, and says whether the commit’s author address is one of theirs', async () => {
     const { maya, projectId, id } = await tracesIn(['oven']);
-    expect(await push(await tokenOf(maya), id('oven'))).toMatchObject({ status: 200 });
-    expect(await stored(projectId, id('oven'))).toMatchObject([{ authorId: maya.principalId, authProof: 'Commit author not checked · no handle lock required' }]);
+    const token = await tokenOf(maya);
+    const proof = async () => (await stored(projectId, id('oven'))).map((trace) => trace.authProof);
+    expect(await push(token, id('oven'))).toMatchObject({ status: 200 });
+    expect(await proof()).toEqual(['Commit author email is not one of theirs · no handle lock required']);
+    const own = (await personGitIdentity(env, maya.principalId, true))?.email;
+    expect(own).toBeTruthy();
+    expect(await push(token, id('oven'), { anchor: { kind: 'commit', sha: 'a'.repeat(40), message: 'Bake at noon', authorEmail: own?.toUpperCase() } })).toMatchObject({ status: 200 });
+    expect(await proof()).toEqual(['Commit author email is theirs · no handle lock required']);
   });
 
   it('shows a workspace of another project as none, by id and by branch, and refuses a Viewer', async () => {
@@ -226,17 +243,24 @@ describe('what a trace token may write', () => {
     expect(await stored(projectId, id('oven'))).toEqual([]);
   });
 
-  it('never replaces a trace someone else synced; its own is replaced, and notes that begin alike are two', async () => {
+  it('keeps two people’s traces of one commit side by side, replaces only one’s own, and tells notes that begin alike apart', async () => {
     const { maya, projectId, id } = await tracesIn(['oven']);
     const sam = await client();
     await index().putProjectMember({ projectId, principalId: sam.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
     const [mayas, sams] = [await tokenOf(maya), await tokenOf(sam)];
+    const told = async () => (await stored(projectId, id('oven'))).map((trace) => [trace.authorId, trace.turns[0]?.prompt]).sort();
+    // Sam's comes first: Maya's own trace is still taken, and never lost behind it.
+    expect(await push(sams, id('oven'), { turns: [{ id: 't1', prompt: 'What Sam sent', tools: [] }] })).toMatchObject({ status: 200 });
     expect(await push(mayas, id('oven'))).toMatchObject({ status: 200 });
-    expect(await push(sams, id('oven'), { turns: [{ id: 't1', prompt: 'Not what Maya wrote', tools: [] }] })).toMatchObject({ status: 409 });
-    expect((await stored(projectId, id('oven'))).map((trace) => trace.turns[0]?.prompt)).toEqual(['Bake at noon']);
+    expect(await told()).toEqual([[maya.principalId, 'Bake at noon'], [sam.principalId, 'What Sam sent']].sort());
     expect(await push(mayas, id('oven'), { turns: [{ id: 't1', prompt: 'Bake at one', tools: [] }] })).toMatchObject({ status: 200 });
-    expect((await stored(projectId, id('oven'))).map((trace) => trace.turns[0]?.prompt)).toEqual(['Bake at one']);
+    expect(await told()).toEqual([[maya.principalId, 'Bake at one'], [sam.principalId, 'What Sam sent']].sort());
     for (const noteId of ['handoff-2026-12-01', 'handoff-2026-12-02']) expect(await push(mayas, id('oven'), { anchor: { kind: 'note', noteId, label: noteId } })).toMatchObject({ status: 200 });
-    expect((await stored(projectId, id('oven'))).map((trace) => trace.id).sort()).toEqual(['commit-aaaaaaaaaaaa', 'note-handoff-2026-12-01', 'note-handoff-2026-12-02']);
+    expect((await stored(projectId, id('oven'))).map((trace) => trace.id).filter((name) => name.startsWith('note-')).sort()).toEqual(['note-handoff-2026-12-01', 'note-handoff-2026-12-02']);
+  });
+
+  it('sends a trace again until GitSpace took it', () => {
+    expect(TRACE_SYNC_CLIENT_BUNDLE_SOURCE).toContain('if (res.ok) entry.synced = true;');
+    expect(TRACE_SYNC_CLIENT_BUNDLE_SOURCE).not.toContain('409');
   });
 });

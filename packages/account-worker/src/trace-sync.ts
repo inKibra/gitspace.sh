@@ -25,6 +25,8 @@ import { InspectorWorkspaceMissing, readInspectorContext } from './account-inspe
 import { projectRefusal } from './runtime-access.js';
 import { openToken, sealToken, type SealedTokenKind } from './sealed-token.js';
 import { sha256Hex } from './service-tokens.js';
+import { acrossRelease } from './release-worker.js';
+import { personGitIdentity } from './turn-starters.js';
 import { linkCaller } from './wait-link.js';
 
 const TRACE_SYNC_TOKEN_KIND: SealedTokenKind = { scope: 'trace-sync:v1', context: 'gitspace-trace-sync-v1' };
@@ -36,7 +38,6 @@ const TraceSyncGrantSchema = z.object({
   accountId: z.string().min(1),
   authorId: z.string().min(1),
   authorLabel: z.string().min(1),
-  authorEmail: z.string().email().optional(),
   /** The connection that asked for the token. The token is good for what that connection may do when it is used, so
    * revoking it, or its person leaving, ends the token. */
   device: z.string().min(1),
@@ -57,7 +58,6 @@ export async function mintTraceSyncToken(
     accountId: env.ACCOUNT_ID,
     authorId: input.authorId,
     authorLabel: input.authorLabel,
-    ...(input.authorEmail ? { authorEmail: input.authorEmail } : {}),
     device: input.device,
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
@@ -77,14 +77,13 @@ export async function verifyTraceSyncToken(env: Env, token: string): Promise<Tra
 /** Builds the complete MCP `inspector.traces.bootstrap` response (token + thin self-updating shim + hooks). */
 export async function createTraceBootstrap(
   env: Env,
-  caller: { authorId: string; authorLabel: string; authorEmail?: string; device: string },
+  caller: { authorId: string; authorLabel: string; device: string },
   rawInput: TraceBootstrapInput,
 ): Promise<TraceBootstrapOutput> {
   const input = traceBootstrapInputSchema.parse(rawInput);
   const { token, expiresAt } = await mintTraceSyncToken(env, {
     authorId: caller.authorId,
     authorLabel: caller.authorLabel,
-    ...(caller.authorEmail ? { authorEmail: caller.authorEmail } : {}),
     device: caller.device,
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
@@ -279,7 +278,7 @@ export async function runTraceSync(args, config) {
         }),
       });
       if (res.status === 426) { upgradeRequired = true; break; }
-      if (res.ok || res.status === 409) entry.synced = true;
+      if (res.ok) entry.synced = true;
     }
     writeFileSync(paths.map, JSON.stringify(map, null, 2));
     return { ok: !upgradeRequired, upgradeRequired };
@@ -393,10 +392,18 @@ export function defenseInDepthScrub(req: z.infer<typeof traceSyncIngestRequestSc
   };
 }
 
+/** The addresses a person commits with, as far as GitSpace knows: their Git identity's and the one they were invited by. */
+async function emailsOf(env: Env, principalId: string): Promise<ReadonlySet<string>> {
+  const [git, people] = await Promise.all([personGitIdentity(env, principalId, true), accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople()]);
+  return new Set([git?.email, people.find((person) => person.principalId === principalId)?.email].flatMap((email) => email ? [email.toLowerCase()] : []));
+}
+
 /**
  * `POST /v1/trace-sync/ingest` — commit-anchored & note-anchored trace ingest.
  * No workspace handle lock required. The token's person needs the right to claim workspaces in the workspace's project
- * as they are now (`linkCaller`); a workspace they can't see reads as none.
+ * as they are now (`linkCaller`); a workspace they can't see reads as none. A trace is its sender's: the commit's author
+ * is what their machine says, and people commit under addresses GitSpace does not know, so another address is noted on
+ * the trace (`authProof`), never refused, and two people's traces of one commit are both kept (`putSyncedTrace`).
  */
 export async function serveTraceSyncIngest(request: Request, env: Env): Promise<Response> {
   const jsonHeaders = { 'cache-control': 'no-store' };
@@ -448,18 +455,6 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
     return Response.json({ status: 'error', error: { code: 'SCOPE_MISMATCH', message: 'Token is scoped to a different workspace' } }, { status: 403, headers: jsonHeaders });
   }
 
-  // A commit whose author is known not to be the token's person is refused; without either address it is not checked,
-  // and the trace says so (`authProof`).
-  const authorChecked = parsedReq.anchor.kind === 'commit' && grant.authorEmail !== undefined && parsedReq.anchor.authorEmail !== undefined;
-  if (parsedReq.anchor.kind === 'commit' && grant.authorEmail && parsedReq.anchor.authorEmail) {
-    if (grant.authorEmail.toLowerCase() !== parsedReq.anchor.authorEmail.toLowerCase()) {
-      return Response.json(
-        { status: 'error', error: { code: 'AUTHOR_MISMATCH', message: 'Commit trace sync requires matching commit authorship (non-authors can attach traces to a note)' } },
-        { status: 403, headers: jsonHeaders },
-      );
-    }
-  }
-
   // Resolve target workspace among those the token's person sees: explicit workspaceId -> match (project/repo, branch)
   const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
   let targetSpaceId = parsedReq.workspaceId ?? grant.workspaceId ?? null;
@@ -501,11 +496,13 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
   }
 
   const scrubbed = defenseInDepthScrub(parsedReq);
-  const anchorKey = parsedReq.anchor.kind === 'commit' ? parsedReq.anchor.sha : parsedReq.anchor.noteId;
+  const { anchor } = parsedReq;
+  const anchorKey = anchor.kind === 'commit' ? anchor.sha : anchor.noteId;
   // A note is named whole, so two that begin alike are two traces.
-  const traceId = parsedReq.anchor.kind === 'commit' ? `commit-${anchorKey.slice(0, 12)}` : `note-${anchorKey}`.slice(0, 110);
-  const authProof = parsedReq.anchor.kind !== 'commit' ? 'Attached to workspace note · no handle lock required'
-    : authorChecked ? 'Commit author verified · no handle lock required' : 'Commit author not checked · no handle lock required';
+  const traceId = anchor.kind === 'commit' ? `commit-${anchorKey.slice(0, 12)}` : `note-${anchorKey}`.slice(0, 100);
+  const authProof = anchor.kind !== 'commit' ? 'Attached to workspace note · no handle lock required'
+    : anchor.authorEmail !== undefined && (await emailsOf(env, grant.authorId)).has(anchor.authorEmail.toLowerCase()) ? 'Commit author email is theirs · no handle lock required'
+      : 'Commit author email is not one of theirs · no handle lock required';
 
   const record: SyncedTraceRecord = syncedTraceRecordSchema.parse({
     id: traceId,
@@ -525,8 +522,7 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
     createdAt: new Date().toISOString(),
   });
 
-  const saved = await inspector.context.putSyncedTrace(inspector.identity, record);
-  if (saved === null) return Response.json({ status: 'error', error: { code: 'TRACE_TAKEN', message: 'Someone else already synced a trace for this anchor' } }, { status: 409, headers: jsonHeaders });
+  const saved = await acrossRelease(() => inspector.context.putSyncedTrace(inspector.identity, record));
   await inspector.authority.appendEvent({
     scope: 'workspace',
     entity: 'journal',
@@ -535,8 +531,8 @@ export async function serveTraceSyncIngest(request: Request, env: Env): Promise<
     operation: 'updated',
     payload: { spaceId: inspector.identity.spaceId, traceId: saved.id, anchorKind: saved.anchor.kind },
   });
-  await accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${inspector.identity.spaceId}`)
-    .runtimeWorkspaceNotice({ projectId: inspector.identity.projectId, workspaceId: inspector.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace')
+  await acrossRelease(() => accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${inspector.identity.spaceId}`)
+    .runtimeWorkspaceNotice({ projectId: inspector.identity.projectId, workspaceId: inspector.identity.spaceId }, formatSyncedTraceNotice(saved), 'External trace'))
     .catch(() => {});
 
   return Response.json({
