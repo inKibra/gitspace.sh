@@ -12,9 +12,10 @@ import {
 } from '@gitspace/protocol';
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { SERVICE_ASSERTION_HEADER, SERVICE_SHARE_COOKIE, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
-import type { ProjectViewer } from '../src/project-authority.js';
+import { UserProjectIndexDO, type ProjectViewer } from '../src/project-authority.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
+import { HostedRouteRegistryDO } from '../src/hosted-route-registry.js';
 import { fetchInternalService } from '../src/service-access.js';
 import { SERVICE_STATE_COOKIE } from '../src/service-sessions.js';
 import { completeServiceGitHubSignIn, createServiceShare, revokeServiceShare, serviceSharesView, sharesOutsideTeam } from '../src/service-shares.js';
@@ -364,6 +365,48 @@ describe('who may share a service outside the team', () => {
     expect((await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => entry.createdBy).sort()).toEqual([ENGINEER.principalId, LEAD.principalId]);
     expect((await revokeServiceShare(env, LEAD, PROJECT, WORKSPACE, URL_HOST, leads.share.id)).shares.map(entry => entry.id)).toEqual([engineers.share.id]);
     expect((await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, engineers.share.id)).shares).toEqual([]);
+  });
+
+  it.each(['project', 'team'] as const)('the shares of someone who leaves the %s end, and nobody else’s', async (left) => {
+    repositoryIs('private');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await share(LEAD, 'link');
+    await share(ENGINEER, 'github');
+    const makers = async () => (await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => entry.createdBy).sort();
+    // The URL's object can't be reached as they leave: the next removal ends the share.
+    const ending = vi.spyOn(HostedRouteRegistryDO.prototype, 'endSharesOf').mockRejectedValueOnce(new Error('unreachable'));
+    if (left === 'project') await index.removeProjectMember(PROJECT, LEAD.principalId);
+    else await index.releaseHandles([LEAD.principalId]);
+    expect(ending).toHaveBeenCalledOnce();
+    expect(await makers()).toEqual([ENGINEER.principalId, LEAD.principalId]);
+    await index.removeProjectMember(PROJECT, ADMIN.principalId);
+    expect(await makers()).toEqual([ENGINEER.principalId]);
+  });
+
+  it('an index of an earlier release, without who shares what, starts and records it', async () => {
+    const recorded = await runInDurableObject(env.USER_PROJECTS.getByName(env.ACCOUNT_ID), async (_instance, state) => {
+      state.storage.sql.exec('DROP TABLE service_sharers');
+      const restarted = new UserProjectIndexDO(state, env);
+      await state.blockConcurrencyWhile(async () => {});
+      restarted.recordSharer({ hostname: URL_HOST, workspaceId: WORKSPACE, projectId: PROJECT, principalId: LEAD.principalId });
+      return state.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM service_sharers').toArray();
+    });
+    expect(recorded).toEqual([{ principal_id: LEAD.principalId }]);
+  });
+
+  it('names the project’s repositories only to a visitor GitHub lets read them', async () => {
+    repositoryIs('private');
+    await share(ENGINEER, 'github', null);
+    const info = async (cookie = '') => (await exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/info?hostname=${URL_HOST}`, { headers: { cookie } }))).text();
+    const signedOut = await info();
+    expect(JSON.parse(signedOut)).toMatchObject({ access: 'sign-in', repositories: [] });
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'octocat' });
+    network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ message: 'Not Found' }, { status: 404 })));
+    const stranger = await info('__Host-gitspace-guide-reader=sealed');
+    expect(JSON.parse(stranger)).toMatchObject({ access: 'no-access', login: 'octocat' });
+    for (const answer of [signedOut, stranger]) expect(answer).not.toContain('acme/crumb');
+    network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id: 7 })));
+    expect(JSON.parse(await info('__Host-gitspace-guide-reader=sealed'))).toMatchObject({ access: 'allowed', repositories: ['acme/crumb'] });
   });
 
   it('new GitHub access, which replaces what there is, does not end someone else’s without the permission', async () => {

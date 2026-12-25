@@ -18,6 +18,7 @@ import { accountObject } from './account-objects.js';
 import { base64url, GitHubApiError, githubRequest } from './github-api.js';
 import type { ActiveGitHubShare, HostedRouteResolution, StoredServiceShare } from './hosted-route-registry.js';
 import type { ProjectViewer } from './project-authority.js';
+import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
 import { fetchInternalService, isHostedServiceHostname } from './service-access.js';
 import { safeServiceReturn, serviceCookie, SERVICE_STATE_COOKIE } from './service-sessions.js';
@@ -143,7 +144,7 @@ export async function serviceSharesView(env: Env, viewer: ProjectViewer, project
   const hostname = normalizeHostname(env, rawHostname);
   const [repositories, stored, refused] = await Promise.all([
     projectGitHubRepositories(env, projectId),
-    env.HOSTED_ROUTES.getByName(hostname).listShares(env.ACCOUNT_ID, spaceId),
+    acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).listShares(env.ACCOUNT_ID, spaceId)),
     outsideRefusal(env, viewer, projectId),
   ]);
   const visibility = refused === null || repositories.length === 0 ? 'private' : await repositoriesVisibility(env, repositories);
@@ -181,13 +182,15 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
     const refusal = shareRefusal(input.mode, input.mode === 'github' ? await repositoriesVisibility(env, repositories) : 'private', refused);
     if (refusal !== null) throw new Error(refusal);
     // A new GitHub share replaces the one there is, which ends it.
-    const other = (await registry.listShares(env.ACCOUNT_ID, input.spaceId)).find(share => share.mode === 'github' && share.createdBy !== viewer.principalId);
+    const other = (await acrossRelease(() => registry.listShares(env.ACCOUNT_ID, input.spaceId))).find(share => share.mode === 'github' && share.createdBy !== viewer.principalId);
     if (other) throw new Error('Someone else already set up GitHub access for this service. They end it first, or someone who may share it outside the team does.');
   }
   const oneTimeToken = input.mode === 'link' ? base64url(crypto.getRandomValues(new Uint8Array(32))) : null;
   const tokenHash = oneTimeToken ? await sha256Hex(oneTimeToken) : null;
   const label = input.label?.trim() ? input.label.trim().slice(0, 120) : null;
-  const record = await registry.createShare({
+  // Recorded first, so no share is there without its maker's leaving ending it.
+  await acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).recordSharer({ hostname, workspaceId: input.spaceId, projectId: input.projectId, principalId: viewer.principalId }));
+  const record = await acrossRelease(() => registry.createShare({
     id: crypto.randomUUID(),
     tenant: env.ACCOUNT_ID,
     workspaceId: input.spaceId,
@@ -199,7 +202,7 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
     createdAt,
     expiresAt,
     outside: refused === null,
-  });
+  }));
   const view = await serviceSharesView(env, viewer, input.projectId, input.spaceId, hostname);
   const made = view.shares.find(share => share.id === record.id);
   return { share: toView(hostname, record, { name: made?.createdByName ?? viewer.principalId, revocable: true }, oneTimeToken), view };
@@ -211,10 +214,10 @@ export async function revokeServiceShare(env: Env, viewer: ProjectViewer, projec
   const registry = env.HOSTED_ROUTES.getByName(hostname);
   const refused = await outsideRefusal(env, viewer, projectId);
   if (refused !== null) {
-    const share = (await registry.listShares(env.ACCOUNT_ID, spaceId)).find(entry => entry.id === shareId);
+    const share = (await acrossRelease(() => registry.listShares(env.ACCOUNT_ID, spaceId))).find(entry => entry.id === shareId);
     if (share && share.createdBy !== viewer.principalId) throw new Error(`Someone else made this share. ${refused}`);
   }
-  await registry.revokeShare(env.ACCOUNT_ID, spaceId, shareId);
+  await acrossRelease(() => registry.revokeShare(env.ACCOUNT_ID, spaceId, shareId));
   return serviceSharesView(env, viewer, projectId, spaceId, hostname);
 }
 
@@ -228,7 +231,7 @@ async function closedToReaders(env: Env, hostname: string, share: ActiveGitHubSh
   const visibility = await repositoriesVisibility(env, share.repositories);
   if (visibility === 'private') return null;
   if (visibility === 'unknown') return 'GitSpace could not read from GitHub whether this project’s repositories are still private. Try again in a minute.';
-  await env.HOSTED_ROUTES.getByName(hostname).revokeShare(env.ACCOUNT_ID, share.workspaceId, share.id);
+  await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).revokeShare(env.ACCOUNT_ID, share.workspaceId, share.id));
   return 'This share has ended: the project’s repositories are public now. Ask whoever sent it for a new one.';
 }
 
@@ -237,7 +240,7 @@ async function checkGitHubReaderAccess(
   env: Env,
   sealed: string | null,
   repositories: readonly string[],
-): Promise<{ status: 'allowed'; login: string } | { status: 'sign-in' } | { status: 'no-access'; login: string; repository: string }> {
+): Promise<{ status: 'allowed'; login: string } | { status: 'sign-in' } | { status: 'no-access'; login: string }> {
   const reader = sealed ? await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).openGitHubReader(sealed) : null;
   if (!reader) return { status: 'sign-in' };
   for (const repository of repositories) {
@@ -246,7 +249,7 @@ async function checkGitHubReaderAccess(
     } catch (error) {
       if (!(error instanceof GitHubApiError)) throw error;
       if (error.status === 401) return { status: 'sign-in' };
-      if (error.status === 403 || error.status === 404) return { status: 'no-access', login: reader.login, repository };
+      if (error.status === 403 || error.status === 404) return { status: 'no-access', login: reader.login };
       throw error;
     }
   }
@@ -261,7 +264,7 @@ export async function serveServiceShareApi(request: Request, env: Env, url: URL)
   try { hostname = normalizeHostname(env, rawHostname); } catch {
     return Response.json({ error: 'Unknown service address' }, { status: 404, headers: NO_STORE });
   }
-  const active = await env.HOSTED_ROUTES.getByName(hostname).activeGitHubShare(env.ACCOUNT_ID);
+  const active = await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).activeGitHubShare(env.ACCOUNT_ID));
   if (!active || active.repositories.length === 0) {
     return Response.json({ error: 'GitHub sharing is not enabled for this service' }, { status: 404, headers: NO_STORE });
   }
@@ -271,11 +274,11 @@ export async function serveServiceShareApi(request: Request, env: Env, url: URL)
     if (closed !== null) return Response.json({ error: closed }, { status: 403, headers: NO_STORE });
     return Response.json({
       hostname,
-      repositories: active.repositories,
+      // Anyone may open this page: the repositories, which may be private, are named only to someone who can read them.
+      repositories: access.status === 'allowed' ? active.repositories : [],
       expiresAt: active.expiresAt,
       access: access.status,
       login: access.status === 'sign-in' ? null : access.login,
-      deniedRepository: access.status === 'no-access' ? access.repository : null,
     }, { headers: NO_STORE });
   }
   if (url.pathname === '/v1/service-share/sign-in') {
@@ -290,9 +293,9 @@ export async function serveServiceShareApi(request: Request, env: Env, url: URL)
       if (access.status === 'allowed') {
         const closed = await closedToReaders(env, hostname, active);
         if (closed !== null) return new Response(closed, { status: 403, headers: NO_STORE });
-        const ticket = await env.HOSTED_ROUTES.getByName(hostname).issueGitHubShareTicket({
+        const ticket = await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).issueGitHubShareTicket({
           tenant: env.ACCOUNT_ID, shareId: active.id, workspaceId: active.workspaceId, githubLogin: access.login, state, returnTo,
-        });
+        }));
         const callback = new URL('/__gitspace/github-share', `https://${hostname}`);
         callback.searchParams.set('ticket', ticket);
         return new Response(null, { status: 303, headers: { ...NO_STORE, location: callback.href } });
@@ -345,7 +348,7 @@ export async function completeServiceGitHubSignIn(request: Request, env: Env, ur
   }
   const readerCookieHeader = `${READER_COOKIE}=${reader.sealed}; Max-Age=${Math.max(1, Math.floor((reader.expiresAt - Date.now()) / 1000))}; Path=/; HttpOnly; Secure; SameSite=Lax`;
   const clearSignInCookie = `${SERVICE_SIGN_IN_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax`;
-  const active = await env.HOSTED_ROUTES.getByName(hostname).activeGitHubShare(env.ACCOUNT_ID);
+  const active = await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).activeGitHubShare(env.ACCOUNT_ID));
   const serviceSharePage = new URL('/service-share', env.ACCOUNT_URL);
   serviceSharePage.searchParams.set('hostname', hostname);
   serviceSharePage.searchParams.set('state', saved.state);
@@ -358,9 +361,9 @@ export async function completeServiceGitHubSignIn(request: Request, env: Env, ur
     headers.append('set-cookie', readerCookieHeader);
     return new Response(null, { status: 303, headers });
   }
-  const ticket = await env.HOSTED_ROUTES.getByName(hostname).issueGitHubShareTicket({
+  const ticket = await acrossRelease(() => env.HOSTED_ROUTES.getByName(hostname).issueGitHubShareTicket({
     tenant: env.ACCOUNT_ID, shareId: active.id, workspaceId: active.workspaceId, githubLogin: access.login, state: saved.state, returnTo: saved.returnTo,
-  });
+  }));
   const callback = new URL('/__gitspace/github-share', `https://${hostname}`);
   callback.searchParams.set('ticket', ticket);
   const headers = new Headers({ ...NO_STORE, location: callback.href });
@@ -401,7 +404,7 @@ export async function handleServiceShareRedeem(env: Env, request: Request, url: 
       return new Response('This share link is invalid or has expired.', { status: 403, headers: NO_STORE });
     }
     const tokenHash = await sha256Hex(token);
-    const redeemed = await env.HOSTED_ROUTES.getByName(url.hostname).redeemLinkShare(env.ACCOUNT_ID, tokenHash);
+    const redeemed = await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).redeemLinkShare(env.ACCOUNT_ID, tokenHash));
     if (!redeemed) {
       return new Response('This share link expired or was revoked.', { status: 403, headers: NO_STORE });
     }
@@ -415,7 +418,7 @@ export async function handleServiceShareRedeem(env: Env, request: Request, url: 
     if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: NO_STORE });
     const ticket = url.searchParams.get('ticket') ?? '';
     const state = serviceCookie(request, SERVICE_STATE_COOKIE);
-    const redeemed = await env.HOSTED_ROUTES.getByName(url.hostname).redeemGitHubShareTicket(env.ACCOUNT_ID, ticket, state);
+    const redeemed = await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).redeemGitHubShareTicket(env.ACCOUNT_ID, ticket, state));
     if (!redeemed) {
       return new Response('This GitHub sign-in expired or was already used. Open the service URL again.', { status: 401, headers: NO_STORE });
     }

@@ -7,9 +7,9 @@ import type { LiveChanges } from './live-changes.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 import type { WorkspaceStatePin } from '@gitspace/protocol-runtime';
 
-/** The workspace object's operations its own runtime calls in-process: its environment, and the fleet catalog's copy
- * of its machine assignments. */
-export type WorkspaceEnvironment = Pick<SpaceAuthorityDO, 'getLifecycleState' | 'currentLifecycleState' | 'refreshBrowserOrigins' | 'mutateLifecycleState' | 'getLifecycleRunLog' | 'lifecycleRunEnded' | 'publishMachineAssignments'>;
+/** The workspace object's operations its own runtime calls in-process: its environment, the fleet catalog's copy of its
+ * machine assignments, and telling machines they are detached. */
+export type WorkspaceEnvironment = Pick<SpaceAuthorityDO, 'getLifecycleState' | 'currentLifecycleState' | 'refreshBrowserOrigins' | 'mutateLifecycleState' | 'getLifecycleRunLog' | 'lifecycleRunEnded' | 'publishMachineAssignments' | 'releaseMachines'>;
 
 const StoredEnvironmentSchema = LifecycleStateSchema.extend({ browserOriginsAvailable: z.boolean().default(true) });
 type StoredEnvironment = z.output<typeof StoredEnvironmentSchema>;

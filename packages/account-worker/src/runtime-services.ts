@@ -1222,6 +1222,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (!attachment) throw new Error(`Attachment ${request.attachmentId} is not attached to this workspace`);
           const detached = options.runtime().attachments.detach(attachment);
           options.runtime().publish();
+          // As a person's detach does: its service URLs and their shares end with the first, the machine hears with the second.
+          await options.environment.publishMachineAssignments();
+          await options.environment.releaseMachines(identity, [attachment.machineId]);
           return completed(input, detached);
         }
         // Every machine of the account, with this workspace's attachment of it; one whose heartbeat lapsed is reported offline first.

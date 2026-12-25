@@ -8,7 +8,6 @@ const InfoSchema = z.object({
   expiresAt: z.string().nullable(),
   access: z.enum(['sign-in', 'no-access', 'allowed']),
   login: z.string().nullable(),
-  deniedRepository: z.string().nullable(),
 });
 type Info = z.infer<typeof InfoSchema>;
 
@@ -85,17 +84,17 @@ export function ServiceSharePage() {
   }
 
   const { info } = loaded;
-  const repoList = new Intl.ListFormat('en', { type: 'conjunction' }).format(info.repositories);
   const title = info.access === 'no-access'
     ? 'No access to this service'
     : info.access === 'allowed'
       ? 'Open shared service'
       : 'Sign in with GitHub to open this service';
+  // The repositories are named only to someone who can read them, so to anyone else this says what is needed without them.
   const description = info.access === 'no-access'
-    ? `${info.login ?? 'This GitHub account'} cannot read ${info.deniedRepository ?? repoList}. Anyone with read access to ${repoList} on GitHub can open this preview.`
+    ? `@${info.login} cannot read every GitHub repository of the project this service belongs to, which opening it needs.`
     : info.access === 'allowed'
-      ? `Signed in on GitHub as @${info.login}. Access verified for ${repoList}.`
-      : `This preview is shared with anyone who can read ${repoList} on GitHub.`;
+      ? `Signed in on GitHub as @${info.login}. Access verified for ${new Intl.ListFormat('en', { type: 'conjunction' }).format(info.repositories)}.`
+      : 'This preview is shared with everyone who can read its project’s GitHub repositories. Sign in so GitSpace can check that you can.';
 
   return <main className="flex min-h-dvh items-center justify-center bg-background p-6">
     <Card className="w-full max-w-lg">

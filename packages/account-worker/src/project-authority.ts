@@ -603,6 +603,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_goals(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,goal_json TEXT NOT NULL)');
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS workspace_stars(principal_id TEXT NOT NULL, workspace_id TEXT NOT NULL, starred_at INTEGER NOT NULL, PRIMARY KEY(principal_id, workspace_id))');
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
+      // Who shares which service URL (`service-shares.ts`); `ending`: they left, and their shares there are still to end.
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS service_sharers(hostname TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,ending INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hostname,workspace_id,principal_id))');
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
         const legacy = LegacyWaitingOnSchema.safeParse(JSON.parse(row.waiting_json));
@@ -771,6 +773,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.resendMemberships(principalId, before);
     this.broadcastDirectory();
     await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
+    await this.endLeftShares();
     return released;
   }
 
@@ -781,12 +784,33 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const released = this.ctx.storage.transactionSync(() => principalIds.flatMap((principalId) => this.dropHandles(principalId, null).map((handle) => ({ principalId, ...handle }))));
     for (const workspaceId of new Set(released.map((handle) => handle.workspaceId))) this.sendHolders(workspaceId);
     await closeShellsOnLetGo(this.env, principalIds.map((principalId) => ({ principalId, workspaceId: null })));
+    await this.endLeftShares();
     return released;
   }
 
-  /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere); a workspace
-   * left with no holders has its open requests cancelled, and so are their own open requests. Answers the workspaces
-   * they let go of. */
+  /** Records that a person shares a workspace's service URL, so their shares end when they leave (`dropHandles`). */
+  recordSharer(sharer: { hostname: string; workspaceId: string; projectId: string; principalId: string }): void {
+    this.ctx.storage.sql.exec(
+      'INSERT INTO service_sharers(hostname,workspace_id,project_id,principal_id,ending) VALUES(?,?,?,?,0) ON CONFLICT(hostname,workspace_id,principal_id) DO UPDATE SET project_id=excluded.project_id,ending=0',
+      sharer.hostname, sharer.workspaceId, sharer.projectId, sharer.principalId,
+    );
+  }
+
+  /** Ends the shares of people who left their project or the team. One that fails is tried again by the next removal or
+   * read of the team's people. */
+  private async endLeftShares(): Promise<void> {
+    const rows = this.ctx.storage.sql.exec<{ hostname: string; workspace_id: string; principal_id: string }>('SELECT hostname,workspace_id,principal_id FROM service_sharers WHERE ending=1').toArray();
+    await Promise.all(rows.map(async ({ hostname, workspace_id: workspaceId, principal_id: principalId }) => {
+      try {
+        await acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
+        this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=1', hostname, workspaceId, principalId);
+      } catch (error) { console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) })); }
+    }));
+  }
+
+  /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere), and the
+   * services they share there are marked to end (`endLeftShares`); a workspace left with no holders has its open requests
+   * cancelled, and so are their own open requests. Answers the workspaces they let go of. */
   private dropHandles(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
     const { sql } = this.ctx.storage;
     const now = Date.now();
@@ -796,6 +820,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       if (this.handleHolders(handle.workspaceId).length === 0) sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE workspace_id=? AND state='open'", now, handle.workspaceId);
     }
     sql.exec("UPDATE handle_requests SET state='cancelled',decided_at=? WHERE requester=? AND (? IS NULL OR project_id=?) AND state='open'", now, principalId, projectId, projectId);
+    sql.exec('UPDATE service_sharers SET ending=1 WHERE principal_id=? AND (? IS NULL OR project_id=?)', principalId, projectId, projectId);
     return released;
   }
 
@@ -1714,6 +1739,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM handle_requests WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,
@@ -3342,6 +3368,23 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       new Date().toISOString(),
     ).toArray().length > 0;
     });
+  }
+
+  /** Machines detached from a workspace serve its URLs no more: each registry ends its route to them, its pointer at them
+   * and the shares on it (`HostedRouteRegistryDO.endMachine`), then the mirrors. A failure leaves them for a retry. */
+  async endMachineRoutes(workspaceId: string, machineIds: readonly string[]): Promise<void> {
+    const { sql } = this.ctx.storage;
+    for (const machineId of machineIds) {
+      const hostnames = sql.exec<{ hostname: string }>(
+        "SELECT hostname FROM hosted_pointers WHERE workspace_id=? AND json_extract(pointer_json,'$.machineId')=? UNION SELECT hostname FROM hosted_routes WHERE workspace_id=? AND machine_id=?", workspaceId, machineId, workspaceId, machineId,
+      ).toArray().map(row => row.hostname);
+      if (!hostnames.length) continue;
+      await Promise.all(hostnames.map(hostname => acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endMachine(this.env.ACCOUNT_ID, workspaceId, machineId))));
+      this.commit('service', workspaceId, () => {
+        sql.exec("DELETE FROM hosted_pointers WHERE workspace_id=? AND json_extract(pointer_json,'$.machineId')=?", workspaceId, machineId);
+        sql.exec('DELETE FROM hosted_routes WHERE workspace_id=? AND machine_id=?', workspaceId, machineId);
+      });
+    }
   }
 
   /** Mirrors the workspace URLs a workspace registered signed callers on (a URL another workspace holds stays its); returns all of this workspace's. */

@@ -500,7 +500,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
   /** Detached machines leave the fleet's machine index and are told to fetch their assignments. */
-  private async releaseMachines(workspace: { projectId: string; workspaceId: string }, machineIds: readonly string[]): Promise<void> {
+  async releaseMachines(workspace: { projectId: string; workspaceId: string }, machineIds: readonly string[]): Promise<void> {
     const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
     for (const machineId of machineIds) await fleet.detachMachineWorkspace(machineId, workspace.workspaceId);
     await notifyMachines(this.env, machineIds, ['assignments'], workspace);
@@ -1794,11 +1794,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     };
   }
 
+  /** Ends, once per detach, the routes of this workspace's service URLs that name machines no longer attached, and the
+   * shares on them (`ProjectAuthorityDO.endMachineRoutes`). Called after the fleet catalog knows them detached, so a
+   * renewal in flight is refused rather than kept. A machine that is only offline is still attached. */
+  private async endDetachedRoutes(identity: RuntimeIdentity, detached: readonly string[]): Promise<void> {
+    const ended = z.array(z.string()).catch([]).parse(await this.ctx.storage.get('routes.ended') ?? []);
+    const due = detached.filter(machineId => !ended.includes(machineId));
+    if (due.length) await acrossRelease(() => accountObject(this.env.PROJECT_AUTHORITY, `${this.env.ACCOUNT_ID}:${identity.projectId}`).endMachineRoutes(identity.workspaceId, due));
+    if (JSON.stringify(ended) !== JSON.stringify(detached)) await this.ctx.storage.put('routes.ended', detached);
+  }
+
   /**
    * Writes this workspace's assignments of every machine it holds attachments of, and of `include` (which may hold none
    * here), to the fleet catalog: machine-wide assignment reads are answered from these alone. Writes run one at a time,
    * each with a higher revision than the last, and only when something a machine reads changed; a failed one is retried
-   * from the alarm. Never throws.
+   * from the alarm. Never throws. The service URLs of a machine that is no longer attached end with this write
+   * (`endDetachedRoutes`).
    */
   publishMachineAssignments(include: readonly string[] = []): Promise<void> {
     const write = this.assignmentsLine.then(() => this.writeMachineAssignments(include)).catch(async (error: unknown) => {
@@ -1841,10 +1852,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const revision = (await this.ctx.storage.get<number>('assignments.revision') ?? 0) + 1;
     await this.ctx.storage.put('assignments.revision', revision);
     // Without its source the workspace is written unavailable: the machine keeps its checkout instead of reading the
-    // checkpoint this write would have replaced.
+    // checkpoint this write would have replaced. One that is detached has none to keep.
+    const attached = new Set(live.map(row => row.attachment.machineId));
     await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).putMachineAssignments(identity, revision, Object.fromEntries(machineIds.map(machineId => [
-      machineId, sourceFailure ? null : { attachments: live.filter(row => row.attachment.machineId === machineId), source, checkpoint },
+      machineId, sourceFailure && attached.has(RuntimeMachineIdSchema.parse(machineId)) ? null : { attachments: live.filter(row => row.attachment.machineId === machineId), source, checkpoint },
     ])));
+    await this.endDetachedRoutes(identity, machineIds.filter(machineId => !attached.has(RuntimeMachineIdSchema.parse(machineId))));
     if (sourceFailure) throw sourceFailure.error;
     this.assignmentsWritten = written;
     const machines = this.directoryMachines();
@@ -1942,7 +1955,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const failedSetup = (attachment.cache?.setup ?? []).filter(step => step.state === 'failed' && !previous?.cache?.setup.some(prior => prior.phase === step.phase && prior.state === 'failed' && prior.runId === step.runId));
     const syncProblem = await this.lastingSyncProblem(attachment);
     const kept = (attachment.cache?.kept?.files ?? []).filter(file => !previous?.cache?.kept?.files.some(prior => prior.kept === file.kept));
-    if (failedSetup.length || syncProblem || kept.length) {
+    const waiting = (attachment.cache?.waiting?.files ?? []).filter(file => !previous?.cache?.waiting?.files.includes(file));
+    if (failedSetup.length || syncProblem || kept.length || waiting.length) {
       const label = await this.machineLabel(input.machineId);
       for (const step of failedSetup) await runtime.notice(`Setup on ${label} failed at ${step.phase}${step.error ? `: ${step.error}` : ''}. Commands that need it wait until setup runs again.`);
       if (syncProblem) await runtime.notice(`Sync with ${label} failed: ${syncProblem}`);
@@ -1950,6 +1964,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         const named = kept.slice(0, KEPT_NOTICE_FILES).map(file => `\`${file.path}\` is now \`${file.kept}\``).join(', ');
         const more = kept.length - KEPT_NOTICE_FILES;
         await runtime.notice(`${label} had files of its own, which Git ignores there, where the workspace now has files. The workspace's are in place, and ${label}'s are kept beside them, on that machine only: ${named}${more > 0 ? `, and ${more} more` : ''}. They stay until a person there takes what they need and deletes them.`);
+      }
+      if (waiting.length) {
+        const named = waiting.slice(0, KEPT_NOTICE_FILES).map(file => `\`${file}\``).join(', ');
+        const more = waiting.length - KEPT_NOTICE_FILES;
+        await runtime.notice(`The workspace no longer ignores files that ${label} was ignoring, so ${label} has not sent them: ${named}${more > 0 ? `, and ${more} more` : ''}. They may hold secrets. They stay on that machine only until a person edits \`.gitignore\` there: that sends every one of them it does not ignore.`);
       }
     }
     return { attachment };

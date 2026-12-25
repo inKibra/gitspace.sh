@@ -6959,6 +6959,8 @@ const worker = {
               const workspace = (await authority.listWorkspaces()).find(item => item.id === input.workspaceId);
               if (!workspace) throw new Error('Service workspace does not belong to this project');
               if (!hostnameServesWorkspace(env, input.hostname, input.workspaceId)) throw new Error(`${input.hostname} is not a URL of this workspace`);
+              // A machine serves only workspaces it is attached to: one detached since keeps its service running, and its renewals end here.
+              if (!await acrossRelease(() => accountObject(env.FLEET_CATALOG, body.userId).machineAttached(body.machineId, input.workspaceId))) throw new Error(`${machine.label} is not attached to this workspace. Whoever holds the workspace can attach it on the workspace’s page.`);
               const route = { ...input, updatedAt: new Date().toISOString() };
               const registry = env.HOSTED_ROUTES.getByName(route.hostname);
               const leased = body.operation === 'project.routes.pin'

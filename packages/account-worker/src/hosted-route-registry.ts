@@ -526,6 +526,20 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     await this.clearShares(tenant, workspaceId, new Date().toISOString());
   }
 
+  /**
+   * A machine is detached from the workspace: a route to it stops answering, and a URL that points at it points nowhere,
+   * so the next declared service to lease it takes it, and its shares end. A URL pointed at another machine since keeps
+   * its pointer and shares. Signed callers stay: they are the workspace's, whichever machine serves it.
+   */
+  async endMachine(tenant: string, workspaceId: string, machineId: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE active_route SET lease_expires_at='1970-01-01T00:00:00.000Z' WHERE id=1 AND tenant=? AND json_extract(route_json, '$.workspaceId')=? AND json_extract(route_json, '$.machineId')=?",
+      tenant, workspaceId, machineId,
+    );
+    this.ctx.storage.sql.exec("DELETE FROM pointer WHERE id=1 AND tenant=? AND json_extract(pointer_json, '$.workspaceId')=? AND json_extract(pointer_json, '$.machineId')=?", tenant, workspaceId, machineId);
+    if (this.storedPointer() === null) await this.clearShares(tenant, workspaceId);
+  }
+
   /** Returns the owning workspace for this hostname (from its pointer or active route), or null if unassigned. */
   owner(now = new Date().toISOString()): { tenant: string; workspaceId: string } | null {
     const stored = this.storedPointer();
@@ -605,6 +619,15 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     );
     this.ctx.storage.sql.exec('DELETE FROM service_share_tickets WHERE tenant=? AND workspace_id=?', tenant, workspaceId);
     await this.endVisits(this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM service_shares WHERE tenant=? AND workspace_id=?', tenant, workspaceId).toArray().map(row => row.id));
+  }
+
+  /** Ends the shares `createdBy` made here, and what their visitors have open. Asked again, it closes what a failed try
+   * left open. */
+  async endSharesOf(tenant: string, workspaceId: string, createdBy: string): Promise<void> {
+    this.ctx.storage.sql.exec('UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND created_by=? AND revoked_at IS NULL', new Date().toISOString(), tenant, workspaceId, createdBy);
+    const ids = this.ctx.storage.sql.exec<{ id: string }>('SELECT id FROM service_shares WHERE tenant=? AND workspace_id=? AND created_by=?', tenant, workspaceId, createdBy).toArray().map(row => row.id);
+    for (const id of ids) this.ctx.storage.sql.exec('DELETE FROM service_share_tickets WHERE share_id=?', id);
+    await this.endVisits(ids);
   }
 
   /** The relay closes the requests and WebSockets visitors opened with these shares: a cookie is checked on each request,

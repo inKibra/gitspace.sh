@@ -1,4 +1,4 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { createHash } from 'node:crypto';
 import {
@@ -72,14 +72,14 @@ const role = (principalId: string, roleId: string, projectId = OVEN) => index().
 
 /** A machine's checkout of a workspace, as its release names it in a request. */
 type Checkout = { projectId: string; workspaceId: string; machineId: Machine; attachmentId: string; generation: number };
-/** `machine`'s checkout of a workspace, as the cloud records it; answers its lease. */
-async function attach(machine: Machine, projectId: string, workspaceId: string): Promise<Checkout> {
+/** `machine`'s checkout of a workspace, as the cloud records it (`generation`: past an earlier one's); answers its lease. */
+async function attach(machine: Machine, projectId: string, workspaceId: string, generation = 1): Promise<Checkout> {
   await space(workspaceId).runtimeSnapshot({ projectId, workspaceId });
   await catalog().attachMachineWorkspace(machine, { projectId, workspaceId });
   await runInDurableObject(space(workspaceId), async (_instance, state) => {
-    await new AttachmentStore(state.storage, attachmentServices).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId: machine, generation: 1, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    await new AttachmentStore(state.storage, attachmentServices).attach(RuntimeAttachInputSchema.parse({ projectId, workspaceId, machineId: machine, generation, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
   });
-  const attachment = (await space(workspaceId).runtimeAttachmentRecords({ projectId, workspaceId })).find(item => item.machineId === machine);
+  const attachment = (await space(workspaceId).runtimeAttachmentRecords({ projectId, workspaceId })).find(item => item.machineId === machine && item.generation >= generation);
   if (!attachment) throw new Error('The fixture attached no checkout');
   return { projectId, workspaceId, machineId: machine, attachmentId: attachment.attachmentId, generation: attachment.generation };
 }
@@ -371,7 +371,46 @@ describe('services', () => {
     expect(await pin('mina-laptop', `web--${TILL}${suffix}`, STOREFRONT, TILL)).toMatchObject({ http: 403 });
     expect(await pin('mina-laptop', `web--${LABELS}${suffix}`, OVEN, LABELS)).toMatchObject({ http: 403, message: expect.stringContaining('is not attached to this workspace') });
     expect(await pin('mina-laptop', `web--${TIMERS}${suffix}`, OVEN, TIMERS)).toMatchObject({ http: 200, value: { route: { machineId: 'mina-laptop' } } });
+    // Neither does a team machine without it, though it is trusted everywhere.
+    expect(await pin('team-mac', `web--${TILL}${suffix}`, STOREFRONT, TILL)).toMatchObject({ http: expect.any(Number), message: expect.stringContaining('is not attached to this workspace') });
+    await attach('team-mac', STOREFRONT, TILL);
     expect(await pin('team-mac', `web--${TILL}${suffix}`, STOREFRONT, TILL)).toMatchObject({ http: 200 });
+  });
+
+  it('detaching a machine ends its URLs’ route and shares, and its renewals are refused; being offline or attached again is no detach', async () => {
+    const hostname = `web--${TILL}${suffix}`;
+    const registry = env.HOSTED_ROUTES.getByName(hostname);
+    const lease = () => control('team-mac', 'project.routes.lease', { projectId: STOREFRONT, route: route('team-mac', hostname, TILL) });
+    const shared = async () => {
+      await registry.createShare({ id: crypto.randomUUID(), tenant: env.ACCOUNT_ID, workspaceId: TILL, mode: 'public', tokenHash: null, repositories: [], label: null, createdBy: env.ACCOUNT_ID, createdAt: new Date().toISOString(), expiresAt: null, outside: true });
+      expect(await registry.listShares(env.ACCOUNT_ID, TILL)).toHaveLength(1);
+    };
+    const checkout = await attach('team-mac', STOREFRONT, TILL);
+    await space(TILL).publishMachineAssignments();
+    expect(await pin('team-mac', hostname, STOREFRONT, TILL)).toMatchObject({ http: 200 });
+    await shared();
+
+    // Its connection drops and comes back: the share is still there, and so is the machine's right to serve the URL.
+    for (const connected of [false, true]) {
+      await space(TILL).runtimeMachinePresence('team-mac', connected);
+      await runDurableObjectAlarm(space(TILL));
+      await space(TILL).publishMachineAssignments();
+      expect(await registry.listShares(env.ACCOUNT_ID, TILL)).toHaveLength(1);
+    }
+    expect(await lease()).toMatchObject({ http: 200 });
+
+    await space(TILL).runtimeDetach({ projectId: STOREFRONT, workspaceId: TILL, machineId: 'team-mac', attachmentId: checkout.attachmentId, generation: checkout.generation });
+    expect(await registry.listShares(env.ACCOUNT_ID, TILL)).toEqual([]);
+    expect((await registry.resolve('GET', '/'))?.route ?? null).toBeNull();
+    for (const renewed of [await lease(), await pin('team-mac', hostname, STOREFRONT, TILL)]) expect(renewed).toMatchObject({ message: expect.stringContaining('is not attached to this workspace') });
+
+    // Attached again, it serves the URL again; what is shared since then stays.
+    await attach('team-mac', STOREFRONT, TILL, checkout.generation + 1);
+    await space(TILL).publishMachineAssignments();
+    expect(await pin('team-mac', hostname, STOREFRONT, TILL)).toMatchObject({ http: 200 });
+    await shared();
+    await space(TILL).publishMachineAssignments();
+    expect(await registry.listShares(env.ACCOUNT_ID, TILL)).toHaveLength(1);
   });
 
   it('knows a workspace’s URLs in the shapes machines make them', () => {
@@ -433,6 +472,8 @@ describe('services', () => {
   it('someone approves and reaches only the services of their projects, running or offline', async () => {
     const minaBrowser = await browser('mina-browser', 'p-mina'), mayaBrowser = await browser('maya-browser', null);
     const till = `web--${TILL}${suffix}`, timers = `web--${TIMERS}${suffix}`;
+    await attach('team-mac', STOREFRONT, TILL);
+    await attach('team-mac', OVEN, TIMERS);
     expect(await pin('team-mac', till, STOREFRONT, TILL)).toMatchObject({ http: 200 });
     expect(await pin('team-mac', timers, OVEN, TIMERS)).toMatchObject({ http: 200 });
     const approve = (who: typeof minaBrowser, hostname: string) => who.post('/api/services/approve', { hostname, state: crypto.randomUUID(), returnTo: '/' });

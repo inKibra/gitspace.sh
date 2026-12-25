@@ -789,6 +789,16 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       .map(row => ({ projectId: row.project_id, workspaceId: row.workspace_id }));
   }
 
+  /** Whether the machine holds a non-detached attachment of the workspace, online or not: what the workspace last wrote
+   * of its assignments (`putMachineAssignments`), else the index alone. */
+  async machineAttached(machineId: string, workspaceId: string): Promise<boolean> {
+    await this.indexMachineWorkspaces();
+    const row = this.ctx.storage.sql.exec<{ attachments: number | null }>(
+      "SELECT json_array_length(a.record_json,'$.attachments') AS attachments FROM machine_workspaces w LEFT JOIN machine_assignments a ON a.machine_id=w.machine_id AND a.workspace_id=w.workspace_id WHERE w.machine_id=? AND w.workspace_id=?", machineId, workspaceId,
+    ).toArray()[0];
+    return row !== undefined && row.attachments !== 0;
+  }
+
   /** Active workspace count per machine (`machine_workspaces`), plus a monotonic round-robin cursor that advances on
    * each read so equal-count machines take turns across concurrent or repeated automatic placements. */
   async placementLoad(): Promise<{ counts: Record<string, number>; cursor: number }> {
