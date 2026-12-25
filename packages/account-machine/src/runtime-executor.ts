@@ -3,7 +3,7 @@ import { mkdir, chmod, lstat, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, WORKSPACE_TMP_ROOT, workspaceTempDir, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
+import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, isOwnFolder, workspaceTempDir, workspaceTempRoot, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
 import { createTrashReaper, discoverDiskCheckouts, killPathsProcesses, moveToTrash } from './checkout-gc.js';
 import { locate, workspacePathOf } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles } from '@gitspace/protocol-runtime';
@@ -109,7 +109,7 @@ export async function createMachineExecutor(options: {
   publishDeadlineMs?: number;
   /** When true (shared team machines), immediately retire archived/deleted checkouts even if dirty worktree files remain. */
   forceRetireArchived?: boolean;
-  /** Override per-workspace temporary directory root (default `/tmp/gitspace`). */
+  /** Overrides `workspaceTempRoot`. */
   workspaceTmpRoot?: string;
 }): Promise<MachineExecutorRuntime> {
   const directory = join(options.environmentRoot, 'executor');
@@ -121,10 +121,11 @@ export async function createMachineExecutor(options: {
   const deadlines = options.assignmentsReadDeadlines ?? ASSIGNMENTS_READ_DEADLINES;
   const forceRetireArchived = options.forceRetireArchived ?? process.env.GITSPACE_FORCE_RETIRE_ARCHIVED === '1';
   const spacesRoot = options.managedSpaceRoot ?? join(options.environmentRoot, 'spaces');
-  const workspaceTmpRoot = options.workspaceTmpRoot ?? WORKSPACE_TMP_ROOT;
-  const checkoutTrashRoot = join(dirname(spacesRoot), '.trash');
-  const tmpTrashRoot = join(workspaceTmpRoot, '.trash');
-  const trashReaper = createTrashReaper([checkoutTrashRoot, tmpTrashRoot], { signal: stopping.signal });
+  const workspaceTmpRoot = options.workspaceTmpRoot ?? workspaceTempRoot();
+  // The environment root can be on another volume than the checkouts, whose own root is then the place to move them.
+  const checkoutTrashRoots = [join(options.environmentRoot, 'trash'), join(spacesRoot, '.gitspace-trash')];
+  const tmpTrashRoot = join(workspaceTmpRoot, 'trash');
+  const trashReaper = createTrashReaper([...checkoutTrashRoots, tmpTrashRoot], { signal: stopping.signal });
   trashReaper.kick();
   /** Assignment reads and snapshot publications are numbered as they start (`order`), and each assignment read by its
    * read's number: what a read answers can arrive after what a later one found. */
@@ -977,10 +978,11 @@ export async function createMachineExecutor(options: {
   const retireAskedAt = new Map<string, number>();
   /** Checkouts being removed; an assignment for one waits for its removal before preparing it again. */
   const removals = new Map<string, Promise<void>>();
-  /** Removes released checkouts whose workspaces are archived or deleted, plus their isolated `/tmp/gitspace/<workspaceId>`
-   * scratch dir. Kills lingering processes rooted in the checkout first, atomically moves both dirs into `.trash/`, and
-   * lets the load-gated idle reaper trickle-unlink them without spiking IOPS. A checkout on disk the journal does not
-   * know stays, whatever `forceRetireArchived` says: nothing records what of it reached the cloud. It is only logged. */
+  /** Removes released checkouts whose workspaces are archived or deleted, plus each one's temp folder
+   * (`workspaceTempDir`). Kills lingering processes rooted in the checkout first, atomically moves both into trash folders
+   * of GitSpace's own, and lets the load-gated idle reaper trickle-unlink them without spiking IOPS. A checkout on disk
+   * the journal does not know stays, whatever `forceRetireArchived` says: nothing records what of it reached the cloud.
+   * It is only logged. */
   const retireCheckouts = coalesced(async () => {
     const newest = new Map<string, LocalAttachment>();
     const live = new Set<string>();
@@ -1028,15 +1030,15 @@ export async function createMachineExecutor(options: {
       }
       // An assignment for this checkout may have arrived while it was checked.
       if (lanes.has(root) || journal.attachments().some(other => other.rootPath === root && other.attachment.state !== 'detached')) continue;
-      const tmpDir = workspaceTempDir(item.workspaceId, workspaceTmpRoot);
+      // Another user's folder under that name holds nothing of this workspace.
+      const tmpDir = await isOwnFolder(workspaceTmpRoot) ? workspaceTempDir(item.workspaceId, workspaceTmpRoot) : null;
       const removal = (async () => {
-        const killed = await killPathsProcesses([root, tmpDir], { signal: stopping.signal }).catch(() => []);
+        const killed = await killPathsProcesses(tmpDir === null ? [root] : [root, tmpDir], { signal: stopping.signal }).catch(() => []);
         if (killed.length) console.log('[runtime-retire]', `killed ${killed.length} lingering process(es) in ${root}`);
-        const movedCheckout = await moveToTrash(root, checkoutTrashRoot, item.workspaceId);
+        const movedCheckout = await moveToTrash(root, checkoutTrashRoots, item.workspaceId);
         if (movedCheckout === 'cross-device') await rm(root, { recursive: true, force: true });
         await rmdir(dirname(root)).catch(() => undefined);
-        const movedTmp = await moveToTrash(tmpDir, tmpTrashRoot, item.workspaceId).catch(() => null);
-        if (movedTmp === 'cross-device') await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+        if (tmpDir !== null) await moveToTrash(tmpDir, [tmpTrashRoot], item.workspaceId).catch(() => null);
         for (const other of journal.attachments()) {
           if (other.rootPath !== root) continue;
           for (const target of checkpointRepositories(other)) {

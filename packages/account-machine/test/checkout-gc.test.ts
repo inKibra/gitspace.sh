@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -36,7 +36,7 @@ describe('checkout-gc', () => {
     expect(found.map((c) => `${c.projectId}/${c.workspaceId}`).sort()).toEqual(['proj-a/ws-1', 'proj-a/ws-2']);
   });
 
-  test('moveToTrash atomically moves directory into .trash and trickleRemoveTree drains nested files in batches', async () => {
+  test('moveToTrash atomically moves a directory into the trash and trickleRemoveTree drains nested files in batches', async () => {
     const base = await scratch();
     const src = join(base, 'spaces', 'proj', 'ws-old');
     const trash = join(base, '.trash');
@@ -46,7 +46,7 @@ describe('checkout-gc', () => {
       for (let j = 0; j < 6; j++) await writeFile(join(sub, `file-${j}.js`), 'export {};');
     }
 
-    const moved = await moveToTrash(src, trash, 'ws-old');
+    const moved = await moveToTrash(src, [trash], 'ws-old');
     expect(typeof moved).toBe('string');
     expect(moved).not.toBe('cross-device');
     expect(await stat(src).then(() => true, () => false)).toBe(false);
@@ -87,11 +87,11 @@ describe('checkout-gc', () => {
     expect(removed).toBeLessThan(12);
   });
 
-  test('createTrashReaper drains both checkout trash and workspace tmp trash', async () => {
+  test('createTrashReaper drains checkout and workspace temp trash, and leaves what GitSpace did not put there', async () => {
     const base = await scratch();
     const checkoutTrash = join(base, 'checkout-trash');
     const tmpRoot = join(base, 'tmp-root');
-    const tmpTrash = join(tmpRoot, '.trash');
+    const tmpTrash = join(tmpRoot, 'trash');
     const wsTmp = workspaceTempDir('ws-123', tmpRoot);
     await mkdir(wsTmp, { recursive: true });
     await writeFile(join(wsTmp, 'otp.tmp'), '482910');
@@ -99,14 +99,20 @@ describe('checkout-gc', () => {
     await mkdir(wsCheckout, { recursive: true });
     await writeFile(join(wsCheckout, 'index.ts'), 'console.log(1);');
 
-    await moveToTrash(wsCheckout, checkoutTrash, 'ws-123');
-    await moveToTrash(wsTmp, tmpTrash, 'ws-123');
+    await moveToTrash(wsCheckout, [checkoutTrash], 'ws-123');
+    await moveToTrash(wsTmp, [tmpTrash], 'ws-123');
+    await writeFile(join(checkoutTrash, 'holiday.jpg'), 'a person\'s own');
+    // A trash folder reached through a link is not one GitSpace made.
+    const linked = join(base, 'linked-trash'), theirs = join(base, 'theirs');
+    await mkdir(join(theirs, '1766700000000-ws-9-0a1b2c3d'), { recursive: true });
+    await symlink(theirs, linked);
 
-    const reaper = createTrashReaper([checkoutTrash, tmpTrash], { batchSize: 10, pauseMs: 0, loadBackoffMs: 0 });
+    const reaper = createTrashReaper([checkoutTrash, tmpTrash, linked], { batchSize: 10, pauseMs: 0, loadBackoffMs: 0 });
     reaper.kick();
     await reaper.idle();
 
-    expect(await readdir(checkoutTrash)).toEqual([]);
+    expect(await readdir(checkoutTrash)).toEqual(['holiday.jpg']);
+    expect(await readdir(theirs)).toHaveLength(1);
     expect(await readdir(tmpTrash)).toEqual([]);
   });
 

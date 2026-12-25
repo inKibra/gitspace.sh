@@ -3,8 +3,9 @@
 // alone (`inheritEnv: false`) except the hub terminal, whose supervisor adds the rest of the machine's environment
 // beneath it: that is a person's interactive shell, and their own tools (`SSH_AUTH_SOCK`) belong there. Lifecycle scripts
 // keep their own wider environment and add only `machinePlatformEnvironment`.
-import { mkdir, readFile, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { chmod, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
 import { machineNativePlatformSchema } from '@gitspace/protocol/deployment';
@@ -83,28 +84,51 @@ export function spaceApiCommandEnvironment(
   };
 }
 
-/** Root directory under `/tmp` holding per-workspace temporary directories (`TMPDIR`/`TMP`/`TEMP`).
- * Lives inside `/tmp` so existing `/tmp` path authorization and Landlock rules apply unchanged. */
-export const WORKSPACE_TMP_ROOT = process.platform === 'darwin' ? '/private/tmp/gitspace' : '/tmp/gitspace';
-
-/** Returns the isolated temporary directory path for one workspace under `tmpRoot`. */
-export function workspaceTempDir(workspaceId: string, tmpRoot = WORKSPACE_TMP_ROOT): string {
-  const safe = workspaceId.replace(/[^A-Za-z0-9._-]+/gu, '_').slice(0, 128) || 'workspace';
-  return join(tmpRoot, safe);
+/** The folder holding every workspace's temporary folder: this user's own, inside the temp folder the machine already
+ * has. That is private on macOS, and `/tmp` on Linux, where the file tools reach it too. */
+export function workspaceTempRoot(base = tmpdir()): string {
+  return join(base, `gitspace-${process.getuid?.() ?? 'user'}`);
 }
 
-/** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`),
- * per-workspace `TMPDIR`/`TMP`/`TEMP` under `/tmp/gitspace/<workspaceId>`, `GITSPACE_PROJECT_ID` (with a project),
- * `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's platform
- * (`machinePlatformEnvironment`), with the project's command environment applied (`checkoutTerminalEnvironment`). */
+/** One workspace's temporary folder under `root`. Its name is short: a Unix socket's whole path has 104 characters on
+ * macOS, whose own temp folder takes about 49 of them. */
+export function workspaceTempDir(workspaceId: string, root = workspaceTempRoot()): string {
+  return join(root, createHash('sha256').update(workspaceId).digest('hex').slice(0, 12));
+}
+
+/** Whether `path` is a folder this user owns, itself and not through a link. */
+export async function isOwnFolder(path: string): Promise<boolean> {
+  const entry = await lstat(path).catch(() => null);
+  return entry !== null && entry.isDirectory() && entry.uid === process.getuid?.();
+}
+
+const refusedTempFolders = new Set<string>();
+/** Makes a workspace's temporary folder, open to this user alone. Null when it cannot be: another user of the computer
+ * may have made it first, and what a command writes there would be theirs to read or replace. */
+export async function prepareWorkspaceTempDir(workspaceId: string, root = workspaceTempRoot()): Promise<string | null> {
+  const folder = workspaceTempDir(workspaceId, root);
+  for (const path of [root, folder]) {
+    await mkdir(path, { mode: 0o700 }).catch(() => undefined);
+    if (!await isOwnFolder(path)) {
+      if (!refusedTempFolders.has(path)) console.warn('[workspace-temp]', `${path} is not this user's own folder; commands use the machine's temp folder`);
+      refusedTempFolders.add(path);
+      return null;
+    }
+    if ((await lstat(path)).mode & 0o077) await chmod(path, 0o700);
+  }
+  return folder;
+}
+
+/** A workspace command's base environment: the inherited machine variables (`inheritedCommandEnvironment`), the
+ * workspace's own `TMPDIR`/`TMP`/`TEMP` (`prepareWorkspaceTempDir`; the machine's without one), `GITSPACE_PROJECT_ID`
+ * (with a project), `GITSPACE_WORKSPACE_ID`, Space API / OIDC URLs when `GITSPACE_CONTROL_URL` is set, and the machine's
+ * platform (`machinePlatformEnvironment`), with the project's command environment applied
+ * (`checkoutTerminalEnvironment`). */
 export async function workspaceCommandEnvironment(scope: WorkspaceCommandScope): Promise<Record<string, string>> {
-  const tmpDir = workspaceTempDir(scope.workspaceId);
-  await mkdir(tmpDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
+  const temporary = await prepareWorkspaceTempDir(scope.workspaceId);
   return checkoutTerminalEnvironment(scope.roots, scope.revision, {
     ...inheritedCommandEnvironment(),
-    TMPDIR: tmpDir,
-    TMP: tmpDir,
-    TEMP: tmpDir,
+    ...(temporary === null ? {} : { TMPDIR: temporary, TMP: temporary, TEMP: temporary }),
     ...(scope.projectId === null ? {} : { GITSPACE_PROJECT_ID: scope.projectId }),
     GITSPACE_WORKSPACE_ID: scope.workspaceId,
     ...spaceApiCommandEnvironment(scope.workspaceId),

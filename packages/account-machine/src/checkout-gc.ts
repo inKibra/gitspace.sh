@@ -1,11 +1,15 @@
-// Low-IOPS checkout & sandbox /tmp garbage collection for GitSpace machines:
+// Low-IOPS checkout & workspace temp folder garbage collection for GitSpace machines:
 //   1. `killPathsProcesses`: Linux /proc scan (cwd + cmdline) -> SIGTERM -> grace -> SIGKILL.
-//   2. `moveToTrash`: atomic rename() into a sibling `.trash/` dir (<1 ms, zero unlink IOPS on hot path).
+//   2. `moveToTrash`: atomic rename() into a trash folder of GitSpace's own (<1 ms, zero unlink IOPS on hot path).
 //   3. `trickleRemoveTree` / `createTrashReaper`: bottom-up batched unlink with pause + loadavg gate so
 //      deleting a 150k-file `node_modules` never starves active workspace turns.
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, statfs, unlink } from 'node:fs/promises';
 import { cpus, loadavg } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
+import { isOwnFolder } from '@gitspace/runtime-machine';
+
+/** The names `moveToTrash` gives: only these are ever deleted from a trash folder. */
+const TRASHED = /^\d{13}-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}$/u;
 
 export interface DiskCheckoutCandidate {
   projectId: string;
@@ -93,28 +97,30 @@ export async function killPathsProcesses(
 }
 
 /**
- * Atomically move `source` into `<trashRoot>/<timestamp>-<label>-<rand>`.
- * Returns the moved path, `null` when `source` did not exist, or `'cross-device'` on EXDEV.
+ * Atomically move `source` into the first of `trashRoots` on its own volume, as `<timestamp>-<label>-<rand>`.
+ * Returns the moved path, `null` when `source` did not exist, or `'cross-device'` when none is on its volume.
  */
-export async function moveToTrash(source: string, trashRoot: string, label: string): Promise<string | 'cross-device' | null> {
+export async function moveToTrash(source: string, trashRoots: readonly string[], label: string): Promise<string | 'cross-device' | null> {
   try {
     await lstat(source);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  await mkdir(trashRoot, { recursive: true, mode: 0o700 });
   const safe = label.replace(/[^A-Za-z0-9._-]+/gu, '_').slice(0, 64) || 'item';
-  const dest = join(trashRoot, `${Date.now()}-${safe}-${crypto.randomUUID().slice(0, 8)}`);
-  try {
-    await rename(source, dest);
-    return dest;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return null;
-    if (code === 'EXDEV') return 'cross-device';
-    throw error;
+  for (const trashRoot of trashRoots) {
+    await mkdir(trashRoot, { recursive: true, mode: 0o700 });
+    const dest = join(trashRoot, `${Date.now()}-${safe}-${crypto.randomUUID().slice(0, 8)}`);
+    try {
+      await rename(source, dest);
+      return dest;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return null;
+      if (code !== 'EXDEV') throw error;
+    }
   }
+  return 'cross-device';
 }
 
 async function diskUsedRatio(path: string): Promise<number> {
@@ -213,8 +219,9 @@ export async function trickleRemoveTree(target: string, options: TrickleOptions 
 }
 
 /**
- * Coalesced low-priority background reaper that drains one or more `.trash/` directories
- * using `trickleRemoveTree`, never blocking callers and stopping cleanly on abort.
+ * Coalesced low-priority background reaper that drains one or more trash folders using `trickleRemoveTree`, never
+ * blocking callers and stopping cleanly on abort. It deletes only what `moveToTrash` put there, and nothing in a folder
+ * that is not this user's.
  */
 export function createTrashReaper(trashRoots: readonly string[], options: Omit<TrickleOptions, 'signal'> & { signal?: AbortSignal } = {}) {
   let running: Promise<void> | null = null;
@@ -225,13 +232,11 @@ export function createTrashReaper(trashRoots: readonly string[], options: Omit<T
       pending = false;
       for (const trashRoot of trashRoots) {
         if (options.signal?.aborted) return;
-        const entries = await readdir(trashRoot).catch(() => []);
+        const entries = await isOwnFolder(trashRoot) ? await readdir(trashRoot).catch(() => []) : [];
         for (const entry of entries) {
           if (options.signal?.aborted) return;
-          if (entry === '.' || entry === '..') continue;
+          if (!TRASHED.test(entry)) continue;
           const target = join(trashRoot, entry);
-          // Safety: never touch anything outside trashRoot.
-          if (basename(target) !== entry) continue;
           await trickleRemoveTree(target, options).catch((error: unknown) => {
             console.warn('[runtime-retire]', `trash drain failed for ${target}:`, error instanceof Error ? error.message : String(error));
           });

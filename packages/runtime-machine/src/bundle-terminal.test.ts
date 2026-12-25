@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import { runBashCommand, type MachineToolOptions } from './tools.js';
-import { checkoutTerminalEnvironment, workspaceCommandEnvironment, workspaceTempDir } from './command-environment.js';
+import { checkoutTerminalEnvironment, prepareWorkspaceTempDir, workspaceCommandEnvironment, workspaceTempDir, workspaceTempRoot } from './command-environment.js';
 
 const roots: string[] = [];
 /** What the cloud answers `project.environment.revision` with; null: the project has no saved revision. */
@@ -163,4 +163,38 @@ test('workspaceCommandEnvironment isolates TMPDIR, TMP, and TEMP per workspace',
   expect(envA.TEMP).toBe(envA.TMPDIR);
   expect(envB.TMPDIR).toBe(workspaceTempDir('ws-beta'));
   expect(envA.TMPDIR).not.toBe(envB.TMPDIR);
+});
+
+test('a workspace\'s temp folder is this user\'s alone, inside the temp folder the machine has, and leaves room for a socket\'s name', async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'temp-root-')));
+  roots.push(base);
+  const root = workspaceTempRoot(base), folder = workspaceTempDir('ws-alpha', root);
+  // Made too open, by an earlier umask or by hand.
+  await mkdir(root, { mode: 0o755 });
+  await chmod(root, 0o755);
+  expect(await prepareWorkspaceTempDir('ws-alpha', root)).toBe(folder);
+  expect([root, folder].map(path => path.startsWith(`${base}/`))).toEqual([true, true]);
+  expect((await lstat(root)).mode & 0o777).toBe(0o700);
+  expect((await lstat(folder)).mode & 0o777).toBe(0o700);
+  const mac = workspaceTempDir('a-workspace-with-a-long-name-that-says-what-it-is-for-1a2b3c4d', workspaceTempRoot('/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T'));
+  expect(mac.length).toBeLessThanOrEqual(90);
+});
+
+test('a temp folder that is not this user\'s is not used: commands keep the machine\'s own', async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'temp-taken-')));
+  roots.push(base);
+  await mkdir(join(base, 'elsewhere'));
+  await symlink(join(base, 'elsewhere'), workspaceTempRoot(base));
+  expect(await prepareWorkspaceTempDir('ws-alpha', workspaceTempRoot(base))).toBeNull();
+  // A folder of another user, root's here.
+  if (process.getuid?.() !== 0) expect(await prepareWorkspaceTempDir('ws-alpha', '/usr')).toBeNull();
+  const root = await checkout(null), before = process.env.TMPDIR;
+  process.env.TMPDIR = base;
+  try {
+    const env = await workspaceCommandEnvironment({ roots: { workspace: root, firstRepository: root }, revision: null, projectId: 'proj-1', workspaceId: 'ws-alpha' });
+    expect(env.TMPDIR).toBe(base);
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
 });

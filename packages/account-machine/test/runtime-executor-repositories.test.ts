@@ -192,7 +192,7 @@ test('a repository whose publication fails leaves another repository of the chec
   expect(commits).toEqual(['lib', 'lib']);
 }, 40_000);
 
-test('a checkout of two repositories admits each at its own cloud checkpoint, and retiring it removes both folders and their journal rows', async () => {
+test('a checkout of two repositories admits each at its own cloud checkpoint, and retiring it removes both folders and their journal rows, and nothing from a person\'s own trash', async () => {
   const root = await mkdtemp(join(tmpdir(), 'runtime-repositories-'));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const checkout = join(root, 'spaces', 'project', 'workspace');
@@ -236,6 +236,9 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
     override async publishCheckpoint() {}
     override async fetchCheckpoint() {}
   }
+  // Beside the checkouts' folder, as a Mac's own Trash is when that folder is in the home folder.
+  await mkdir(join(root, '.trash'));
+  await writeFile(join(root, '.trash', 'holiday.jpg'), 'a person\'s own');
   const unavailable = async (): Promise<never> => { throw new Error('External service forbidden'); };
   const clock = new ManualWorktreeClock();
   const runtime = await createMachineExecutor({ environmentRevision: async () => null,
@@ -270,6 +273,8 @@ test('a checkout of two repositories admits each at its own cloud checkpoint, an
   for (let attempt = 0; attempt < 200 && runtime.journal.attachments().length; attempt++) await Bun.sleep(25);
   expect(runtime.journal.attachments()).toEqual([]);
   expect(rows()).toEqual([]);
+  expect(existsSync(join(root, 'runtime', 'trash'))).toBe(true);
+  expect(existsSync(join(root, '.trash', 'holiday.jpg'))).toBe(true);
 }, 40_000);
 
 /** Attaches a checkout whose repository declares `workspace/dematerialize` scripts, then releases it and archives its
