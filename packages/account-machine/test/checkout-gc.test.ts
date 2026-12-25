@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -110,7 +110,7 @@ describe('checkout-gc', () => {
     expect(await readdir(tmpTrash)).toEqual([]);
   });
 
-  test('createMachineExecutor retires unjournaled orphan checkouts and their isolated TMPDIR on sync', async () => {
+  test('an archived checkout the journal does not know is kept with its TMPDIR and logged, even when archived checkouts are force-retired', async () => {
     const base = await scratch();
     const spacesRoot = join(base, 'spaces');
     const tmpRoot = join(base, 'ws-tmp');
@@ -157,15 +157,18 @@ describe('checkout-gc', () => {
       commitSnapshot: async (_local, c) => c,
       originEnvironment: async () => ({}),
     });
+    const logged = Promise.withResolvers<string>();
+    const warn = spyOn(console, 'warn').mockImplementation((tag: unknown, text: unknown) => { if (tag === '[runtime-retire]') logged.resolve(String(text)); });
     try {
       await runtime.sync();
-      for (let i = 0; i < 40 && (existsSync(orphanCheckout) || existsSync(orphanTmp)); i++) await Bun.sleep(25);
+      expect(await logged.promise).toContain(`kept ${orphanCheckout}`);
       expect(seenRetiredQuery.map((c) => c.workspaceId).sort()).toEqual(['ws-archived-orphan', 'ws-still-active']);
-      expect(existsSync(orphanCheckout)).toBe(false);
-      expect(existsSync(orphanTmp)).toBe(false);
+      expect(await Bun.file(join(orphanCheckout, 'dirty.txt')).text()).toBe('unsynced local file');
+      expect(existsSync(orphanTmp)).toBe(true);
       expect(existsSync(liveCheckout)).toBe(true);
       expect(existsSync(liveTmp)).toBe(true);
     } finally {
+      warn.mockRestore();
       await runtime.close();
     }
   });

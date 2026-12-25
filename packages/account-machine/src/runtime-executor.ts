@@ -902,9 +902,10 @@ export async function createMachineExecutor(options: {
   const retireAskedAt = new Map<string, number>();
   /** Checkouts being removed; an assignment for one waits for its removal before preparing it again. */
   const removals = new Map<string, Promise<void>>();
-  /** Removes checkouts (journaled or orphaned on disk) whose workspaces are archived or deleted, plus their isolated
-   * `/tmp/gitspace/<workspaceId>` scratch dir. Kills lingering processes rooted in the checkout first, atomically
-   * moves both dirs into `.trash/`, and lets the load-gated idle reaper trickle-unlink them without spiking IOPS. */
+  /** Removes released checkouts whose workspaces are archived or deleted, plus their isolated `/tmp/gitspace/<workspaceId>`
+   * scratch dir. Kills lingering processes rooted in the checkout first, atomically moves both dirs into `.trash/`, and
+   * lets the load-gated idle reaper trickle-unlink them without spiking IOPS. A checkout on disk the journal does not
+   * know stays, whatever `forceRetireArchived` says: nothing records what of it reached the cloud. It is only logged. */
   const retireCheckouts = coalesced(async () => {
     const newest = new Map<string, LocalAttachment>();
     const live = new Set<string>();
@@ -921,7 +922,7 @@ export async function createMachineExecutor(options: {
         candidates.set(root, { projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, rootPath: root, local });
       }
     }
-    // Also discover orphaned checkouts on disk that are no longer in the journal (e.g. from older daemon generations).
+    // Checkouts on disk the journal does not know (e.g. from older daemon generations), so the archived ones are logged.
     for (const disk of await discoverDiskCheckouts(spacesRoot)) {
       if (candidates.has(disk.rootPath) || live.has(disk.rootPath) || lanes.has(disk.rootPath)) continue;
       if (now - (retireAskedAt.get(disk.rootPath) ?? 0) < RETIRE_RECHECK_MS) continue;
@@ -936,13 +937,17 @@ export async function createMachineExecutor(options: {
     for (const item of held) {
       if (!retired.includes(item.workspaceId)) continue;
       const root = item.rootPath;
+      if (!item.local) {
+        console.warn('[runtime-retire]', `kept ${root}: its workspace is archived or deleted, but this machine has no record of what in it reached the cloud. Delete it yourself once you need nothing in it`);
+        continue;
+      }
       // Always enforce the mount-boundary guard unconditionally (even when forceRetireArchived is true).
       const [ownStat, parentStat] = await Promise.all([stat(root), stat(dirname(root))]).catch(() => [null, null] as const);
       if (ownStat && parentStat && ownStat.dev !== parentStat.dev) {
         console.warn('[runtime-retire]', `kept ${root}: it is a mounted filesystem`);
         continue;
       }
-      if (!forceRetireArchived && item.local) {
+      if (!forceRetireArchived) {
         const reason = await keepReason(item.local).catch((error: unknown) => `it could not be checked: ${message(error)}`);
         if (reason) { console.warn('[runtime-retire]', `kept ${root}: ${reason}`); continue; }
       }
