@@ -6,6 +6,7 @@ import type {
   TranscriptRow,
 } from '@gitspace/blocks';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePaneActive } from './pane.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import type { SavedCopy } from './first-paint-cache.js';
 import {
@@ -22,6 +23,9 @@ export interface TranscriptHistorySource {
   key: string;
   /** Invalidations coalesce without starving a page already in flight. */
   revision: unknown;
+  /** Follows `revision` while the view's pane is hidden too, so the rows are current when it shows; else it catches up
+   * then. */
+  whileHidden?: true;
   page(request: TranscriptPageRequest, signal: AbortSignal): Promise<TranscriptPage>;
   content(request: TranscriptContentRequest, signal: AbortSignal): Promise<TranscriptContentPage>;
   /** This browser's saved copy: shown until the first page answers, then replaced by pages and kept current. */
@@ -112,8 +116,11 @@ export function useTranscriptHistory(source: TranscriptHistorySource | null, ini
   const jumpToRow = useCallback((id: string) => {
     if (session.current?.identity === identity) session.current.navigate({ rowId: id });
   }, [identity]);
+  // The view's own effects run before this hook's: a link followed on the first render waits for the session to start.
+  const waitingJump = useRef<{ identity: HistorySession['identity']; ordinal: number } | null>(null);
   const jumpToOrdinal = useCallback((ordinal: number) => {
     if (session.current?.identity === identity) session.current.navigate({ ordinal });
+    else waitingJump.current = { identity, ordinal };
   }, [identity]);
   const setViewport = useCallback((firstId: string | null, lastId: string | null, following: boolean) => {
     if (session.current?.identity === identity) session.current.setViewport(firstId, lastId, following);
@@ -337,7 +344,10 @@ export function useTranscriptHistory(source: TranscriptHistorySource | null, ini
       },
     };
     session.current = currentSession;
-    invalidate();
+    const waiting = waitingJump.current;
+    waitingJump.current = null;
+    if (waiting?.identity === identity) navigate({ ordinal: waiting.ordinal });
+    else invalidate();
     if (!savedCache) void sourceRef.current.saved?.load().then((copy) => { if (active && copy) setLoadedCopy({ identity, saved: copy }); });
     return () => {
       active = false;
@@ -351,12 +361,14 @@ export function useTranscriptHistory(source: TranscriptHistorySource | null, ini
   }, [identity, restored]);
 
   const revision = source?.revision;
+  const watching = usePaneActive() || source?.whileHidden === true;
   const previousRevision = useRef({ identity, revision });
   useEffect(() => {
+    if (!watching) return;
     const previous = previousRevision.current;
     previousRevision.current = { identity, revision };
     if (previous.identity === identity && !Object.is(previous.revision, revision) && session.current?.identity === identity) session.current.activity();
-  }, [identity, revision]);
+  }, [identity, revision, watching]);
 
   // Hide a replaced source synchronously, before cleanup or late completions.
   const current = state.identity === identity ? state : { cache: restored ?? EMPTY_TRANSCRIPT_CACHE, navigation: null, loading: source !== null, hasSnapshot: false, error: null, saved: restored !== null };

@@ -5,7 +5,7 @@ import { Badge, Button, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, Tooltip, Th
 import { browserCaptureFolder, type EvidenceReference, type InspectorOverview, type JournalEntryView, type RepositoryDiffView, type RepositoryFileView, type RepositoryMode, type RepositoryTreeEntry, type ReviewThreadView, type SessionUsageReport, type ServiceView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { AlertCircle, Archive, ArrowLeft, Expand06, File02, FileCode02, Globe01, Minimize02, Tool02, XClose } from '@untitledui/icons';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CommentAnchor } from '@gitspace/protocol-runtime/comments';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { EmptyState, type AgentScopeView, type WorkspaceView } from '../GitSpaceShell.js';
@@ -35,6 +35,7 @@ import { ChangeGuideSurface } from './ChangeGuideSurface.js';
 import { JournalSurface } from './JournalSurface.js';
 import { OpenFilesLayout, OpenFilesStrip, closeInStrip, fromRepository, openInStrip, type InspectorOpenDocument, type OpenFiles } from './OpenFiles.js';
 import { entitySection } from '../comments/document-notes.js';
+import { usePaneActive, usePaneRoot } from '../pane.js';
 
 export type InspectorPermanentView = 'overview' | 'environment' | 'browser' | 'goal' | 'agents' | 'subagents' | 'files' | 'artifacts' | 'services' | 'mail' | 'issues' | 'usage' | 'guide' | 'journal';
 export interface InspectorUsageState {
@@ -126,6 +127,8 @@ export interface InspectorProps {
   onSubmitHumanJudgment?(criterionId: string, verdict: 'pass' | 'fail', summary: string): Promise<void>;
   /** A person accepts or reopens a goal requirement; absent without a goal. */
   onSetRequirementAcceptance?(requirementId: string, accepted: boolean): Promise<void>;
+  /** The conversation the Inspector is beside; the Goal tab shows and approves its plan only. */
+  conversationId?: string;
   /** The conversation's session controls; the Goal tab shows their plan and where the todo list is. */
   controls?: SessionControlView;
   /** The project's automations and this workspace's exceptions, for the Goal tab. */
@@ -179,10 +182,11 @@ function collectEvidence(overview: InspectorOverview, entries: readonly JournalE
 /** The scripts waiting for approval, as one line above the tabs. Review shows the first one's approval card: the one
  * under its submit call when the conversation has it on screen, else its approval page. */
 function WaitingScripts({ scripts }: { scripts: NonNullable<InspectorProps['waitingScripts']> }) {
+  const root = usePaneRoot();
   const [first] = scripts;
   if (!first) return null;
   const review = (): void => {
-    const card = document.querySelector(`[data-script-card="${CSS.escape(first.scriptId)}"][data-script-version="${first.n}"]`);
+    const card = root().querySelector(`[data-script-card="${CSS.escape(first.scriptId)}"][data-script-version="${first.n}"]`);
     if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     else window.location.assign(scriptApprovalUrl(first.scriptId, first.n));
   };
@@ -197,6 +201,7 @@ export function Inspector(props: InspectorProps) {
   const layout = useContext(InspectorLayout);
   const full = layout?.full ?? false;
   const onFull = layout?.onFull;
+  const tabs = useId();
   const [view, setView] = useState<InspectorPermanentView>(props.initialView ?? 'goal');
   const [agentSetupDirty, setAgentSetupDirty] = useState(false);
   useEffect(() => { if (props.initialView) setView(props.initialView); }, [props.initialView]);
@@ -231,8 +236,9 @@ export function Inspector(props: InspectorProps) {
     setArtifactErrors({});
   }, [props.overview.spaceId]);
   // Escape returns from full width, unless a dialog, menu or list that handles Escape itself has focus.
+  const active = usePaneActive();
   useEffect(() => {
-    if (!full || !onFull) return;
+    if (!full || !onFull || !active) return;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
@@ -240,7 +246,7 @@ export function Inspector(props: InspectorProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [full, onFull]);
+  }, [full, onFull, active]);
   // The tab strip scrolls; keep the selected tab in view when a link elsewhere selects it.
   useEffect(() => { tabStrip.current?.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [view]);
   const evidence = useMemo(() => collectEvidence(props.overview, props.journalEntries), [props.journalEntries, props.overview]);
@@ -440,6 +446,7 @@ export function Inspector(props: InspectorProps) {
     if (!product || !record) return <GoalSurface
       overview={props.overview}
       scope={props.scope}
+      conversationId={props.conversationId}
       controls={props.controls}
       journalEntries={props.journalEntries}
       threads={props.threads}
@@ -549,14 +556,14 @@ export function Inspector(props: InspectorProps) {
     if (kept && tab.id !== view && !opened.has(tab.id)) return null;
     const content = renderSurface(tab.id);
     return kept
-      ? <div role="tabpanel" id={`inspectorTabs-panel-${index}`} aria-labelledby={`inspectorTabs-tab-${index}`} hidden={view !== tab.id} className={view === tab.id ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} key={tab.id}>{content}</div>
-      : <TabsSubtlePanel idPrefix="inspectorTabs" index={index} selectedIndex={tabIndex} className="flex min-h-0 flex-1 flex-col" key={tab.id}>{content}</TabsSubtlePanel>;
+      ? <div role="tabpanel" id={`${tabs}-panel-${index}`} aria-labelledby={`${tabs}-tab-${index}`} hidden={view !== tab.id} className={view === tab.id ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} key={tab.id}>{content}</div>
+      : <TabsSubtlePanel idPrefix={tabs} index={index} selectedIndex={tabIndex} className="flex min-h-0 flex-1 flex-col" key={tab.id}>{content}</TabsSubtlePanel>;
   });
   return <ResourceNavigation.Provider value={openResource}><RuntimeAvailability.Provider value={runtimeAvailable}><div className={`flex h-full min-h-0 flex-col ${full ? 'bg-background' : 'bg-surface-2'}`} aria-label="Workspace Inspector" data-inspector-layout={full ? 'full' : 'side'}>
     {!runtimeAvailable ? <p className="px-4 pt-3 text-caption text-muted-foreground">Cloud Inspector · Saved records. Live files, processes, terminals, and services are unavailable.</p> : null}
     {props.waitingScripts?.length ? <WaitingScripts scripts={props.waitingScripts} /> : null}
     <div ref={tabStrip} className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-2">
-      <TabsSubtle idPrefix="inspectorTabs" size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = visibleTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
+      <TabsSubtle idPrefix={tabs} size="compact" className="min-w-0 flex-1 overflow-x-auto" selectedIndex={tabIndex} onSelect={(index) => { const tab = visibleTabs[index]; if (tab) selectSurface(tab.id); }} aria-label="Inspector views">
         {visibleTabs.map((tab, index) => !runtimeAvailable && runtimeViews[tab.id]
           ? <Tooltip content={openWorkspaceFirst} key={tab.id}><span><Button variant="ghost" size="compact" role="tab" aria-selected={false} disabled>{tab.label}</Button></span></Tooltip>
           : <TabsSubtleItem index={index} label={counts[tab.id] === undefined ? tab.label : `${tab.label} · ${counts[tab.id]}`} key={tab.id} />)}
@@ -567,7 +574,7 @@ export function Inspector(props: InspectorProps) {
       {props.onClose && !full ? <Button variant="ghost" size="icon-compact" type="button" aria-label="Close Inspector" onClick={() => { if (!agentSetupDirty || window.confirm('Close Inspector and discard unsaved agent definition edits?')) props.onClose?.(); }}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </div>
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
-      <div role="tabpanel" id={`inspectorTabs-panel-${visibleAgentSetupTabIndex}`} aria-labelledby={`inspectorTabs-tab-${visibleAgentSetupTabIndex}`} hidden={view !== 'agents'} className={view === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+      <div role="tabpanel" id={`${tabs}-panel-${visibleAgentSetupTabIndex}`} aria-labelledby={`${tabs}-tab-${visibleAgentSetupTabIndex}`} hidden={view !== 'agents'} className={view === 'agents' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
         {runtimeAvailable ? <AgentSetupView key={props.agentSetup.sessionId} state={props.agentSetup} onDirtyChange={setAgentSetupDirty} /> : <Padded><EmptyState title="Live workspace unavailable" description={openWorkspaceFirst} /></Padded>}
       </div>
       {view !== 'agents' ? body : null}

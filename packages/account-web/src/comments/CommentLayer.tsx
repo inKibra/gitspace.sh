@@ -28,6 +28,7 @@ import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { EntityBlocks } from '../blocks/BlockDocument.js';
 import { CommentLayer, DocumentComments, DocumentNavigation, type CommentLayerValue, type CommentNote, type CommentScopeValue, type DocumentNote } from './context.js';
 import { WorkspaceNotes } from '../notes-context.js';
+import { usePaneActive, usePaneRoot } from '../pane.js';
 
 /** Whether turn `turnId` is in the comment window, which starts at turn `windowStart` (the snapshot's
  * `gitspace.comments`, null before the first message) and runs through every later turn. A turn id ends in the
@@ -346,9 +347,9 @@ export function locateAnchor(root: ParentNode, anchor: CommentAnchor): { element
   return { element: whole ?? element, range: whole ? null : range, whole };
 }
 
-/** Scrolls the page to what a comment is about, when it is drawn. */
-export function showAnchor(anchor: CommentAnchor): void {
-  const found = locateAnchor(document, anchor);
+/** Scrolls to what a comment is about, when it is drawn within `root`. */
+export function showAnchor(anchor: CommentAnchor, root: ParentNode): void {
+  const found = locateAnchor(root, anchor);
   (found?.whole ?? found?.range?.startContainer.parentElement ?? found?.element)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -360,17 +361,20 @@ const NAVIGATION_FRAMES = 90;
  * (DriveDocument). */
 export function useShowAnchor(): (anchor: CommentAnchor) => void {
   const navigate = useContext(DocumentNavigation);
+  const root = usePaneRoot();
   return useCallback((anchor: CommentAnchor) => {
-    if (anchor.document.kind === 'turn' || !navigate) { showAnchor(anchor); return; }
+    if (anchor.document.kind === 'turn' || !navigate) { showAnchor(anchor, root()); return; }
     navigate(anchor);
     if (anchor.document.kind === 'drive') return;
     let frames = 0;
     const scroll = (): void => {
-      if (locateAnchor(document, anchor)) showAnchor(anchor);
+      // The Inspector's own copy: the chat can show the same guide.
+      const inspector = root().querySelector('.inspector-pane');
+      if (inspector && locateAnchor(inspector, anchor)) showAnchor(anchor, inspector);
       else if (frames++ < NAVIGATION_FRAMES) requestAnimationFrame(scroll);
     };
     requestAnimationFrame(scroll);
-  }, [navigate]);
+  }, [navigate, root]);
 }
 
 /** The comments here: a block's (`block`), an item's of it (`path`), or a tool call's (`call`); in a Goal, Guide or
@@ -421,6 +425,7 @@ function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | nu
   const shape = useShape();
   const host = useContext(CommentEditorHost);
   const noting = useContext(CommentLayer)?.mode === 'note';
+  const active = usePaneActive();
   const [draft, setDraft] = useState('');
   const [state, setState] = useState<{ saving: boolean; error: string | null }>({ saving: false, error: null });
   const box = useRef<HTMLTextAreaElement>(null);
@@ -432,7 +437,7 @@ function NoteEditor({ quote, label, at, onSave, onCancel }: { quote: string | nu
   };
   return createPortal(<div role="dialog" aria-label={`${noting ? 'Note' : 'Comment'} on ${label}`} data-comment-editor=""
     className={`${shape.container} z-50 flex flex-col gap-2 border border-border bg-background p-2.5 text-left shadow-lg ${host ? 'w-full' : 'w-80 max-w-[calc(100vw-2rem)]'}`}
-    style={host ? undefined : editorStyle(at)}
+    style={host ? undefined : active ? editorStyle(at) : { display: 'none' }}
     onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape') onCancel(); if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) save(); }}
     onClick={(event) => event.stopPropagation()}>
     <span className="flex items-center gap-1.5 text-caption font-medium text-muted-foreground"><Annotation width={13} height={13} />{label}</span>
@@ -717,10 +722,12 @@ export function SelectionComments({ className = '', children }: { className?: st
   const [selection, setSelection] = useState<Selected | null>(null);
   const [hint, setHint] = useState<DOMRect | null>(null);
   const [editing, setEditing] = useState<{ selected: Selected; at: EditorAt } | null>(null);
-  // The listeners read the latest scope; they are attached once.
+  // The listeners read the latest scope; they are attached once, while the pane is on screen.
   const latest = useRef(scope);
   latest.current = scope;
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     let pointerDown = false;
     const update = (): void => {
       const element = container.current;
@@ -764,7 +771,7 @@ export function SelectionComments({ className = '', children }: { className?: st
       document.removeEventListener('pointerdown', down, true);
       document.removeEventListener('pointerup', up, true);
     };
-  }, []);
+  }, [active]);
   if (!layer || !scope) return <>{children}</>;
   const box = container.current?.getBoundingClientRect();
   return <div ref={container} className={`relative min-w-0 ${className}`}>

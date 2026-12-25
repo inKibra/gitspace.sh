@@ -1,6 +1,6 @@
 import { Button, Elevated, InputField, InputGroup, ScrollArea, TabsSubtle, TabsSubtleItem, TabsSubtlePanel, useIcons, useShape } from '@gitspace/ui';
 import { XClose } from '@untitledui/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { SessionHistoryEntry, SessionHistoryPage, SessionHistoryPageRequest } from '@gitspace/protocol-agent';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
@@ -45,6 +45,7 @@ function EntryRow({ entry, selected, disabled, onInspect, onBranches }: {
 
 export function SessionTreeExplorer({ historyAnchorId, onNavigate, onClose, onReadHistory }: SessionTreeExplorerProps) {
   const shape = useShape();
+  const tabs = useId();
   const [tab, setTab] = useState(0);
   const [filter, setFilter] = useState('');
   // Capture the opening leaf. Live controls must not move an inspected window.
@@ -122,7 +123,7 @@ export function SessionTreeExplorer({ historyAnchorId, onNavigate, onClose, onRe
   </ScrollArea>;
   return <Elevated offset={1} className={`${shape.container} flex max-h-[min(70vh,38rem)] flex-col gap-2 p-2`}>
     <div className="flex shrink-0 items-center gap-1">
-      <TabsSubtle idPrefix="session-tree" selectedIndex={tab} onSelect={setTab} className="min-w-0 flex-1">
+      <TabsSubtle idPrefix={tabs} selectedIndex={tab} onSelect={setTab} className="min-w-0 flex-1">
         <TabsSubtleItem index={0} label="Tree" />
         <TabsSubtleItem index={1} label="History" />
       </TabsSubtle>
@@ -130,8 +131,8 @@ export function SessionTreeExplorer({ historyAnchorId, onNavigate, onClose, onRe
       <Button variant="ghost" size="icon-compact" className="min-h-10 min-w-10" aria-label="Close session history" onClick={onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button>
     </div>
     <p className="px-2 text-caption text-muted-foreground">{branches ? (request.anchorId === null ? 'Root branches · choose one to inspect' : 'Branch choices · choose one to inspect') : 'Browsing a history window · select an entry to inspect'}</p>
-    <TabsSubtlePanel idPrefix="session-tree" index={0} selectedIndex={tab} className={`${tab === 0 ? 'flex' : 'hidden'} min-h-0 flex-col overflow-hidden`}>{tab === 0 ? rows : null}</TabsSubtlePanel>
-    <TabsSubtlePanel idPrefix="session-tree" index={1} selectedIndex={tab} className={`${tab === 1 ? 'flex' : 'hidden'} min-h-0 flex-col overflow-hidden`}>
+    <TabsSubtlePanel idPrefix={tabs} index={0} selectedIndex={tab} className={`${tab === 0 ? 'flex' : 'hidden'} min-h-0 flex-col overflow-hidden`}>{tab === 0 ? rows : null}</TabsSubtlePanel>
+    <TabsSubtlePanel idPrefix={tabs} index={1} selectedIndex={tab} className={`${tab === 1 ? 'flex' : 'hidden'} min-h-0 flex-col overflow-hidden`}>
       <div className="flex min-h-0 flex-1 flex-col gap-2">
         <InputGroup size="compact"><InputField index={0} label="Filter prompts in this window" labelHidden value={filter} onChange={text => setFilter(text.slice(0, 512))} placeholder="Filter prompts in this window…" /></InputGroup>
         <p className="px-2 text-caption text-muted-foreground">Only loaded prompts are filtered, not the full session.</p>

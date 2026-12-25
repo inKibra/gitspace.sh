@@ -8,7 +8,7 @@ import {
   Camera01, ChevronRight, Copy01, DotsVertical, Download01, File02, FileCode02, Folder, Grid01, Image01, List, MusicNote01, SearchMd, Trash01,
   Upload01, VideoRecorder, XClose,
 } from '@untitledui/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -230,6 +230,7 @@ export function DriveSurface({ drive, references, uploads, uploadDisabledReason,
 }) {
   const shape = useShape();
   const roots: readonly ('workspace' | 'base')[] = drive.own === 'workspace' ? ['workspace', 'base'] : ['base'];
+  const tabs = useId();
   const [root, setRoot] = useState<'workspace' | 'base'>(drive.own);
   const [folder, setFolder] = useState('');
   const [query, setQuery] = useState('');
@@ -307,7 +308,7 @@ export function DriveSurface({ drive, references, uploads, uploadDisabledReason,
   >
     <div className="flex shrink-0 flex-col gap-2 px-3 pb-2 pt-2">
       <div className="flex items-center gap-2">
-        <TabsSubtle size="compact" className="min-w-0 flex-1" selectedIndex={roots.indexOf(root)} onSelect={(index) => switchRoot(roots[index] ?? drive.own)} idPrefix="drive-root" aria-label="Drive">
+        <TabsSubtle size="compact" className="min-w-0 flex-1" selectedIndex={roots.indexOf(root)} onSelect={(index) => switchRoot(roots[index] ?? drive.own)} idPrefix={tabs} aria-label="Drive">
           {roots.map((id, index) => <TabsSubtleItem key={id} index={index} label={id === 'base' ? 'Project drive' : 'This workspace'} />)}
         </TabsSubtle>
         {writable ? null : <Tooltip content="The project drive is changed from the project page" side="bottom"><span><Badge size="compact" color="gray">Read only</Badge></span></Tooltip>}

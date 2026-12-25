@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, browserEverythingLabel, type BrowserPower, type RuntimeBrowserOverview } from '@gitspace/protocol-runtime';
 import { Badge, Button, Switch } from '@gitspace/ui';
+import { usePaneActive } from './pane.js';
 
 type Chrome = RuntimeBrowserOverview['chromes'][number];
 
@@ -39,8 +40,10 @@ function EverythingLeft({ expiresAt, onExpire, children }: { expiresAt: string; 
   const [now, setNow] = useState(Date.now);
   const expire = useRef(onExpire);
   expire.current = onExpire;
+  const active = usePaneActive();
   // The label rounds up to the minute, so it changes exactly when the time left crosses a whole minute.
   useEffect(() => {
+    if (!active) return;
     const end = Date.parse(expiresAt);
     let timer = 0;
     const redraw = () => {
@@ -50,11 +53,12 @@ function EverythingLeft({ expiresAt, onExpire, children }: { expiresAt: string; 
     };
     redraw();
     return () => window.clearTimeout(timer);
-  }, [expiresAt]);
+  }, [expiresAt, active]);
   useEffect(() => {
+    if (!active) return;
     const timer = setTimeout(() => expire.current(), Math.max(0, Date.parse(expiresAt) - Date.now()));
     return () => clearTimeout(timer);
-  }, [expiresAt]);
+  }, [expiresAt, active]);
   return <section aria-label="Everything" className="flex flex-wrap items-center gap-2 rounded-lg border border-[#f59e0b]/50 bg-[#f59e0b]/10 px-2.5 py-2">
     <span className="text-body font-medium tabular-nums">{browserEverythingLabel(expiresAt, now)}</span>
     <span className="min-w-0 flex-1 text-caption text-muted-foreground">The main agent can open any web page in this group and use every power.</span>

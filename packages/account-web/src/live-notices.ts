@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { liveKeyId, liveKeySchema, MAX_LIVE_SUBSCRIPTIONS, type LiveKey, type LiveNotice } from '@gitspace/protocol/live-notice';
 import type { StreamEvent } from '@gitspace/protocol-sync';
+import { usePaneActive, usePaneReturn } from './pane.js';
 import type { SynchronizationSource } from './synchronization.js';
 
 /** `null`: the socket (re)opened, so notices sent while it was down are lost and every watcher refetches.
@@ -127,11 +128,26 @@ export function liveState<T>(resource: string, keys: readonly LiveKey[], read: (
   };
 }
 
-/** A count of `key`'s notices (and socket reopens) since mount; `null` until the first. A null key watches nothing. */
+/** A count of `key`'s notices (and socket reopens) since mount; `null` until the first. A null key watches nothing. While
+ * the view's pane is hidden the count stands still, then moves once for everything that came. */
 export function useLiveChanges(key: LiveKey | null, notices: LiveNotices = liveNotices): number | null {
   const [count, setCount] = useState<number | null>(null);
   const id = key ? liveKeyId(key) : null;
-  useEffect(() => key ? notices.watch(key, () => setCount(previous => (previous ?? 0) + 1)) : undefined, [id, notices]);
+  const active = useRef(true);
+  active.current = usePaneActive();
+  const missed = useRef(false);
+  useEffect(() => {
+    missed.current = false;
+    return key ? notices.watch(key, () => {
+      if (active.current) setCount(previous => (previous ?? 0) + 1);
+      else missed.current = true;
+    }) : undefined;
+  }, [id, notices]);
+  usePaneReturn(() => {
+    if (!missed.current) return;
+    missed.current = false;
+    setCount(previous => (previous ?? 0) + 1);
+  });
   return count;
 }
 

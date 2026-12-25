@@ -12,6 +12,7 @@ import { Renderer } from '@json-render/react';
 import { ChevronLeft, ChevronRight, Maximize01, PauseCircle, Play, PlayCircle, VolumeMax, VolumeX } from '@untitledui/icons';
 import { useContext, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import type { z } from 'zod';
+import { usePaneActive } from '../pane.js';
 import { SpeechContext } from '../speech.js';
 import { renderRichInlineCode } from '../GitSpaceMarkdownRenderer.js';
 import { BlockRendering, DocumentRefs, SequenceFrame, SequenceStart, conforms } from './BlockDocument.js';
@@ -113,6 +114,8 @@ function SequencePlayer({ title, frames, large, startAt, autoPlay, onExpand }: S
   useEffect(() => {
     if (playing) window.dispatchEvent(new CustomEvent(PLAY_EVENT, { detail: player }));
   }, [playing, player]);
+  const active = usePaneActive();
+  useEffect(() => { if (!active) setPlaying(false); }, [active]);
 
   // One frame of playback: speak its line (or show it its reading time) and its hold, then move on. Every path ends in a
   // timer, so a playing frame always moves on.

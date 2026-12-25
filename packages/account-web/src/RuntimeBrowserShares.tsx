@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { BROWSER_SHARE_EXPIRIES_MINUTES, RuntimeBrowserShareExpirySchema, type RuntimeBrowserShare } from '@gitspace/protocol-runtime';
 import { Badge, Button, useShape } from '@gitspace/ui';
 import { Link01 } from '@untitledui/icons';
+import { useNow } from './pane.js';
 
 export type BrowserShareExpiry = (typeof BROWSER_SHARE_EXPIRIES_MINUTES)[number];
 export type BrowserShareOptions = { comment: boolean; expiresInMinutes: BrowserShareExpiry };
@@ -29,11 +30,7 @@ export function CopyLink({ link, label }: { link: string; label: string }) {
 
 /** `2 h 15 min left` until `expiresAt`, rounded up to the minute and ticking. */
 export function TimeLeft({ expiresAt }: { expiresAt: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 15_000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(15_000);
   const minutes = Math.ceil((Date.parse(expiresAt) - now) / 60_000);
   if (minutes <= 0) return <>Ending now</>;
   const hours = Math.floor(minutes / 60);

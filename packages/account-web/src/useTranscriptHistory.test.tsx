@@ -547,6 +547,16 @@ it('paints the saved transcript on a reload before its first page answers, and s
   expect(savedMark()).not.toContain('Showing the copy saved in this browser');
 });
 
+it('reads the message a link names first when the saved transcript is on screen from the first render', async () => {
+  const { source, requests } = sourceFor('workspace-a', controlledPage(page([row(1), row(2)])));
+  const { copy } = savedCopyOf({ generation: 'generation-a', revision: 3, rows: [row(2), row(3)], hasBefore: true, hasAfter: false, total: 3 });
+  window.history.replaceState(null, '', '/?entry=1');
+  try {
+    await act(() => root.render(<Probe source={{ ...source, saved: copy }} shell />));
+  } finally { window.history.replaceState(null, '', '/'); }
+  expect(requests).toEqual([{ generation: 'generation-a', before: null, after: null, around: 'ordinal:1', aroundOrdinal: 1 }]);
+});
+
 it('replaces saved rows with the server’s in place, without duplicates, and saves the new window', async () => {
   const live = controlledPage(page([row(2), row(3, 'Edited 3'), row(4), row(5)], { revision: 7, hasBefore: true, total: 5 }));
   const { source } = sourceFor('workspace-a', live);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ChatterFileAction, ChatterPost, ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { projectLiveKey } from '@gitspace/protocol/live-notice';
 import { liveTicks } from '../live-notices.js';
+import { usePaneActive } from '../pane.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 
@@ -23,10 +24,11 @@ export function useWorkspaceIssues(projectId: string, workspaceId: string) {
     setError(null);
   }, [projectId, workspaceId]);
 
+  useEffect(() => { setIssues(null); setError(null); }, [projectId, workspaceId]);
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
-    setIssues(null);
-    setError(null);
     void (async () => {
       try {
         for await (const _tick of liveTicks([projectLiveKey(projectId, 'chatter')], controller.signal, undefined, () => ISSUES_FALLBACK_MS)) {
@@ -36,7 +38,7 @@ export function useWorkspaceIssues(projectId: string, workspaceId: string) {
       } catch (cause) { if (!controller.signal.aborted) setError(rpcErrorMessage(cause, 'Read the workspace\'s issues')); }
     })();
     return () => controller.abort();
-  }, [projectId, read]);
+  }, [projectId, read, active]);
 
   /** Resolves, dismisses, reopens or merges a topic; throws why not. */
   const act = useCallback(async (key: string, action: ChatterTopicAction) => {

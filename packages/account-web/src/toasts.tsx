@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useId, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { Button } from '@gitspace/ui';
 import { XClose } from '@untitledui/icons';
+import { usePaneActive } from './pane.js';
 
 /** The one way the main panel's chrome reports a notice, warning or error: a dismissable toast at the top of the app.
  * Toasts float over the page and never move its layout. */
@@ -27,7 +28,8 @@ export const TOAST_VISIBLE = 3;
 /** The workspace status dot's blue, orange and red. */
 const TONE_COLOR: Record<ToastTone, string> = { info: '#3b82f6', warning: '#f97316', error: '#ef4444' };
 
-interface Entry { owner: string; toast: Toast; seq: number; timer: number | null }
+/** `shown`: false while the pane reporting it is hidden, which shows no toast. */
+interface Entry { owner: string; toast: Toast; seq: number; timer: number | null; shown: boolean }
 
 class ToastStore {
   private readonly owned = new Map<string, Map<string, Entry>>();
@@ -43,15 +45,19 @@ class ToastStore {
 
   readonly current = (): readonly Entry[] => this.shown;
 
-  /** Replaces what `owner` reports: new keys open, kept keys update in place, missing keys close. */
-  sync(owner: string, toasts: readonly Toast[]): void {
+  /** Replaces what `owner` reports: new keys open, kept keys update in place, missing keys close. While the owner is not
+   * `shown` its toasts wait: nothing appears, an event's time does not run, and a dismissal is kept. */
+  sync(owner: string, toasts: readonly Toast[], shown: boolean): void {
     const before = this.owned.get(owner) ?? new Map<string, Entry>();
     const after = new Map<string, Entry>();
     for (const toast of toasts) {
-      const kept = before.get(toast.key);
-      if (kept) { kept.toast = toast; after.set(toast.key, kept); continue; }
-      const entry: Entry = { owner, toast, seq: ++this.seq, timer: null };
-      if (!toast.persistent) entry.timer = window.setTimeout(() => this.dismiss(toast.key), TOAST_HIDE_MS);
+      const entry = before.get(toast.key) ?? { owner, toast, seq: ++this.seq, timer: null, shown };
+      entry.toast = toast;
+      entry.shown = shown;
+      if (!shown && entry.timer !== null) {
+        window.clearTimeout(entry.timer);
+        entry.timer = null;
+      } else if (shown && !toast.persistent && entry.timer === null) entry.timer = window.setTimeout(() => this.dismiss(toast.key), TOAST_HIDE_MS);
       after.set(toast.key, entry);
     }
     if (after.size) this.owned.set(owner, after);
@@ -83,7 +89,7 @@ class ToastStore {
   private publish(): void {
     const seen = new Set<string>();
     this.shown = [...this.owned.values()].flatMap((entries) => [...entries.values()])
-      .filter((entry) => !this.dismissed.has(entry.toast.key))
+      .filter((entry) => entry.shown && !this.dismissed.has(entry.toast.key))
       .sort((left, right) => right.seq - left.seq)
       .filter((entry) => {
         if (seen.has(entry.toast.key)) return false;
@@ -105,12 +111,14 @@ export function Toasts({ children }: { children: ReactNode }): ReactElement {
   return <ToastContext.Provider value={store}>{children}<ToastStack store={store} /></ToastContext.Provider>;
 }
 
-/** Reports the caller's current conditions as toasts. Pass `null` for a condition that does not hold. */
+/** Reports the caller's current conditions as toasts, shown while its pane is on screen. Pass `null` for a condition
+ * that does not hold. */
 export function useToasts(toasts: readonly (Toast | null)[]): void {
   const store = useContext(ToastContext);
   if (!store) throw new Error('useToasts needs a <Toasts> provider above it.');
   const owner = useId();
-  useEffect(() => { store.sync(owner, toasts.filter((toast): toast is Toast => toast !== null)); });
+  const shown = usePaneActive();
+  useEffect(() => { store.sync(owner, toasts.filter((toast): toast is Toast => toast !== null), shown); });
   useEffect(() => () => store.drop(owner), [store, owner]);
 }
 

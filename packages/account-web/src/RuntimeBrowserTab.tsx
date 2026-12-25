@@ -14,6 +14,7 @@ import { BrowserShares, ShareTab, type BrowserShareOptions } from './RuntimeBrow
 import { ChromePowerBadges, ChromePowers } from './RuntimeBrowserPowers.js';
 import type { ThreadActions } from './comment-threads.js';
 import { useLiveChanges } from './live-notices.js';
+import { useNow, usePaneActive, usePaneReturn } from './pane.js';
 import { browserPluginsUrl, navigateProductUrl } from './routes.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
@@ -63,15 +64,18 @@ const StopGlyph = glyph(StopCircle);
  * in Chrome's tab strip. */
 const GROUP_COLORS: Record<RuntimeBrowserGroupColor, string> = { grey: '#5f6368', blue: '#1a73e8', red: '#d93025', yellow: '#f9ab00', green: '#188038', pink: '#d01884', purple: '#a142f4', cyan: '#007b83', orange: '#fa903e' };
 
-/** Runs `tick` every `ms` while the page is visible, the way the Browser tab, its previews and the Browsers page
- * refresh. */
+/** Runs `tick` every `ms` while the page is visible and the view on screen, the way the Browser tab, its previews and
+ * the Browsers page refresh; and at once when a hidden pane shows again. */
 export function useVisibleInterval(tick: () => void, ms: number) {
   const latest = useRef(tick);
   latest.current = tick;
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') latest.current(); }, ms);
     return () => clearInterval(timer);
-  }, [ms]);
+  }, [ms, active]);
+  usePaneReturn(() => latest.current());
 }
 
 /** Reads the workspace's browsers once when mounted; the Browser tab reads them again while it shows. */
@@ -440,11 +444,7 @@ function useTabPreview(groupId: string, targetId: string, request: Request, ms: 
 
 /** How long ago a preview was taken, ticking every second. */
 function PreviewAge({ capturedAt }: { capturedAt: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   return <span className="absolute bottom-1 right-1.5 rounded bg-black/60 px-1 text-[10px] tabular-nums text-white">{age(now - Date.parse(capturedAt))}</span>;
 }
 

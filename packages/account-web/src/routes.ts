@@ -372,9 +372,13 @@ export function leaveProjectSettings(projectId: string): void {
   returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
 }
 
+/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture. */
+const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture'];
+
 /** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 function inspectionUrl(projectId: string, workspaceId: string | null): URL {
   const url = new URL(window.location.href);
+  for (const name of WORKSPACE_LINK_PARAMS) url.searchParams.delete(name);
   url.searchParams.set('project', projectId);
   if (workspaceId) url.searchParams.set('workspace', workspaceId);
   else url.searchParams.delete('workspace');

@@ -77,6 +77,7 @@ import { GhostDock } from './ghost/GhostWindow.js';
 import { composeInWorkspace, finishGhostRequest, summonGhost, useGhostRequest, useGhosts, type GhostSubject } from './ghost/ghost-store.js';
 import { QuestionCardsContext } from './QuestionCards.js';
 import { RemoteReachPanel, rememberGitHubInstall } from './GitHubAccess.js';
+import { useNow, usePaneActive, usePaneLink, usePaneReturn, usePaneRoot } from './pane.js';
 import { rpcClient } from './rpc-client.js';
 import { parseResourceUri } from '@gitspace/protocol/resource-uri';
 import { navigateProductUrl, selectInspection, settingsUrl, type SettingsPageId } from './routes.js';
@@ -417,11 +418,7 @@ function BranchLine({ branch }: { branch: string }) {
 
 /** The seconds until the agent's failed model request is tried again, counted down each second. */
 function RetryCountdown({ retry }: { retry: { at: string; error: string } }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   const seconds = Math.ceil((Date.parse(retry.at) - now) / 1000);
   return <>{seconds > 0 ? `Retrying in ${seconds} s` : 'Retrying now'} · the model request failed: {retry.error}</>;
 }
@@ -529,15 +526,16 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   const viewport = useRef<HTMLDivElement | null>(null);
   const composerOverlay = useRef<HTMLDivElement | null>(null);
   const [composerOverlayHeight, setComposerOverlayHeight] = useState(0);
+  const onScreen = usePaneActive();
   useLayoutEffect(() => {
     const element = composerOverlay.current;
-    if (!element) return;
+    if (!element || !onScreen) return;
     const measure = () => setComposerOverlayHeight(element.offsetHeight);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [onScreen]);
   const following = useRef(true);
   const touchStartTop = useRef<number | null>(null);
   const onTranscriptScroll = useCallback(() => {
@@ -935,6 +933,13 @@ function TerminalResizeHandle({ height, onHeight }: { height: number; onHeight: 
   }} />;
 }
 
+/** The Inspector's width this browser last chose. */
+function storedInspectorWidth(): number {
+  if (typeof window === 'undefined') return 560;
+  const stored = Number(window.localStorage.getItem('gitspace:inspector-width'));
+  return Number.isFinite(stored) && stored > 0 ? Math.min(1200, Math.max(300, stored)) : 560;
+}
+
 // ── Shell ──
 /** The shell brings its own toast area when it is rendered outside the app's. */
 export function GitSpaceShell(props: GitSpaceShellProps) {
@@ -946,25 +951,34 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const accountDirectory = useContext(AccountDirectoryContext);
   const openCreateWorkspace = useContext(OpenCreateWorkspaceContext);
   const beside = useContext(BoardBesideContext);
+  // The address bar's own requests: a capture (`?capture=<id>`, the extension's "Open in GitSpace") opens the Browser tab,
   // which plays it; one naming the Environment panel (`?panel=environment`, an MCP client's link to an approval waiting
   // there) opens its Environment tab.
-  const linked = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search);
-  const capturing = linked?.has('capture') ?? false;
-  const environmentLinked = linked?.get('panel') === 'environment';
-  const [inspectorOpen, setInspectorOpen] = useState(capturing || environmentLinked || defaultInspectorOpen);
+  const onScreen = usePaneActive();
+  const root = usePaneRoot();
+  const link = usePaneLink();
+  const linkedSection = link?.has('capture') ? 'browser' : link?.get('panel') === 'environment' ? 'environment' : undefined;
+  const [inspectorOpen, setInspectorOpen] = useState(linkedSection !== undefined || defaultInspectorOpen);
   /** The Inspector in the conversation's place, its tab strip on top; Escape or "Back to conversation" returns. */
   const [inspectorFull, setInspectorFull] = useState(false);
-  const [inspectorSection, setInspectorSection] = useState<'environment' | 'browser' | 'goal' | undefined>(capturing ? 'browser' : environmentLinked ? 'environment' : undefined);
+  const [inspectorSection, setInspectorSection] = useState<'environment' | 'browser' | 'goal' | undefined>(linkedSection);
   const openEnvironment = (): void => { setInspectorSection('environment'); setInspectorOpen(true); };
+  const shownSection = useRef(linkedSection);
+  useEffect(() => {
+    if (shownSection.current === linkedSection) return;
+    shownSection.current = linkedSection;
+    if (!linkedSection) return;
+    // Cleared for a frame first: the Inspector follows its initial view when it changes.
+    setInspectorSection(undefined);
+    setInspectorOpen(true);
+    requestAnimationFrame(() => setInspectorSection(linkedSection));
+  }, [linkedSection]);
   const [resourceRequest, setResourceRequest] = useState<{ spaceId: string; request: ResourceRequest } | null>(null);
   const [guideSection, setGuideSection] = useState<{ spaceId: string; entity: string; serial: number } | null>(null);
   const [driveFocus, setDriveFocus] = useState<{ spaceId: string; anchor: CommentAnchor; serial: number } | null>(null);
   const [outsideTranscript, setOutsideTranscript] = useState<{ spaceId: string; traceId: string; serial: number } | null>(null);
-  const [inspectorWidth, setInspectorWidth] = useState(() => {
-    if (typeof window === 'undefined') return 560;
-    const stored = Number(window.localStorage.getItem('gitspace:inspector-width'));
-    return Number.isFinite(stored) && stored > 0 ? Math.min(1200, Math.max(300, stored)) : 560;
-  });
+  const [inspectorWidth, setInspectorWidth] = useState(storedInspectorWidth);
+  usePaneReturn(() => setInspectorWidth(storedInspectorWidth()));
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [requestedTerminal, setRequestedTerminal] = useState<{ spaceId: string; name: string } | null>(null);
   const [terminalHeight, setTerminalHeight] = useState(300);
@@ -1078,7 +1092,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
   const ghostRequest = useGhostRequest(workspace.id, workspace.projectId);
   const transcriptReady = (transcript?.generation ?? null) !== null;
   useEffect(() => {
-    if (!ghostRequest) return;
+    if (!ghostRequest || !onScreen) return;
     if (ghostRequest.kind === 'entry') {
       if (!transcript || !transcriptReady) return;
       transcript.jumpToOrdinal(ghostRequest.ordinal);
@@ -1093,41 +1107,44 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     } else {
       if (!draft) return;
       draft.onChange(draft.text.trim() ? `${draft.text.trimEnd()}\n\n${ghostRequest.text}` : ghostRequest.text);
-      const composer = document.querySelector<HTMLElement>('[data-slot="input-message"]');
+      const composer = root().querySelector<HTMLElement>('[data-slot="input-message"]');
       composer?.querySelector('textarea')?.focus();
       composer?.classList.add('ghost-composer-flash');
       window.setTimeout(() => composer?.classList.remove('ghost-composer-flash'), 1600);
     }
     finishGhostRequest(ghostRequest.serial);
-  }, [ghostRequest, transcript, transcriptReady, draft, renderInspector, workspace.id, onCreateWorkspace]);
+  }, [ghostRequest, onScreen, transcript, transcriptReady, draft, renderInspector, workspace.id, onCreateWorkspace]);
   // The workspace on screen as a ghost's session: its main conversation. Docking the ghosts folds the Inspector away;
   // it can be opened again beside them.
   const workspaceName = workspace.kind === 'workspace' ? workspace.name : workspace.projectName;
   const ghostHere = useMemo((): GhostSubject => ({ projectId: workspace.projectId, workspaceId: workspace.id, workspaceName, archived: workspace.closedAt !== null, conversationId: null, title: null, until: null }), [workspace.projectId, workspace.id, workspaceName, workspace.closedAt]);
   const ghostPlacement = useGhosts().placement;
-  useEffect(() => { if (ghostPlacement === 'dock') { setInspectorOpen(false); setInspectorFull(false); } }, [ghostPlacement]);
+  useEffect(() => { if (ghostPlacement === 'dock' && onScreen) { setInspectorOpen(false); setInspectorFull(false); } }, [ghostPlacement]);
   // The entry a ghost's citation jumped to lights up, then settles.
   const flashRow = transcript?.navigation?.flash ? transcript.navigation.rowId : null;
   useEffect(() => {
     if (!flashRow) return;
     let row: Element | null = null;
     const frame = requestAnimationFrame(() => {
-      row = document.querySelector(`[data-transcript-row="${CSS.escape(flashRow)}"]`);
+      row = root().querySelector(`[data-transcript-row="${CSS.escape(flashRow)}"]`);
       row?.classList.add('ghost-flash');
     });
     const timer = window.setTimeout(() => row?.classList.remove('ghost-flash'), 2600);
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); row?.classList.remove('ghost-flash'); };
   }, [flashRow, transcript?.navigation]);
   // A link naming a question (`?question=<id>`, an MCP client's link to a card only a person decides) shows its card
-  // once: an approval above the composer lights up; a card in the transcript is jumped to, which lights its row.
-  const [linkedQuestion, setLinkedQuestion] = useState(() => linked?.get('question') ?? null);
+  // once each time the address names it: an approval above the composer lights up; a card in the transcript is jumped to,
+  // which lights its row.
+  const linkedQuestion = link?.get('question') ?? null;
+  const shownQuestion = useRef<string | null>(null);
   const questionCards = useContext(QuestionCardsContext);
   const pendingAskId = sessionControls?.value.pendingAsk?.id;
   useEffect(() => {
-    if (!linkedQuestion) return;
+    if (!linkedQuestion) { shownQuestion.current = null; return; }
+    if (shownQuestion.current === linkedQuestion) return;
     if (pendingAskId === linkedQuestion) {
-      setLinkedQuestion(null);
-      const panel = document.querySelector<HTMLElement>(`[data-question="${CSS.escape(linkedQuestion)}"]`);
+      shownQuestion.current = linkedQuestion;
+      const panel = root().querySelector<HTMLElement>(`[data-question="${CSS.escape(linkedQuestion)}"]`);
       panel?.scrollIntoView({ block: 'nearest' });
       panel?.classList.add('ghost-flash');
       window.setTimeout(() => panel?.classList.remove('ghost-flash'), 2600);
@@ -1140,21 +1157,21 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
     const callId = question.takeover?.callId ?? question.lifecycle?.callId ?? question.secureInput?.callId ?? question.mcpElicitation?.callId;
     const row = transcript.rows.find(({ item }) => item.type === 'ask' ? item.questionId === question.id : item.type === 'tool-call' && item.toolCallId === callId);
     if (!row) return;
-    setLinkedQuestion(null);
+    shownQuestion.current = linkedQuestion;
     transcript.jumpToOrdinal(row.ordinal);
   }, [linkedQuestion, pendingAskId, questionCards, transcript, transcriptReady]);
-  // A shared deep link to a specific message (`?entry=<ordinal>`) jumps the transcript to that point in time and flashes it.
-  const entryParam = linked?.get('entry') ?? null;
-  const handledEntry = useRef<string | null>(null);
+  // A shared deep link to a specific message (`?entry=<ordinal>`) jumps the transcript to that point in time and flashes
+  // it, once each time the address names it.
+  const linkedEntry = link?.get('entry') ?? null;
+  const shownEntry = useRef<string | null>(null);
   useEffect(() => {
-    if (!entryParam || !transcript || !transcriptReady) return;
-    const key = `${workspace.id}:${entryParam}`;
-    if (handledEntry.current === key) return;
-    const parsed = Number(entryParam);
+    if (!linkedEntry) { shownEntry.current = null; return; }
+    if (!transcript || !transcriptReady || shownEntry.current === linkedEntry) return;
+    const parsed = Number(linkedEntry);
     if (!Number.isSafeInteger(parsed) || parsed < 0) return;
-    handledEntry.current = key;
+    shownEntry.current = linkedEntry;
     transcript.jumpToOrdinal(parsed);
-  }, [entryParam, workspace.id, transcript, transcriptReady]);
+  }, [linkedEntry, transcript, transcriptReady]);
   const openResource = (request: ResourceRequest): void => {
     const parsed = parseResourceUri(request.uri);
     if (parsed?.kind === 'workspace') {
@@ -1228,7 +1245,7 @@ function Shell({ project, projects, workspace, baseSpace, workspaces, mainAgent,
               {inspectorOpen && renderInspector ? <InspectorResizeHandle width={inspectorWidth} onWidth={updateInspectorWidth} /> : null}
               {/* Opaque in every state: on narrow viewports the pane overlays the conversation, so a transparent loading or error state would still swallow its clicks. */}
               {inspectorOpen && renderInspector ? <aside className="inspector-pane flex min-w-0 flex-col bg-surface-2" aria-label="Inspector"><InspectorLayout.Provider value={{ full: inspectorFull, onFull: setInspectorFull }}>{renderInspector(() => { setInspectorOpen(false); setInspectorFull(false); setInspectorSection(undefined); setResourceRequest(null); setGuideSection(null); setDriveFocus(null); setOutsideTranscript(null); }, inspectorSection, resourceRequest?.spaceId === workspace.id ? resourceRequest.request : undefined, (name) => { setRequestedTerminal({ spaceId: workspace.id, name }); setTerminalOpen(true); }, guideSection?.spaceId === workspace.id ? { entity: guideSection.entity, serial: guideSection.serial } : undefined, driveFocus?.spaceId === workspace.id ? { anchor: driveFocus.anchor, serial: driveFocus.serial } : undefined, outsideTranscript?.spaceId === workspace.id ? { traceId: outsideTranscript.traceId, serial: outsideTranscript.serial } : undefined)}</InspectorLayout.Provider></aside> : null}
-              {ghostPlacement === 'dock' ? <GhostDock here={ghostHere} /> : null}
+              {ghostPlacement === 'dock' && onScreen ? <GhostDock here={ghostHere} /> : null}
             </div>
             {terminalOpen && terminals ? <><TerminalResizeHandle height={terminalHeight} onHeight={setTerminalHeight} /><section className="min-h-0 min-w-0 overflow-hidden"><WorkspaceTerminals key={terminals.spaceId} {...terminals} requestedName={requestedTerminal?.spaceId === workspace.id ? requestedTerminal.name : terminals.requestedName} onAttachMachine={renderInspector ? openEnvironment : undefined} onClose={() => setTerminalOpen(false)} /></section></> : null}
           </div>

@@ -9,6 +9,7 @@ import { QuestionCardsContext } from './QuestionCards.js';
 import { useTranscriptHistory, type TranscriptHistory } from './useTranscriptHistory.js';
 import { TranscriptContentCache } from './transcriptContentCache.js';
 import { CommentMarginLayout } from './comments/CommentMargin.js';
+import { usePaneActive } from './pane.js';
 import { GhostEntry } from './ghost/GhostEntry.js';
 
 export interface VirtualTranscriptProps {
@@ -194,9 +195,13 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
     following.current = value;
     setFollowing(value);
   }, []);
+  // A hidden pane has no layout: the place it was left at is held, not measured, until it shows again.
+  const active = usePaneActive();
+  const onScreen = useRef(active);
+  onScreen.current = active;
   const sample = useCallback(() => {
     const element = viewport.current;
-    if (!element) return;
+    if (!element || !onScreen.current) return;
     const current = committed.current;
     const top = element.scrollTop - listTop();
     const height = element.clientHeight;
@@ -216,7 +221,7 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
   }, [listTop]);
   const restore = useCallback(() => {
     const element = viewport.current;
-    if (!element || touch.current) return;
+    if (!element || touch.current || !onScreen.current) return;
     const current = committed.current;
     let next = element.scrollTop;
     if (following.current && !latest.current.hasAfter) next = Math.max(0, element.scrollHeight - element.clientHeight);
@@ -237,6 +242,16 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
     if (height <= 0 || Math.abs((measurements.current.get(id) ?? 0) - height) < 0.5) return;
     measurements.current.set(id, height);
     invalidateMeasurements((value) => value + 1);
+  }, []);
+  const measureRows = useCallback(() => {
+    let changed = false;
+    for (const [id, node] of nodes.current) {
+      const height = node.getBoundingClientRect().height;
+      if (height <= 0 || Math.abs((measurements.current.get(id) ?? 0) - height) < 0.5) continue;
+      measurements.current.set(id, height);
+      changed = true;
+    }
+    if (changed) invalidateMeasurements((value) => value + 1);
   }, []);
   const trimInteractions = useCallback(() => {
     if (interactions.current.size <= TRANSCRIPT_CACHE_ROWS && persistent.interactionBytes.current <= INTERACTION_CACHE_BYTES) return;
@@ -303,6 +318,7 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
     if (!element) return;
     viewport.current = element;
     const onScroll = () => {
+      if (!onScreen.current) return;
       // Inner execution scrolling must not change the main transcript's anchor.
       // Native scroll events do not bubble; each window owns its nearest viewport.
       const internal = programmedTop.current !== null && Math.abs(element.scrollTop - programmedTop.current) < 1;
@@ -349,14 +365,11 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
     document.addEventListener('selectionchange', updatePinned);
     let width = element.clientWidth;
     const observer = new ResizeObserver(() => {
+      if (!onScreen.current) return;
       if (element.clientWidth !== width) {
         width = element.clientWidth;
         measurements.current.clear();
-        for (const [id, node] of nodes.current) {
-          const height = node.getBoundingClientRect().height;
-          if (height > 0) measurements.current.set(id, height);
-        }
-        invalidateMeasurements((value) => value + 1);
+        measureRows();
       }
       restore();
       sample();
@@ -376,7 +389,15 @@ function TranscriptWindow({ history, transport, onAnswer, inline = false, viewKe
       document.removeEventListener('selectionchange', updatePinned);
       viewport.current = null;
     };
-  }, [restore, sample, setFollow, trimInteractions]);
+  }, [restore, sample, setFollow, trimInteractions, measureRows]);
+
+  // Shown again: rows that came or changed while hidden are measured, and the reader's place restored, before the paint.
+  useLayoutEffect(() => {
+    if (!active) return;
+    measureRows();
+    restore();
+    sample();
+  }, [active, measureRows, restore, sample]);
 
   useEffect(() => {
     if (history.loading || history.error || !history.rows.length || following.current) return;

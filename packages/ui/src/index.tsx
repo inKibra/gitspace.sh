@@ -11,6 +11,7 @@ export { IconProvider, useIcon, useIcons, defaultIcons } from './fluid-vendor/li
 export type { IconComponent, IconComponentProps, IconName } from './fluid-vendor/lib/icon-context.js';
 export { untitledIcons } from './icons.js';
 export { SurfaceProvider, useSurface } from './fluid-vendor/lib/surface-context.js';
+export { RegionShown } from './fluid-vendor/lib/region-context.js';
 export { Elevated } from './fluid-vendor/lib/elevated.js';
 export { surfaceClasses, surfaceHoverClasses } from './fluid-vendor/lib/surface-classes.js';
 export { spring, exitFallbackMs } from './fluid-vendor/lib/springs.js';

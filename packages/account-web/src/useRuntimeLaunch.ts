@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type LaunchProgressView, type LaunchSourceView, type ReleaseTarget } from '@gitspace/protocol';
 import { appendLaunchProgress, installManaged, launchTrackFrom, RELEASE_TARGETS, shortSha, type LaunchTrack } from './release.js';
 import { LAUNCHED_STORAGE_KEY, readLaunchedMark, type LaunchedMark } from './LaunchSheet.js';
+import { usePaneActive } from './pane.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
@@ -22,7 +23,8 @@ export interface RuntimeLaunch {
   discard(launchId: string): Promise<void>;
 }
 
-/** Follow accepted launch progress through the machine swap; never infer build success from a disconnect. */
+/** Follow accepted launch progress through the machine swap; never infer build success from a disconnect. A hidden pane
+ * neither asks for progress nor reloads the page; it goes on once it shows. */
 export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined, refresh: () => unknown, reload = reloadFrontend): RuntimeLaunch {
   const [launch, setLaunch] = useState<LaunchTrack | null>(null);
   const [open, setOpen] = useState(false);
@@ -34,6 +36,7 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
   useEffect(() => () => { operation.current++; }, []);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+  const active = usePaneActive();
   const accept = (progress: LaunchProgressView) => {
     setLaunch(previous => previous?.launchId === progress.launchId
       ? appendLaunchProgress(previous, { phase: progress.phase, message: progress.message, at: progress.updatedAt }, { sha: progress.sha, status: progress.status, error: progress.error })
@@ -50,12 +53,12 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     accept(progress);
   }, [status?.launch]);
   useEffect(() => {
-    if (!launch || launch.status === 'failed' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
+    if (!active || !launch || launch.status === 'failed' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
     const timer = setInterval(() => { void refreshRef.current(); }, 1500);
     return () => clearInterval(timer);
-  }, [launch?.launchId, launch?.status, launch?.log.at(-1)?.phase]);
+  }, [active, launch?.launchId, launch?.status, launch?.log.at(-1)?.phase]);
   useEffect(() => {
-    if (!status || !launch?.sha || launch.status !== 'succeeded' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
+    if (!active || !status || !launch?.sha || launch.status !== 'succeeded' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
     const at = new Date().toISOString();
     if (launch.targets.includes('machine') && Object.entries(status.current.machines).some(([machineId, machine]) => machine.sha !== launch.sha && status.releases.find(release => release.sha === launch.sha)?.status.machines[machineId] !== 'failed')) {
       setLaunch(previous => previous && previous.log.some(entry => entry.phase === 'restart') ? previous : previous && appendLaunchProgress(previous, { phase: 'restart', message: 'Waiting for the machine to swap', at }));
@@ -68,7 +71,7 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     setLaunch(previous => previous && appendLaunchProgress(previous, { phase: 'reload', message: 'Reloading the launched frontend', at }));
     window.sessionStorage.setItem(LAUNCHED_STORAGE_KEY, JSON.stringify(nextMark));
     reload();
-  }, [status, launch, reload]);
+  }, [active, status, launch, reload]);
   /** Starts a launch with `request` and follows the progress it answers; a refusal shows as a failed launch. */
   const run = async (source: LaunchSourceView, targets: readonly ReleaseTarget[], action: string, request: () => Promise<LaunchProgressView>) => {
     const token = ++operation.current;

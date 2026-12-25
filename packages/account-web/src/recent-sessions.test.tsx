@@ -6,7 +6,6 @@ import {
   DEFAULT_RECENT_LIMIT,
   RecentSessionsProvider,
   recordEngagedSession,
-  recordVisitedPane,
   useRecentSessions,
   visibleRecentSessions,
   type RecentSessionsState,
@@ -36,19 +35,6 @@ describe('recent-sessions engine & Starred filter', () => {
     // Starred workspaces are still deduplicated out of Recent.
     expect(visibleRecentSessions(state, new Set(['ws-4']), openIds).map((e) => e.workspaceId)).toEqual(['ws-3', 'ws-1', 'ws-2']);
   });
-  it('caps invisible LRU keep-alive panes at 4 with most recently visited first', () => {
-    let panes = recordVisitedPane([], { projectId: 'p1', workspaceId: 'ws-1' }, 4, 1);
-    panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-2' }, 4, 2);
-    panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-3' }, 4, 3);
-    panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-4' }, 4, 4);
-    panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-5' }, 4, 5);
-    expect(panes.map((p) => p.workspaceId)).toEqual(['ws-5', 'ws-4', 'ws-3', 'ws-2']);
-
-    // Revisiting ws-3 moves it to front without duplicating.
-    panes = recordVisitedPane(panes, { projectId: 'p1', workspaceId: 'ws-3' }, 4, 6);
-    expect(panes.map((p) => p.workspaceId)).toEqual(['ws-3', 'ws-5', 'ws-4', 'ws-2']);
-  });
-
   it('keeps RecentSessionsContext referentially stable across parent re-renders', async () => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
@@ -67,7 +53,7 @@ describe('recent-sessions engine & Starred filter', () => {
     function Parent({ children }: { children: ReactNode }) {
       const [, setMirror] = useState<object | null>(null);
       setMirrorRef = setMirror;
-      return <RecentSessionsProvider currentProjectId="p1" currentWorkspaceId="ws-1">{children}</RecentSessionsProvider>;
+      return <RecentSessionsProvider>{children}</RecentSessionsProvider>;
     }
 
     await act(async () => {

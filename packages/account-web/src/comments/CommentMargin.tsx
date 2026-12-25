@@ -19,6 +19,7 @@ import { anchorLabel, locateAnchor } from './CommentLayer.js';
 import { CommentLayer, type CommentNote } from './context.js';
 import { NoteCard } from '../note-card.js';
 import { WorkspaceNotes } from '../notes-context.js';
+import { usePaneActive } from '../pane.js';
 
 /** Width of the margin column and its gap from the column; the gap holds the comment icons. */
 const MARGIN_WIDTH = 244;
@@ -222,10 +223,11 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
 
   // The column's size, the page around it, and the rows drawn (the chat draws only the rows in view): re-measure when
   // any changes.
+  const onScreen = usePaneActive();
   useLayoutEffect(() => {
     const outerElement = outer.current;
     const rowElement = row.current;
-    if (!outerElement || !rowElement) return;
+    if (!outerElement || !rowElement || !onScreen) return;
     let frame = 0;
     const again = (): void => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setTick((value) => value + 1)); };
     const resize = new ResizeObserver(() => { setWidth(outerElement.clientWidth); again(); });
@@ -235,13 +237,13 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     const items = rowElement.querySelector('[data-transcript-items]');
     if (items) mounted.observe(items, { childList: true });
     return () => { cancelAnimationFrame(frame); resize.disconnect(); mounted.disconnect(); };
-  }, []);
+  }, [onScreen]);
 
   // Where each comment's anchor is, relative to the row, and the passages to paint.
   const signature = notes.map((note) => `${note.id}:${note.state}`).join('|');
   useLayoutEffect(() => {
     const rowElement = row.current;
-    if (!rowElement) return;
+    if (!rowElement || !onScreen) return;
     const origin = rowElement.getBoundingClientRect().top;
     const next = new Map<string, number>();
     const ranges: Record<CommentNote['state'] | 'active', Range[]> = { staged: [], sent: [], note: [], active: [] };
@@ -262,7 +264,7 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
     painted.set(id, ranges);
     paint();
     setTops((current) => current.size === next.size && [...next].every(([key, top]) => current.get(key) === top) ? current : next);
-  }, [signature, tick, wide, id]);
+  }, [signature, tick, wide, id, onScreen]);
   useEffect(() => () => { painted.delete(id); paint(); for (const element of marked.current) element.removeAttribute('data-comment-marked'); }, [id]);
 
   // The anchor lit for the comment hovered or opened: its passage, else its element.
@@ -319,7 +321,7 @@ export function CommentMarginLayout({ columnMax, notes: shownNotes, children }: 
       rowElement.removeEventListener('click', click, true);
       document.removeEventListener('pointerdown', press, true);
     };
-  }, [shown]);
+  }, [shown, onScreen]);
 
   const groups = groupsOf(notes, tops);
   const placed = stack(groups, heights, wide ? CARD_GAP : DOT_GAP, wide ? PILL_HEIGHT : 12);

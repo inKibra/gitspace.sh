@@ -14,6 +14,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentTy
 import { createPortal } from 'react-dom';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
+import { usePaneActive } from '../pane.js';
 import { chatterKindCounts, groupChatter, type ChatterGroup, type ChatterState } from './chatter-state.js';
 import { LEVEL_LABEL } from './ChatterVolume.js';
 import type { ChatterPostOutcome } from './useChatter.js';
@@ -109,8 +110,9 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
   const newest = posts.at(-1)?.offset ?? 0;
 
   // What arrived before the pane first had posts counts as seen; after, posts from other authors arriving while it is
-  // closed or scrolled up are unread until it follows again.
-  const watching = open && following;
+  // closed, scrolled up or in a hidden workspace pane are unread until it follows again.
+  const shown = usePaneActive();
+  const watching = open && following && shown;
   useEffect(() => { if (watching || (seen === null && newest > 0)) setSeen(newest); }, [watching, newest, seen]);
   const unread = posts.filter(post => post.offset > (seen ?? newest) && (post.author.kind === 'person' || post.author.id !== workspaceId));
   const unreadTooling = unread.some(post => post.kind === 'tooling');
@@ -119,7 +121,7 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
   useLayoutEffect(() => {
     const button = trigger.current;
     const panel = button?.closest('[data-workspace-panel]');
-    if (!open || !button || !panel) return;
+    if (!open || !shown || !button || !panel) return;
     const composer = panel.querySelector('[data-composer-overlay]');
     const place = (): void => {
       const at = button.getBoundingClientRect();
@@ -139,7 +141,7 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
       observer.disconnect();
       window.removeEventListener('resize', place);
     };
-  }, [open]);
+  }, [open, shown]);
 
   useEffect(() => {
     if (!open) {
@@ -147,6 +149,7 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
       refocus.current = false;
       return;
     }
+    if (!shown) return;
     // A pointerdown on the button that opened it ran before this listener existed.
     inside.current = false;
     const pointer = (): void => {
@@ -165,7 +168,7 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
       document.removeEventListener('pointerdown', pointer);
       document.removeEventListener('keydown', key);
     };
-  }, [open]);
+  }, [open, shown]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -200,7 +203,8 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
         {unread.length ? <span data-unread={unreadTooling ? 'tooling' : 'other'} aria-hidden className="flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums text-white" style={{ background: unreadTooling ? badgeColors.rose : badgeColors.blue }}>{unread.length}</span> : null}
       </button>
     </Tooltip>
-    {open && placement ? createPortal(<section aria-label="Chatter" role="dialog" onPointerDownCapture={() => { inside.current = true; }} style={placement}
+    {/* Drawn over the page, so a hidden workspace pane hides it itself; what was typed in it stays. */}
+    {open && placement ? createPortal(<section aria-label="Chatter" role="dialog" onPointerDownCapture={() => { inside.current = true; }} style={shown ? placement : { ...placement, display: 'none' }}
       className="fixed z-40 flex origin-top-right flex-col overflow-hidden rounded-2xl border border-border bg-background/[0.96] shadow-[0_16px_48px_-16px_rgba(0,0,0,0.4)] backdrop-blur-md transition-[opacity,scale] duration-150 ease-out starting:scale-[0.97] starting:opacity-0 motion-reduce:transition-none">
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1.5">
       <StatusDot color="green" />
@@ -241,7 +245,7 @@ export function ChatterPane({ projectId, projectName, workspaceCount, workspaceI
           ? groups.map(group => 'type' in group ? group.type === 'returned' ? <ReturnedLine key={group.id} line={group} /> : <VolumeLine key={group.id} line={group} /> : <TopicGroup key={group.key} group={group} topics={state.topics} active={active} expanded={!!expanded[group.key]}
             onToggle={() => { setFollowing(false); setExpanded(current => { const next = { ...current }; if (next[group.key]) delete next[group.key]; else next[group.key] = true; return next; }); }}
             onReply={topic => setReply({ topic, serial: (reply?.serial ?? 0) + 1 })} onAct={onAct} onLoadOlder={onLoadOlder}
-            hearing={heardBy} who={who} onWho={showWho} onHearAs={hearAs} onOpenWorkspace={onOpenWorkspace} onShowTopic={key => { setFollowing(false); document.querySelector(`[data-topic="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'start' }); }} />)
+            hearing={heardBy} who={who} onWho={showWho} onHearAs={hearAs} onOpenWorkspace={onOpenWorkspace} onShowTopic={key => { setFollowing(false); scroller.current?.querySelector(`[data-topic="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'start' }); }} />)
           : <p className="px-3 py-8 text-center text-[12px] text-muted-foreground">{error ?? `No ${filter === 'all' ? '' : `${filter} `}posts yet. Name a topic and say what you found.`}</p>}
       </div>
       {!following ? <button type="button" onClick={resume}

@@ -21,7 +21,7 @@ import {
   type BadgeProps,
 } from '@gitspace/ui';
 import { AlertTriangle, XClose } from '@untitledui/icons';
-import { useContext, useState, type ReactNode } from 'react';
+import { useContext, useId, useState, type ReactNode } from 'react';
 import { EmptyState, PHASE_LABEL, workspaceStatusColor, WorkspaceStatusDot, type AgentScopeView, type WorkspaceView } from '../GitSpaceShell.js';
 import { blocks, stackOf } from '../sidebar/graph.js';
 import { MiniGraph } from '../sidebar/MiniGraph.js';
@@ -116,6 +116,7 @@ function WorkspaceOverview({ scope, workspaces, onSelectWorkspace, onSetRelation
   const [hovered, setHovered] = useState<string | null>(null);
   const graphs = useContext(ProjectGraphsContext);
   const { apply, error } = useRelationWriter(onSetRelations);
+  const tabs = useId();
   const [addKind, setAddKind] = useState<(typeof LABEL_KINDS)[number]>('dependsOn');
   const byId: Record<string, WorkspaceView> = {};
   for (const workspace of workspaces) byId[workspace.id] = workspace;
@@ -190,7 +191,7 @@ function WorkspaceOverview({ scope, workspaces, onSelectWorkspace, onSetRelation
       {onSetRelations && others.length ? <section className="flex flex-col gap-2">
         <header className="flex items-center justify-between gap-2">
           <h4 className="text-caption font-medium text-muted-foreground">Add a label</h4>
-          <TabsSubtle size="compact" idPrefix="add-relation" selectedIndex={LABEL_KINDS.indexOf(addKind)} onSelect={(index) => setAddKind(LABEL_KINDS[index] ?? 'dependsOn')} aria-label="Label kind">{LABEL_KINDS.map((kind, index) => <TabsSubtleItem key={kind} index={index} label={LABEL_NAME[kind]} />)}</TabsSubtle>
+          <TabsSubtle size="compact" idPrefix={tabs} selectedIndex={LABEL_KINDS.indexOf(addKind)} onSelect={(index) => setAddKind(LABEL_KINDS[index] ?? 'dependsOn')} aria-label="Label kind">{LABEL_KINDS.map((kind, index) => <TabsSubtleItem key={kind} index={index} label={LABEL_NAME[kind]} />)}</TabsSubtle>
         </header>
         <WorkspacePicker workspaces={others} exclude={addKind === 'dependsOn' ? [...scope.relations.dependsOn, ...dependents, ...(scope.relations.stackedOn ? [scope.relations.stackedOn] : [])] : [...related, ...scope.relations.dependsOn, ...(scope.relations.stackedOn ? [scope.relations.stackedOn] : [])]} onPick={addLabel} label="Add a label" placeholder={`Search workspaces this ${addKind === 'dependsOn' ? 'waits on' : 'relates to'}`} limit={5} empty="Every open workspace already has this label." />
       </section> : null}

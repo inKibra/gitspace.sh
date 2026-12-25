@@ -2,6 +2,8 @@
 
 import {
   forwardRef,
+  useContext,
+  useState,
   type ReactNode,
   type HTMLAttributes,
 } from "react";
@@ -9,6 +11,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useIcon } from "@/lib/icon-context";
+import { RegionShown } from "@/lib/region-context";
 import { spring } from "@/lib/springs";
 import { useShape } from "@/lib/shape-context";
 import { useSize, useSizeVariant } from "@/lib/size-context";
@@ -33,13 +36,18 @@ function Dialog({
   onOpenChange,
   modal,
 }: DialogProps) {
-  // Base UI's Root handles controlled/uncontrolled state internally. We only
-  // narrow the (open, eventDetails) callback to (open) for our public prop.
+  // GitSpace local change (keep on registry refresh): always controlled, so a
+  // hidden region (RegionShown) closes its dialogs without changing whether they
+  // are open. We narrow the (open, eventDetails) callback to (open).
+  const [internalOpen, setInternalOpen] = useState(defaultOpen ?? false);
+  const shown = useContext(RegionShown);
   return (
     <DialogPrimitive.Root
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={(next) => onOpenChange?.(next)}
+      open={(open ?? internalOpen) && shown}
+      onOpenChange={(next) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      }}
       modal={modal}
     >
       {children}

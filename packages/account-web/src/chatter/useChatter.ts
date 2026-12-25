@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatterDigest, ChatterHearings, ChatterKind, ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { projectLiveKey } from '@gitspace/protocol/live-notice';
 import { liveTicks } from '../live-notices.js';
+import { usePaneActive } from '../pane.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { EMPTY_CHATTER, mergeChatter, type ChatterState } from './chatter-state.js';
@@ -13,7 +14,7 @@ export type ChatterPostOutcome = { status: 'ok'; topic: ChatterTopic; similar: C
 
 /** A project's Chatter in this tab: the newest page, then what is newer after each project `chatter` notice burst;
  * older pages and one topic's earlier posts on demand. The active topics (for the composer's autocomplete and
- * similar-topic hint) are read with each refresh. */
+ * similar-topic hint) are read with each refresh. A hidden pane reads nothing, and from its cursor when it returns. */
 export function useChatter(projectId: string) {
   const [state, setState] = useState<ChatterState>(EMPTY_CHATTER);
   const [active, setActive] = useState<readonly ChatterTopic[]>([]);
@@ -25,11 +26,15 @@ export function useChatter(projectId: string) {
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
     latest.current = EMPTY_CHATTER;
     setState(EMPTY_CHATTER);
     setActive([]);
     setError(null);
+  }, [projectId]);
+  const shown = usePaneActive();
+  useEffect(() => {
+    if (!shown) return;
+    const controller = new AbortController();
     const signal = controller.signal;
     const refresh = async () => {
       const topics = rpcClient.chatter.topics({ projectId }, { signal });
@@ -75,7 +80,7 @@ export function useChatter(projectId: string) {
     };
     void run();
     return () => controller.abort();
-  }, [projectId, update]);
+  }, [projectId, update, shown]);
 
   /** The page before the oldest event this tab holds, or before the oldest of one topic's. */
   const loadOlder = useCallback(async (topic?: string) => {

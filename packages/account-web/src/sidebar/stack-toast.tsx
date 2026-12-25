@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { STATUS_COLOR } from '../GitSpaceShell.js';
+import { usePaneActive, usePaneReturn } from '../pane.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { TOAST_HIDE_MS } from '../toasts.js';
 
@@ -74,8 +75,36 @@ export function StackToasts({ children }: { children: ReactNode }): ReactElement
   </StackToastContext.Provider>;
 }
 
+/** The pill, for a view to report to. What a hidden pane reports (a change that ended after the person left) waits until
+ * the pane shows again; the latest report counts. */
 export function useStackToast(): StackToastApi {
   const api = useContext(StackToastContext);
   if (!api) throw new Error('useStackToast needs a <StackToasts> provider above it.');
-  return api;
+  const active = useRef(true);
+  active.current = usePaneActive();
+  const waiting = useRef<(() => void) | null>(null);
+  usePaneReturn(() => {
+    waiting.current?.();
+    waiting.current = null;
+  });
+  return useMemo(() => ({
+    applied: (text, undo) => {
+      if (active.current) return api.applied(text, undo);
+      let latest = text;
+      let revise: ((text: string) => void) | null = null;
+      waiting.current = () => { revise = api.applied(latest, undo); };
+      return (revised) => {
+        latest = revised;
+        revise?.(revised);
+      };
+    },
+    refused: (failure, operation) => {
+      if (active.current) api.refused(failure, operation);
+      else waiting.current = () => api.refused(failure, operation);
+    },
+    clear: () => {
+      waiting.current = null;
+      if (active.current) api.clear();
+    },
+  }), [api]);
 }

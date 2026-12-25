@@ -6,6 +6,7 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import { CommentPin } from './comment-threads.js';
 import { signDeviceRequest } from './device.js';
 import { currentDevice } from './device-session.js';
+import { usePaneActive } from './pane.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { Throttle } from './throttle.js';
 
@@ -116,7 +117,9 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
   useEffect(() => () => { throttles.move.cancel(); throttles.size.cancel(); throttles.wheel.cancel(); }, [throttles]);
 
   const { projectId, workspaceId } = identity, { source, groupId, targetId } = target;
+  const active = usePaneActive();
   useEffect(() => {
+    if (!active) return;
     const query: RuntimeBrowserWatchQuery = source === 'chrome' ? { source, projectId, workspaceId, groupId, targetId } : { source, projectId, workspaceId, targetId };
     let disposed = false, finished = false, failures = 0, timer: number | undefined;
     const receive = (message: RuntimeBrowserWatchServerMessage) => {
@@ -156,9 +159,9 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
       failures += 1;
     }
     connect();
-    // Closing the dialog closes the socket, which stops the tab's screencast.
+    // Closing the dialog, or leaving the workspace it is open in, closes the socket, which stops the tab's screencast.
     return () => { disposed = true; window.clearTimeout(timer); const socket = live.current; live.current = null; socket?.close(1000); };
-  }, [projectId, workspaceId, source, groupId, targetId]);
+  }, [active, projectId, workspaceId, source, groupId, targetId]);
 
   // The frame's area on screen, in device pixels: frames are sent at that size (at most 1280 on a side).
   useLayoutEffect(() => {

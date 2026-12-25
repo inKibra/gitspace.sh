@@ -1,7 +1,7 @@
 import { Badge, Button, TabsSubtle, TabsSubtleItem, type IconComponent } from '@gitspace/ui';
 import { CpuChip01, Plus, RefreshCw01, Server01, Square, Terminal, TerminalSquare, XClose } from '@untitledui/icons';
 import type { Terminal as GhosttyTerminalType } from 'ghostty-web';
-import { Component, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { glyph } from './glyph.js';
 import { EmptyState } from './GitSpaceShell.js';
 import type { StreamEvent } from '@gitspace/protocol-sync';
@@ -569,6 +569,7 @@ export function WorkspaceTerminals(props: WorkspaceTerminalsProps) {
 
 function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceTerminalMachine }) {
   const { spaceId, machine, events, create: createTerminal, send, stop: stopTerminal } = props;
+  const tabs = useId();
   const [selectedName, setSelectedName] = useState<string | null>(props.requestedName ?? null);
   const [created, setCreated] = useState<WorkspaceTerminalView | null>(null);
   const [stopped, setStopped] = useState<readonly string[]>([]);
@@ -690,7 +691,7 @@ function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceT
       </span>
       <MachinePicker machines={props.machines} machineId={machine.id} onSelectMachine={props.onSelectMachine} />
       {terminals.length > 0
-        ? <TabsSubtle size="compact" idPrefix="terminals" selectedIndex={selectedIndex} onSelect={(index) => setSelectedName(terminals[index]?.name ?? null)} className="min-w-0 flex-1">
+        ? <TabsSubtle size="compact" idPrefix={tabs} selectedIndex={selectedIndex} onSelect={(index) => setSelectedName(terminals[index]?.name ?? null)} className="min-w-0 flex-1">
             {terminals.map((terminal, index) => <TabsSubtleItem key={terminal.name} index={index} label={terminal.protected && terminal.kind === 'lifecycle' ? 'Environment' : terminal.name} icon={KIND[terminal.kind].icon} />)}
           </TabsSubtle>
         : <span className="flex-1" />}

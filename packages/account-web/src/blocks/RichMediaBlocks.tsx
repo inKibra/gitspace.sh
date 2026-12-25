@@ -8,6 +8,7 @@ import type { z } from 'zod';
 import { useComposerStaging } from '../chat/staging.js';
 import { ItemComment, commentItem } from '../comments/CommentLayer.js';
 import { LightboxComments } from '../comments/LightboxComments.js';
+import { usePaneActive } from '../pane.js';
 import { MediaPending, useMedia } from './MediaBlocks.js';
 
 type MediaCompareProps = z.output<typeof gitspaceUiCatalog.components.MediaCompare.props>;
@@ -489,15 +490,16 @@ export function MediaGalleryView({ title, columns, items }: MediaGalleryProps): 
     setActiveIndex((cur) => (cur === null ? null : (cur + delta + items.length) % items.length));
   }, [items.length]);
 
+  const onScreen = usePaneActive();
   useEffect(() => {
-    if (activeIndex === null) return;
+    if (activeIndex === null || !onScreen) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'ArrowRight') { ev.preventDefault(); step(1); }
       else if (ev.key === 'ArrowLeft') { ev.preventDefault(); step(-1); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeIndex, step]);
+  }, [activeIndex, step, onScreen]);
 
   const colsClass = columns === 2 ? 'sm:grid-cols-2' : columns === 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-2 lg:grid-cols-3';
   const active = activeIndex === null ? null : items[activeIndex] ?? null;

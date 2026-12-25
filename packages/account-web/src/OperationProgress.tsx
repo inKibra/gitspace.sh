@@ -4,9 +4,10 @@
 import type { CloudProjectOperation, ProjectCopyOperation } from '@gitspace/protocol';
 import { Badge, Button, ThinkingIndicator, Tooltip, useShape } from '@gitspace/ui';
 import { RefreshCcw01, XClose } from '@untitledui/icons';
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { glyph } from './glyph.js';
 import { StatusDot } from './GitSpaceShell.js';
+import { useNow } from './pane.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { updateProjectBase } from './project-origin.js';
@@ -54,12 +55,7 @@ export function latestOperation(operations: readonly CloudProjectOperation[], wo
 /** Seconds it ran: until now while it runs, else until it ended. Ticks once a second while it runs. */
 function useSeconds(operation: CloudProjectOperation): number {
   const active = operationActive(operation);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [active]);
+  const now = useNow(1_000, active);
   return Math.max(0, Math.floor(((active ? now : Date.parse(operation.updatedAt)) - Date.parse(operation.createdAt)) / 1000));
 }
 

@@ -24,6 +24,7 @@ import {
   type MenuItemRenderOptions,
 } from "@/components/ui/menu-item";
 import { cn } from "@/lib/utils";
+import { useRegionOpen } from "@/lib/region-context";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { useProximityHover } from "@/hooks/use-proximity-hover";
 import { shapeMap } from "@/lib/shape-context";
@@ -287,7 +288,9 @@ function DropdownMenu({
   disabled = false,
   size,
 }: DropdownMenuProps) {
-  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  // GitSpace local change (keep on registry refresh): closes with its region.
+  const [ownOpen, setInternalOpen] = useState(defaultOpen);
+  const internalOpen = useRegionOpen(ownOpen, setInternalOpen);
   const open = openProp !== undefined ? openProp : internalOpen;
   const actionsRef = useRef<DropdownMenuActions | null>(null);
 

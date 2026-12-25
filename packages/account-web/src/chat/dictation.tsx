@@ -5,6 +5,7 @@ import { Microphone01, StopCircle } from '@untitledui/icons';
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { signDeviceRequest } from '../device.js';
 import { currentDevice } from '../device-session.js';
+import { usePaneActive } from '../pane.js';
 
 /**
  * Dictation in the composer: the microphone's audio, as 16 kHz mono PCM16 from an AudioWorklet, goes to the account's
@@ -211,6 +212,9 @@ export function useDictation(identity: RuntimeDictationQuery, onFinal: (text: st
     void next.start();
   }, [projectId, workspaceId]);
   const stop = useCallback(() => { void mine.current?.stop(); }, []);
+  // Leaving the workspace ends the recording as Stop does: what was said still goes into this draft.
+  const active = usePaneActive();
+  useEffect(() => { if (!active) stop(); }, [active, stop]);
   return { view, start, stop };
 }
 

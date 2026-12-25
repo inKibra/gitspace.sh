@@ -11,6 +11,7 @@ import { InferenceStateCodec, type AiServices } from '@gitspace/protocol/inferen
 import { settingsStateContract } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ACCOUNT_GROUP, savedCopy, schemaForm, type SavedCopy } from './first-paint-cache.js';
+import { usePaneActive } from './pane.js';
 
 // Account-wide states every page reads once on load: the tab's first socket opening does not read them again.
 const settingsSource = liveState('settings', [accountLiveKey('settings')], signal => rpcClient.settings.state({}, { signal }), liveNotices, false);
@@ -25,10 +26,12 @@ export function useSynchronizationOwner(): SynchronizationOwner {
   if (!owner) throw new Error('SynchronizationProvider is required');
   return owner;
 }
+const unwatched = () => () => {};
+/** Watches the resource while the view is on screen; a hidden pane shows what the resource holds when it returns. */
 export function useSynchronizedResource<T>(resource: string, source: SynchronizationSource<T>, saved?: SavedCopy<T>) {
   const owner = useSynchronizationOwner();
   const channel = useMemo(() => owner.channel(resource, source, saved), [owner, resource]);
-  const value = useSyncExternalStore(channel.subscribe, channel.snapshot, channel.snapshot);
+  const value = useSyncExternalStore(usePaneActive() ? channel.subscribe : unwatched, channel.snapshot, channel.snapshot);
   return { ...value, refetch: channel.refresh };
 }
 export function useEnvironmentSynchronization(spaceId: string) {
@@ -107,14 +110,19 @@ export function useAccountProjects() {
   })), [snapshot.value?.projects]);
   return readSnapshot(snapshot, () => projects!);
 }
-/** Coalesce event-triggered authoritative reads: at most one read plus one dirty bit. */
+/** Coalesce event-triggered authoritative reads: at most one read plus one dirty bit. A hidden pane reads nothing, and
+ * once when it shows again if `cursor` moved meanwhile. */
 export function useEventRefresh(cursor: number | null, refresh: () => Promise<unknown> | void, enabled = true): void {
   const current = useRef(refresh);
   current.current = refresh;
   const work = useRef({ busy: false, dirty: false, active: true });
   useEffect(() => { work.current.active = true; return () => { work.current.active = false; }; }, []);
+  const active = usePaneActive();
+  const answered = useRef<number | null>(null);
   useEffect(() => {
-    if (!enabled || cursor === null) return;
+    if (!enabled) { answered.current = null; return; }
+    if (!active || cursor === null || answered.current === cursor) return;
+    answered.current = cursor;
     work.current.dirty = true;
     if (work.current.busy) return;
     work.current.busy = true;
@@ -126,7 +134,7 @@ export function useEventRefresh(cursor: number | null, refresh: () => Promise<un
         }
       } finally { work.current.busy = false; }
     })();
-  }, [cursor, enabled]);
+  }, [cursor, enabled, active]);
 }
 
 function AccountSynchronization() {

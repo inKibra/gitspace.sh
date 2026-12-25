@@ -4,6 +4,7 @@ import { captureMention, captureSummariesIn } from '@gitspace/protocol-runtime';
 import { withoutChatAttachments } from '@gitspace/protocol-runtime/chat-attachments';
 import { useEffect, useMemo, useState } from 'react';
 import { shortTime } from './chat/time.js';
+import { usePaneActive } from './pane.js';
 import type { TranscriptHistory } from './useTranscriptHistory.js';
 
 export interface TimelineTurnMarker {
@@ -135,8 +136,9 @@ export function TranscriptTurnTimeline({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
 
+  const onScreen = usePaneActive();
   useEffect(() => {
-    if (!viewportContainer || markers.length === 0) return;
+    if (!viewportContainer || markers.length === 0 || !onScreen) return;
     const scroller = viewportContainer.querySelector<HTMLElement>('[data-slot=scroll-area-viewport]');
     if (!scroller) return;
     const markerTurns = new Set(markers.map((m) => m.turnId));
@@ -161,7 +163,7 @@ export function TranscriptTurnTimeline({
     updateActive();
     scroller.addEventListener('scroll', updateActive, { passive: true });
     return () => scroller.removeEventListener('scroll', updateActive);
-  }, [viewportContainer, markers]);
+  }, [viewportContainer, markers, onScreen]);
 
   if (markers.length < 2 && !transcript?.hasBefore) return null;
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { workspaceLiveKey } from '@gitspace/protocol/live-notice';
 import {
   BROWSER_CAPTURE_SHARE_EXPIRIES_MINUTES, RuntimeBrowserCaptureShareExpirySchema, captureMention,
@@ -9,6 +9,8 @@ import { Badge, Button, Dialog, DialogContent, DialogTitle, TabsSubtle, TabsSubt
 import { CAPTURE_THUMBNAIL, CapturePlayer, captureLength, captureMedia, formatClock, type CapturePlayerActions } from './capture/CapturePlayer.js';
 import { CopyLink, TimeLeft } from './RuntimeBrowserShares.js';
 import { useLiveChanges } from './live-notices.js';
+import { useNow, usePaneLink } from './pane.js';
+import { navigateProductUrl } from './routes.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
 type Request = (command: RuntimeSessionCommand, signal?: AbortSignal) => Promise<RuntimeSessionResult>;
@@ -24,11 +26,7 @@ const AUDIT_LABEL: Record<RuntimeBrowserCaptureShare['audit'][number]['event'], 
 
 /** `m:ss` since `since`, ticking every second. */
 export function Elapsed({ since }: { since: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   return <>{formatClock(now - Date.parse(since))}</>;
 }
 
@@ -54,6 +52,7 @@ function trackPills(capture: RuntimeBrowserCapture, comments: number): string[] 
  * with counts, each with its track pills, whether the agent saved it as a skill, who made it where, Mention (puts it
  * into the chat), Play or View (the player) and Share (its share link). `captures` is null until first read. */
 export function BrowserCaptures({ identity, request, captures, error, onMention }: { identity: { projectId: string; workspaceId: string }; request: Request; captures: readonly RuntimeBrowserCaptureView[] | null; error: string | null; onMention?: (reference: string) => void }) {
+  const tabs = useId();
   const [filter, setFilter] = useState<CaptureFilter>('all');
   const [open, setOpen] = useState<string | null>(null);
   const [mentioned, setMentioned] = useState<string | null>(null);
@@ -61,7 +60,6 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
   const [shares, setShares] = useState<readonly RuntimeBrowserCaptureShare[] | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
-  const linked = useRef(false);
   const readThreads = useCallback(async (signal?: AbortSignal) => {
     try {
       const result = await request({ type: 'browserComments', status: 'all', limit: THREADS_COUNTED }, signal);
@@ -83,15 +81,14 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
   const commentNotices = useLiveChanges(workspaceLiveKey(identity.workspaceId, 'page-comments', identity.projectId));
   useEffect(() => { if (commentNotices !== null) void readThreads(); }, [commentNotices, readThreads]);
   // "Open in GitSpace" from the extension names the capture to play; it opens once, and the URL forgets it.
+  const wanted = usePaneLink()?.get(CAPTURE_PARAM) ?? null;
   useEffect(() => {
-    if (linked.current || !captures) return;
-    linked.current = true;
-    const url = new URL(window.location.href), wanted = url.searchParams.get(CAPTURE_PARAM);
-    if (!wanted) return;
+    if (!wanted || !captures) return;
+    const url = new URL(window.location.href);
     url.searchParams.delete(CAPTURE_PARAM);
-    window.history.replaceState(window.history.state, '', url);
+    navigateProductUrl(url, 'replace');
     if (captures.some(view => view.capture.captureId === wanted)) setOpen(wanted);
-  }, [captures]);
+  }, [captures, wanted]);
 
   const counted = new Map<string, number>();
   for (const thread of threads ?? []) if (thread.root.source.kind === 'capture') counted.set(thread.root.source.captureId, (counted.get(thread.root.source.captureId) ?? 0) + 1);
@@ -125,7 +122,7 @@ export function BrowserCaptures({ identity, request, captures, error, onMention 
   return <section aria-label="Captures" className="flex flex-col gap-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-body font-medium">Captures</h3>
-      <TabsSubtle size="compact" selectedIndex={CAPTURE_FILTER_ORDER.indexOf(filter)} onSelect={index => setFilter(CAPTURE_FILTER_ORDER[index] ?? 'all')} idPrefix="browser-captures" aria-label="Capture kind">
+      <TabsSubtle size="compact" selectedIndex={CAPTURE_FILTER_ORDER.indexOf(filter)} onSelect={index => setFilter(CAPTURE_FILTER_ORDER[index] ?? 'all')} idPrefix={tabs} aria-label="Capture kind">
         {CAPTURE_FILTER_ORDER.map((key, index) => <TabsSubtleItem key={key} index={index} label={`${CAPTURE_FILTER_LABEL[key]} · ${all.filter(view => keep[key](view.capture)).length}`} />)}
       </TabsSubtle>
     </div>

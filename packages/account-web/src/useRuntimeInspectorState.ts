@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InspectorProps } from './inspector/Inspector.js';
 import type { InspectorProviderUsageState } from './inspector/UsageView.js';
 import type { RuntimeInspectorContext } from './RuntimeWorkspace.js';
+import { usePaneActive } from './pane.js';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { runtimeSubagents } from './runtime-shell-adapter.js';
@@ -60,7 +61,13 @@ export function useRuntimeInspectorState(context: RuntimeInspectorContext): Runt
     catch (error) { if (current.current === identity) setSetup(value => ({ ...value, status: 'error', error: rpcErrorMessage(error, 'Load runtime agent definitions') })); }
     finally { if (setupBusy.current === identity) setupBusy.current = null; }
   };
-  useEffect(() => { if (usage.status === 'ready') void loadUsage(); }, [context.snapshot.cursor]);
+  const active = usePaneActive();
+  const usageAt = useRef(context.snapshot.cursor);
+  useEffect(() => {
+    if (!active || usageAt.current === context.snapshot.cursor) return;
+    usageAt.current = context.snapshot.cursor;
+    if (usage.status === 'ready') void loadUsage();
+  }, [context.snapshot.cursor, active]);
   return {
     subagents: runtimeSubagents(context.snapshot),
     usage: { ...usage, providerUsage, sessionId: main?.id ?? null, load: () => { void loadUsage(); }, refresh: () => { void loadUsage(true); } },

@@ -19,6 +19,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import type { IconComponent } from "@/lib/icon-context";
 import { cn } from "@/lib/utils";
+import { useRegionOpen } from "@/lib/region-context";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { useProximityHover } from "@/hooks/use-proximity-hover";
 import { useShape } from "@/lib/shape-context";
@@ -122,7 +123,9 @@ function Select({
   size,
 }: SelectProps) {
   const [internalValue, setInternalValue] = useState(defaultValue ?? "");
-  const [open, setOpen] = useState(false);
+  // GitSpace local change (keep on registry refresh): closes with its region.
+  const [ownOpen, setOpen] = useState(false);
+  const open = useRegionOpen(ownOpen, setOpen);
   const actionsRef = useRef<{ unmount: () => void } | null>(null);
   const currentValue = value !== undefined ? value : internalValue;
 

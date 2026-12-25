@@ -18,6 +18,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { useIcon, type IconComponent } from "@/lib/icon-context";
 import { cn } from "@/lib/utils";
+import { useRegionOpen } from "@/lib/region-context";
 import { spring, exitFallbackMs } from "@/lib/springs";
 import { useFluidHover, useRegisterFluidHoverItem } from "@/hooks/use-fluid-hover";
 import {
@@ -201,7 +202,9 @@ function Combobox<
     toValues(defaultValue)
   );
   const [inputValue, setInputValue] = useState("");
-  const [open, setOpen] = useState(false);
+  // GitSpace local change (keep on registry refresh): closes with its region.
+  const [ownOpen, setOpen] = useState(false);
+  const open = useRegionOpen(ownOpen, setOpen);
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const actionsRef = useRef<{ unmount: () => void } | null>(null);
   const anchorRef = useRef<HTMLDivElement | null>(null);

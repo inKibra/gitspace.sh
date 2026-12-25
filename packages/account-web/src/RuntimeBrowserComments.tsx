@@ -1,5 +1,6 @@
 import { browserCommentPageKey, type RuntimeBrowserComment, type RuntimeBrowserCommentThread, type RuntimeBrowserCommentThreadView, type RuntimeBrowserOverview, type RuntimeBrowserShare } from '@gitspace/protocol-runtime';
 import { Badge, Button, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
+import { useId } from 'react';
 import type { BrowserWatchTarget } from './BrowserWatchDialog.js';
 import { COMMENT_PURPLE, commentAge, commentAnchorLabel, commentAuthorName, numberThreads, useThreadReply } from './comment-threads.js';
 import type { ThreadActions } from './comment-threads.js';
@@ -59,13 +60,14 @@ export interface BrowserCommentsProps {
 /** The workspace's comment threads, open or resolved, newest first: each with where it points (its crop), the page, who
  * said what, Reply, Resolve or Reopen, and Show on page. Threads start on pages, not here. */
 export function BrowserComments({ threads, error, filter, onFilter, actions, showTarget, onShow, pending }: BrowserCommentsProps) {
+  const tabs = useId();
   const listed = threads?.filter(view => filter === 'open' ? view.thread.root.resolved === null : view.thread.root.resolved !== null) ?? null;
   const numbers = new Map(numberThreads(listed?.map(view => view.thread) ?? []).map(({ thread, n }) => [thread.root.id, n]));
   const now = Date.now();
   return <section aria-label="Page comments" className="flex flex-col gap-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-body font-medium">Page comments</h3>
-      <TabsSubtle size="compact" selectedIndex={FILTERS.indexOf(filter)} onSelect={index => onFilter(FILTERS[index] ?? 'open')} idPrefix="page-comments" aria-label="Which comments">
+      <TabsSubtle size="compact" selectedIndex={FILTERS.indexOf(filter)} onSelect={index => onFilter(FILTERS[index] ?? 'open')} idPrefix={tabs} aria-label="Which comments">
         {FILTERS.map((item, index) => <TabsSubtleItem key={item} index={index} label={listed && item === filter ? `${FILTER_LABEL[item]} · ${listed.length}` : FILTER_LABEL[item]} />)}
       </TabsSubtle>
     </div>

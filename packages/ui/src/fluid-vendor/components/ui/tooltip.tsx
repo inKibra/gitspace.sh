@@ -10,6 +10,7 @@ import {
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import { motion, useMotionValue } from "framer-motion";
 import { cn } from "@/lib/utils";
+import { useRegionOpen } from "@/lib/region-context";
 import { spring } from "@/lib/springs";
 import { fontWeights } from "@/lib/font-weight";
 import { useShape } from "@/lib/shape-context";
@@ -137,7 +138,9 @@ function Tooltip({
   onOpenChange: onOpenChangeProp,
   followCursor,
 }: TooltipProps) {
-  const [internalOpen, setInternalOpen] = useState(false);
+  // GitSpace local change (keep on registry refresh): closes with its region.
+  const [ownOpen, setInternalOpen] = useState(false);
+  const internalOpen = useRegionOpen(ownOpen, setInternalOpen);
   const open = forceOpen !== undefined ? forceOpen : internalOpen;
   const shape = useShape();
   const portalContainer = useContext(TooltipPortalContainerContext);
