@@ -87,6 +87,21 @@ describe('ProjectAutomationsDO', () => {
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ projectId, workspaceId: projectId, text: expect.stringContaining('Check in, briefly.') }));
   });
 
+  it('is switched on from its card in the conversation only by someone who may enable automations', async () => {
+    const { projectId, automations } = await project();
+    const proposed = automationValue(await automations.propose({ projectId, draft: manual('Heartbeat'), conversationId: 'c-main', asked: 'Check in', reason: 'Asked' }));
+    const approve = (automationsRefusal: string | null) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`), async (instance: SpaceAuthorityDO) => {
+      const card = { id: 'card', conversationId: 'c-main', kind: 'approval', prompt: 'Heartbeat', choices: ['Approve', 'Reject'], answer: null, tool: { name: 'space_automations', args: { projectId, automationId: proposed.id, revision: proposed.revision, name: proposed.name } } };
+      Object.defineProperty(instance, 'getRuntime', { configurable: true, value: async () => ({ snapshot: async () => ({ questions: [card] }), answer: async () => ({}) }) });
+      return instance.runtimeAnswer({ projectId, workspaceId: projectId, questionId: 'card', answer: { approved: true, note: null } }, { deviceId: 'device-eli', principalId: 'p-eli', kind: 'browser', canApprove: true, lifecycleControl: true, automationsRefusal }).then(() => 'approved', (error: Error) => error.message);
+    });
+    const refusal = 'Your project role in Crumb (Engineer) can\'t enable automations';
+    expect(await approve(refusal)).toBe(refusal);
+    expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: false }]);
+    expect(await approve(null)).toBe('approved');
+    expect((await automations.list(projectId)).automations).toMatchObject([{ id: proposed.id, enabled: true, proposal: null }]);
+  });
+
   it('queues runs past the project concurrency, and skips a run that waited a day for a slot', async () => {
     const submit = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, automations, alarm } = await project();
