@@ -106,7 +106,7 @@ async function seedProjectAndRoute(): Promise<void> {
   const project = await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${PROJECT}`).bootstrap({
     id: PROJECT,
     name: 'Shares Project',
-    repositoryReference: 'https://github.com/acme/banking-core',
+    repositoryReference: 'https://github.com/acme/crumb',
     baseBranch: 'main',
     createdBy: 'principal-1',
   });
@@ -253,7 +253,7 @@ describe('3-mode hosted service sharing', () => {
     const created = await createServiceShare(env, OWNER, {
       projectId: PROJECT, spaceId: WORKSPACE, hostname: URL_HOST, mode: 'github', ttlSeconds: null,
     });
-    expect(created.share.repositories).toEqual(['acme/banking-core']);
+    expect(created.share.repositories).toEqual(['acme/crumb']);
 
     // Unauthenticated visit redirects to /service-share (not /service-access) and sets state cookie.
     const gate = await exports.default.fetch(new Request(`https://${URL_HOST}/dashboard`, { redirect: 'manual' }));
@@ -265,7 +265,7 @@ describe('3-mode hosted service sharing', () => {
     const state = location.searchParams.get('state')!;
     expect(extractCookie(gate, SERVICE_STATE_COOKIE)).toBe(state);
 
-    // Issue a one-time ticket (as completeServiceGitHubSignIn does after verifying /repos/acme/banking-core).
+    // Issue a one-time ticket (as completeServiceGitHubSignIn does after verifying /repos/acme/crumb).
     const ticket = await env.HOSTED_ROUTES.getByName(URL_HOST).issueGitHubShareTicket({
       tenant: env.ACCOUNT_ID,
       shareId: created.share.id,
@@ -375,7 +375,7 @@ describe('who may share a service outside the team', () => {
 
   it('a repository that turns public ends an Engineer’s GitHub share at the next sign-in, and leaves a Lead’s; one that can’t be read lets nobody new in', async () => {
     vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'octocat' });
-    network.use(http.get('https://api.github.com/repos/acme/banking-core', () => HttpResponse.json({ id: 7 })));
+    network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ id: 7 })));
     const signIn = () => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/sign-in?hostname=${URL_HOST}&state=${crypto.randomUUID()}&returnTo=%2F`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
     const visibility = repositoryIs('private');
     await share(ENGINEER, 'github', null);
@@ -451,7 +451,7 @@ it('an install that ran the first version of shares keeps them, made without the
     state.storage.sql.exec('DROP TABLE service_shares');
     state.storage.sql.exec(`CREATE TABLE service_shares (id TEXT PRIMARY KEY, tenant TEXT NOT NULL, workspace_id TEXT NOT NULL, mode TEXT NOT NULL, token_hash TEXT, repositories_json TEXT NOT NULL DEFAULT '[]',
       label TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT)`);
-    state.storage.sql.exec("INSERT INTO service_shares VALUES(?,?,?,'github',NULL,'[\"acme/banking-core\"]',NULL,'p-1','2026-12-20T00:00:00.000Z',?,NULL)", row.id, env.ACCOUNT_ID, WORKSPACE, row.expires_at);
+    state.storage.sql.exec("INSERT INTO service_shares VALUES(?,?,?,'github',NULL,'[\"acme/crumb\"]',NULL,'p-1','2026-12-20T00:00:00.000Z',?,NULL)", row.id, env.ACCOUNT_ID, WORKSPACE, row.expires_at);
   });
   // The abort rejects the call that made it; the next call starts the object again on what it stored.
   await runInDurableObject(env.HOSTED_ROUTES.get(registry.id), (_instance, state) => { state.abort('restart'); }).catch(() => undefined);

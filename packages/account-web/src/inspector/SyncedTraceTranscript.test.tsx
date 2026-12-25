@@ -16,13 +16,13 @@ const sampleTrace: SyncedTraceRecord = {
   anchor: {
     kind: 'commit',
     sha: 'e3a91c2000000000000000000000000000000000',
-    message: 'fix(checkout): preserve offer_id across retries',
+    message: 'fix(checkout): preserve order_id across retries',
   },
   turns: [
     {
       id: 't1',
       startedAt: '2026-12-24T01:00:00.000Z',
-      prompt: 'Keep offer_id across timeout retries',
+      prompt: 'Keep order_id across timeout retries',
       thinking: 'Check retry wrapper in checkout client',
       tools: [
         { id: 'c1', tool: 'bash', target: 'vitest CheckoutCard.test.tsx', status: 'done', output: '24 passed' },
@@ -48,7 +48,7 @@ describe('SyncedTraceTranscript', () => {
   it('maps synced trace turns into TurnTranscript turns and renders live header + receipt', () => {
     const turns = syncedTraceToTranscriptTurns(sampleTrace);
     expect(turns).toHaveLength(1);
-    expect(turns[0]?.user?.text).toBe('Keep offer_id across timeout retries');
+    expect(turns[0]?.user?.text).toBe('Keep order_id across timeout retries');
     expect(turns[0]?.items.map((item) => item.type)).toEqual(['thinking', 'tool-call', 'message']);
 
     const html = renderToStaticMarkup(<SyncedTraceTranscript trace={sampleTrace} onBack={vi.fn()} />);
@@ -57,7 +57,7 @@ describe('SyncedTraceTranscript', () => {
     expect(html).toContain('claude-code');
     expect(html).toContain('Scrubbed before ingest');
     expect(html).toContain('2 secret(s) redacted');
-    expect(html).toContain('Keep offer_id across timeout retries');
+    expect(html).toContain('Keep order_id across timeout retries');
     expect(html).toContain('Fixed retry handler and verified all 24 tests pass.');
   });
 });

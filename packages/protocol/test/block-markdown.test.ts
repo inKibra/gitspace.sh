@@ -208,8 +208,8 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
     holds: ['**Order router split**', '`CheckoutHandler` (transient · modified): −ILegacyRouter +IOrderService', '`OrderService` (scoped · added)'],
   },
   MediaCompare: {
-    spec: one('MediaCompare', { kind: 'audio', title: 'Patient call', before: { src: 'drive://workspace/before.wav', label: 'Before' }, after: { src: 'drive://workspace/after.wav', label: 'After' } }),
-    holds: ['**Patient call**', '**Before** (audio): drive://workspace/before.wav', '**After** (audio): drive://workspace/after.wav'],
+    spec: one('MediaCompare', { kind: 'audio', title: 'Order call', before: { src: 'drive://workspace/before.wav', label: 'Before' }, after: { src: 'drive://workspace/after.wav', label: 'After' } }),
+    holds: ['**Order call**', '**Before** (audio): drive://workspace/before.wav', '**After** (audio): drive://workspace/after.wav'],
   },
   MediaGallery: {
     spec: one('MediaGallery', { title: 'Screenshots', items: [{ src: 'drive://workspace/a.png', alt: 'Screen A' }] }),
@@ -220,8 +220,8 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
     holds: ['[HTML Artifact: Fault Simulator](drive://workspace/sim.html)'],
   },
   ServiceFrame: {
-    spec: one('ServiceFrame', { service: 'care-simulator', path: '/demo', title: 'Voice Sandbox' }),
-    holds: ['[Live Service: Voice Sandbox/demo]', 'service: `care-simulator`'],
+    spec: one('ServiceFrame', { service: 'kitchen-simulator', path: '/demo', title: 'Order Sandbox' }),
+    holds: ['[Live Service: Order Sandbox/demo]', 'service: `kitchen-simulator`'],
   },
   Sequence: {
     spec: one('Sequence', { title: 'Fix', frames: [{ content: { type: 'Markdown', props: { content: '**Cached**.' }, children: [] }, say: 'Replies are cached now.' }, { content: { ref: 'elsewhere' }, caption: 'Reads hit it first.' }] }),

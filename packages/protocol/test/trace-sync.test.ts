@@ -43,7 +43,7 @@ describe('trace-sync 4-layer scrubber & multi-CLI JSONL converter', () => {
         },
       }),
       '{malformed-json-line-must-fail-closed',
-      JSON.stringify({ type: 'summary', summary: 'Compacted: kept offer_id across FailedRead and verified 24/24.' }),
+      JSON.stringify({ type: 'summary', summary: 'Compacted: kept order_id across the retry and verified 24/24.' }),
     ].join('\n');
 
     const { turns, scrubReceipt } = parseAndScrubJsonlSlice(claudeJsonl, 'claude-code');
@@ -76,7 +76,7 @@ describe('trace-sync 4-layer scrubber & multi-CLI JSONL converter', () => {
     expect(tTest?.output).toContain('4111-1111-1111-1112');
 
     // Layer 4: compaction preserved & malformed line fail-closed
-    expect(turn.compaction).toContain('kept offer_id');
+    expect(turn.compaction).toContain('kept order_id');
     expect(scrubReceipt.droppedFileReads).toBe(1);
     expect(scrubReceipt.droppedSensitivePaths).toBe(1);
     expect(scrubReceipt.droppedSensitiveCommands).toBe(1);
@@ -86,7 +86,7 @@ describe('trace-sync 4-layer scrubber & multi-CLI JSONL converter', () => {
 
   it('parses omp toolCall/toolResult JSONL turns cleanly', () => {
     const ompJsonl = [
-      JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-23T09:22:00Z', message: { role: 'user', content: 'Fix 400 mapping on /offers/retry' } }),
+      JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-23T09:22:00Z', message: { role: 'user', content: 'Fix 400 mapping on /orders/retry' } }),
       JSON.stringify({ type: 'message', id: 'm2', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'edit', arguments: { path: 'retry.route.ts' } }, { type: 'text', text: 'Updated retry.route.ts to return 400.' }] } }),
       JSON.stringify({ type: 'message', id: 'm3', toolCallId: 'tc1', message: { role: 'toolResult', content: [{ type: 'text', text: 'Edited 14 lines' }] } }),
     ].join('\n');
@@ -101,7 +101,7 @@ describe('trace-sync 4-layer scrubber & multi-CLI JSONL converter', () => {
   it('detects sensitive paths and commands accurately', () => {
     expect(isSensitivePath('.env')).toBe(true);
     expect(isSensitivePath('apps/api/.env.production')).toBe(true);
-    expect(isSensitivePath('/Users/brad/.ssh/id_ed25519')).toBe(true);
+    expect(isSensitivePath('/Users/alice/.ssh/id_ed25519')).toBe(true);
     expect(isSensitivePath('packages/storefront/src/CheckoutCard.tsx')).toBe(false);
     expect(isSensitiveCommand('printenv')).toBe(true);
     expect(isSensitiveCommand('kubectl -n prod get secret db-creds -o yaml')).toBe(true);
@@ -114,7 +114,7 @@ describe('trace-sync 4-layer scrubber & multi-CLI JSONL converter', () => {
       scope: 'repo',
       token: 'gs_trace_test_token_1234567890',
       accountOrigin: 'https://acme.gitspace.sh',
-      projectId: 'proj-bac',
+      projectId: 'project-crumb',
     });
     expect(out.files.map((f) => f.path)).toEqual([
       '~/.gitspace/trace-config.json',

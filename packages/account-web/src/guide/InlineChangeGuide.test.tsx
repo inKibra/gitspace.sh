@@ -15,19 +15,19 @@ const guide: ChangeGuideView = {
   headCommit: head,
   baseRef: 'main',
   baseCommit: base,
-  title: 'Isolate malformed care briefs',
-  intro: '**Why:** one bad brief silenced all clinic calls. **So what:** 5/6 healthy offers keep flowing.',
+  title: 'Isolate malformed orders',
+  intro: '**Why:** one bad order stopped the whole kitchen. **So what:** 5/6 healthy orders keep flowing.',
   reviewerStates: [],
   createdAt: '2026-12-21T00:00:00.000Z',
   createdBy: 'agent',
   sections: [
     {
       id: 'wire',
-      title: 'Per-brief fault isolation',
+      title: 'Per-order fault isolation',
       kind: 'behavior',
-      summary: 'Each care brief parses independently.',
-      why: 'A single corrupt brief can no longer drop all healthy offers on a patient call.',
-      explanation: 'parseCatalogBriefs catches per-entry Zod errors and logs only { programId, fieldPaths }.',
+      summary: 'Each order parses independently.',
+      why: 'A single corrupt order can no longer stop every other order in the kitchen.',
+      explanation: 'parseOrders catches per-entry Zod errors and logs only { orderId, fieldPaths }.',
       requirementIds: [],
       exhibits: [{ path: 'src/wire.ts', blobId: null, note: '', slowRead: false }],
     },
@@ -96,7 +96,7 @@ describe('InlineChangeGuide inside Main Chat ToolGroup', () => {
 
     expect(container.querySelector('[data-inline-change-guide="2"]')).not.toBeNull();
     expect(container.textContent).toContain('Why & what changed');
-    expect(container.textContent).toContain('Isolate malformed care briefs');
+    expect(container.textContent).toContain('Isolate malformed orders');
     expect(container.textContent).toContain('Why it matters.');
     expect(container.querySelector('[data-walkthrough-inline]')).not.toBeNull();
     expect(container.querySelector('details summary')?.textContent).toContain('file footprint');
