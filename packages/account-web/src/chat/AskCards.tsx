@@ -5,7 +5,7 @@ import { AskUserQuestions, Badge, Button, ChatMessage, badgeColors, useShape, ty
 import { Check, Lock01, MessageQuestionCircle } from '@untitledui/icons';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { answerShown } from '@gitspace/protocol-runtime/comments';
-import { AgentMessageActions, useComposerStaging } from './staging.js';
+import { AgentMessageActions, approveWithDraft, useComposerStaging } from './staging.js';
 import { ItemTime } from './time.js';
 import { MessageBlockDocument } from '../blocks/BlockDocument.js';
 import { CommentMessage } from '../comments/CommentLayer.js';
@@ -319,13 +319,8 @@ function PlanView({ item, onAnswer, state, onStateChange }: { item: AskBlock; on
   } : onAnswer && decision ? (note: string | null): Promise<void> => onAnswer(item.questions.map((entry) => ({ id: entry.id, selectedOptions: entry === decision ? [entry.options?.[0]?.id ?? APPROVE] : [], customInput: entry.id === APPROVAL_NOTE ? note : null }))) : undefined;
   const approve = (): void => {
     if (!send || submitting) return;
-    const note = staging?.draft.current?.text.trim() || null;
     update({ submitting: true, error: null });
-    void send(note).then(() => {
-      // The draft that went as the note empties; text typed since stays.
-      const draft = staging?.draft.current;
-      if (draft && note !== null && draft.text.trim() === note) draft.clear();
-    }, (failure) => {
+    void approveWithDraft(staging, send).catch((failure) => {
       update({ submitting: false, error: rpcErrorMessage(failure, 'Approve plan') });
     });
   };

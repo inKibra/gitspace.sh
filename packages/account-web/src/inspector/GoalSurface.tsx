@@ -18,7 +18,7 @@ import { RecordBlockDocument } from '../blocks/BlockDocument.js';
 import { CommentMarginLayout } from '../comments/CommentMargin.js';
 import { CommentLayer, DocumentComments, type DocumentCommentsValue } from '../comments/context.js';
 import { entityQuote, goalNotes, useFoundAgain } from '../comments/document-notes.js';
-import { useComposerStaging, workspaceBlockActions } from '../chat/staging.js';
+import { approveWithDraft, useComposerStaging, workspaceBlockActions } from '../chat/staging.js';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { QuestionCardsContext } from '../QuestionCards.js';
 import { EmptyState, type AgentScopeView } from '../GitSpaceShell.js';
@@ -28,6 +28,7 @@ import { PlanSection } from '../goal/PlanSection.js';
 import { RequirementsSection } from '../goal/RequirementsSection.js';
 import type { GoalAutomations } from '../goal/useWorkspaceAutomations.js';
 import { automationsUrl, navigateProductUrl } from '../routes.js';
+import { rpcErrorMessage } from '../rpc-error-message.js';
 import { PrChips } from '../sidebar/parts.js';
 import { ProjectGraphsContext } from '../sidebar/project-graph.js';
 import type { InspectorProps } from './Inspector.js';
@@ -95,11 +96,11 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
   ];
   // A secret an agent asks for is typed only on its secure-input page, which each one links to; an MCP server's request
   // is answered on its card in the chat.
-  const allQuestions = useContext(QuestionCardsContext)?.questions ?? [];
+  const cards = useContext(QuestionCardsContext);
+  const allQuestions = cards?.questions ?? [];
   const questions = allQuestions.filter((question) => questionState(question) === 'open');
   const latestPlanProposal = [...allQuestions].reverse().find((question) => question.kind === 'approval' && question.tool === undefined && question.prompt.trim().length > 0) ?? null;
-  const planProposalOpen = latestPlanProposal !== null && questionState(latestPlanProposal) === 'open';
-  const stagedPlanAnswer = latestPlanProposal ? staging?.answers.find((entry) => entry.questionId === latestPlanProposal.id) : undefined;
+  const [approval, setApproval] = useState<{ submitting: boolean; error: string | null }>({ submitting: false, error: null });
   const secrets = questions.flatMap((question) => question.kind === 'secure-input' && question.secureInput ? [question.secureInput] : []);
   const elicitations = questions.flatMap((question) => question.kind === 'mcp-elicitation' && question.mcpElicitation ? [{ id: question.id, card: question.mcpElicitation }] : []);
   const entries = journalEntries.length ? journalEntries : overview.journal.recent;
@@ -145,19 +146,19 @@ export function GoalSurface({ overview, scope, controls, journalEntries, threads
       </dl> : <p className="text-body text-muted-foreground">No goal is attached. The agent writes the workspace goal: the problem, its requirements and their evidence.</p>}
     </Part>
 
-    <Part number={3} title="The plan" detail="The latest plan from Main Chat and its steps. Approve or request changes here or in chat — your decision stages on the input bar.">
+    <Part number={3} title="The plan" detail="The latest plan from Main Chat and its steps.">
       {latestPlanProposal ? (
         <div className={`flex flex-col gap-4 border border-border bg-surface-1/40 p-4 ${shape.container}`}>
           <GitSpaceMarkdown>{latestPlanProposal.prompt}</GitSpaceMarkdown>
-          {planProposalOpen && staging ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              <span className="text-caption text-muted-foreground">
-                {stagedPlanAnswer ? 'Decision staged on the input bar — press Enter there to send.' : 'Stage a plan decision onto the input bar, add optional notes, and press Enter.'}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button variant="secondary" size="compact" type="button" onClick={() => void staging.stageAnswer(latestPlanProposal.id, { approved: false, note: null })}>Request changes</Button>
-                <Button variant="primary" size="compact" type="button" onClick={() => void staging.stageAnswer(latestPlanProposal.id, { approved: true, note: null })}>Approve Plan</Button>
-              </div>
+          {cards && questionState(latestPlanProposal) === 'open' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3" role="group" aria-label="Plan approval">
+              <span className="text-caption text-muted-foreground">To change the plan, send a message instead. Text in the message box goes with the approval as its note.</span>
+              <Button variant="primary" size="compact" type="button" disabled={approval.submitting} onClick={() => {
+                setApproval({ submitting: true, error: null });
+                void approveWithDraft(staging, note => cards.answer(latestPlanProposal.id, { approved: true, note }))
+                  .then(() => setApproval({ submitting: false, error: null }), failure => setApproval({ submitting: false, error: rpcErrorMessage(failure, 'Approve plan') }));
+              }}>Approve plan</Button>
+              {approval.error ? <p role="alert" className="w-full text-caption text-destructive [overflow-wrap:anywhere]">{approval.error}</p> : null}
             </div>
           ) : null}
         </div>

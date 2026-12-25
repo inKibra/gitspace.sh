@@ -55,6 +55,15 @@ export interface ShownNote extends IncludedNote { writer: string; quote: string 
 /** The composer's draft as a card that sends it reads it: its text, and how the composer empties. */
 export interface ComposerDraft { text: string; clear(): void }
 
+/** Approves a proposed plan at once through `approve`, the composer's draft its note when it has text. The draft that
+ * went empties once it did; text typed since stays. */
+export async function approveWithDraft(staging: ComposerStaging | null, approve: (note: string | null) => Promise<void>): Promise<void> {
+  const note = staging?.draft.current?.text.trim() || null;
+  await approve(note);
+  const draft = staging?.draft.current;
+  if (draft && note !== null && draft.text.trim() === note) draft.clear();
+}
+
 export interface ComposerStaging {
   chips: readonly StagedChip[];
   stage(chip: StagedChip, block?: StagedBlock): void;

@@ -81,6 +81,19 @@ describe('Goal tab', () => {
     expect(container.textContent).toContain('Needs you: approve the proposed plan');
   });
 
+  it('approves the proposed plan at once, with nothing staged, and says why it could not', async () => {
+    const answer = vi.fn(async () => undefined);
+    const cards: QuestionCards = { questions: [{ id: 'plan-1', conversationId: 'main', kind: 'approval', prompt: 'Move the queue to the new store.', choices: ['Approve', 'Reject'], answer: null }], request: unexpected, answer, watch: () => null };
+    await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><GoalSurface {...props} /></QuestionCardsContext.Provider>));
+    answer.mockRejectedValueOnce(new Error('This plan was already answered'));
+    await act(async () => button('Approve plan').click());
+    expect(container.querySelector('[aria-label="Plan approval"] [role="alert"]')?.textContent).toContain('This plan was already answered');
+    await act(async () => button('Approve plan').click());
+    expect(answer).toHaveBeenLastCalledWith('plan-1', { approved: true, note: null });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toMatch(/stage/iu);
+  });
+
   it('an open secure-input request needs you as a secret for its origin, linking to its page; an ended one does not', async () => {
     const requestId = 'C'.repeat(43);
     const asked = (callId: string, origin: string): RuntimeQuestion => ({ id: `question:${callId}`, conversationId: 'main', kind: 'secure-input', prompt: 'Sign in', choices: ['Decline'], answer: null, secureInput: {
