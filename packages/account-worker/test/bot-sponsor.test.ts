@@ -72,7 +72,7 @@ async function sponsoredBot(owner: Caller, sponsor: Caller, secret: string): Pro
 }
 /** A command of the bot's turn (a lifecycle phase) that needs `NAME`. */
 const publish = (bot: string): SecretDeliveryInput => ({
-  principalId: bot, actor: { principalId: bot, via: null, deviceId: null }, projectId: 'project-a', workspaceId: 'workspace-a', names: [NAME], purpose: 'publish', channel: 'script',
+  principalId: bot, actor: { principalId: bot, via: null, deviceId: null }, machineOwner: null, projectId: 'project-a', workspaceId: 'workspace-a', names: [NAME], purpose: 'publish', channel: 'script',
 });
 const fresh = () => ['bot', 'own', crypto.randomUUID()].join('-');
 

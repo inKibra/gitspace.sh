@@ -6773,21 +6773,26 @@ const worker = {
           return Response.json({ status: 'ok', value }, { headers: { 'cache-control': 'private, no-store' } });
         }
         if (body.operation.startsWith('secrets.')) {
-          // `principalId`: the person a run or a connection's binding uses the secrets as; a machine that names no one
-          // uses them as the account, the Owner, as before rules. `purpose`: the lifecycle phase or the connection.
-          // `team`: the connection is the team's; a machine from before it was sent counts one bound as the account
-          // (or as no one) as the team's.
+          // `principalId`: the person a run or a connection's binding uses the secrets as. A machine that names no one
+          // uses them as its owner when it is someone's own computer, else as the account, the Owner. The name is the
+          // machine's word, so its owner's rules bind the delivery too (`machineOwner`). `purpose`: the lifecycle phase
+          // or the connection. `team`: the connection is the team's; a machine from before it was sent counts one bound
+          // as the account (or as no one) as the team's.
           const use = z.object({ principalId: z.string().min(1).optional(), channel: z.enum(['script', 'connection']).default('script'), team: z.boolean().optional(), purpose: z.string().max(256).default('') }).parse(body.payload);
           const projectId = String(body.payload.projectId ?? '');
           const workspaceId = await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId);
+          const machine = await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId);
+          if (machine === null) throw new Error('This computer is not one of the team’s machines, so it gets no secrets');
+          const machineOwner = machine.owner ?? null;
           let value: unknown;
           switch (body.operation) {
             case 'secrets.effective.list':
-              value = await projectSecrets(env, body.userId).listEffective(projectId, workspaceId, use.principalId === undefined ? null : await secretUser(env, body.userId, { principalId: use.principalId, projectId, workspaceId }));
+              value = await projectSecrets(env, body.userId).listEffective(projectId, workspaceId, machineOwner === null && use.principalId === undefined ? null
+                : await secretUser(env, body.userId, { principalId: machineOwner ?? use.principalId ?? body.userId, projectId, workspaceId }));
               break;
             case 'secrets.materialize':
               value = await deliverSecrets(env, body.userId, {
-                principalId: use.principalId ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId },
+                principalId: use.principalId ?? machineOwner ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId }, machineOwner,
                 projectId, workspaceId, names: Array.isArray(body.payload.names) ? body.payload.names.map(String) : [], purpose: use.purpose,
                 ...(use.channel === 'connection' ? { channel: 'connection', team: use.team ?? (use.principalId === undefined || use.principalId === body.userId) } : { channel: 'script' }),
               });

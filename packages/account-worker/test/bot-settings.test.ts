@@ -145,7 +145,7 @@ describe('acting for a bot', () => {
 
     // A command of a turn the bot started gets it; one of its sponsor's own turns doesn't.
     const use = (principalId: string): SecretDeliveryInput => ({
-      principalId, actor: { principalId, via: null, deviceId: null }, projectId: 'project-a', workspaceId: 'workspace-a', names: ['NPM_PUBLISH_TOKEN'], purpose: 'publish', channel: 'script',
+      principalId, actor: { principalId, via: null, deviceId: null }, machineOwner: null, projectId: 'project-a', workspaceId: 'workspace-a', names: ['NPM_PUBLISH_TOKEN'], purpose: 'publish', channel: 'script',
     });
     expect(await deliverSecrets(env, env.ACCOUNT_ID, use(bot))).toEqual({ NPM_PUBLISH_TOKEN: secret });
     expect(await deliverSecrets(env, env.ACCOUNT_ID, use(sponsor.principalId))).toEqual({});

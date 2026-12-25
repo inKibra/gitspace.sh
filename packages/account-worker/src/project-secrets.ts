@@ -748,14 +748,24 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
    * space), delivered to `user` through `input.channel`: a bot's own secret of that name when `user` is the bot and
    * names it, else their own value for a project's ask while they hold the workspace, else the project's, else the
    * team's. Each is checked against its rule as it reads now (`secretRefusal`); one refusal refuses the delivery,
-   * naming why. A bot's own `sponsor`-delivered secret also needs its sponsor's approval of this use
-   * (`input.sponsored`, asked with `askSponsor`), which this delivery consumes. A name with no secret is left out. */
-  async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; sponsored?: SponsoredUse } & DeliveryUse): Promise<DeliveredSecret[]> {
+   * naming why. `keeper` owns the computer the values go to and isn't `user`: they must pass each rule as well, and a
+   * value that is someone's own never goes there. A bot's own `sponsor`-delivered secret also needs its sponsor's
+   * approval of this use (`input.sponsored`, asked with `askSponsor`), which this delivery consumes. A name with no
+   * secret is left out. */
+  async materialize(input: { projectId: string; names: readonly string[]; workspaceId: string | null; user: SecretUser; keeper?: SecretUser; sponsored?: SponsoredUse } & DeliveryUse): Promise<DeliveredSecret[]> {
     const projectId = validateProjectId(input.projectId);
     const names = [...new Set(input.names.map(validateSecretName))];
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
     const rows = this.checkedRows(projectId, input.workspaceId, names, input.user, input);
+    const { keeper } = input;
+    if (keeper !== undefined) {
+      for (const entry of rows) {
+        if (entry.scope === 'personal') throw new Error(`${entry.row.name} is ${input.user.name}’s own, so it never goes to ${keeper.name}’s computer`);
+        const refused = this.refusal(entry, projectId, input.workspaceId, keeper, input);
+        if (refused !== null) throw new Error(`${keeper.name}’s computer gets only secrets ${keeper.name} may use. ${refused}`);
+      }
+    }
     const approvals = rows.filter((entry) => this.sponsored(entry)).map(({ row }) => {
       const { sponsored } = input;
       if (sponsored === undefined) throw new Error(`${row.name} reaches this use only once its sponsor approves it with a passkey`);

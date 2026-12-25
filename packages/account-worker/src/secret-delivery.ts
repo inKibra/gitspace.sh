@@ -4,7 +4,8 @@
 // (`ProjectSecretsDO.materialize`, `shellValues`), and each one delivered writes a `secret.use` row naming its channel,
 // never its value. A bot's own `sponsor`-delivered secret reaches a use only once its sponsor approved that use
 // (TEAMS-DESIGN §10): the use asks (`askSponsor`), the sponsor gets a `bot-secret` Needs-you row, and the use is
-// refused saying so until they decide.
+// refused saying so until they decide. A person's own computer can read whatever reaches it and names whom it acts for
+// itself, so its owner must pass each secret's rule too (`machineOwner`).
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { SPONSOR_REQUEST_TTL_MS } from '@gitspace/protocol/bots';
 import { HANDLE_ENFORCED_PEOPLE } from '@gitspace/protocol/teams';
@@ -34,24 +35,31 @@ export async function secretUserAmong(env: Env, accountId: string, people: reado
 }
 
 /** One delivery: the person it is for (`principalId`, whose roles the rules check), who caused it for the audit row
- * (`actor`, with the client and device it came through), where it goes, and what it is for (`script`: the lifecycle
- * phase or script; `connection`: the connection's label; `autofill`: the origin the tab shows). */
+ * (`actor`, with the client and device it came through), the principal whose own computer receives the values
+ * (`machineOwner`; null for a team machine and for the cloud), where it goes, and what it is for (`script`: the
+ * lifecycle phase or script; `connection`: the connection's label; `autofill`: the origin the tab shows). */
 export type SecretDeliveryInput = {
   readonly principalId: string;
   readonly actor: { readonly principalId: string; readonly via: string | null; readonly deviceId: string | null };
+  readonly machineOwner: string | null;
   readonly projectId: string;
   readonly workspaceId: string | null;
   readonly names: readonly string[];
   readonly purpose: string;
 } & Exclude<DeliveryUse, { readonly channel: 'shell' }>;
 
-/** The values of `input.names` that reach the place, once every one passes its rule for `input.principalId`; a refusal
- * throws naming why. No names deliver nothing. A `secret.use` row is written per value delivered, best effort (Q-A6):
- * a row that cannot be written is logged and the delivery stands. */
+/** The values of `input.names` that reach the place, once every one passes its rule for `input.principalId`, and for
+ * `input.machineOwner` when that is someone else; a refusal throws naming why. No names deliver nothing. A `secret.use`
+ * row is written per value delivered, best effort (Q-A6): a row that cannot be written is logged and the delivery
+ * stands. */
 export async function deliverSecrets(env: Env, accountId: string, input: SecretDeliveryInput): Promise<Record<string, string>> {
   if (input.names.length === 0) return {};
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
-  const user = await secretUserAmong(env, accountId, people, input);
+  const { machineOwner } = input;
+  const [user, keeper] = await Promise.all([
+    secretUserAmong(env, accountId, people, input),
+    machineOwner === null || machineOwner === input.principalId ? null : secretUserAmong(env, accountId, people, { principalId: machineOwner, projectId: input.projectId, workspaceId: input.workspaceId }),
+  ]);
   const use: DeliveryUse = input.channel === 'autofill' ? { channel: 'autofill', site: input.site } : input.channel === 'connection' ? { channel: 'connection', team: input.team } : { channel: 'script' };
   // A command's or a binding's use is keyed by its place and purpose: the next such use reads the sponsor's approval.
   const sponsored: SponsoredUse = {
@@ -59,11 +67,12 @@ export async function deliverSecrets(env: Env, accountId: string, input: SecretD
     use: { kind: input.channel === 'connection' ? 'connection' : 'command', label: input.purpose || input.channel },
     sponsor: sponsorOf(people, input.principalId),
   };
-  if (user.actor.kind === 'bot') {
+  // A bot's own secret never reaches a computer that isn't the bot's, so its sponsor is not asked for one.
+  if (user.actor.kind === 'bot' && keeper === null) {
     const waiting = await askSponsor(env, accountId, { projectId: input.projectId, workspaceId: input.workspaceId, names: input.names, user, sponsored, use });
     if (waiting !== null) throw new Error(waiting);
   }
-  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, sponsored, ...use });
+  const delivered = await accountObject(env.PROJECT_SECRETS, accountId).materialize({ projectId: input.projectId, names: input.names, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsored, ...use });
   await recordUses(env, accountId, input, delivered);
   return Object.fromEntries(delivered.map((secret) => [secret.name, secret.value]));
 }

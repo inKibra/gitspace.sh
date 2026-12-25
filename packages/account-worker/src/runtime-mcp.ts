@@ -148,7 +148,7 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
       // A binding is used as the person who made the connection (the team's: the account), through the connection
       // channel; the audit row names the person the conversation acts as.
       const values = await deliverSecrets(env, env.ACCOUNT_ID, {
-        principalId: connection.principalId, actor: { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId },
+        principalId: connection.principalId, actor: { principalId: actor.principalId, via: actor.via, deviceId: actor.deviceId }, machineOwner: null,
         projectId: identity.projectId, workspaceId: scope, names: transport.headers.map(binding => binding.secret.name), channel: 'connection', team: connection.scope === 'team', purpose: connection.label,
       });
       headers = Object.fromEntries(transport.headers.map(binding => {

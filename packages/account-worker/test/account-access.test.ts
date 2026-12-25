@@ -1,3 +1,5 @@
+import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { actAs } from './principals.js';
 import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
@@ -17,6 +19,9 @@ import { network } from './network.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 afterEach(() => vi.restoreAllMocks());
+function computer(id: string): FleetMachineDefinition {
+  return { id, label: id, kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: null, notes: '', lifecycleRevision: 0, operationId: null, error: null };
+}
 function platformState(status: string) {
   network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status } })));
 }
@@ -414,11 +419,12 @@ describe('account lifecycle authorization', () => {
     const secrets = env.PROJECT_SECRETS.getByName(a.userId);
     await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
     await secrets.put({ projectId, name: 'TOKEN', value: 'machine-secret-value', updatedBy: a.userId });
+    await env.FLEET_CATALOG.getByName(a.userId).putMachine(computer('machine'));
     const from = new Date().toISOString();
     const materialize = async (use: Record<string, unknown>) => (await SELF.fetch('https://auth.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed('secrets.materialize', { projectId, workspaceId: null, names: ['TOKEN'], ...use })),
     })).json();
-    // An older machine names no one: the account's own run, as before rules.
+    // A team machine that names no one: the account's own run, as before rules.
     expect(await materialize({})).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
     expect(await materialize({ principalId: a.userId, channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
     expect(await materialize({ principalId: 'p-stranger', channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'error', error: { code: 'BAD_REQUEST', message: 'p-stranger isn’t a member of Crumb, so can’t use TOKEN: its rule allows Leads, Engineers, Designers, Contributors and Viewers in Crumb' } });
@@ -428,6 +434,59 @@ describe('account lifecycle authorization', () => {
       { actor: a.userId, viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: 'workspace/materialize' } },
       { actor: 'system', viaDevice: 'machine', project: projectId, detail: { name: 'TOKEN', scope: 'project', channel: 'script', script: '' } },
     ]);
+  });
+
+  it('gives a Member’s own laptop only what that Member may use, whoever the laptop says it acts for', async () => {
+    const a = await account();
+    const projectId = `oven-${crypto.randomUUID()}`, elsewhere = `till-${crypto.randomUUID()}`, workspaceId = `${projectId}-ws`;
+    const index = env.USER_PROJECTS.getByName(a.userId);
+    for (const [id, name] of [[projectId, 'Oven Ops'], [elsewhere, 'Storefront']] as const) {
+      const authority = env.PROJECT_AUTHORITY.getByName(`${a.userId}:${id}`);
+      const created = await authority.bootstrap({ id, name, baseBranch: 'main', repositoryReference: null, createdBy: 'machine' });
+      await index.put(created);
+      await authority.setProjectLifecycle(created.revision, 'active');
+    }
+    await env.PROJECT_AUTHORITY.getByName(`${a.userId}:${projectId}`).putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Timers', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await actAs('mina-browser', 'p-mina', 'member');
+    await actAs('theo-browser', 'p-theo', 'member');
+    await index.putProjectMember({ projectId, principalId: 'p-mina', roleId: 'engineer', joinedVia: 'direct', addedBy: a.userId });
+    await index.putProjectMember({ projectId, principalId: 'p-theo', roleId: 'lead', joinedVia: 'direct', addedBy: a.userId });
+    for (const principalId of ['p-mina', 'p-theo']) await index.claimHandle({ workspaceId, principalId, via: 'claim' });
+    const secrets = env.PROJECT_SECRETS.getByName(a.userId);
+    await secrets.bootstrap({ userId: a.userId, vaultKey: credentialProtocolBase64.encode(crypto.getRandomValues(new Uint8Array(32))) });
+    await secrets.put({ projectId, name: 'SHARED', value: 'shared-value', updatedBy: a.userId });
+    await secrets.put({ projectId, name: 'LEADS_ONLY', value: 'leads-value', updatedBy: a.userId });
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'LEADS_ONLY' }, rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer', 'designer', 'contributor', 'viewer'], updatedBy: a.userId });
+    await secrets.put({ projectId: elsewhere, name: 'TILL_KEY', value: 'till-value', updatedBy: a.userId });
+    await secrets.setAsk({ projectId, name: 'OWN_LOGIN', description: 'Your own login', updatedBy: a.userId });
+    await secrets.putPersonal({ owner: 'p-mina', projectId, name: 'OWN_LOGIN', value: 'mina-login' });
+    await secrets.putPersonal({ owner: 'p-theo', projectId, name: 'OWN_LOGIN', value: 'theo-login' });
+    const catalog = env.FLEET_CATALOG.getByName(a.userId);
+    const control = async (operation: ControlOperation, payload: Record<string, unknown>) => JSON.stringify(await (await SELF.fetch('https://auth.test/v1/control', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed(operation, payload)),
+    })).json());
+    const ask = (name: string, use: Record<string, unknown> = {}, place: Record<string, unknown> = { projectId, workspaceId }) => control('secrets.materialize', { ...place, names: [name], ...use });
+
+    // Not one of the team's machines: nothing.
+    expect(await ask('SHARED')).not.toContain('shared-value');
+
+    await catalog.putMachine(computer('machine'));
+    await catalog.setMachineOwner('machine', 'p-mina');
+    // Naming no one, the Owner, a Lead, or a connection of the Owner's gets nothing Mina may not use herself.
+    for (const use of [{}, { principalId: a.userId }, { principalId: 'p-theo' }, { principalId: a.userId, channel: 'connection', team: true }]) {
+      expect(await ask('LEADS_ONLY', use)).not.toContain('leads-value');
+      expect(await ask('TILL_KEY', use, { projectId: elsewhere, workspaceId: null })).not.toContain('till-value');
+    }
+    expect(await ask('OWN_LOGIN', { principalId: 'p-theo' })).not.toContain('theo-login');
+    expect(await control('secrets.effective.list', { projectId: elsewhere, workspaceId: null })).not.toContain('TILL_KEY');
+    // What Mina may use still reaches it, for her and for a teammate's run there.
+    for (const use of [{}, { principalId: 'p-mina' }, { principalId: 'p-theo' }]) expect(await ask('SHARED', use)).toContain('shared-value');
+    expect(await ask('OWN_LOGIN', { principalId: 'p-mina' })).toContain('mina-login');
+
+    // A team machine runs as whom it names.
+    await catalog.setMachineOwner('machine', null);
+    expect(await ask('LEADS_ONLY', { principalId: 'p-theo' })).toContain('leads-value');
+    expect(await ask('LEADS_ONLY', { principalId: 'p-mina' })).not.toContain('leads-value');
   });
 
   it('answers a command\'s cleared shells only for the attempt the workspace sent this checkout, while each shell is open, with a secret.use row per value', async () => {

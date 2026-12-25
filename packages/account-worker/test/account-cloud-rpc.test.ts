@@ -669,7 +669,7 @@ describe('account cloud RPC without machines', () => {
     // Secret changes name the principal the device acts as: the owner, the account ID.
     expect(await rpc('secrets.account.put', { name: 'TOKEN', value: 'private-secret-value' })).toMatchObject({ status: 'ok', value: { name: 'TOKEN', grants: [], updatedBy: fixture.userId } });
     // A script run the Owner asked for, as the machine control op delivers it.
-    const materialize = (workspaceId: string | null) => deliverSecrets(env, fixture.userId, { principalId: fixture.userId, actor: { principalId: fixture.userId, via: null, deviceId: null }, projectId, workspaceId, names: ['TOKEN'], channel: 'script', purpose: 'workspace/materialize' });
+    const materialize = (workspaceId: string | null) => deliverSecrets(env, fixture.userId, { principalId: fixture.userId, actor: { principalId: fixture.userId, via: null, deviceId: null }, machineOwner: null, projectId, workspaceId, names: ['TOKEN'], channel: 'script', purpose: 'workspace/materialize' });
     expect(await materialize(spaceId)).toEqual({});
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId: 'foreign-project', projectSpaceEnabled: true, workspacesEnabled: true })).toMatchObject({ status: 'error' });
     expect(await rpc('secrets.account.grant', { name: 'TOKEN', projectId, projectSpaceEnabled: false, workspacesEnabled: true })).toMatchObject({ status: 'ok', value: { grants: [{ projectId, projectSpaceEnabled: false, workspacesEnabled: true }] } });
