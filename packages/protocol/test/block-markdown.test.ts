@@ -216,7 +216,7 @@ const CASES: Record<keyof typeof gitspaceUiCatalog.components, { spec: Record<st
     holds: ['**Screenshots**', '1. **Screen A**'],
   },
   HtmlFrame: {
-    spec: one('HtmlFrame', { src: 'drive://workspace/sim.html', title: 'Fault Simulator', spaceApi: true }),
+    spec: one('HtmlFrame', { src: 'drive://workspace/sim.html', title: 'Fault Simulator' }),
     holds: ['[HTML Artifact: Fault Simulator](drive://workspace/sim.html)'],
   },
   ServiceFrame: {

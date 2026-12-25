@@ -757,15 +757,14 @@ const components = {
       title: z.string().min(1).max(120),
       caption: z.string().max(300).nullish(),
       height: z.number().int().min(160).max(960).nullish(),
-      spaceApi: z.boolean().nullish().describe('true: bridge approved window.gitspace.spaceApi postMessage requests to the workspace Space API'),
     }),
-    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe with full-screen lightbox, numbered review pin commenting, and optional Space API bridge.',
+    description: 'An interactive HTML document artifact from drive:// or repo:// rendered in a sandboxed iframe with full-screen lightbox and numbered review pin commenting.',
   },
   ServiceFrame: {
     props: z.strictObject({
       service: z.string().min(1).max(80).describe('The workspace service name'),
       port: z.string().min(1).max(40).nullish().describe('Optional port name when the service exposes multiple ports'),
-      path: z.string().max(300).nullish().describe('Optional route path on the service, e.g. /demo'),
+      path: z.string().max(300).nullish().describe('Optional route path on the service, e.g. /demo; a URL of another site is not shown'),
       title: z.string().min(1).max(120).nullish(),
       caption: z.string().max(300).nullish(),
       height: z.number().int().min(200).max(960).nullish(),
@@ -2328,7 +2327,7 @@ Every block has Copy as Markdown beside its expand button: the person gets the b
 - A spend against a limit: Budget. Log lines: LogTable. Checks by platform or run: CheckGrid. Items the person puts in order: Rank.
 - Work in phases with its PRs and issues: Roadmap. Workspaces and what each waits on: WorkspaceGraph.
 - A picture or clip from the drive or a browser capture: Image, Video, MediaGallery (carousel lightbox). Before and after text: BeforeAfter (side-by-side). Before and after audio, screenshots, or video: MediaCompare.
-- Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered pins + optional Space API bridge) and ServiceFrame (embedded live workspace service with inline Start service button).
+- Interactive HTML artifacts and live workspace web apps: HtmlFrame (drive://*.html or repo://*.html sandboxed iframe with numbered pins) and ServiceFrame (embedded live workspace service with inline Start service button).
 - Layout, geometry, a UI mockup, or a drawing the components cannot express: ${fence}svg. ${fence}mermaid only for the most basic flow, or when the work is already about Mermaid; anything more is a FlowMap or SVG.
 - Real code, a change, a command or a test run: Diff, CodeExcerpt, ChangeSet, CommandRun, TestReport, made by the builders below.
 ## Builders

@@ -1,10 +1,10 @@
-// HtmlFrame (sandboxed drive:// or repo:// HTML artifact + Space API postMessage bridge + numbered review pins + Lightbox)
+// HtmlFrame (sandboxed drive:// or repo:// HTML artifact + numbered review pins + Lightbox)
 // and ServiceFrame (embedded live workspace service web-app iframe with inline Start/Stop + OIDC URL + Lightbox).
 import type { gitspaceUiCatalog } from '@gitspace/protocol/gitspace-ui';
 import type { RuntimeService, RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useShape } from '@gitspace/ui';
 import { ArrowUpRight, File02, Maximize01, Play, RefreshCcw01, Server01 } from '@untitledui/icons';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactElement } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type MouseEvent, type ReactElement } from 'react';
 import type { z } from 'zod';
 import { useComposerStaging } from '../chat/staging.js';
 import { LightboxComments } from '../comments/LightboxComments.js';
@@ -31,8 +31,6 @@ export interface WorkspaceServicesBridge {
   list(): Promise<readonly WorkspaceServiceRecord[]>;
   /** Starts or stops a service on its machine and returns updated records. */
   act(op: 'start' | 'stop' | 'restart', record: WorkspaceServiceRecord): Promise<readonly WorkspaceServiceRecord[]>;
-  /** Optional approved Space API call forwarded for sandboxed HtmlFrame artifacts. */
-  spaceApi?(path: string, body: unknown): Promise<{ status: number; data: unknown }>;
 }
 export const WorkspaceServicesContext = createContext<WorkspaceServicesBridge | null>(null);
 
@@ -40,10 +38,9 @@ interface FramePin { id: number; xPct: number; yPct: number; note: string }
 
 // ── HtmlFrame ──
 
-export function HtmlFrameView({ src, title, caption, height, spaceApi }: HtmlFrameProps): ReactElement {
+export function HtmlFrameView({ src, title, caption, height }: HtmlFrameProps): ReactElement {
   const shape = useShape();
   const staging = useComposerStaging();
-  const bridge = useContext(WorkspaceServicesContext);
   const resource = useResourceFile(src, true, useMediaPin(src));
   const [html, setHtml] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -65,25 +62,6 @@ export function HtmlFrameView({ src, title, caption, height, spaceApi }: HtmlFra
       .catch((err: unknown) => { if (active) setFetchError(err instanceof Error ? err.message : String(err)); });
     return () => { active = false; };
   }, [resource.file?.url]);
-
-  // Approved Space API postMessage bridge for sandboxed HTML frames (zero raw cookies or DOM access). It answers only
-  // this block's own frames: any other page may post messages to this window.
-  const frames = useRef(new Set<HTMLIFrameElement>());
-  useEffect(() => {
-    if (!spaceApi || !bridge?.spaceApi) return;
-    const callApi = bridge.spaceApi;
-    const onMessage = (ev: MessageEvent): void => {
-      if (![...frames.current].some((frame) => frame.contentWindow === ev.source)) return;
-      if (!ev.data || typeof ev.data !== 'object' || ev.data.type !== 'gitspace:space-api') return;
-      const requestId = typeof ev.data.requestId === 'string' ? ev.data.requestId : undefined;
-      const path = typeof ev.data.path === 'string' ? ev.data.path : '/';
-      void callApi(path, ev.data.body ?? null)
-        .then((res) => { (ev.source as Window | null)?.postMessage({ type: 'gitspace:space-api-result', requestId, ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data }, '*'); })
-        .catch((err: unknown) => { (ev.source as Window | null)?.postMessage({ type: 'gitspace:space-api-result', requestId, ok: false, error: err instanceof Error ? err.message : String(err) }, '*'); });
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [spaceApi, bridge]);
 
   const handleDropPin = (ev: MouseEvent<HTMLDivElement>): void => {
     if (!pinMode) return;
@@ -108,7 +86,7 @@ export function HtmlFrameView({ src, title, caption, height, spaceApi }: HtmlFra
   const renderViewport = (fullScreen: boolean) => (
     <div className="relative w-full overflow-hidden bg-background" style={{ height: fullScreen ? '100%' : frameHeight }}>
       {html !== null ? (
-        <iframe ref={(frame) => { if (!frame) return; frames.current.add(frame); return () => { frames.current.delete(frame); }; }} title={title} sandbox="allow-scripts" srcDoc={html} className="block size-full border-0 bg-background" />
+        <iframe title={title} sandbox="allow-scripts" srcDoc={html} className="block size-full border-0 bg-background" />
       ) : error ? (
         <div role="alert" className="flex size-full items-center justify-center p-4 text-caption text-destructive">{title}: {error}</div>
       ) : (
@@ -135,7 +113,6 @@ export function HtmlFrameView({ src, title, caption, height, spaceApi }: HtmlFra
           <File02 width={14} height={14} className="text-muted-foreground" />
           <span className="truncate font-medium text-foreground">{title}</span>
           <span className="hidden truncate font-mono text-[11px] text-muted-foreground sm:inline">{src}</span>
-          {spaceApi ? <Badge size="compact" color="violet">Space API</Badge> : null}
           <span className="flex-1" />
           <Button size="compact" variant={pinMode ? 'primary' : 'secondary'} type="button" onClick={() => setPinMode((p) => !p)}>
             {pinMode ? 'Pin mode ON' : 'Drop pins'}
@@ -171,7 +148,9 @@ function resolveServiceUrl(service: RuntimeService, portName: string | null | un
   if (!base) return null;
   if (!path) return base;
   try {
-    return new URL(path, base.endsWith('/') ? base : `${base}/`).toString();
+    // A path that names another site would show it as this service: only the service's own origin is framed.
+    const target = new URL(path, base.endsWith('/') ? base : `${base}/`);
+    return target.origin === new URL(base).origin ? target.toString() : base;
   } catch {
     return base;
   }

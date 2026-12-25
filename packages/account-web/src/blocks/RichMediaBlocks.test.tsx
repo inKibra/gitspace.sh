@@ -80,7 +80,7 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
         elements: {
           hf: {
             type: 'HtmlFrame',
-            props: { src: 'drive://workspace/sim.html', title: 'Fault simulator', spaceApi: true, height: 380 },
+            props: { src: 'drive://workspace/sim.html', title: 'Fault simulator', height: 380 },
             children: [],
           },
         },
@@ -184,14 +184,13 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
       spaceId: 'ws-test-1',
       list: vi.fn(async () => [stopped]),
       act: vi.fn(async () => [running]),
-      spaceApi: vi.fn(async () => ({ status: 200, data: null })),
     };
     await act(async () => {
       root.render(
         <ResourceFiles.Provider value={async (uri: string) => fakeFile(uri)}>
           <WorkspaceServicesContext.Provider value={bridge}>
             <ComposerStagingProvider>
-              <HtmlFrameView src="drive://workspace/sim.html" title="Fault Simulator" spaceApi />
+              <HtmlFrameView src="drive://workspace/sim.html" title="Fault Simulator" />
               <ServiceFrameView service="kitchen-simulator" path="/demo" title="Order Sandbox" />
             </ComposerStagingProvider>
           </WorkspaceServicesContext.Provider>
@@ -203,13 +202,6 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     expect(htmlIframe?.getAttribute('sandbox')).toBe('allow-scripts');
     expect(htmlIframe?.getAttribute('srcdoc')).toContain('<h1>Sim</h1>');
 
-    // The Space API answers the block's own frame, and no other page that posts to this window.
-    const ask = (source: Window | null) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'gitspace:space-api', path: '/orders', body: null }, source }));
-    ask(window);
-    expect(bridge.spaceApi).not.toHaveBeenCalled();
-    await act(async () => { ask((htmlIframe as HTMLIFrameElement).contentWindow); });
-    expect(bridge.spaceApi).toHaveBeenCalledExactlyOnceWith('/orders', null);
-
     const startBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Start kitchen-simulator'));
     expect(startBtn).toBeDefined();
     await act(async () => { startBtn!.click(); });
@@ -217,5 +209,12 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     const serviceIframe = container.querySelector('iframe[title="Order Sandbox"]');
     expect(container.querySelector('[aria-label="Sharing for sim.srv.test"]')).not.toBeNull();
     expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
+  });
+
+  it.each([['https://elsewhere.test/login'], ['//elsewhere.test/login']])('ServiceFrame shows the service itself for a path that names another site: %s', async (path) => {
+    const running = { machineId: 'm1' as WorkspaceServiceRecord['machineId'], attachmentId: 'a1', generation: 1, available: true,
+      service: { name: 'kitchen-simulator', source: 'declared', terminalName: 'kitchen-simulator', state: 'ready', url: 'https://sim.srv.test', machineUrl: null, ports: [] } } as WorkspaceServiceRecord;
+    await act(async () => root.render(<WorkspaceServicesContext.Provider value={{ list: async () => [running], act: async () => [running] }}><ServiceFrameView service="kitchen-simulator" path={path} title="Order Sandbox" /></WorkspaceServicesContext.Provider>));
+    expect(container.querySelector('iframe')?.getAttribute('src')).toBe('https://sim.srv.test');
   });
 });
