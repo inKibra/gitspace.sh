@@ -51,7 +51,7 @@ afterEach(async () => {
 const onOpen = vi.fn();
 async function open(viewer: MembersViewer, options: { projects?: ProjectLifecycleView[]; joinable?: { projectId: string; name: string; memberCount: number }[] } = {}) {
   await act(() => root.render(<Toasts><ProjectSettingsPage projects={options.projects ?? [alpha]} loading={false} projectId="alpha" page="members" operations={[]} machines={[]}
-    surfaces={{ plugins: null, secrets: null, environment: null, automations: null }} members={{ viewer, api }} joinable={options.joinable ?? []} onOpen={onOpen} onBack={vi.fn()} /></Toasts>));
+    surfaces={{ plugins: null, secrets: null, contacts: null, environment: null, automations: null }} members={{ viewer, api }} joinable={options.joinable ?? []} onOpen={onOpen} onBack={vi.fn()} /></Toasts>));
   await act(async () => { await Promise.resolve(); });
 }
 const byLabel = (label: string) => document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);

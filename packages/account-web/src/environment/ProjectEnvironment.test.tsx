@@ -450,7 +450,7 @@ it('opens Environment with Edit for an Admin who isn’t a member of the project
   const api: ProjectMembersApi = { members: vi.fn(), people: vi.fn(), roles: vi.fn(), add: vi.fn(), setRole: vi.fn(), remove: vi.fn(), join: vi.fn() };
   const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} proposesLibrary={false} scripts={<p data-scripts="">Approved scripts</p>} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
   await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" operations={[]} machines={[]}
-    surfaces={{ plugins: null, secrets: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
+    surfaces={{ plugins: null, secrets: null, contacts: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
     joinable={[{ projectId: 'crumb', name: 'Crumb', memberCount: 3 }]} onOpen={vi.fn()} onBack={vi.fn()} />));
   await settle();
   expect(document.querySelector('[data-settings-page="environment"] [data-current-revision]')?.getAttribute('data-current-revision')).toBe('2');
