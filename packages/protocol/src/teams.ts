@@ -745,9 +745,11 @@ export const PROCEDURE_POLICY = {
   'inspector.journal.endPhase': drive,
   'inspector.journal.append': drive,
   'ghost.ask': visible,
-  'inspector.traces.bootstrap': visible,
+  // A trace is written into the workspace's Journal and conversation, with no handle; the token a bootstrap mints is
+  // checked again for its person each time it is used (`trace-sync.ts`).
+  'inspector.traces.bootstrap': workspaceWrite,
   'inspector.traces.list': visible,
-  'inspector.traces.attach': visible,
+  'inspector.traces.attach': workspaceWrite,
   'inspector.guide.put': drive,
   'inspector.guide.putSection': drive,
   'inspector.guide.removeSection': drive,

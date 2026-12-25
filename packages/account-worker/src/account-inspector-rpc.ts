@@ -797,7 +797,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
     try {
       const device = await currentDevice();
       const authorLabel = device?.label || principalId;
-      return ok(await createTraceBootstrap(env, { authorId: principalId, authorLabel }, input));
+      return ok(await createTraceBootstrap(env, { authorId: principalId, authorLabel, device: device.deviceId }, input));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'Inspector bootstrapTraces', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -853,7 +853,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         agentTrace: [],
       });
       const record: SyncedTraceRecord = syncedTraceRecordSchema.parse({
-        id: `note-${noteId.slice(0, 12)}`,
+        id: `note-${noteId}`.slice(0, 110),
         projectId: source.identity.projectId,
         spaceId: source.identity.spaceId,
         schemaVersion: TRACE_SYNC_SCHEMA_VERSION,
@@ -870,6 +870,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
         createdAt: new Date().toISOString(),
       });
       const saved = await source.context.putSyncedTrace(source.identity, record);
+      if (saved === null) return err(errors.OperationFailed({ operation: 'Inspector attachTrace', message: 'Someone else already attached a trace to this note; use another noteId' }));
       await source.authority.appendEvent({
         scope: 'workspace',
         entity: 'journal',
