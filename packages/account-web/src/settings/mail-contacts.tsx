@@ -9,7 +9,7 @@ import {
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
-import { Act, Facts, Field, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section } from './team-kit.js';
+import { Act, Field, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section } from './team-kit.js';
 
 function directionLabel(direction: MailDirection): string {
   if (direction === 'receive') return 'Receive only';
@@ -155,7 +155,7 @@ function ContactRuleDialog({
             <div className="text-caption font-medium text-foreground">Require SPF/DKIM authentication</div>
             <div className="text-[11px] text-muted-foreground">Recommended — rejects spoofed From headers for inbound mail.</div>
           </div>
-          <Switch checked={requireAuth} onCheckedChange={setRequireAuth} aria-label="Require SPF/DKIM" />
+          <Switch label="Require SPF/DKIM" checked={requireAuth} onToggle={() => setRequireAuth((prev) => !prev)} />
         </div>
       </div>
     </FlowDialog>
@@ -224,8 +224,9 @@ export function ProjectContactsPage({
                   key={rule.id}
                   title={<span className="flex flex-wrap items-center gap-2"><code className="font-mono text-caption">{rule.pattern}</code><Pill>{directionLabel(rule.direction)}</Pill>{rule.requireAuth ? <Pill>SPF/DKIM</Pill> : null}</span>}
                   description={rule.label}
-                  action={canEdit ? <Act><Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} onClick={() => void removeRule(rule.id)}>Remove</Button></Act> : undefined}
-                />
+                >
+                  {canEdit ? <Act reason={null}><Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} onClick={() => void removeRule(rule.id)}>Remove</Button></Act> : null}
+                </Row>
               ))}
             </Rows>
           )}
@@ -293,19 +294,27 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
 
       <Section title="Mail transport" description="Configured at deployment level via INBOUND_MAIL_DOMAIN, inbound bridge/webhook, and send_email binding.">
         {config ? (
-          <Facts items={[
-            ['Inbound domain', config.inboundDomain ?? 'Not configured (set INBOUND_MAIL_DOMAIN)'],
-            ['Inbound adapter', config.inboundAdapter ?? 'Disabled'],
-            ['Outbound transport', config.outboundEnabled ? (config.outboundProvider ?? 'Enabled') : 'Disabled (bind EMAIL send_email)'],
-            ['Archive lifecycle', 'Addresses close and DO/R2 mail purges immediately on workspace archive'],
-          ]} />
+          <Rows label="Mail transport">
+            <Row title="Inbound domain" description="Workspace addresses are minted under this domain.">
+              <code className="font-mono text-caption text-foreground">{config.inboundDomain ?? 'Not configured (set INBOUND_MAIL_DOMAIN)'}</code>
+            </Row>
+            <Row title="Inbound adapter" description="Bridge or webhook delivering inbound MIME to the Worker.">
+              <span className="text-caption text-foreground">{config.inboundAdapter ?? 'Disabled'}</span>
+            </Row>
+            <Row title="Outbound transport" description="Binding used when sending to allowlisted Send contacts.">
+              <span className="text-caption text-foreground">{config.outboundEnabled ? (config.outboundProvider ?? 'Enabled') : 'Disabled (bind EMAIL send_email)'}</span>
+            </Row>
+            <Row title="Archive lifecycle" description="Addresses close and DO/R2 mail purges immediately when a workspace is archived.">
+              <Pill>Immediate GC</Pill>
+            </Row>
+          </Rows>
         ) : <p className="text-caption text-muted-foreground">Loading mail transport status…</p>}
       </Section>
 
       <Section
         title="Account contacts"
         description="Default-deny allowlist inherited by every project. Only Account Owners and Admins may edit."
-        action={canEdit ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add account contact</Button> : undefined}
+        actions={canEdit ? <Button variant="primary" size="compact" leadingIcon={glyph(Plus)} onClick={() => setAddOpen(true)}>Add account contact</Button> : undefined}
       >
         {loading ? <p className="text-caption text-muted-foreground">Loading contacts…</p> : accountRules.length === 0 ? (
           <Hint><ShieldTick width={13} height={13} className="mr-1 inline" />No account-wide contacts yet. Projects remain default-deny until contacts are added at account or project level.</Hint>
@@ -316,8 +325,9 @@ export function AccountMailPage({ canEdit }: { canEdit: boolean }) {
                 key={rule.id}
                 title={<span className="flex flex-wrap items-center gap-2"><code className="font-mono text-caption">{rule.pattern}</code><Pill>{directionLabel(rule.direction)}</Pill>{rule.requireAuth ? <Pill>SPF/DKIM</Pill> : null}</span>}
                 description={rule.label}
-                action={canEdit ? <Act><Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} onClick={() => void removeRule(rule.id)}>Remove</Button></Act> : undefined}
-              />
+              >
+                {canEdit ? <Act reason={null}><Button variant="ghost" size="compact" leadingIcon={glyph(Trash01)} onClick={() => void removeRule(rule.id)}>Remove</Button></Act> : null}
+              </Row>
             ))}
           </Rows>
         )}

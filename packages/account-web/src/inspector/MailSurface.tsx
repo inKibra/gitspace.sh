@@ -8,8 +8,8 @@
 //   - Blocked tab: one-click `Allow sender` / `Allow *@domain` (for Leads/Admins) + `Dismiss`
 //   - Send dialog strictly validated against Account & Project Contacts allowlists
 import {
-  Badge, Button, Dropdown, DropdownContent, DropdownMenu, DropdownTrigger,
-  InputField, InputGroup, ScrollArea, Tooltip, type MenuItemProps,
+  Badge, Button, DropdownContent, DropdownMenu, DropdownSeparator, DropdownTrigger,
+  InputField, InputGroup, MenuItem, ScrollArea, Tooltip,
 } from '@gitspace/ui';
 import {
   AlertTriangle, ArrowLeft, Check, ChevronDown, Copy01, Download01, Eye, Lock01,
@@ -171,24 +171,6 @@ export function MailSurface({
   const copyTarget = selectedAddr?.address ?? activeAddresses[0]?.address ?? null;
   const addressById = useMemo(() => new Map(addresses.map((a) => [a.id, a])), [addresses]);
 
-  const addressMenuItems = useMemo<MenuItemProps[]>(() => [
-    {
-      key: 'all',
-      label: `All addresses (${activeAddresses.length})`,
-      onClick: () => setSelectedAddressId('all'),
-    },
-    ...activeAddresses.map((addr) => ({
-      key: addr.id,
-      label: `${addr.label ? `${addr.label} · ` : ''}${addr.address}`,
-      onClick: () => setSelectedAddressId(addr.id),
-    })),
-    {
-      key: 'new',
-      label: 'New address…',
-      icon: glyph(Plus),
-      onClick: () => { setNewAddressError(null); setNewAddressOpen(true); },
-    },
-  ], [activeAddresses]);
 
   const availableTags = useMemo(() => {
     const tags = new Set<string>();
@@ -494,17 +476,35 @@ export function MailSurface({
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {activeAddresses.length > 0 ? (
-              <Dropdown>
-                <DropdownTrigger>
-                  <Button variant="secondary" size="compact" className="shrink-0 gap-1 text-caption">
-                    <span>{selectedAddr ? (selectedAddr.label || selectedAddr.localPart) : `All (${activeAddresses.length})`}</span>
-                    <ChevronDown width={12} height={12} className="text-muted-foreground" />
-                  </Button>
-                </DropdownTrigger>
+              <DropdownMenu>
+                <DropdownTrigger
+                  render={(
+                    <Button variant="secondary" size="compact" className="shrink-0 gap-1 text-caption">
+                      <span>{selectedAddr ? (selectedAddr.label || selectedAddr.localPart) : `All (${activeAddresses.length})`}</span>
+                      <ChevronDown width={12} height={12} className="text-muted-foreground" />
+                    </Button>
+                  )}
+                />
                 <DropdownContent align="start" className="min-w-[280px]">
-                  <DropdownMenu items={addressMenuItems} />
+                  <MenuItem index={0} label={`All addresses (${activeAddresses.length})`} onClick={() => setSelectedAddressId('all')} />
+                  <DropdownSeparator />
+                  {activeAddresses.map((addr, idx) => (
+                    <MenuItem
+                      key={addr.id}
+                      index={idx + 1}
+                      label={`${addr.label ? `${addr.label} · ` : ''}${addr.address}`}
+                      onClick={() => setSelectedAddressId(addr.id)}
+                    />
+                  ))}
+                  <DropdownSeparator />
+                  <MenuItem
+                    index={activeAddresses.length + 1}
+                    label="New address…"
+                    icon={glyph(Plus)}
+                    onClick={() => { setNewAddressError(null); setNewAddressOpen(true); }}
+                  />
                 </DropdownContent>
-              </Dropdown>
+              </DropdownMenu>
             ) : (
               <Button
                 variant="primary"
@@ -724,7 +724,7 @@ export function MailSurface({
                       <span className="truncate text-caption font-semibold text-foreground">
                         {folder === 'sent' ? `To ${m.to}` : (m.fromName || m.from)}
                       </span>
-                      {m.tag ? <Badge variant="secondary">+{m.tag}</Badge> : null}
+                      {m.tag ? <Badge variant="solid">+{m.tag}</Badge> : null}
                       {selectedAddressId === 'all' && activeAddresses.length > 1 && addr?.label ? (
                         <Pill>{addr.label}</Pill>
                       ) : null}
