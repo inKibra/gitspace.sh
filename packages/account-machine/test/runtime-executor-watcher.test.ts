@@ -494,6 +494,20 @@ test('a restart continues the attempt count of a failing sync instead of startin
   });
 }, 30_000);
 
+test('a sync that stopped sends again when the machine starts, with no edit, so an update that fixes its cause is enough', async () => {
+  await watcherProof(async ({ checkout, clock, event, runtime, failCommits, commitTimes, publications, restart }) => {
+    failCommits(1_000);
+    await writeFile(join(checkout, 'tracked.txt'), 'first\n');
+    await event('tracked.txt');
+    await advanceUntil(clock, 5_000, 2_000, () => syncProblem(runtime).includes('after 8 attempts'));
+    expect(commitTimes()).toHaveLength(8);
+    failCommits(0);
+    const updated = await restart();
+    expect(publications).toEqual([['tracked.txt:first']]);
+    expect(syncProblem(updated)).toBe('');
+  });
+}, 30_000);
+
 /** Waits (real time) for a condition the executor reaches in the background. */
 async function eventually(condition: () => boolean) {
   for (let tries = 0; tries < 200 && !condition(); tries++) await Bun.sleep(25);

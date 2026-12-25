@@ -150,6 +150,23 @@ it('names a machine’s first three workspaces and folds the rest behind Show al
   expect(Array.from(container.querySelectorAll('[data-machine="spare"] button'), (button) => button.textContent)).toEqual(['Solo', 'Configure']);
 });
 
+it('says which workspace a machine is out of step with, since when, why and what to do, ahead of the ones it folds', async () => {
+  const names = ['Alpha', 'Bravo', 'Charlie', 'Storefront'];
+  const since = '2026-11-15T10:02:00.000Z';
+  await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} projects={[{ id: 'bakery', name: 'Bakery' }]} deployment={null} error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()}
+    machines={[machine('studio', 'Studio desk', 'online', 'physical'), machine('spare', 'Spare', 'online', 'physical')]}
+    workspaces={names.map((name) => ({ id: name, projectId: 'bakery', name, attachedMachineIds: ['spare', 'studio'], ...(name === 'Storefront' ? { outOfStep: [{ machineId: 'studio', since, direction: 'receiving' as const, message: 'git apply: error: patch failed: prices.txt:1' }] } : {}) }))} />));
+  const card = container.querySelector<HTMLElement>('[data-machine="studio"]')!;
+  expect(Array.from(card.querySelectorAll('button'), (button) => button.textContent)).toEqual(['Storefront', 'Alpha', 'Bravo', 'Show all 4', 'Configure']);
+  const notice = card.querySelector('[aria-label="Studio desk is out of step"]')?.textContent;
+  expect(notice).toContain('Studio desk is out of step: it does not have the workspace’s latest changes');
+  expect(notice).toContain(`Since ${new Date(since).toLocaleString()}. Files there are not as the last sync left them`);
+  expect(notice).toContain('Press Sync now');
+  expect(notice).toContain('patch failed: prices.txt:1');
+  expect(container.textContent).toContain('1 copy out of step');
+  expect(container.querySelector('[data-machine="spare"]')?.textContent).not.toContain('out of step');
+});
+
 it('renders live CPU, memory, and disk gauges, load sparkline, and tight-disk alert when telemetry is present', async () => {
   const GIB = 1024 ** 3;
   const team1: FleetMachineDefinition = {

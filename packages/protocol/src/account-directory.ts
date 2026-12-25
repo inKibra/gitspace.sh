@@ -3,6 +3,7 @@ import type { InputOf } from 'result-rpc';
 import { streamCursorSchema, streamEventSchema } from '@gitspace/protocol-sync';
 import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceDefinitionSchema } from './project-authority.js';
 import { WorkspaceGoalSummarySchema, WorkspaceRelationsSchema, WorkspaceStatusSummarySchema, WorkspaceWaitingSchema, type WaitingItem } from '@gitspace/protocol-workspace';
+import { RuntimeMachineOutOfStepSchema } from '@gitspace/protocol-runtime';
 import { FleetMachineViewCodec, SpacePlacementViewCodec, type SpacePlacementView } from './rpc-contract.js';
 import { DEFAULT_PROJECT_ROLES, isProjectAction, type ProjectAction } from './teams.js';
 import { botQuestionAudience } from './bots.js';
@@ -23,8 +24,9 @@ export const accountDirectorySnapshotSchema = z.object({
   projects: z.array(cloudProjectSummarySchema.extend({ viewerRole: directoryProjectRoleSchema.optional() })),
   /** `cloudRuntime`: the workspace lives in its cloud runtime (machines only cache it), so legacy placements do not describe it.
    * `relations`: what it is stacked on, waits on and is related to, as its project holds them; null while the directory
-   * does not know them (its project's entry was stored before entries carried them, as in copies saved then). */
-  workspaces: z.array(cloudWorkspaceDefinitionSchema.extend({ cloudRuntime: z.boolean().default(false), relations: WorkspaceRelationsSchema.nullable().default(null), attachedMachineIds: z.array(z.string()).optional() })),
+   * does not know them (its project's entry was stored before entries carried them, as in copies saved then).
+   * `outOfStep`: its attached machines whose copy fails to sync; absent when none does, and from a worker before it. */
+  workspaces: z.array(cloudWorkspaceDefinitionSchema.extend({ cloudRuntime: z.boolean().default(false), relations: WorkspaceRelationsSchema.nullable().default(null), attachedMachineIds: z.array(z.string()).optional(), outOfStep: z.array(RuntimeMachineOutOfStepSchema).optional() })),
   placements: z.array(z.custom<SpacePlacementView>((value) => SpacePlacementViewCodec.decode(value).ok)),
   machines: z.array(z.custom<FleetMachineDefinition>((value) => FleetMachineViewCodec.decode(value).ok)),
   projectRevisions: z.record(z.string(), streamCursorSchema),

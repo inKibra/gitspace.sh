@@ -5,6 +5,7 @@ import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema } from '@gitspace/protocol-
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
+import { OutOfStepNotice } from '../OutOfStep.js';
 import { BROWSER_SITE_LEVEL_LABEL, STEP_LABEL } from './lifecycle.js';
 import type { EnvironmentMachine, EnvironmentScript, EnvironmentStep, EnvironmentViewProps, ScriptRun } from './types.js';
 
@@ -100,12 +101,18 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
         {failed && !running ? <div className="flex"><Button variant="secondary" size="compact" leadingIcon={PlayIcon} disabled={busy || !machine.online} onClick={() => props.onRunPhase(machine.id, failed.phase, { rerun: true })}>Run setup again</Button></div> : null}
         <div aria-label="Sync" className="flex flex-col gap-1 text-caption">
           <p className="tabular-nums text-muted-foreground">{sync.unsent === null ? 'Unsent changes not reported yet' : `${sync.unsent} unsent ${sync.unsent === 1 ? 'change' : 'changes'}`}{sync.unapplied ? ' · cloud changes not yet on this machine' : ''}</p>
-          {sync.problem ? <p role="status" className="break-words text-warning">Sync problem · {sync.problem}</p> : null}
+          {sync.outOfStep ? <OutOfStepNotice machine={machine.name} state={sync.outOfStep} />
+            : sync.problem ? <p role="status" className="break-words text-warning">Sync problem · {sync.problem}</p> : null}
           <div className="flex flex-wrap gap-1">
             <Button variant="ghost" size="compact" leadingIcon={RefreshIcon} disabled={busy || !machine.online} onClick={() => props.onSyncNow(machine.id)}>Sync now</Button>
             <Button variant="ghost" size="compact" disabled={busy || !machine.online || sync.unsent === 0} onClick={() => props.onShowUnsent(machine.id)}>Show unsent changes</Button>
           </div>
         </div>
+        {machine.kept ? <div role="status" aria-label="Kept files" className="flex flex-col gap-1 break-words text-caption">
+          <p>{machine.name} had files of its own, which Git ignores there, where the workspace now has files. The workspace’s are in place; {machine.name}’s are kept beside them, on that machine only. Take what you need from them, then delete them there.</p>
+          <ul className="flex flex-col gap-1 font-mono">{machine.kept.files.map(file => <li key={file.kept} className="break-all">{file.path} → {file.kept}</li>)}</ul>
+          {machine.kept.more ? <p className="tabular-nums text-muted-foreground">and {machine.kept.more} more, each named with <code className="font-mono">.gitspace-kept-</code></p> : null}
+        </div> : null}
         {machine.runs.length ? <details className="text-caption">
           <summary className="min-h-10 cursor-pointer py-2 text-muted-foreground">Recent runs · last {machine.runs.length}</summary>
           <ul className="flex flex-col">{machine.runs.map(run => <li key={run.id} className="flex min-h-10 flex-wrap items-center gap-2">
@@ -141,14 +148,16 @@ export function EnvironmentView(props: EnvironmentViewProps) {
   const setupMachine = model.machines.find(machine => machine.id === model.setupMachineId) ?? null;
   const approvals = model.steps.flatMap(step => step.scripts).filter(script => !script.profile && !script.approval.approved).length + model.browserSites.filter(site => site.state === 'needs-approval').length + model.signedCallers.filter(entry => !entry.approved).length;
   const ready = model.machines.filter(machine => machine.ready).length;
+  const outOfStep = model.machines.filter(machine => machine.sync.outOfStep !== null).length;
   const scriptActions = { onApprove: props.onApprove, onRevoke: props.onRevoke, onOpenScript: props.onOpenScript, onOpenLog: props.onOpenLog, onRunPhase: props.onRunPhase };
   return <ScrollArea className="min-h-0 flex-1" viewportClassName="h-full">
     <div className="flex flex-col gap-5 p-4">
       <Section label="Overview" title="Overview">
         <span className="text-caption text-muted-foreground">{model.project} · {model.workspace}</span>
         <p role="status" className="flex flex-wrap items-center gap-2 text-caption tabular-nums">
-          <StatusDot color={approvals ? 'orange' : ready ? 'green' : 'dim'} />
+          <StatusDot color={approvals || outOfStep ? 'orange' : ready ? 'green' : 'dim'} />
           {model.machines.length ? `${ready} of ${model.machines.length} ${model.machines.length === 1 ? 'machine' : 'machines'} ready` : 'No machine'}
+          {outOfStep ? ` · ${outOfStep} out of step` : ''}
           {approvals ? ` · ${approvals} ${approvals === 1 ? 'needs' : 'need'} approval` : ''}
         </p>
         {model.profile.options.length > 1 ? <Select value={model.profile.selected} onValueChange={props.onProfileChange} disabled={busy}>

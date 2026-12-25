@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
-import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
 import type { WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { checkpointRepositories, ExecutorJournal } from '@gitspace/runtime-machine';
 import { CloudRuntimeClient } from '../src/cloud-runtime-client.js';
@@ -176,6 +176,20 @@ test('a repository whose publication fails leaves another repository of the chec
   const failures = database.query('SELECT attachment, failures FROM sync_failures').all().map(row => z.object({ attachment: z.string(), failures: z.number() }).parse(row));
   database.close();
   expect(failures).toEqual([{ attachment: 'attachment:6', failures: 1 }]);
+  // `lib` syncing says nothing of the first repository, which is still out of step.
+  const failing = () => runtime.journal.attachment('attachment')?.attachment.failure;
+  const since = failing()?.since;
+  const syncNow = async (args: Record<string, string>) => {
+    const id = crypto.randomUUID();
+    const dispatch = RuntimeToolDispatchSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', machineId: 'machine', attachmentId: 'attachment', generation: 6, conversationId: 'main', conversationKind: 'main', taskId: id, requestId: id, attemptId: id, tool: 'sync_machine', args: { op: 'capture', ...args }, replay: 'unsafe', deadlineAt: new Date(Date.now() + 60_000).toISOString() });
+    return clock.until(runtime.executor.execute(dispatch, new AbortController().signal), 20_000);
+  };
+  expect((await syncNow({ repo: 'lib' })).status).toBe('completed');
+  expect(failing()).toMatchObject({ operation: 'publish', message: 'The cloud refused the first repository', since });
+  // Sync now with no repository named takes every one: `lib`'s next edit goes out, and the first's refusal is the answer.
+  await writeFile(join(checkout, 'lib', 'util.txt'), 'lib edited again\n');
+  expect(await syncNow({})).toMatchObject({ status: 'failed', error: { message: expect.stringContaining('The cloud refused the first repository') } });
+  expect(commits).toEqual(['lib', 'lib']);
 }, 40_000);
 
 test('a checkout of two repositories admits each at its own cloud checkpoint, and retiring it removes both folders and their journal rows', async () => {

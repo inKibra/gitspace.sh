@@ -9,7 +9,8 @@ export interface WorkspaceMachine {
   id: string;
   attachment: Attachment;
   status: MachineStatus;
-  label: 'Offline' | 'Starting' | 'Ready';
+  /** `Out of step`: it is ready, and its copy fails to sync, so what runs there runs on other files than the workspace's. */
+  label: 'Offline' | 'Starting' | 'Out of step' | 'Ready';
   color: WorkspaceStatusColor;
   ready: boolean;
   /** Setup script errors and the sync problem. They are shown beside the machine and never change ready. */
@@ -33,7 +34,7 @@ export function workspaceMachines(snapshot: RuntimeSnapshot | null | undefined):
       ...status.setup.flatMap(step => step.error ? [`${step.phase}: ${step.error}`] : []),
       ...(status.sync.problem ? [`sync: ${status.sync.problem}`] : []),
     ];
-    const label: WorkspaceMachine['label'] = !status.online ? 'Offline' : status.ready ? 'Ready' : 'Starting';
+    const label: WorkspaceMachine['label'] = !status.online ? 'Offline' : !status.ready ? 'Starting' : status.sync.outOfStep ? 'Out of step' : 'Ready';
     return [{ id: status.machineId, attachment, status, errors, ready: status.ready, label, color: label === 'Ready' ? 'green' : 'orange' }];
   });
 }
@@ -42,6 +43,6 @@ export interface WorkspaceMachinesSummary { count: number; ready: number; label:
 
 /** Header line for the machines list: how many are ready, and the worst machine's label. */
 export function workspaceMachinesSummary(machines: readonly WorkspaceMachine[]): WorkspaceMachinesSummary {
-  const worst = machines.find(machine => machine.label === 'Offline') ?? machines.find(machine => machine.label === 'Starting') ?? machines[0];
+  const worst = machines.find(machine => machine.label === 'Offline') ?? machines.find(machine => machine.label === 'Starting') ?? machines.find(machine => machine.label === 'Out of step') ?? machines[0];
   return { count: machines.length, ready: machines.filter(machine => machine.ready).length, label: worst?.label ?? 'No machine', color: worst?.color ?? 'dim' };
 }

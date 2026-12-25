@@ -4,15 +4,16 @@ import { cloudProjectOperationSchema, cloudProjectSummarySchema, cloudWorkspaceD
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { emptyRelations, SpaceAuthorityRecordSchema, WorkspaceRelationsSchema, type WorkspaceRelations } from '@gitspace/protocol-workspace';
-import { RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
+import { RuntimeIdentitySchema, RuntimeMachineOutOfStepSchema } from '@gitspace/protocol-runtime';
 import type { CloudProjectSummary } from '@gitspace/protocol';
 
 export const directoryPublicationSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('project'), cursor: streamCursorSchema, project: cloudProjectSummarySchema, workspaces: z.array(cloudWorkspaceDefinitionSchema), operations: z.array(cloudProjectOperationSchema).default([]),
     /** Each workspace's relations by workspace id; a workspace without a row has none. */
     relations: z.record(z.string(), WorkspaceRelationsSchema) }),
-  /** `runtime` is set once the space has cloud runtime state; such a workspace lives in the cloud and its legacy placement is ignored. */
-  z.object({ source: z.literal('space'), cursor: streamCursorSchema, state: SpaceAuthorityRecordSchema.nullable(), runtime: RuntimeIdentitySchema.nullable().default(null), attachedMachineIds: z.array(z.string()).default([]) }),
+  /** `runtime` is set once the space has cloud runtime state; such a workspace lives in the cloud and its legacy placement is ignored.
+   * `outOfStep`: the attached machines whose copy of it fails to sync. */
+  z.object({ source: z.literal('space'), cursor: streamCursorSchema, state: SpaceAuthorityRecordSchema.nullable(), runtime: RuntimeIdentitySchema.nullable().default(null), attachedMachineIds: z.array(z.string()).default([]), outOfStep: z.array(RuntimeMachineOutOfStepSchema).optional() }),
   z.object({ source: z.literal('fleet'), cursor: streamCursorSchema, machines: accountDirectorySnapshotSchema.shape.machines, machineWorkspaces: z.record(z.string(), z.array(z.string())).optional() }),
 ]);
 export type DirectoryPublication = z.infer<typeof directoryPublicationSchema>;
@@ -108,9 +109,10 @@ export class AccountDirectoryProjection {
         attachedBySpace.set(source.runtime.workspaceId, set);
       }
     }
+    const outOfStep = new Map<string, NonNullable<AccountDirectorySnapshot['workspaces'][number]['outOfStep']>>(sources.flatMap((source) => source.source === 'space' && source.runtime && source.outOfStep?.length ? [[source.runtime.workspaceId, source.outOfStep]] : []));
     const workspaces = definitions.map((workspace) => {
-      const attached = attachedBySpace.get(workspace.id);
-      return { ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null, ...(attached && attached.size > 0 ? { attachedMachineIds: [...attached].sort() } : {}) };
+      const attached = attachedBySpace.get(workspace.id), behind = outOfStep.get(workspace.id);
+      return { ...workspace, cloudRuntime: cloud.has(workspace.id), relations: relations[workspace.id] ?? null, ...(attached && attached.size > 0 ? { attachedMachineIds: [...attached].sort() } : {}), ...(behind ? { outOfStep: behind } : {}) };
     });
     const bySpace = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
     const byMachine = new Map(machines.map((machine) => [machine.id, machine]));

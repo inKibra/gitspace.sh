@@ -1,14 +1,18 @@
 import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
-import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import type { AccountDirectorySnapshot, FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { commandSandboxLabel, reportedCommandSandbox } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { Fragment, useState, type ReactElement, type ReactNode } from 'react';
 import { EmptyState, PageCanvas, PageHeader, StatusDot } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
+import { OutOfStepNotice } from './OutOfStep.js';
 import { machineReleaseText } from './release.js';
 import { ScopeBadge } from './settings/scope.js';
 
+type MachineOutOfStep = NonNullable<AccountDirectorySnapshot['workspaces'][number]['outOfStep']>[number];
+/** A workspace a machine runs; `outOfStep` when its copy there fails to sync. */
+type MachineRun = { projectId: string; workspaceId: string | null; name: string; outOfStep: MachineOutOfStep | null };
 type MachineState = FleetMachineDefinition['state'];
 const STATE_LABEL: Record<MachineState, string> = {
   provisioning: 'Provisioning', online: 'Online', sleeping: 'Stopped', offline: 'Offline', resuming: 'Starting', deleting: 'Deleting', error: 'Error',
@@ -56,7 +60,7 @@ export interface MachinesPageProps {
   /** Undefined while the directory loads. */
   machines: readonly FleetMachineDefinition[] | undefined;
   placements: readonly SpacePlacementView[];
-  workspaces: readonly { id: string; projectId: string; name: string; lifecycle?: string; archivedAt?: string | null; attachedMachineIds?: readonly string[] }[];
+  workspaces: readonly { id: string; projectId: string; name: string; lifecycle?: string; archivedAt?: string | null; attachedMachineIds?: readonly string[]; outOfStep?: readonly MachineOutOfStep[] }[];
   projects: readonly { id: string; name: string }[];
   /** The MCP servers pinned to machines that the viewer sees: their own, and the team's they manage or lead a project
    * of; `projects`: where a team server is on, by name, among those. */
@@ -77,14 +81,21 @@ export interface MachinesPageProps {
 /** How many of a machine's workspaces its card names before the rest fold behind "Show all". */
 const WORKSPACES_SHOWN = 3;
 
-/** The workspaces a machine runs: the first few by name, the rest behind "Show all N". */
-function MachineWorkspaces({ runs, onOpen }: { runs: readonly { projectId: string; workspaceId: string | null; name: string }[]; onOpen: MachinesPageProps['onOpenWorkspace'] }) {
+/** The workspaces a machine runs: the first few by name, the rest behind "Show all N". One out of step there comes first
+ * and is never folded. */
+function MachineWorkspaces({ machine, runs, onOpen }: { machine: string; runs: readonly MachineRun[]; onOpen: MachinesPageProps['onOpenWorkspace'] }) {
   const [all, setAll] = useState(false);
-  const shown = all ? runs : runs.slice(0, WORKSPACES_SHOWN);
+  const outOfStep = runs.filter((run) => run.outOfStep !== null);
+  const ordered = [...outOfStep, ...runs.filter((run) => run.outOfStep === null)];
+  const folded = Math.max(WORKSPACES_SHOWN, outOfStep.length);
+  const shown = all ? ordered : ordered.slice(0, folded);
   return <>
     <span className="font-medium text-foreground">{runs.length ? `Runs ${runs.length} ${runs.length === 1 ? 'workspace' : 'workspaces'}` : 'No workspace on it now'}</span>
-    {shown.map((run) => <button key={`${run.projectId}/${run.workspaceId ?? ''}`} type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpen(run.projectId, run.workspaceId)}>{run.name}</button>)}
-    {runs.length > WORKSPACES_SHOWN ? <button type="button" aria-expanded={all} className="text-left text-muted-foreground hover:text-foreground hover:underline" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${runs.length}`}</button> : null}
+    {shown.map((run) => <Fragment key={`${run.projectId}/${run.workspaceId ?? ''}`}>
+      <button type="button" className="truncate text-left text-foreground hover:underline" onClick={() => onOpen(run.projectId, run.workspaceId)}>{run.name}</button>
+      {run.outOfStep ? <OutOfStepNotice machine={machine} state={run.outOfStep} /> : null}
+    </Fragment>)}
+    {runs.length > folded ? <button type="button" aria-expanded={all} className="text-left text-muted-foreground hover:text-foreground hover:underline" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${runs.length}`}</button> : null}
   </>;
 }
 
@@ -93,13 +104,13 @@ function MachineWorkspaces({ runs, onOpen }: { runs: readonly { projectId: strin
 export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, viewerId, people, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
   const runs = (machineId: string) => {
-    const items: Array<{ projectId: string; workspaceId: string | null; name: string }> = [];
+    const items: MachineRun[] = [];
     const seen = new Set<string>();
     const add = (projectId: string, workspaceId: string | null, name: string) => {
       const key = `${projectId}/${workspaceId ?? ''}`;
       if (seen.has(key)) return;
       seen.add(key);
-      items.push({ projectId, workspaceId, name });
+      items.push({ projectId, workspaceId, name, outOfStep: workspaces.find((workspace) => workspace.projectId === projectId && workspace.id === (workspaceId ?? projectId))?.outOfStep?.find((item) => item.machineId === machineId) ?? null });
     };
     for (const placement of placements) {
       if (placement.holderId !== machineId) continue;
@@ -125,9 +136,11 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
         : <>
           {(() => {
             const diskTight = online.filter((machine) => (machine.telemetry?.disk.percent ?? 0) >= 80);
+            const outOfStep = machines.reduce((sum, machine) => sum + runs(machine.id).filter((run) => run.outOfStep !== null).length, 0);
             return <p className="pb-4 text-caption text-muted-foreground">
               {online.length} of {machines.length} online · {online.reduce((sum, machine) => sum + runs(machine.id).length, 0)} workspaces running
               {diskTight.length ? <span className="ml-2 font-medium text-warning">· {diskTight.length} {diskTight.length === 1 ? 'machine' : 'machines'} ≥80% disk</span> : null}
+              {outOfStep ? <span className="ml-2 font-medium text-warning">· {outOfStep} {outOfStep === 1 ? 'copy' : 'copies'} out of step</span> : null}
             </p>;
           })()}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
@@ -164,7 +177,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                         <LoadSparkline values={telemetry.loadHistory} tone={!isOnline ? 'muted' : telemetry.cpu.percent >= 80 ? 'warn' : 'good'} label={`${machine.label} CPU load history`} />
                       </div> : null}
                     </div> : null}
-                    <MachineWorkspaces runs={placed} onOpen={onOpenWorkspace} />
+                    <MachineWorkspaces machine={machine.label} runs={placed} onOpen={onOpenWorkspace} />
                     {servers.some((server) => server.machineId === machine.id) ? <div data-machine-servers="" className="flex flex-col gap-1 pt-2">
                       <span className="font-medium text-foreground">MCP servers</span>
                       {servers.filter((server) => server.machineId === machine.id).map((server) => <span key={`${server.scope}:${server.id}`} data-server={server.id} className="inline-flex flex-wrap items-center gap-1.5 text-muted-foreground">

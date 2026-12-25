@@ -124,9 +124,9 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     const where = platform ? PLATFORM[platform] ?? platform : null;
     return {
       id: machine.id, name: fleet?.label ?? machine.id,
-      status: !machine.status.online ? fleet?.state === 'sleeping' ? 'Paused' : 'Offline' : [where, machine.ready ? 'online' : 'starting'].filter(Boolean).join(' · '),
-      color: machine.ready ? 'green' : machine.status.online ? 'orange' : 'dim',
-      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync,
+      status: !machine.status.online ? fleet?.state === 'sleeping' ? 'Paused' : 'Offline' : [where, !machine.ready ? 'starting' : machine.status.sync.outOfStep ? 'out of step' : 'online'].filter(Boolean).join(' · '),
+      color: !machine.status.online ? 'dim' : machine.color,
+      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept,
       runs: remote.lifecycle.runs.filter(run => run.machineId === machine.id).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 5)
         .map(run => ({ id: run.id, phase: run.phase, status: run.status, startedAt: run.startedAt, active: isLifecycleRunActive(run), terminalName: isLifecycleRunActive(run) && run.interactive ? run.terminalName : null })),
     };
@@ -221,7 +221,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       onCancelRun={runId => mutate(async () => { const result = await rpcClient.environment.cancelRun({ spaceId, runId }); if (result.status === 'error') throw result.error; })}
       onSyncNow={id => mutate(async () => {
         const result = await sync({ method: 'now', on: RuntimeMachineIdSchema.parse(id) });
-        if (result.method === 'now') setNotice(`Sent ${directory?.find(entry => entry.id === id)?.label ?? id}'s changes${result.conflicts.length ? `; ${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict needs' : 'conflicts need'} a choice` : ''}.`);
+        if (result.method === 'now') setNotice(`Synced ${directory?.find(entry => entry.id === id)?.label ?? id}${result.conflicts.length ? `; ${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict needs' : 'conflicts need'} a choice` : ''}.`);
       })}
       onShowUnsent={id => mutate(async () => {
         const result = await sync({ method: 'diff', on: RuntimeMachineIdSchema.parse(id) });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { artifactsPushRefusal, smallerArtifactsPush } from '@gitspace/protocol-workspace';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
 
 /** `workspaceId`: the workspace whose repository it is, sent for a name that does not say (an extra repository's
  * `repo-<digest>`); the account leases such a name only with its workspace. */
@@ -102,14 +102,24 @@ async function git(repositoryPath: string, args: string[], environment: Record<s
     throw watch.signal.reason;
   }
   const [stdout, stderr] = await output;
-  if (exitCode !== 0) throw new ArtifactsGitError(args[0] ?? 'git', stderr.trim() || `exited with ${exitCode}`);
+  if (exitCode !== 0) throw new ArtifactsGitError(gitCommandName(args), stderr.trim() || `exited with ${exitCode}`);
   return stdout.trim();
 }
 
 const MAX_BLOB_BYTES = 32_000_000;
 
+/** The commits a shallow file names; none when there is no such file. */
+async function shallowCommits(file: string): Promise<string[]> {
+  return existsSync(file) ? (await readFile(file, 'utf8')).split('\n').filter(Boolean) : [];
+}
+
+/** The checkout's own shallow boundaries: commits whose parents it does not hold. */
+async function checkoutBoundaries(repositoryPath: string): Promise<string[]> {
+  return shallowCommits(await git(repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']));
+}
+
 /** Runs `run` with `boundary` and `held` as the only shallow commits, so nothing older than them is ever read or
- * pushed. `held` are commits the remote already holds, which the push never sends. */
+ * pushed. The push sends none of `held`: the remote holds them, or they lie below `boundary`. */
 async function withShallowBoundary<T>(boundary: string | null, held: string[], run: (environment: Record<string, string>) => Promise<T>): Promise<T> {
   if (boundary === null) return run({});
   const directory = await mkdtemp(join(tmpdir(), 'gitspace-push-'));
@@ -210,14 +220,13 @@ async function pushPack(input: ArtifactsPush): Promise<void> {
   try { await input.lease(lease => git(input.repositoryPath, [...PUSH, ...input.watch.progress ? ['--progress'] : [], ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, ...input.shallow, GIT_LFS_SKIP_PUSH: '1' }, input.watch)); }
   catch (error) {
     if (!(error instanceof ArtifactsGitError) || artifactsPushRefusal(error.message) !== 'pack') throw error;
-    // The push's own boundaries: the one publication set, or the checkout's.
-    const ownFile = input.shallow.GIT_SHALLOW_FILE ?? await git(input.repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']);
-    const own = existsSync(ownFile) ? (await readFile(ownFile, 'utf8')).split('\n') : [];
+    // The push's own boundaries: the ones publication set, or the checkout's.
+    const own = input.shallow.GIT_SHALLOW_FILE === undefined ? await checkoutBoundaries(input.repositoryPath) : await shallowCommits(input.shallow.GIT_SHALLOW_FILE);
     // A remote whose tips cannot be fetched (it answers HTTP 500 for a missing object) gets the whole-object push alone.
     const remote = await remoteShallowBoundaries(input).catch(() => []);
     const directory = await mkdtemp(join(tmpdir(), 'gitspace-push-'));
     try {
-      await writeFile(join(directory, 'shallow'), [...new Set([...own, ...remote].filter(Boolean))].map(commit => `${commit}\n`).join(''));
+      await writeFile(join(directory, 'shallow'), [...new Set([...own, ...remote])].map(commit => `${commit}\n`).join(''));
       input.watch.progress?.(`GitSpace refused the pack for ${input.refspec} (${error.message.split('\n').map(line => line.trim()).filter(Boolean).at(-1)?.slice(0, 200)}); pushing it again as whole objects`);
       await input.lease(lease => git(input.repositoryPath, [...WHOLE_OBJECTS, ...PUSH, ...input.watch.progress ? ['--progress'] : [], '--no-thin', ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, GIT_SHALLOW_FILE: join(directory, 'shallow'), GIT_LFS_SKIP_PUSH: '1' }, input.watch));
     } finally { await rm(directory, { recursive: true, force: true }); }
@@ -390,18 +399,30 @@ export class ArtifactsGitRemote {
       // A boundary at a commit the remote holds would make it record that commit as having no parents.
       if (await ancestry.exited === 0 && !oversizedHistory) boundary = null;
     }
-    const auth = await this.auth(input.binding, 'write', watch);
-    // A forced push whose remote ref holds a commit this checkout has checks whether it fast-forwards, walking the new
-    // commit's whole history whatever the remote holds. A checkout of a project copied in from its tip stops at that
-    // tip (its own shallow boundary), and the walk read the tip's missing parent: git 2.54 failed the push ("Could not
-    // read <parent>", every sync of two workspaces, 2026-11-27). The checkout's boundaries the remote advertises stay
-    // boundaries; any other may lie among the commits sent, where it would conceal a missing layer.
-    const ownFile = await git(input.repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']);
-    const own = boundary !== null && existsSync(ownFile) ? (await readFile(ownFile, 'utf8')).split('\n').filter(Boolean) : [];
-    const advertised = own.length ? new Set((await git(input.repositoryPath, ['ls-remote', auth.remote], auth.environment, { signal: watch.signal })).split('\n').map(line => line.split('\t')[0])) : new Set<string>();
-    await withShallowBoundary(boundary, own.filter(commit => advertised.has(commit)), async shallow => {
+    const held = boundary === null ? [] : await this.boundariesOutside(input, commit, boundary, watch);
+    await withShallowBoundary(boundary, held, async shallow => {
       await this.transfer(input.binding, pushToArtifacts({ repositoryPath: input.repositoryPath, refspec: `${commit}:${input.checkpointRef}`, update: 'force', shallow, watch, lease: this.pushLease(input.binding, watch) }));
     });
+  }
+
+  /** The checkout's own shallow boundaries that a push of `commit` from `boundary` keeps. A forced push whose remote ref
+   * holds a commit this checkout has checks whether it fast-forwards, walking both commits' histories past `boundary`;
+   * without the checkout's boundaries the walk reads parents that are not here, and git from 2.50 on fails the push
+   * ("Could not read <commit>"). A boundary among the commits being sent, those from `commit` down to `boundary`, is
+   * dropped unless the remote advertises it: it would conceal a snapshot layer the remote lacks. Dropping one can uncover
+   * another below it, so the commits being sent are listed again until none is dropped. */
+  private async boundariesOutside(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string }, commit: string, boundary: string, watch: ArtifactsWatch): Promise<string[]> {
+    let kept = (await checkoutBoundaries(input.repositoryPath)).filter(own => own !== boundary);
+    let advertised: Set<string> | null = null;
+    for (;;) {
+      const sent = new Set((await withShallowBoundary(boundary, kept, shallow => git(input.repositoryPath, ['rev-list', commit], shallow, { signal: watch.signal }))).split('\n'));
+      if (!kept.some(own => sent.has(own))) return kept;
+      advertised ??= new Set((await this.remoteRefs(input, undefined, watch)).values());
+      const known = advertised;
+      const next = kept.filter(own => !sent.has(own) || known.has(own));
+      if (next.length === kept.length) return kept;
+      kept = next;
+    }
   }
 
   /** Publishes a new branch, tag, pull request head or kept commit (`refs/heads/*`, `refs/tags/*`, `refs/pull/<n>/head`,
@@ -444,8 +465,7 @@ export class ArtifactsGitRemote {
     await this.checkPublishedRef(input.repositoryPath, input.ref);
     await git(input.repositoryPath, ['cat-file', '-e', `${input.commit}^{commit}`]);
     // The checkout's own boundaries stay boundaries: their parents are not here to read.
-    const ownFile = await git(input.repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']);
-    const own = existsSync(ownFile) ? (await readFile(ownFile, 'utf8')).split('\n').filter(Boolean) : [];
+    const own = await checkoutBoundaries(input.repositoryPath);
     await withShallowBoundary(input.from, own, async shallow => {
       watch.progress?.(`Checking that ${input.commit.slice(0, 7)} builds on ${input.from.slice(0, 7)}`);
       watch.signal?.throwIfAborted();
@@ -482,8 +502,7 @@ export class ArtifactsGitRemote {
       await this.transfer(input.binding, git(input.repositoryPath, ['fetch', '--depth', '1', '--no-tags', '--no-write-fetch-head', read.remote, `+${input.from}:refs/gitspace/replaced-from`], read.environment, { signal: watch.signal }));
     }
     // The checkout's own boundaries stay boundaries: their parents are not here to read.
-    const ownFile = await git(input.repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']);
-    const own = existsSync(ownFile) ? (await readFile(ownFile, 'utf8')).split('\n').filter(Boolean) : [];
+    const own = await checkoutBoundaries(input.repositoryPath);
     watch.progress?.(`Finding where ${input.commit.slice(0, 7)} and ${input.from.slice(0, 7)} meet`);
     const met = await git(input.repositoryPath, ['merge-base', input.from, input.commit], {}, { signal: watch.signal }).catch(() => '');
     const base = /^[0-9a-f]{40}$/u.test(met) ? met : null;

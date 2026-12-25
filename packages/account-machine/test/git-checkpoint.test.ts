@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, readGitCacheBase, readGitCheckpointInputStamp, IncrementalGitSnapshots } from '../src/git-checkpoint.js';
-import type { GitIntermediateCheckpoint, PendingGitSnapshot } from '../src/git-checkpoint.js';
+import type { GitIntermediateCheckpoint, KeptGitFile, PendingGitSnapshot } from '../src/git-checkpoint.js';
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
@@ -281,6 +281,171 @@ describe('Git intermediate checkpoint', () => {
     expect(git(target, 'write-tree')).toBe(base.indexTree);
     if (base.headCommit === null) throw new Error('Committed base fixture lost HEAD');
     expect(git(target, 'rev-parse', 'HEAD')).toBe(base.headCommit);
+  });
+
+  /** Two machines' checkouts of one workspace, `target` holding the version `source` was at. `next` sends `source`'s
+   * files as the cloud's next version and applies it to `target`, returning what was kept. */
+  async function twoCheckouts() {
+    const { source, remote, target } = fixture();
+    let revision = 1;
+    const send = async () => {
+      const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'kept', revision: revision++ });
+      git(source, 'push', '-q', remote, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
+      git(target, 'fetch', '-q', remote, `${checkpoint.checkpointRef}:${checkpoint.checkpointRef}`);
+      return checkpoint;
+    };
+    git(target, 'init', '-b', 'main');
+    let applied = await send();
+    await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint: applied, branch: 'main' });
+    return { source, target, next: async () => {
+      const checkpoint = await send(), kept: KeptGitFile[] = [];
+      await applyGitCacheCheckpoint({ repositoryPath: target, previous: applied, checkpoint, keep: async files => { kept.push(...files); } });
+      applied = checkpoint;
+      return { checkpoint, kept };
+    }, captured: () => createGitIntermediateCheckpoint({ repositoryPath: target, spaceId: 'target', revision: revision++ }), applied: () => applied };
+  }
+  const read = (...path: string[]) => readFileSync(join(...path), 'utf8');
+
+  it('applies a version tracking a path ignored here, keeping the local file beside it and out of every capture', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    chmodSync(join(target, 'secret.env'), 0o600);
+    // An earlier kept file is there already.
+    writeFileSync(join(target, 'secret.env.gitspace-kept-1'), 'TOKEN=earlier\n');
+    git(source, 'add', '-f', 'secret.env');
+    writeFileSync(join(source, 'portable.txt'), 'cloud portable\n');
+    const { checkpoint, kept } = await next();
+    expect(kept).toEqual([{ path: 'secret.env', kept: 'secret.env.gitspace-kept-2' }]);
+    expect(read(target, 'secret.env')).toBe('never upload\n');
+    expect(read(target, 'portable.txt')).toBe('cloud portable\n');
+    expect(read(target, 'secret.env.gitspace-kept-2')).toBe('TOKEN=local\n');
+    expect(lstatSync(join(target, 'secret.env.gitspace-kept-2')).mode & 0o777).toBe(0o600);
+    expect(read(target, 'secret.env.gitspace-kept-1')).toBe('TOKEN=earlier\n');
+    // The checkout holds exactly the version: the kept files are no change to send, and Git's own add leaves them.
+    const after = await captured();
+    expect(after.worktreeTree).toBe(checkpoint.worktreeTree);
+    expect(after.indexTree).toBe(checkpoint.indexTree);
+    expect(git(target, 'status', '--porcelain', '--untracked-files=all')).not.toContain('gitspace-kept');
+    // A repository that stops ignoring everything still does not send them.
+    writeFileSync(join(target, '.gitignore'), '!*\n');
+    expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeCommit)).not.toContain('gitspace-kept');
+  });
+
+  it('takes a version tracking an ignored file that is the same here without keeping a copy', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    mkdirSync(join(target, 'cache'));
+    writeFileSync(join(target, 'cache/build.bin'), 'cache\n');
+    symlinkSync('staged.txt', join(target, 'cache/link'));
+    symlinkSync('staged.txt', join(source, 'cache/link'));
+    chmodSync(join(source, 'cache/build.bin'), 0o755);
+    git(source, 'add', '-f', 'cache');
+    const { checkpoint, kept } = await next();
+    expect(kept).toEqual([]);
+    expect(read(target, 'cache/build.bin')).toBe('cache\n');
+    expect(lstatSync(join(target, 'cache/build.bin')).mode & 0o100).toBe(0o100);
+    const after = await captured();
+    expect([after.indexTree, after.worktreeTree]).toEqual([checkpoint.indexTree, checkpoint.worktreeTree]);
+  });
+
+  it('keeps an ignored folder where the version has a file, and an ignored file where it has a folder', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    writeFileSync(join(source, '.gitignore'), 'secret.env\ncache\nout\n');
+    git(source, 'add', '.gitignore');
+    await next();
+    mkdirSync(join(target, 'cache/deep'), { recursive: true });
+    writeFileSync(join(target, 'cache/deep/local.bin'), 'local cache\n');
+    writeFileSync(join(target, 'out'), 'local out\n');
+    rmSync(join(source, 'cache'), { recursive: true });
+    writeFileSync(join(source, 'cache'), 'now a file\n');
+    mkdirSync(join(source, 'out/deep'), { recursive: true });
+    writeFileSync(join(source, 'out/deep/one.txt'), 'now a folder\n');
+    git(source, 'add', '-f', 'cache', 'out');
+    const { checkpoint, kept } = await next();
+    expect(kept).toEqual(expect.arrayContaining([{ path: 'cache', kept: 'cache.gitspace-kept-1' }, { path: 'out', kept: 'out.gitspace-kept-1' }]));
+    expect(kept).toHaveLength(2);
+    expect(read(target, 'cache')).toBe('now a file\n');
+    expect(read(target, 'out/deep/one.txt')).toBe('now a folder\n');
+    expect(read(target, 'cache.gitspace-kept-1/deep/local.bin')).toBe('local cache\n');
+    expect(read(target, 'out.gitspace-kept-1')).toBe('local out\n');
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+  });
+
+  it('keeps only the ignored files of a folder whose tracked files the version replaces with a file', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    mkdirSync(join(source, 'app/cache'), { recursive: true });
+    writeFileSync(join(source, 'app/main.txt'), 'main\n');
+    git(source, 'add', 'app');
+    await next();
+    mkdirSync(join(target, 'app/cache'));
+    writeFileSync(join(target, 'app/cache/local.bin'), 'local\n');
+    writeFileSync(join(target, 'app/secret.env'), 'local secret\n');
+    git(source, 'rm', '-rfq', 'app'); rmSync(join(source, 'app'), { recursive: true, force: true });
+    writeFileSync(join(source, 'app'), 'one file\n');
+    git(source, 'add', 'app');
+    const { checkpoint, kept } = await next();
+    expect(kept).toEqual(expect.arrayContaining([{ path: 'app/cache', kept: 'app.gitspace-kept-1/cache' }, { path: 'app/secret.env', kept: 'app.gitspace-kept-1/secret.env' }]));
+    expect(kept).toHaveLength(2);
+    expect(read(target, 'app')).toBe('one file\n');
+    expect(read(target, 'app.gitspace-kept-1/cache/local.bin')).toBe('local\n');
+    expect(read(target, 'app.gitspace-kept-1/secret.env')).toBe('local secret\n');
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+  });
+
+  it('refuses a version over unsent changes and puts the ignored files it had moved back', async () => {
+    const { source, target, next, applied } = await twoCheckouts();
+    const base = applied();
+    writeFileSync(join(target, 'secret.env'), 'TOKEN=local\n');
+    writeFileSync(join(target, 'unstaged.txt'), 'edited here\n');
+    git(source, 'add', '-f', 'secret.env');
+    writeFileSync(join(source, 'unstaged.txt'), 'edited in the cloud\n');
+    await expect(next()).rejects.toThrow('unstaged.txt');
+    expect(read(target, 'secret.env')).toBe('TOKEN=local\n');
+    expect(existsSync(join(target, 'secret.env.gitspace-kept-1'))).toBe(false);
+    expect(read(target, 'unstaged.txt')).toBe('edited here\n');
+    expect(git(target, 'write-tree')).toBe(base.indexTree);
+  });
+
+  it('refuses, before writing anything, a file over a folder of unsent files and a folder over an unsent file', async () => {
+    for (const place of [(target: string) => { mkdirSync(join(target, 'zone')); writeFileSync(join(target, 'zone/new.txt'), 'unsent\n'); }, (target: string) => { writeFileSync(join(target, 'yard'), 'unsent\n'); }]) {
+      const { source, target, next } = await twoCheckouts();
+      writeFileSync(join(source, 'zone'), 'a file\n');
+      mkdirSync(join(source, 'yard')); writeFileSync(join(source, 'yard/one.txt'), 'one\n');
+      writeFileSync(join(source, 'portable.txt'), 'cloud portable\n');
+      git(source, 'add', 'zone', 'yard');
+      place(target);
+      await expect(next()).rejects.toThrow('unsent');
+      expect(read(target, 'portable.txt')).toBe('portable\n');
+      expect(existsSync(join(target, 'zone/new.txt')) || read(target, 'yard') === 'unsent\n').toBe(true);
+    }
+  });
+
+  it('applies files that are not UTF-8 byte for byte, whatever the person\'s own diff settings', async () => {
+    const { source, target, next } = await twoCheckouts();
+    git(target, 'config', 'diff.noprefix', 'true');
+    const latin = (text: string) => Buffer.from(text, 'latin1');
+    writeFileSync(join(source, 'menu.txt'), latin('cr\xe8me one\n'));
+    await next();
+    expect(readFileSync(join(target, 'menu.txt'))).toEqual(latin('cr\xe8me one\n'));
+    writeFileSync(join(source, 'menu.txt'), latin('cr\xe8me two\n'));
+    await next();
+    expect(readFileSync(join(target, 'menu.txt'))).toEqual(latin('cr\xe8me two\n'));
+  });
+
+  it('captures an edit of the same size made in the second the index was written', async () => {
+    const { source } = fixture();
+    const second = new Date(Date.now() - 60_000);
+    second.setMilliseconds(0);
+    // Only the change time would give the edit away here, and an edit within that second has none of its own.
+    git(source, 'config', 'core.trustctime', 'false');
+    writeFileSync(join(source, 'prices.txt'), 'one\n');
+    utimesSync(join(source, 'prices.txt'), second, second);
+    git(source, 'add', 'prices.txt');
+    utimesSync(join(source, '.git/index'), second, second);
+    writeFileSync(join(source, 'prices.txt'), 'two\n');
+    utimesSync(join(source, 'prices.txt'), second, second);
+    const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: source, spaceId: 'second', revision: 1 });
+    expect(git(source, 'show', `${checkpoint.worktreeCommit}:prices.txt`)).toBe('two');
+    expect(git(source, 'show', `${checkpoint.indexCommit}:prices.txt`)).toBe('one');
   });
 
   it('restores unborn staged and unstaged state across committed machine handoffs', async () => {

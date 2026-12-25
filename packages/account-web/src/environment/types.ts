@@ -33,13 +33,14 @@ export interface EnvironmentStep {
 export interface EnvironmentMachine {
   id: string;
   name: string;
-  /** `Linux · online`, `Linux · starting`, `Offline` or `Paused`. */
+  /** `Linux · online`, `Linux · out of step`, `Linux · starting`, `Offline` or `Paused`. */
   status: string;
   color: WorkspaceStatusColor;
   online: boolean;
   ready: boolean;
   setup: MachineStatus['setup'];
   sync: MachineStatus['sync'];
+  kept: MachineStatus['kept'];
   /** `terminalName` is set while an interactive run is running in that terminal. */
   runs: readonly { id: string; phase: LifecycleRunPhase; status: string; startedAt: string; active: boolean; terminalName: string | null }[];
 }

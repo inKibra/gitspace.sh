@@ -13,7 +13,7 @@ import {
   credentialProtocolBase64,
   signCredentialAuthorityGrant,
 } from '@gitspace/protocol';
-import { RuntimeAssignmentsResultSchema, RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema } from '@gitspace/protocol-runtime';
+import { RuntimeAssignmentsResultSchema, RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, RuntimeWorkspaceStatusSchema } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, AttachmentStore } from '@gitspace/runtime-workspace-do';
 import { computer } from './machines.js';
 import { Result } from 'better-result';
@@ -467,5 +467,58 @@ describe('machine notices', () => {
       await report('internal error; reference = e');
     } finally { clock.mockRestore(); }
     expect(await notices(workspace.workspaceId)).toEqual(['Sync with Desktop failed: internal error; reference = d']);
+  });
+
+  /** The workspace's one machine as its status document says it. */
+  const machineStatus = async (workspace: { projectId: string; workspaceId: string }) => {
+    const snapshot = RuntimeSnapshotSchema.parse(await (await space(workspace.workspaceId).runtimeSnapshot(workspace)).json());
+    return RuntimeWorkspaceStatusSchema.parse(snapshot.documents['gitspace.status']).machines[0];
+  };
+
+  it('says a machine is out of step, since when and why, in the workspace status and the account directory until it syncs', async () => {
+    const workspace = await attachedWorkspace('out-of-step');
+    const [attachment] = await space(workspace.workspaceId).runtimeAttachmentRecords(workspace);
+    const since = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
+    const message = 'git apply: error: patch failed: prices.txt:1';
+    const report = (failure: { operation: 'sync' | 'publish'; message: string; at: string; since?: string } | null) => space(workspace.workspaceId).runtimeHeartbeat({
+      ...workspace, machineId, attachmentId: attachment!.attachmentId, generation: attachment!.generation,
+      executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
+      cache: { state: 'live', platform: 'linux', lastSyncAt: null, unsent: null, syncProblem: failure?.message ?? null, setup: [] }, failure,
+    });
+    const status = async () => (await machineStatus(workspace))?.sync.outOfStep;
+    const listed = async () => (await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).directorySnapshot()).workspaces.find(item => item.id === workspace.workspaceId)?.outOfStep;
+    await report({ operation: 'sync', message, at: new Date().toISOString(), since });
+    await eventually(async () => await status() !== null);
+    expect(await status()).toEqual({ since, direction: 'receiving', message });
+    await eventually(async () => await listed() !== undefined);
+    expect(await listed()).toEqual([{ machineId, since, direction: 'receiving', message }]);
+    // Failing for 40 days already, its one report after a restart is enough to tell the conversation, once.
+    expect(await notices(workspace.workspaceId)).toEqual([`Sync with Desktop failed: ${message}`]);
+    await report({ operation: 'sync', message, at: new Date(Date.now() + 1_000).toISOString(), since });
+    expect(await notices(workspace.workspaceId)).toHaveLength(1);
+    // A machine on an earlier release says neither since when nor which way.
+    const at = new Date().toISOString();
+    await report({ operation: 'sync', message: 'Could not read a commit', at });
+    await eventually(async () => (await status())?.direction === null);
+    expect(await status()).toEqual({ since: at, direction: null, message: 'Could not read a commit' });
+    await report(null);
+    await eventually(async () => await status() === null);
+    await eventually(async () => await listed() === undefined);
+  });
+
+  it('tells the conversation once where a machine keeps its own files, and lists them in the workspace status', async () => {
+    const workspace = await attachedWorkspace('kept-files');
+    const [attachment] = await space(workspace.workspaceId).runtimeAttachmentRecords(workspace);
+    const kept = { files: [{ path: 'settings.env', kept: 'settings.env.gitspace-kept-1' }], more: 0 };
+    const report = () => space(workspace.workspaceId).runtimeHeartbeat({
+      ...workspace, machineId, attachmentId: attachment!.attachmentId, generation: attachment!.generation,
+      executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString(), materializedCommit: null },
+      cache: { state: 'live', platform: 'linux', lastSyncAt: null, unsent: null, syncProblem: null, setup: [], kept },
+    });
+    await report();
+    await report();
+    expect(await notices(workspace.workspaceId)).toEqual([expect.stringContaining('on that machine only: `settings.env` is now `settings.env.gitspace-kept-1`. They stay until')]);
+    await eventually(async () => (await machineStatus(workspace))?.kept !== null);
+    expect((await machineStatus(workspace))?.kept).toEqual(kept);
   });
 });

@@ -22,7 +22,7 @@ import { askMachineProfileDecisions, lifecycleRetired, machineProfileClaimFacts,
 import { ArtifactsCodeStore, AttachmentStore, artifactsProjectRepository, artifactsWorkspaceRepository, createToolResultStore, isAttachmentOnline, isAttachmentReady, isSupportedBranchName, CloudPublicationUncertain, projectCode, readCurrentCheckpoint, readRuntimeLfsRoots, readWorkspaceState, reconcileRuntimeLfsSources, repositoryKey, type ProjectAnswerOutcome, type ProjectQuestion, type RuntimeAccepted, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { settleProjectAnswers } from './project-answers.js';
 import { acrossRelease } from './release-worker.js';
-import { questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
+import { attachmentOutOfStep, questionState, RuntimeCacheObservationSchema, RuntimeScriptDispatchArgumentsSchema, type BrowserSitesSource, type RuntimeSecureFillResult, type WorkspaceState, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@gitspace/protocol-environment';
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
@@ -110,6 +110,10 @@ async function baseCheckoutHolds(code: ArtifactsCodeStore, repositories: readonl
 /** A sync failure reaches the conversation only once it has lasted this long. */
 const SYNC_NOTICE_AFTER_MS = 5 * 60_000;
 const SyncFailureRunSchema = z.object({ since: z.number(), noticed: z.boolean() });
+/** At most this many files a machine kept aside are named in the conversation; the machine's card lists them. */
+const KEPT_NOTICE_FILES = 5;
+/** Characters of a machine's own words about a sync failure in the account directory, which every tab holds. */
+const DIRECTORY_PROBLEM_MAX = 300;
 /** How often an instance waiting to restart on a newer release checks whether its work has ended. */
 const RELEASE_RESTART_CHECK_MS = 5_000;
 /** How soon a failed fleet catalog write of this workspace's assignments is tried again. */
@@ -124,7 +128,8 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   /** Loaded before any request; set once the space has cloud runtime state (see `hasCloudRuntime`). */
   private cloudRuntime: z.infer<typeof RuntimeIdentitySchema> | null = null;
   private cloudRuntimePublished = false;
-  private publishedAttachedMachines: string | null = null;
+  /** `directoryMachines` as last published. */
+  private publishedMachines: string | null = null;
   private alarmLine: Promise<void> = Promise.resolve();
   /** Fleet catalog writes of this workspace's assignments, run one at a time (`publishMachineAssignments`). */
   private assignmentsLine: Promise<void> = Promise.resolve();
@@ -178,13 +183,21 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     createWorkspaceMetadataTables(this.ctx.storage);
   }
 
-  private attachedMachineIds(): string[] {
-    return [...new Set(this.attachmentRows().filter(item => item.state !== 'detached').map(item => item.machineId))].sort();
+  /** What the account directory lists of this workspace's machines: those attached, and those out of step with it. */
+  private directoryMachines(): Pick<Extract<DirectoryPublication, { source: 'space' }>, 'attachedMachineIds' | 'outOfStep'> {
+    const live = this.attachmentRows().filter(item => item.state !== 'detached');
+    return {
+      attachedMachineIds: [...new Set(live.map(item => item.machineId))].sort(),
+      outOfStep: live.flatMap(item => {
+        const state = attachmentOutOfStep(item);
+        return state ? [{ ...state, message: state.message.slice(0, DIRECTORY_PROBLEM_MAX), machineId: item.machineId }] : [];
+      }),
+    };
   }
 
   directoryPublication(): Extract<DirectoryPublication, { source: 'space' }> | null {
     const state = this.get();
-    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() } : null;
+    return state || this.cloudRuntime ? { source: 'space', cursor: this.directory.version(), state, runtime: this.cloudRuntime, ...this.directoryMachines() } : null;
   }
 
   /** The account directory learns once that this space is a cloud workspace; it then ignores the legacy placement. */
@@ -192,9 +205,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.cloudRuntime = identity;
     if (this.cloudRuntimePublished) return;
     this.cloudRuntimePublished = true;
-    const attached = this.attachedMachineIds();
-    this.publishedAttachedMachines = JSON.stringify(attached);
-    this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
+    const machines = this.directoryMachines();
+    this.publishedMachines = JSON.stringify(machines);
+    this.directory.publish({ source: 'space', state: this.get(), runtime: identity, ...machines });
     void this.ctx.storage.put('directory.runtimePublished', true);
   }
 
@@ -1796,11 +1809,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     ])));
     if (sourceFailure) throw sourceFailure.error;
     this.assignmentsWritten = written;
-    const attached = [...new Set(live.map(row => row.attachment.machineId))].sort();
-    const attachedKey = JSON.stringify(attached);
-    if (attachedKey !== this.publishedAttachedMachines) {
-      this.publishedAttachedMachines = attachedKey;
-      this.directory.publish({ source: 'space', state: this.get(), runtime: identity, attachedMachineIds: attached });
+    const machines = this.directoryMachines();
+    const machinesKey = JSON.stringify(machines);
+    if (machinesKey !== this.publishedMachines) {
+      this.publishedMachines = machinesKey;
+      this.directory.publish({ source: 'space', state: this.get(), runtime: identity, ...machines });
     }
     await this.clearAssignmentsAlarm();
   }
@@ -1889,29 +1902,38 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     }
     // What the machine reports going wrong reaches the conversation once, when it first appears.
     const failedSetup = (attachment.cache?.setup ?? []).filter(step => step.state === 'failed' && !previous?.cache?.setup.some(prior => prior.phase === step.phase && prior.state === 'failed' && prior.runId === step.runId));
-    const syncProblem = await this.lastingSyncProblem(input.attachmentId, input.generation, attachment.cache?.syncProblem ?? null);
-    if (failedSetup.length || syncProblem) {
+    const syncProblem = await this.lastingSyncProblem(attachment);
+    const kept = (attachment.cache?.kept?.files ?? []).filter(file => !previous?.cache?.kept?.files.some(prior => prior.kept === file.kept));
+    if (failedSetup.length || syncProblem || kept.length) {
       const label = await this.machineLabel(input.machineId);
       for (const step of failedSetup) await runtime.notice(`Setup on ${label} failed at ${step.phase}${step.error ? `: ${step.error}` : ''}. Commands that need it wait until setup runs again.`);
       if (syncProblem) await runtime.notice(`Sync with ${label} failed: ${syncProblem}`);
+      if (kept.length) {
+        const named = kept.slice(0, KEPT_NOTICE_FILES).map(file => `\`${file.path}\` is now \`${file.kept}\``).join(', ');
+        const more = kept.length - KEPT_NOTICE_FILES;
+        await runtime.notice(`${label} had files of its own, which Git ignores there, where the workspace now has files. The workspace's are in place, and ${label}'s are kept beside them, on that machine only: ${named}${more > 0 ? `, and ${more} more` : ''}. They stay until a person there takes what they need and deletes them.`);
+      }
     }
     return { attachment };
   }
 
   /** The problem to announce, once, when a checkout's sync has been failing for SYNC_NOTICE_AFTER_MS. Most failures are
    * transient (a provider error, a restart) and clear on the next retry; they stay visible as the sync status only.
-   * The machine reports each retry, so its reports are the clock. */
-  private async lastingSyncProblem(attachmentId: string, generation: number, problem: string | null): Promise<string | null> {
+   * The machine reports each retry, so its reports are the clock; one that says since when it fails is taken at its
+   * word, so a checkout out of step for days that is tried once, at a restart, is announced then. */
+  private async lastingSyncProblem({ attachmentId, generation, cache, failure }: RuntimeAttachment): Promise<string | null> {
     const key = `runtime.sync-failing:${attachmentId}:${generation}`;
     const run = SyncFailureRunSchema.nullable().parse(await this.ctx.storage.get(key) ?? null);
+    const problem = cache?.syncProblem ?? null;
     if (problem === null) {
       if (run) await this.ctx.storage.delete(key);
       return null;
     }
-    if (!run) { await this.ctx.storage.put(key, { since: Date.now(), noticed: false }); return null; }
-    if (run.noticed || Date.now() - run.since < SYNC_NOTICE_AFTER_MS) return null;
-    await this.ctx.storage.put(key, { ...run, noticed: true });
-    return problem;
+    const now = Date.now();
+    const since = Math.min(run?.since ?? now, failure?.since === undefined ? now : Date.parse(failure.since));
+    const noticed = run?.noticed === true, due = !noticed && now - since >= SYNC_NOTICE_AFTER_MS;
+    if (!run || due) await this.ctx.storage.put(key, { since, noticed: noticed || due });
+    return due ? problem : null;
   }
 
   async runtimeDetach(raw: unknown) {
@@ -2016,7 +2038,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
         return value;
       });
       const state = this.get();
-      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime, attachedMachineIds: this.attachedMachineIds() });
+      if (state) this.directory.publish({ source: 'space', state, runtime: this.cloudRuntime, ...this.directoryMachines() });
       this.changes.wake();
       return { status: 'ok', value };
     } catch (error) {

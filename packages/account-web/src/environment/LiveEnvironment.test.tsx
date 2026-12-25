@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { RuntimeSnapshotSchema, type RuntimeKeptFiles, type RuntimeOutOfStep, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime/workspace-controls';
 import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironmentState, type LifecycleState } from '@gitspace/protocol-environment';
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
@@ -71,7 +71,7 @@ function withSites(view: WorkspaceEnvironmentView, lifecycle: LifecycleState, wo
   return { ...view, bundleJson, lifecycle, browserOriginsRevision: revision, browserSites: projectEnvironmentState({ ...lifecycle, bundleJson }, revision, false).browserSites };
 }
 
-type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null };
+type MachineFixture = { id: string; online?: boolean; ready?: boolean; platform?: string; unsent?: number | null; outOfStep?: RuntimeOutOfStep; kept?: RuntimeKeptFiles };
 function snapshot(machines: MachineFixture[], conflicts: string[] = []): RuntimeSnapshot {
   return RuntimeSnapshotSchema.parse({
     version: 1, projectId: 'project', workspaceId: 'workspace', cursor: 1, conversations: [], tasks: [], questions: [],
@@ -80,7 +80,7 @@ function snapshot(machines: MachineFixture[], conflicts: string[] = []): Runtime
       'gitspace.code': { checkpointRef: 'refs/gitspace/checkpoint', headCommit: commit, branch: 'main', indexCommit: commit, trackedWorktreeCommit: commit, worktreeCommit: commit, indexTree: commit, worktreeTree: commit, trackedWorktreeTree: commit },
       'gitspace.status': {
         summary: emptyWorkspaceStatus, cloud: { version: commit, conflicts },
-        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: null, conflicts } })),
+        machines: machines.map(machine => ({ machineId: machine.id, attachmentId: `attachment-${machine.id}`, generation: 2, online: machine.online ?? true, ready: machine.ready ?? true, setup: [], sync: { lastSyncAt: stamp, unsent: machine.unsent === undefined ? 2 : machine.unsent, unapplied: false, problem: machine.outOfStep?.message ?? null, outOfStep: machine.outOfStep ?? null, conflicts }, kept: machine.kept ?? null })),
       },
     },
   });
@@ -135,6 +135,27 @@ it('shows one status per machine from the status document, and No machine when n
   await render(snapshot([]));
   expect(document.querySelector('[aria-label="Machines"]')?.textContent).toContain('No machine');
   expect(document.querySelector('[aria-label="Overview"] [role="status"]')?.textContent).toContain('No machine');
+});
+
+it('says a ready machine is out of step instead of online, since when, why and what to do, and where it keeps its own files', async () => {
+  const since = '2026-11-15T10:02:00.000Z';
+  await render(snapshot([
+    { id: 'lab', outOfStep: { since, direction: 'sending', message: 'Git LFS write-tree: menu.txt: unmerged' } },
+    { id: 'mbp', kept: { files: [{ path: 'settings.env', kept: 'settings.env.gitspace-kept-1' }], more: 2 } },
+  ]));
+  expect(machineCard('Lab').querySelector('[role="status"]')?.textContent).toBe('Linux · out of step');
+  const notice = machineCard('Lab').querySelector('[aria-label="Lab is out of step"]')?.textContent;
+  expect(notice).toContain('Lab is out of step: changes made there do not reach the workspace.');
+  expect(notice).toContain(`Since ${new Date(since).toLocaleString()}. A merge there is not finished.`);
+  expect(notice).toContain('Finish or abort the merge on that machine.');
+  expect(notice).toContain('Git LFS write-tree: menu.txt: unmerged');
+  expect(machineCard('Lab').textContent).not.toContain('Sync problem');
+  expect(document.querySelector('[aria-label="Overview"] [role="status"]')?.textContent).toContain('2 of 2 machines ready · 1 out of step');
+  expect(machineCard('Lab').querySelector('[aria-label="Kept files"]')).toBeNull();
+  const kept = machineCard('MacBook Pro').querySelector('[aria-label="Kept files"]')?.textContent;
+  expect(kept).toContain('settings.env → settings.env.gitspace-kept-1');
+  expect(kept).toContain('and 2 more');
+  expect(machineCard('MacBook Pro').querySelector('[role="status"]')?.textContent).toBe('Linux · online');
 });
 
 it('lists the named setup steps with approvals and interactive scripts', async () => {

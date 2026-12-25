@@ -273,7 +273,9 @@ test('a push from a ready checkout that never finishes fails at its deadline as 
   await clock.until(aborted(first), 10_000);
   // The capture records its failure once the abort has reached it.
   await setImmediate();
-  expect(failure()).toEqual({ operation: 'publish', message: 'Sending the checkout\'s changes took longer than 2 s', at: expect.any(String) });
+  const since = failure()?.since;
+  expect(since).toBeString();
+  expect(failure()).toEqual({ operation: 'publish', message: 'Sending the checkout\'s changes took longer than 2 s', at: expect.any(String), since });
   // The first retry, after 5 s, sends the same snapshot again; it hangs too and is stopped the same way.
   pushed = nextPush();
   clock.advance(5_000);
@@ -282,5 +284,6 @@ test('a push from a ready checkout that never finishes fails at its deadline as 
   await setImmediate();
   expect(hungPushes).toEqual([first, second]);
   expect(new Set(published).size).toBe(1);
-  expect(failure()?.operation).toBe('publish');
+  // A later failure of the same kind keeps saying since when.
+  expect(failure()).toMatchObject({ operation: 'publish', since });
 }, 30_000);

@@ -147,7 +147,7 @@ export const RuntimeMachinesArgumentsSchema = z.union([
 /** Agent-facing sync control. `on` selects the machine; omitted, the single ready machine is used. */
 export const RuntimeSyncArgumentsSchema = z.discriminatedUnion('method', [
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('status').describe('Unsent machine changes, cloud changes not yet on the machine, conflicts and the last sync.') }),
-  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('now').describe('Send the machine\'s changes now.') }),
+  RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('now').describe('Send the machine\'s changes now, and apply the cloud changes it lacks.') }),
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('diff').describe('Changed paths, or one file\'s patch.'), path: path.optional().describe('File whose patch to show.') }),
   RuntimeDispatchSelectionSchema.pick({ on: true }).extend({ method: z.literal('discard').describe('Back up the machine\'s unsent changes, then reset it to the cloud version.'), reason: z.string().trim().min(1).max(500).optional().describe('Why, recorded with the backup.') }),
   z.object({ method: z.literal('backups').describe('List the backups of discarded and conflicted changes.') }),
@@ -156,7 +156,7 @@ export const RuntimeSyncArgumentsSchema = z.discriminatedUnion('method', [
 ]);
 const commitId = z.string().regex(/^[0-9a-f]{40}$/u);
 /** The machine half of `sync`: what only the machine holding the checkout can do. `repo` names the repository an op
- * acts on; without it a diff's path picks it, else the first. */
+ * acts on; without it a diff's path picks it, `capture` (`now`) takes every repository, and any other op the first. */
 const syncRepository = RuntimeDispatchSelectionSchema.extend({ repo: z.string().min(1).optional() });
 export const RuntimeSyncMachineArgumentsSchema = z.discriminatedUnion('op', [
   syncRepository.extend({ op: z.literal('status') }),

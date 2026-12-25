@@ -52,6 +52,12 @@ export const PROCESS_MACHINE_DETACHED = 'machine_detached';
  * start's dispatch is gone or names another process): no control can reach the process again. */
 export const PROCESS_CONTROL_UNADMITTED = 'process_control_unadmitted';
 export const RuntimeCheckoutSchema = z.object({ kind: z.literal('shared'), branch: z.string().min(1) });
+/** At most this many kept files are named in a report; `more` counts the rest. */
+export const KEPT_FILES_MAX = 50;
+/** Ignored files and folders a machine moved aside because the cloud's version has something else at their paths, still
+ * on its disk: the workspace path each had, and the one it has now. They stay on that machine; nothing sends them. */
+export const RuntimeKeptFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), kept: z.string().min(1) })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
+export type RuntimeKeptFiles = z.infer<typeof RuntimeKeptFilesSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),
   platform: z.string().nullable(),
@@ -60,10 +66,14 @@ export const RuntimeCacheObservationSchema = z.object({
   /** Local changes the machine has not sent yet; `null` until the machine reports it. */
   unsent: z.number().int().nonnegative().nullable().default(null),
   syncProblem: z.string().max(2000).nullable().default(null),
+  /** Absent when it keeps none, and from a machine that applies no version over an ignored file. */
+  kept: RuntimeKeptFilesSchema.optional(),
 });
 export type RuntimeCacheObservation = z.infer<typeof RuntimeCacheObservationSchema>;
-/** The last failure of a machine-side operation, recorded on the attachment it affected. */
-export const RuntimeAttachmentFailureSchema = z.object({ operation: z.enum(['setup', 'materialize', 'sync', 'publish']), message: z.string().max(2000), at: z.iso.datetime() });
+/** The last failure of a machine-side operation, recorded on the attachment it affected. `publish`: the machine's changes
+ * do not reach the cloud; `sync`: the cloud's do not reach the machine (a machine that sends no `since` also says `sync`
+ * for the first). `at`: the last time it failed; `since`: the first, with no success between. */
+export const RuntimeAttachmentFailureSchema = z.object({ operation: z.enum(['setup', 'materialize', 'sync', 'publish']), message: z.string().max(2000), at: z.iso.datetime(), since: z.iso.datetime().optional() });
 export type RuntimeAttachmentFailure = z.infer<typeof RuntimeAttachmentFailureSchema>;
 export const RuntimeAttachmentSchema = z.object({ ...identity, attachmentId: z.string().min(1), machineId: RuntimeMachineIdSchema, generation: z.number().int().nonnegative(), checkout: RuntimeCheckoutSchema, state: z.enum(['attaching', 'ready', 'detached']), capabilities: z.array(z.string()), updatedAt: z.iso.datetime(), /** The machine holds a live relay connection; relay presence, never a report, sets it. */ online: z.boolean().default(false), failure: RuntimeAttachmentFailureSchema.nullable().default(null), cache: RuntimeCacheObservationSchema.optional(), executionObservation: RuntimeExecutionObservationSchema.optional(), lfsRestored: z.array(GitLfsRestoredSchema).optional() });
 export const RuntimeMessageSchema = z.object({ id: z.string(), role: z.enum(['user', 'assistant', 'tool', 'system']), content: z.array(RuntimeContentSchema), createdAt: z.iso.datetime() });

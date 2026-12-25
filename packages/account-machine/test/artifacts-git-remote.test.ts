@@ -623,19 +623,113 @@ it('publishes over a checkpoint the remote holds when the new one reaches the ti
   const head = git(checkout, 'rev-parse', 'HEAD');
   const checkpoint = git(checkout, 'commit-tree', '-p', earlier, '-p', head, '-m', 'checkpoint', `${head}^{tree}`);
   git(checkout, 'update-ref', f.checkpointRef, checkpoint);
-  // git 2.54 fails a push whose fast-forward check cannot read a commit; this test's git only prints the error.
-  const bin = join(f.root, 'shim'); mkdirSync(bin);
+  await withStrictGit(f.root, () => f.publication.publishCheckpoint({ repositoryPath: checkout, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: head, remoteHead: null }));
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(checkpoint);
+});
+
+/** Runs `run` with a git whose push fails when its fast-forward check cannot read a commit, as git 2.50 and later do;
+ * the git installed here may only print the error. */
+async function withStrictGit(root: string, run: () => Promise<void>): Promise<void> {
+  const real = Bun.which('git');
+  if (real === null) throw new Error('git is not installed');
+  const bin = join(root, 'shim'); mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'git'), `#!/bin/sh
-case " $* " in *" push "*) '${Bun.which('git')!}' "$@" 2> "$0.err"; status=$?; cat "$0.err" >&2; if grep -q 'Could not read' "$0.err"; then exit 1; fi; exit $status ;; esac
-exec '${Bun.which('git')!}' "$@"
+case " $* " in *" push "*) '${real}' "$@" 2> "$0.err"; status=$?; cat "$0.err" >&2; if grep -q 'Could not read' "$0.err"; then exit 1; fi; exit $status ;; esac
+exec '${real}' "$@"
 `);
   chmodSync(join(bin, 'git'), 0o755);
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
-  try {
-    await f.publication.publishCheckpoint({ repositoryPath: checkout, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: head, remoteHead: null });
-  } finally { process.env.PATH = path; }
-  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(checkpoint);
+  try { await run(); } finally { process.env.PATH = path; }
+}
+
+/** A checkout with five shallow boundaries, as depth-1 fetches of branches merged into it leave. `merged` is HEAD with
+ * all five merged; `head` is a later commit on the merge before it, so `merged` is not its ancestor. `publish` publishes
+ * a checkpoint on a HEAD. */
+function severalBoundaries(f: { root: string; remote: string; checkpointRef: string; publication: ArtifactsGitRemote }) {
+  const origin = join(f.root, 'origin');
+  git(f.root, 'init', '--quiet', '-b', 'main', origin);
+  git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const checkout = join(f.root, 'checkout');
+  git(f.root, 'init', '--quiet', '-b', 'main', checkout);
+  git(checkout, 'config', `url.${f.remote}.insteadOf`, 'https://artifacts.invalid/repository');
+  const boundaries: string[] = [], merges: string[] = [];
+  for (let index = 0; index < 5; index++) {
+    git(origin, 'checkout', '--quiet', '--orphan', `branch-${index}`);
+    if (index) git(origin, 'rm', '-rfq', '.');
+    for (const age of ['old', 'new']) { writeFileSync(join(origin, `file-${index}`), age); git(origin, 'add', '-A'); git(origin, 'commit', '--quiet', '-m', `${age} ${index}`); }
+    const tip = git(origin, 'rev-parse', 'HEAD');
+    boundaries.push(tip);
+    git(checkout, 'fetch', '--quiet', '--depth', '1', `file://${origin}`, tip);
+    if (index) git(checkout, 'merge', '--quiet', '--allow-unrelated-histories', '--no-edit', tip);
+    else git(checkout, 'reset', '--quiet', '--hard', tip);
+    merges.push(git(checkout, 'rev-parse', 'HEAD'));
+  }
+  expect(readFileSync(join(checkout, '.git/shallow'), 'utf8').trim().split('\n').sort()).toEqual([...boundaries].sort());
+  const [before = '', merged = ''] = merges.slice(-2);
+  git(checkout, 'checkout', '--quiet', '-b', 'later', before);
+  writeFileSync(join(checkout, 'later'), 'later'); git(checkout, 'add', 'later'); git(checkout, 'commit', '--quiet', '-m', 'later');
+  const publish = async (head: string, remoteHead: string | null) => {
+    const commit = git(checkout, 'commit-tree', '-p', head, '-m', 'checkpoint', `${head}^{tree}`);
+    git(checkout, 'update-ref', f.checkpointRef, commit);
+    await withStrictGit(f.root, () => f.publication.publishCheckpoint({ repositoryPath: checkout, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: head, remoteHead }));
+    return commit;
+  };
+  return { checkout, boundaries, merged, head: git(checkout, 'rev-parse', 'HEAD'), publish };
+}
+
+it('publishes over an earlier checkpoint from a checkout with several shallow boundaries, none a remote tip', async () => {
+  const f = fixture();
+  const { checkout, boundaries, merged, head, publish } = severalBoundaries(f);
+  await publish(merged, null);
+  const advertised = git(checkout, 'ls-remote', f.remote);
+  for (const boundary of boundaries) expect(advertised).not.toContain(boundary);
+  const shallow = readFileSync(join(checkout, '.git/shallow'), 'utf8');
+  const commit = await publish(head, merged);
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(commit);
+  expect(git(f.remote, 'rev-list', f.checkpointRef).split('\n')).toEqual([commit, head]);
+  expect(git(f.remote, 'ls-tree', '-r', f.checkpointRef)).toBe(git(checkout, 'ls-tree', '-r', head));
+  expect(readFileSync(join(checkout, '.git/shallow'), 'utf8')).toBe(shallow);
+});
+
+it.each([
+  ['deltas', 'receive-pack delta base is missing'],
+  ['size', 'unpack artifacts_git_receive_pack_request_too_large: push carries 2 commits, limit is 1'],
+])('keeps the checkout\'s boundaries when Artifacts refuses the checkpoint for its %s', async (_cause, refusal) => {
+  const f = fixture();
+  const { merged, head, publish } = severalBoundaries(f);
+  await publish(merged, null);
+  // Refuses the next push, as Artifacts would, and takes those the refusal leads to.
+  const refused = join(f.root, 'refused');
+  writeFileSync(join(f.remote, 'hooks/pre-receive'), `#!/bin/sh\nif [ ! -e '${refused}' ]; then touch '${refused}'; echo '${refusal}' >&2; exit 1; fi\n`);
+  chmodSync(join(f.remote, 'hooks/pre-receive'), 0o755);
+  const commit = await publish(head, merged);
+  expect(existsSync(refused)).toBe(true);
+  expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(commit);
+});
+
+it('publishes and advances a branch from a checkout with several shallow boundaries', async () => {
+  const f = fixture();
+  const { checkout, merged, publish } = severalBoundaries(f);
+  await publish(merged, null);
+  const binding = { projectId: 'test', repository: 'test' }, ref = 'refs/heads/main';
+  git(checkout, 'checkout', '--quiet', merged);
+  writeFileSync(join(checkout, 'next'), 'next'); git(checkout, 'add', 'next'); git(checkout, 'commit', '--quiet', '-m', 'next');
+  const next = git(checkout, 'rev-parse', 'HEAD');
+  await withStrictGit(f.root, () => f.publication.publishRef({ repositoryPath: checkout, binding, ref, commit: merged }));
+  await withStrictGit(f.root, () => f.publication.advanceRef({ repositoryPath: checkout, binding, ref, from: merged, commit: next }));
+  expect(git(f.remote, 'rev-parse', ref)).toBe(next);
+});
+
+it('does not let shallow markers on several snapshot layers conceal a layer the remote lacks', async () => {
+  const f = fixture();
+  writeFileSync(join(f.root, 'file'), 'head'); git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', 'HEAD');
+  const checkpoint = await createGitIntermediateCheckpoint({ repositoryPath: f.root, spaceId: 'layers', revision: 1, portableUntrackedPaths: [] });
+  // The marker on the worktree layer hides the one on the layer below it, which hides the missing index layer.
+  writeFileSync(join(f.root, '.git/shallow'), `${checkpoint.worktreeCommit}\n${checkpoint.trackedWorktreeCommit}\n`);
+  rmSync(join(f.root, '.git/objects', checkpoint.indexCommit.slice(0, 2), checkpoint.indexCommit.slice(2)));
+  await expect(f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: null })).rejects.toThrow();
+  expect(git(f.remote, 'for-each-ref')).toBe('');
 });
 
 /** A stand-in for Artifacts over HTTPS (git's own smart HTTP behind a self-signed certificate) whose write tokens each

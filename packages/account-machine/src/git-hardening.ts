@@ -47,3 +47,10 @@ export function hardenedGitEnvironment(environment: Record<string, string | unde
   }
   return withGitConfig(defined, [...HARDENED, ...given]);
 }
+
+/** The git command `args` run, past the `-c <setting>` pairs before it: what an error a person reads names. */
+export function gitCommandName(args: readonly string[]): string {
+  let at = 0;
+  while (args[at] === '-c') at += 2;
+  return args[at] ?? '';
+}

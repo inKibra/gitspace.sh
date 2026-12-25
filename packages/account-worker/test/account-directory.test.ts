@@ -173,6 +173,19 @@ describe('account directory projection', () => {
       expect.objectContaining({ id: workspace.id, attachedMachineIds: [machine.id] }),
     ]);
   });
+
+  it('lists the machines out of step with a workspace, and none for a workspace published before it said', async () => {
+    const index = env.USER_PROJECTS.getByName('out-of-step-machines-test');
+    const runtime = RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId: workspace.id });
+    const outOfStep = [{ machineId: machine.id, since: '2026-11-15T10:02:00.000Z', direction: 'receiving' as const, message: 'git apply: error: patch failed: prices.txt:1' }];
+    await index.publishDirectory({ ...source, cursor: 1 });
+    await index.publishDirectory({ source: 'space', cursor: 1, state: null, runtime, attachedMachineIds: [machine.id] });
+    expect((await index.directorySnapshot()).workspaces[0]).not.toHaveProperty('outOfStep');
+    await index.publishDirectory({ source: 'space', cursor: 2, state: null, runtime, attachedMachineIds: [machine.id], outOfStep });
+    expect((await index.directorySnapshot()).workspaces[0]?.outOfStep).toEqual(outOfStep);
+    await index.publishDirectory({ source: 'space', cursor: 3, state: null, runtime, attachedMachineIds: [machine.id], outOfStep: [] });
+    expect((await index.directorySnapshot()).workspaces[0]).not.toHaveProperty('outOfStep');
+  });
 });
 
 describe('directory WebSocket authentication', () => {

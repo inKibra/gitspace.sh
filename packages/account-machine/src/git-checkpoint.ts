@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdtemp, open, readFile, rename, rm } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, rmdir, stat, utimes } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
@@ -7,7 +7,7 @@ import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { captureGitLfs, checkoutGitLfs, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
-import { hardenedGitEnvironment } from './git-hardening.js';
+import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
 
 export type GitIntermediateCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
 
@@ -47,7 +47,7 @@ async function runGit(repositoryPath: string, args: string[], options: { env?: R
     throw signal.reason;
   }
   const [stdout, stderr] = await output;
-  if (exitCode !== 0 && !(options.allowMissingRef && exitCode === 1)) throw new GitCheckpointError(`git ${args[0] ?? ''}`.trim(), stderr.trim() || `exited with ${exitCode}`);
+  if (exitCode !== 0 && !(options.allowMissingRef && exitCode === 1)) throw new GitCheckpointError(`git ${gitCommandName(args)}`, stderr.trim() || `exited with ${exitCode}`);
   return { exitCode, stdout: options.raw ? stdout : stdout.trim(), stderr: stderr.trim() };
 }
 
@@ -96,10 +96,17 @@ export async function readGitCheckpointHead(repositoryPath: string, signal?: Abo
  * started the next capture (seen on a MacBook, 2026-11-02). */
 const rawFilters = ['-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=cat', '-c', 'filter.lfs.smudge=cat', '-c', 'filter.lfs.required=false'];
 
+/** What GitSpace adds to the name of an ignored local file or folder it moved aside, before a number. */
+const KEPT = '.gitspace-kept-';
+/** Files kept aside were ignored, and may hold secrets, while their new names match none of the repository's ignore
+ * rules. Every listing of untracked files a capture sends leaves them out; a pattern given on the command line wins over
+ * any the repository has. */
+const withoutKept = `--exclude=*${KEPT}*`;
+
 export async function readGitCheckpointInputStamp(repositoryPath: string): Promise<string> {
   const [tracked, untracked] = await Promise.all([
     runGit(repositoryPath, [...rawFilters, 'ls-files', '--modified', '--deleted', '-z'], { raw: true }),
-    runGit(repositoryPath, [...rawFilters, 'ls-files', '--others', '--exclude-standard', '-z'], { raw: true }),
+    runGit(repositoryPath, [...rawFilters, 'ls-files', '--others', '--exclude-standard', withoutKept, '-z'], { raw: true }),
   ]);
   const paths = [...new Set([
     ...tracked.stdout.split('\0').filter(Boolean),
@@ -151,7 +158,15 @@ export async function createGitIntermediateCheckpoint(input: {
   try {
     const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs, signal);
     const realIndex = (await runGit(input.repositoryPath, ['rev-parse', '--git-path', 'index'], { signal })).stdout;
-    try { await copyFile(resolve(input.repositoryPath, realIndex), temporaryIndex); }
+    try {
+      const index = resolve(input.repositoryPath, realIndex);
+      const { mtimeMs } = await stat(index);
+      await copyFile(index, temporaryIndex);
+      // Git reads again a file whose time is not before the index's: an edit of the same size in the second the index
+      // was written leaves nothing else to see. The copy keeps that time, rounded down, or it would pass as unchanged.
+      const written = Math.floor(mtimeMs) / 1000;
+      await utimes(temporaryIndex, written, written);
+    }
     catch (error) {
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') throw error;
       await runGit(input.repositoryPath, ['read-tree', '--empty'], { env: indexEnvironment, signal });
@@ -169,7 +184,7 @@ export async function createGitIntermediateCheckpoint(input: {
       `GitSpace tracked worktree checkpoint ${input.revision}`,
       signal,
     );
-    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', '-z'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
+    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', withoutKept, '-z'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
     for (const path of portablePaths) {
       signal?.throwIfAborted();
@@ -396,13 +411,140 @@ export async function mergeGitBackupIntoWorktree(input: { repositoryPath: string
   return { changes, conflicts };
 }
 
+/** An ignored local file or folder moved aside for what the cloud's version has at its path: repository paths of where
+ * it was and where it is. */
+export interface KeptGitFile { path: string; kept: string }
+type AddedEntry = { path: string; mode: string; oid: string };
+
+async function standingAt(path: string): Promise<'nothing' | 'folder' | 'file'> {
+  try { return (await lstat(path)).isDirectory() ? 'folder' : 'file'; }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return 'nothing';
+    throw error;
+  }
+}
+
+/** Whether the file at an added entry's path has that entry's content, as `git add` would store it, and its kind. */
+async function holdsEntry(repositoryPath: string, entry: AddedEntry, signal?: AbortSignal): Promise<boolean> {
+  const path = join(repositoryPath, entry.path);
+  const link = (await lstat(path)).isSymbolicLink();
+  if (link !== (entry.mode === '120000') || entry.mode === '160000') return false;
+  const hashed = link
+    ? await runGit(repositoryPath, ['hash-object', '--stdin'], { input: await readlink(path), signal })
+    : await runGit(repositoryPath, [...rawFilters, 'hash-object', '--', entry.path], { signal });
+  return hashed.stdout === entry.oid;
+}
+
+/**
+ * The ignored files and folders of this checkout that stand where going from `before` to `after` adds a path, which
+ * `git apply` would refuse or fail on part way. `moves`: each one to move aside, a file where the version has a file or
+ * a folder, a folder where it has a file. `same`: the added entries an ignored file here already equals; nothing of
+ * theirs is moved or written. Anything in the way that Git does not ignore is a change this checkout has not sent: a
+ * file is left for `git apply` to refuse, and a file against a folder is refused here, before anything is written.
+ */
+async function ignoredInTheWay(repositoryPath: string, before: string, after: string, protectedPaths: readonly string[], signal?: AbortSignal): Promise<{ moves: KeptGitFile[]; same: AddedEntry[] }> {
+  const added: AddedEntry[] = [], removed = new Set<string>();
+  const fields = (await runGit(repositoryPath, ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', before, after], { raw: true, signal })).stdout.split('\0');
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    // `:<old mode> <mode> <old oid> <oid> <status>`, then the path.
+    const [, mode = '', , oid = '', status] = (fields[index] ?? '').split(' '), path = fields[index + 1] ?? '';
+    if (protectedPaths.includes(path)) continue;
+    if (status === 'A') added.push({ path, mode, oid });
+    else if (status === 'D') removed.add(path);
+  }
+  const seen = new Map<string, 'nothing' | 'folder' | 'file'>();
+  const at = async (path: string) => {
+    const standing = seen.get(path) ?? await standingAt(join(repositoryPath, path));
+    seen.set(path, standing);
+    return standing;
+  };
+  const files: AddedEntry[] = [], filesForFolders = new Set<string>(), foldersForFiles: string[] = [];
+  for (const entry of added) {
+    let above: 'nothing' | 'folder' | 'file' = 'folder';
+    for (let slash = entry.path.indexOf('/'); slash !== -1 && above === 'folder'; slash = entry.path.indexOf('/', slash + 1)) {
+      const folder = entry.path.slice(0, slash);
+      above = await at(folder);
+      if (above === 'file' && !removed.has(folder)) filesForFolders.add(folder);
+    }
+    if (above !== 'folder') continue;
+    const standing = await at(entry.path);
+    if (standing === 'file') files.push(entry);
+    // A submodule's folder may be there already; Git leaves what is in it.
+    else if (standing === 'folder' && entry.mode !== '160000') foldersForFiles.push(entry.path);
+  }
+  const inTheWay = [...files.map(entry => entry.path), ...filesForFolders, ...foldersForFiles];
+  if (!inTheWay.length) return { moves: [], same: [] };
+  const ignored = new Set((await runGit(repositoryPath, ['check-ignore', '-z', '--stdin'], { input: inTheWay.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true, signal })).stdout.split('\0').filter(Boolean));
+  const taken = new Set(added.map(entry => entry.path));
+  const keptName = async (path: string) => {
+    for (let number = 1; ; number++) {
+      const name = `${path}${KEPT}${number}`;
+      if (!taken.has(name) && await standingAt(join(repositoryPath, name)) === 'nothing') { taken.add(name); return name; }
+    }
+  };
+  const moves: KeptGitFile[] = [], same: AddedEntry[] = [];
+  for (const entry of files) {
+    if (!ignored.has(entry.path)) continue;
+    if (await holdsEntry(repositoryPath, entry, signal)) same.push(entry);
+    else moves.push({ path: entry.path, kept: await keptName(entry.path) });
+  }
+  for (const path of filesForFolders) {
+    if (!ignored.has(path)) throw new GitCheckpointError('git apply', `${path}: a file with unsent changes here, a folder in the cloud's version`);
+    moves.push({ path, kept: await keptName(path) });
+  }
+  for (const path of foldersForFiles) {
+    const list = async (...args: string[]) => (await runGit(repositoryPath, ['ls-files', ...args, '-z', '--', `:(literal)${path}`], { raw: true, signal })).stdout.split('\0').filter(Boolean);
+    const own = [...await list(), ...await list('--others', '--exclude-standard', withoutKept)].filter(file => !removed.has(file));
+    if (own.length) throw new GitCheckpointError('git apply', `${path}: a folder with unsent files here, a file in the cloud's version`);
+    const held = await list('--others', '--ignored', '--exclude-standard', '--directory');
+    if (!held.length) continue;
+    const kept = await keptName(path);
+    if (![...removed].some(file => file.startsWith(`${path}/`))) { moves.push({ path, kept }); continue; }
+    // The version removes files of this folder itself: only the ignored ones move. Git lists a folder it ignores whole
+    // (`name/`) and what is in it.
+    const folders = held.filter(item => item.endsWith('/'));
+    for (const item of held) {
+      if (folders.some(folder => item !== folder && item.startsWith(folder))) continue;
+      const inside = item.replace(/\/$/u, '');
+      moves.push({ path: inside, kept: `${kept}${inside.slice(path.length)}` });
+    }
+  }
+  return { moves, same };
+}
+
+/** `tree` with `entries` added. */
+async function treeWithEntries(repositoryPath: string, tree: string, entries: readonly AddedEntry[], signal?: AbortSignal): Promise<string> {
+  const temporary = await mkdtemp(join(tmpdir(), 'gitspace-same-'));
+  const env = { GIT_INDEX_FILE: join(temporary, 'index') };
+  try {
+    await runGit(repositoryPath, ['read-tree', tree], { env, signal });
+    await runGit(repositoryPath, ['update-index', '-z', '--index-info'], { env, input: entries.map(entry => `${entry.mode} ${entry.oid}\t${entry.path}\0`).join(''), signal });
+    return (await runGit(repositoryPath, ['write-tree'], { env, signal })).stdout;
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+}
+
+/** Has Git ignore the files kept aside in this checkout, so nobody's `git add` picks one up. */
+async function ignoreKeptFiles(repositoryPath: string, signal?: AbortSignal): Promise<void> {
+  const path = resolve(repositoryPath, (await runGit(repositoryPath, ['rev-parse', '--git-path', 'info/exclude'], { signal })).stdout);
+  await mkdir(dirname(path), { recursive: true });
+  const rules = await readFile(path, 'utf8').catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return '';
+    throw error;
+  });
+  const pattern = `*${KEPT}*`;
+  if (!rules.split('\n').includes(pattern)) await appendFile(path, `${rules === '' || rules.endsWith('\n') ? '' : '\n'}# Ignored files GitSpace moved aside for files of the same name in the workspace.\n${pattern}\n`);
+}
+
 /** Apply only the portable delta. Git checks preimages before writing, so concurrent
- * human edits reject reconciliation rather than being reset out of the checkout. */
+ * human edits reject reconciliation rather than being reset out of the checkout. An ignored local file or folder where
+ * the version adds a path is kept beside it, under a name of its own (`KEPT`); a refused version puts it back. */
 export async function applyGitCacheCheckpoint(input: {
   repositoryPath: string;
   previous: GitIntermediateCheckpoint;
   checkpoint: GitIntermediateCheckpoint;
   lfs?: MachineGitLfs;
+  /** Hears what is about to be moved aside, before any of it moves, so a process that stops part way has recorded it. */
+  keep?(files: readonly KeptGitFile[]): Promise<void>;
   /** Aborting kills the git processes the apply runs. */
   signal?: AbortSignal;
 }): Promise<void> {
@@ -414,15 +556,47 @@ export async function applyGitCacheCheckpoint(input: {
     gitLfsWorktreeTree(repositoryPath, previous.worktreeCommit, checkpoint.worktreeCommit, protectedPaths, signal),
     gitLfsWorktreeTree(repositoryPath, checkpoint.worktreeCommit, previous.worktreeCommit, protectedPaths, signal),
   ]);
-  const patch = (await runGit(repositoryPath, ['diff', '--binary', beforeTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { raw: true, signal })).stdout;
-  if (patch) {
-    try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', '-'], { input: patch, signal }); }
-    catch (error) {
-      // The worktree update may have completed before a process stopped while
-      // updating the index/HEAD. Accept only a verifiably installed delta.
-      try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', '-'], { input: patch, signal }); }
-      catch { throw error; }
+  const { moves, same } = await ignoredInTheWay(repositoryPath, beforeTree, afterTree, protectedPaths, signal);
+  const presentTree = same.length ? await treeWithEntries(repositoryPath, beforeTree, same, signal) : beforeTree;
+  const temporary = await mkdtemp(join(tmpdir(), 'gitspace-delta-'));
+  try {
+    // A file, never a string: decoding the patch as text would change the bytes of a file that is not UTF-8. `diff-tree`
+    // reads none of the settings a person may have for `git diff` (no prefixes, colours, a diff command of their own).
+    const patch = join(temporary, 'patch');
+    await runGit(repositoryPath, ['diff-tree', '-r', '-p', '--binary', '--no-ext-diff', '--no-textconv', `--output=${patch}`, presentTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { signal });
+    if (moves.length) {
+      await ignoreKeptFiles(repositoryPath, signal);
+      await input.keep?.(moves);
     }
+    const moved: KeptGitFile[] = [];
+    try {
+      for (const move of moves) {
+        await mkdir(dirname(join(repositoryPath, move.kept)), { recursive: true });
+        await rename(join(repositoryPath, move.path), join(repositoryPath, move.kept));
+        moved.push(move);
+      }
+      if ((await lstat(patch)).size) {
+        try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', patch], { signal }); }
+        catch (error) {
+          // The worktree update may have completed before a process stopped while
+          // updating the index/HEAD. Accept only a verifiably installed delta.
+          try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', patch], { signal }); }
+          catch { throw error; }
+        }
+      }
+    } catch (error) {
+      for (const { path, kept } of moved.reverse()) {
+        // A path the stopped apply already wrote stays, and so does one that cannot go back: its file is kept beside it.
+        if (await standingAt(join(repositoryPath, path)) === 'nothing') await rename(join(repositoryPath, kept), join(repositoryPath, path)).catch(() => undefined);
+        // The folder made to keep part of another in; one still holding something stays.
+        for (let folder = dirname(kept); folder.includes(KEPT); folder = dirname(folder)) await rmdir(join(repositoryPath, folder)).catch(() => undefined);
+      }
+      throw error;
+    }
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+  for (const { path, mode } of same) {
+    const file = join(repositoryPath, path), present = (await lstat(file)).mode, runs = mode === '100755';
+    if (mode !== '120000' && Boolean(present & 0o100) !== runs) await chmod(file, runs ? present | 0o111 : present & ~0o111);
   }
   // Two-tree merging preserves concurrently staged changes or refuses them.
   await runGit(repositoryPath, ['read-tree', '-i', '-m', previous.indexCommit, checkpoint.indexCommit], { signal });
