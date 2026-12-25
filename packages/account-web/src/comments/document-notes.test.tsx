@@ -74,6 +74,9 @@ describe('typed blocks', () => {
     const guide = { title: 'Parse v2', baseRef: 'main', baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), sections: [section('reader', 'aaaaaaaaaaaa')] };
     await act(async () => root.render(<GuideDocument guide={guide} kicker="Guide" workspace={null} captures={null} onLoadDiff={() => Promise.withResolvers<never>().promise} />));
     expect(container.querySelector('[data-block-type="GuideSection"] [data-comment-target="section:reader"]')).not.toBeNull();
+    // The files' diffs open on request.
+    expect(container.querySelector('[data-block-type="Exhibit"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-raw-diffs-toggle="reader"]')?.click());
     expect(container.querySelector('[data-block-type="Exhibit"] [data-comment-target="exhibit:reader:src/parse.ts"]')).not.toBeNull();
   });
 });
@@ -85,8 +88,9 @@ describe('Review Guide walkthrough', () => {
     const play = document.querySelector<HTMLButtonElement>('button[aria-label="Play the walkthrough"]');
     expect(play?.dataset.walkthrough).toBe('built');
     await act(async () => play?.click());
-    const player = document.querySelector<HTMLElement>('[aria-roledescription="walkthrough"]');
-    expect(player?.dataset.sequencePlaying).toBe('true');
+    // The guide shows the walkthrough at its top too, still; the one just opened plays.
+    const players = [...document.querySelectorAll<HTMLElement>('[aria-roledescription="walkthrough"]')];
+    expect(players.map((player) => player.dataset.sequencePlaying)).toEqual(['false', 'true']);
     expect(document.body.textContent).toContain('Section 1: Section reader. Summary of reader.'.split('.')[0]);
   });
 });

@@ -194,5 +194,6 @@ it('the retried call\'s result shows as an event from the connection\'s MCP serv
   const card = container.querySelector('[data-event="mcp-result"]')!;
   expect(card.textContent).toContain('Linear (MCP server) finished');
   expect(card.textContent).toContain('Linear\'s create_issue finished: created ENG-42');
+  await act(async () => card.querySelector<HTMLButtonElement>('button[aria-label="Expand details"]')?.click());
   expect(card.textContent).toContain('Delivered to the agent');
 });

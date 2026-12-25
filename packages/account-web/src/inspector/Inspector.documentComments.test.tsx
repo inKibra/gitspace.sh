@@ -148,6 +148,7 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
 
   // The Guide: selecting a line of the exhibit opens a comment on those lines, staged on the Guide's revision.
   await click('Guide');
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-raw-diffs-toggle="reader"]')!.click());
   await click('Select old line');
   await comment('Why was this line removed?');
   expect(requested.filter((command) => command.type === 'stageComment').at(-1)).toMatchObject({ anchor: { document: { kind: 'guide', revision: 1 }, target: { kind: 'lines', exhibit: 'exhibit:reader:src/parse.ts', side: 'base', start: 1, end: 1 } } });
@@ -173,6 +174,10 @@ it('stages comments on a Goal requirement and a Guide exhibit\'s lines as chips,
   await click('Comment on requirement “Parses every sample”');
   await comment('And a file of one line?');
   expect(chips()).toEqual(['Comment And a file of one line?']);
+
+  // Coming back to the Guide, the file diffs that hold a comment are open.
+  await click('Guide');
+  expect(container.querySelector('[data-entity-threads="exhibit:reader:src/parse.ts"]')?.textContent).toContain('Why was this line removed?');
 });
 
 it('opens the Guide section of an exhibit comment linked from the chat when the section id contains `:`', async () => {

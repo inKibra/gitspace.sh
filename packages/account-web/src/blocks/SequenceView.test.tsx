@@ -93,9 +93,9 @@ describe('Sequence player', () => {
   it('plays a StateFlow frame\'s steps while the frame plays, and holds its step when paused', async () => {
     const flow = { type: 'StateFlow', props: { services: [{ id: 'w', name: 'Worker' }, { id: 'c', name: 'Cache' }], steps: [{ from: 'w', to: 'c', label: 'get(key)', caption: '1. The worker asks the cache.' }, { from: 'c', to: 'w', label: 'hit', caption: '2. The cache answers.' }] }, children: [] };
     await act(async () => root.render(<UiBlock spec={walkthrough([{ content: flow, say: 'Reads go to the cache.', hold: 8 }, { content: text('Done'), say: 'Done.' }])} />));
-    // A still frame waits for its play.
+    // A still frame shows its first step and waits for its play.
     await advance(3_000);
-    expect(player().textContent).toContain('Press play to walk through it.');
+    expect(player().textContent).toContain('1. The worker asks the cache.');
     await press('Play The walk');
     await advance(300);
     expect(player().textContent).toContain('1. The worker asks the cache.');

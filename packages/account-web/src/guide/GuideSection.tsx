@@ -183,14 +183,16 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
   const threads = workspace?.review.threads.filter((thread) => thread.anchor.kind === 'line' && paths.has(thread.anchor.path)).length ?? 0;
   const entity = `section:${section.id}`;
   const notes = useContext(DocumentComments)?.notes;
-  const comments = notes?.filter((note) => { const ref = anchorEntity(note.anchor); return ref !== null && entitySection(ref, [section]) !== undefined; }).length ?? 0;
+  const commented = (notes ?? []).flatMap((note) => { const ref = anchorEntity(note.anchor); return ref !== null && entitySection(ref, [section]) !== undefined ? [ref] : []; });
+  const comments = commented.length;
   const kind = SECTION_KIND[section.kind];
   const change = comparison?.changes.get(section.id) ?? null;
   const since = comparison?.onLoadSinceDiff && change === 'changed' ? { revision: comparison.since, onLoad: comparison.onLoadSinceDiff } : null;
-  // Keep raw file diffs collapsed by default (unless line-level review threads exist) so visual diagrams
+  // Keep raw file diffs collapsed by default (unless a review thread or a comment is on one) so visual diagrams
   // (`CallDiff`, `StateFlow`, `MediaCompare`, etc.) stay primary and async IntersectionObserver diff loads
   // never unexpectedly expand and hijack scroll position while reading inside Main Chat.
-  const [diffsOpen, setDiffsOpen] = useState(() => threads > 0);
+  const [diffsToggled, setDiffsToggled] = useState<boolean | null>(null);
+  const diffsOpen = diffsToggled ?? (threads > 0 || commented.some((ref) => ref.startsWith('exhibit:')));
   return <section id={`guide-section-${section.id}`} data-section={section.id} data-block-type="GuideSection" data-map-now={onMapNow || undefined} className="scroll-mt-2 pt-4">
     <CommentEntity entity={entity} label={`section ${number}`} quote={entityQuote(section.title, section.summary ?? section.explanation)}>
     <div className={`flex items-start gap-3 border-t border-border pt-5 ${MEASURE}`}>
@@ -231,7 +233,7 @@ export function GuideSection({ section, index, map, open, onMapNow, onToggle, on
             type="button"
             data-raw-diffs-toggle={section.id}
             aria-expanded={diffsOpen}
-            onClick={() => setDiffsOpen((prev) => !prev)}
+            onClick={() => setDiffsToggled(!diffsOpen)}
             className={`flex w-full items-center gap-2 border border-border bg-surface-1/60 px-3 py-2 text-left text-caption font-medium text-muted-foreground hover:bg-surface-1 hover:text-foreground ${shape.item}`}
           >
             {diffsOpen ? <ChevronDown width={14} height={14} className="shrink-0" /> : <ChevronRight width={14} height={14} className="shrink-0" />}
