@@ -9,6 +9,7 @@ import { accountLiveKey, workspaceLiveKey } from '@gitspace/protocol/live-notice
 import { machineLiveResource, terminalLiveResource, terminalStreamResource, type ProtectedTerminalBatch, type ProtectedTerminalStep } from '@gitspace/protocol/rpc-contract';
 import { useSynchronizedResource } from './SynchronizationProvider.js';
 import { liveNotices, liveSource, liveTicks } from './live-notices.js';
+import { partMissing } from './on-demand.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useToasts } from './toasts.js';
 
@@ -100,7 +101,7 @@ function loadGhostty(): Promise<GhosttyModule> {
       return module;
     }).catch((error) => {
       ghosttyModulePromise = null;
-      throw error;
+      throw partMissing(error) ? new Error('The terminal needs a part of GitSpace that did not load. Reload the page to see it.') : error;
     });
   }
   return ghosttyModulePromise;
