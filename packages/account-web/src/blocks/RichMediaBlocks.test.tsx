@@ -90,7 +90,7 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
         elements: {
           sf: {
             type: 'ServiceFrame',
-            props: { service: 'care-simulator', path: '/demo', title: 'Care Voice Sandbox' },
+            props: { service: 'kitchen-simulator', path: '/demo', title: 'Order Sandbox' },
             children: [],
           },
         },
@@ -133,15 +133,15 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
             <CaptureStaging />
             <MediaCompareView
               kind="audio"
-              title="Patient call"
+              title="Order call"
               before={{ src: 'drive://workspace/before.wav', label: 'Before', segments: [{ start: 0, end: 5, speaker: 'Agent', text: 'Anything else?' }] }}
-              after={{ src: 'drive://workspace/after.wav', label: 'After', segments: [{ start: 0, end: 5, speaker: 'Agent', text: 'Annual Wellness Visit available.' }] }}
+              after={{ src: 'drive://workspace/after.wav', label: 'After', segments: [{ start: 0, end: 5, speaker: 'Agent', text: 'The special is rye bread.' }] }}
             />
           </ComposerStagingProvider>
         </ResourceFiles.Provider>,
       );
     });
-    expect(container.textContent).toContain('Annual Wellness Visit available.');
+    expect(container.textContent).toContain('The special is rye bread.');
     const commentBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Comment @'));
     expect(commentBtn).toBeDefined();
     await act(async () => { commentBtn!.click(); });
@@ -177,13 +177,14 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
       attachmentId: 'a1',
       generation: 1,
       available: true,
-      service: { name: 'care-simulator', source: 'declared', terminalName: 'care-simulator', state: 'stopped', url: 'https://sim.srv.test', machineUrl: null, ports: [{ name: 'http', url: 'https://sim.srv.test', machineUrl: null, servedBy: null }] },
+      service: { name: 'kitchen-simulator', source: 'declared', terminalName: 'kitchen-simulator', state: 'stopped', url: 'https://sim.srv.test', machineUrl: null, ports: [{ name: 'http', url: 'https://sim.srv.test', machineUrl: null, servedBy: null }] },
     };
     const running: WorkspaceServiceRecord = { ...stopped, service: { ...stopped.service, state: 'ready' } };
     const bridge: WorkspaceServicesBridge = {
       spaceId: 'ws-test-1',
       list: vi.fn(async () => [stopped]),
       act: vi.fn(async () => [running]),
+      spaceApi: vi.fn(async () => ({ status: 200, data: null })),
     };
     await act(async () => {
       root.render(
@@ -191,7 +192,7 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
           <WorkspaceServicesContext.Provider value={bridge}>
             <ComposerStagingProvider>
               <HtmlFrameView src="drive://workspace/sim.html" title="Fault Simulator" spaceApi />
-              <ServiceFrameView service="care-simulator" path="/demo" title="Voice Sandbox" />
+              <ServiceFrameView service="kitchen-simulator" path="/demo" title="Order Sandbox" />
             </ComposerStagingProvider>
           </WorkspaceServicesContext.Provider>
         </ResourceFiles.Provider>,
@@ -202,11 +203,18 @@ describe('new visual document blocks (MediaCompare, MediaGallery, HtmlFrame, Ser
     expect(htmlIframe?.getAttribute('sandbox')).toBe('allow-scripts');
     expect(htmlIframe?.getAttribute('srcdoc')).toContain('<h1>Sim</h1>');
 
-    const startBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Start care-simulator'));
+    // The Space API answers the block's own frame, and no other page that posts to this window.
+    const ask = (source: Window | null) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'gitspace:space-api', path: '/orders', body: null }, source }));
+    ask(window);
+    expect(bridge.spaceApi).not.toHaveBeenCalled();
+    await act(async () => { ask((htmlIframe as HTMLIFrameElement).contentWindow); });
+    expect(bridge.spaceApi).toHaveBeenCalledExactlyOnceWith('/orders', null);
+
+    const startBtn = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Start kitchen-simulator'));
     expect(startBtn).toBeDefined();
     await act(async () => { startBtn!.click(); });
     expect(bridge.act).toHaveBeenCalledWith('start', stopped);
-    const serviceIframe = container.querySelector('iframe[title="Voice Sandbox"]');
+    const serviceIframe = container.querySelector('iframe[title="Order Sandbox"]');
     expect(container.querySelector('[aria-label="Sharing for sim.srv.test"]')).not.toBeNull();
     expect(serviceIframe?.getAttribute('src')).toBe('https://sim.srv.test/demo');
   });
