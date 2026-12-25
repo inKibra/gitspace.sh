@@ -17,6 +17,9 @@ npm/
 .env.local
 .env.*.local
 
+# The names check:private-names looks for
+.private-names
+
 # Editor
 .vscode/
 .idea/

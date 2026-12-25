@@ -36,6 +36,8 @@ This account release flow governs tenant source deployments.
 
 - Put **generic, reusable primitives** in `gitspace.sh` (e.g. `slack_post`, per-project review instructions, project skills, automations, generic hooks).
 - Put **company- or repo-specific policy** (PR review rubrics, evidence checklists, preview-label rules, Slack channel conventions, internal URLs) in that project's own **Project Skills**, **Project Environment instructions**, or **Project Automations** — never in `gitspace.sh`.
+- Use **invented names** in code, tests, tool texts, docs, specs and commit messages: Crumb & Co, Riverbend Bakery, Maya. Never a real customer, person, company domain, repository or workspace. This repository is public, and a pushed commit stays public after a later one removes the name.
+- Before every push, run `bun run check:private-names`. It reads the names to look for from `.private-names` at the root, one per line, or from the variable `PRIVATE_NAMES`. Git ignores that file; never commit it or paste it anywhere. With no list the check fails: ask for one.
 
 ## Platform and tenant split
 
