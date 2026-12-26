@@ -19,11 +19,7 @@
   "include": [
     "src/**/*.ts",
     "smoke/fixture.ts",
-    "smoke/cloud-files-fixture.ts",
-    "smoke/cloud-files-state-fixture.ts",
-    "smoke/cloud-search-fixture.ts",
-    "smoke/history-search-fixture.ts",
-    "smoke/cache-checkpoint-fixture.ts",
+    "smoke/*-fixture.ts",
     "../account-worker/worker-configuration.d.ts"
   ]
 }
