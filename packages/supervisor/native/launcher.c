@@ -408,9 +408,12 @@ static void apply_landlock(void) {
 #define LOAD(field) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, field))
 #define ANSWER(value) BPF_STMT(BPF_RET | BPF_K, value)
 
-static struct sock_filter rules[96];
+static struct sock_filter rules[192];
 static unsigned short rule_count;
-static void rule(struct sock_filter filter) { if (rule_count < sizeof rules / sizeof *rules) rules[rule_count++] = filter; }
+static void rule(struct sock_filter filter) {
+  if (rule_count == sizeof rules / sizeof *rules) { errno = 0; die("too many system call rules"); }
+  rules[rule_count++] = filter;
+}
 #define RULE(...) rule((struct sock_filter)__VA_ARGS__)
 
 /** Rules for one kind of program: `refused` calls answer that they don't exist, and a socket is of a family that stays
@@ -442,55 +445,22 @@ static void rules_for(uint32_t arch, uint32_t socket_call, const uint32_t *refus
 
 /** What no program of a boundary may do, whatever else holds it. A virtual socket reaches a virtual machine's host (on
  * WSL, Windows). The kernel's keys are kept per user, not per boundary. io_uring makes sockets and connections without
- * a system call these rules see. */
+ * a system call these rules see. fanotify watches whole folders by names no rule of Landlock covers. */
 static int install_rules(void) {
-  // add_key, request_key, keyctl, io_uring_setup; for 32-bit x86 also socketcall, whose arguments no filter can read.
+  // add_key, request_key, keyctl, io_uring_setup, fanotify_init; for 32-bit x86 also socketcall, whose arguments no
+  // filter can read.
 #if defined(__x86_64__)
-  const uint32_t native[] = { 248, 249, 250, 425 }, compatible[] = { 286, 287, 288, 425, 102 };
-  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, 4);
-  rules_for(AUDIT_ARCH_I386, 359, compatible, 5);
+  const uint32_t native[] = { 248, 249, 250, 425, 300 }, compatible[] = { 286, 287, 288, 425, 338, 102 };
+  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, 5);
+  rules_for(AUDIT_ARCH_I386, 359, compatible, 6);
 #elif defined(__aarch64__)
-  const uint32_t native[] = { 217, 218, 219, 425 }, compatible[] = { 309, 310, 311, 425 };
-  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, 4);
-  rules_for(AUDIT_ARCH_ARM, 281, compatible, 4);
+  const uint32_t native[] = { 217, 218, 219, 425, 262 }, compatible[] = { 309, 310, 311, 425, 367 };
+  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, 5);
+  rules_for(AUDIT_ARCH_ARM, 281, compatible, 5);
 #endif
   RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
   struct sock_fprog filter = { .len = rule_count, .filter = rules };
   return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &filter);
-}
-
-/** Installs the filter and returns its notification descriptor. `connect` waits for this program's parent. A datagram
- * Unix socket names its destination on each message, which no filter can read: none can be made. */
-static int install_filter(void) {
-  struct sock_filter program[] = {
-    LOAD(arch),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NATIVE_ARCH, 1, 0),
-    ANSWER(SECCOMP_RET_ERRNO | ENOSYS),
-    LOAD(nr),
-#if defined(__x86_64__)
-    BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
-    ANSWER(SECCOMP_RET_ERRNO | ENOSYS),
-#endif
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 0, 1),
-    ANSWER(SECCOMP_RET_USER_NOTIF),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 425 /* io_uring_setup */, 0, 1),
-    ANSWER(SECCOMP_RET_ERRNO | ENOSYS),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 2, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socketpair, 1, 0),
-    ANSWER(SECCOMP_RET_ALLOW),
-    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 1, 0),
-    ANSWER(SECCOMP_RET_ALLOW),
-    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
-    BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf),
-    // The kernel makes a datagram socket of an AF_UNIX SOCK_RAW.
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM, 1, 0),
-    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_RAW, 0, 1),
-    ANSWER(SECCOMP_RET_ERRNO | EACCES),
-    ANSWER(SECCOMP_RET_ALLOW),
-  };
-  struct sock_fprog filter = { .len = sizeof program / sizeof *program, .filter = program };
-  return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &filter);
 }
 
 static int send_descriptor(int channel, int descriptor) {
@@ -515,8 +485,8 @@ static int receive_descriptor(int channel) {
   return descriptor;
 }
 
-/** Whether the socket file `place` names lies in the boundary: beneath a writable or readable path of the policy. */
-static int socket_allowed(int place) {
+/** Whether the file `place` holds open lies beneath a path of the policy: one to write, or to read with `reading`. */
+static int in_boundary(int place, int reading) {
   if (use_namespaces) return 1;
   char link[64], path[4096];
   snprintf(link, sizeof link, "/proc/self/fd/%d", place);
@@ -524,11 +494,32 @@ static int socket_allowed(int place) {
   if (length <= 0) return 0;
   path[length] = 0;
   for (size_t index = 0; index < entry_count; index++) {
-    if (entries[index].kind != READ && entries[index].kind != WRITE) continue;
+    if (entries[index].kind != WRITE && !(reading && entries[index].kind == READ)) continue;
     size_t size = strlen(entries[index].path);
     if (!strncmp(path, entries[index].path, size) && (path[size] == '/' || !path[size])) return 1;
   }
   return 0;
+}
+
+/** The process that thread `pid` belongs to; 0 when it is gone. */
+static int thread_group(uint32_t pid) {
+  char path[64], line[256];
+  snprintf(path, sizeof path, "/proc/%u/status", pid);
+  FILE *status = fopen(path, "re");
+  int group = 0;
+  while (status && fgets(line, sizeof line, status)) if (sscanf(line, "Tgid: %d", &group) == 1) break;
+  if (status) fclose(status);
+  return group;
+}
+
+/** This process's own copy of a descriptor of process `group`, or a negative error. */
+static int copy_descriptor(int group, int descriptor) {
+  int process = (int)syscall(NR_pidfd_open, group, 0);
+  if (process < 0) return -EACCES;
+  int copy = (int)syscall(NR_pidfd_getfd, process, descriptor, 0);
+  int error = errno;
+  close(process);
+  return copy < 0 ? -error : copy;
 }
 
 /** `place`: the socket file it goes to, held open; -1 for another kind. */
@@ -548,20 +539,8 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   ssize_t copied = pread(memory, address, size, (off_t)request->data.args[1]);
   close(memory);
   if (copied != (ssize_t)size) return -EFAULT;
-  // The descriptor table is the thread's process's.
-  snprintf(path, sizeof path, "/proc/%u/status", request->pid);
-  FILE *status = fopen(path, "re");
-  if (!status) return -EACCES;
-  char line[256];
-  int group = 0;
-  while (fgets(line, sizeof line, status)) if (sscanf(line, "Tgid: %d", &group) == 1) break;
-  fclose(status);
-  int process = (int)syscall(NR_pidfd_open, group, 0);
-  if (process < 0) return -EACCES;
-  connection->socket = (int)syscall(NR_pidfd_getfd, process, (int)request->data.args[0], 0);
-  int error = errno;
-  close(process);
-  if (connection->socket < 0) return -error;
+  connection->socket = copy_descriptor(thread_group(request->pid), (int)request->data.args[0]);
+  if (connection->socket < 0) return connection->socket;
   // Still the same program: a process that ended could have left its number to another.
   if (ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id)) return -EACCES;
   int family;
@@ -581,10 +560,10 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   // would lead into the machine's files.
   struct open_how_v0 how = { .flags = O_PATH | O_CLOEXEC, .resolve = RESOLVE_NO_MAGICLINKS_FLAG | (name[0] == '/' ? 0x10 /* RESOLVE_IN_ROOT */ : use_namespaces ? 0x08 /* RESOLVE_BENEATH */ : 0) };
   int place = (int)syscall(NR_openat2, base, name, &how, sizeof how);
-  error = errno;
+  int error = errno;
   close(base);
   if (place < 0) return -error;
-  if (!socket_allowed(place)) { close(place); return -EACCES; }
+  if (!in_boundary(place, 1)) { close(place); return -EACCES; }
   // The file just checked, whatever its name leads to now. It stays open for the connection.
   connection->place = place;
   struct sockaddr_un direct = { .sun_family = AF_UNIX };
@@ -595,12 +574,330 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   return 0;
 }
 
-/** Answers one waiting `connect`. The connection is made from a process of its own, so one that blocks holds up no
- * other. */
+// ---- Calls Landlock has no rule for ----
+
+/** What a call changes, watches or signals. */
+enum subject { MODE, OWNER, TIMES, TIMEVALS, SECONDS, SET_ATTRIBUTE, REMOVE_ATTRIBUTE, WATCH, SIGNAL, THREAD, DESCRIPTOR, PROCESS, PRIORITY, IO_PRIORITY };
+/** `folder`, `path`, `value`, `flags`: the arguments that hold them, -1 for none. Without a path `folder` is the open
+ * file itself; of a call on a process, `folder` is its number. */
+struct call { int number; enum subject subject; signed char folder, path, value, flags; int nofollow; };
+/** Without a file view and a process list of its own a program finds every file and process of the machine's user, and
+ * no file has to be opened for these. Each waits until this process has looked at what it names. */
+static const struct call calls[] = {
+  { SYS_fchmod, MODE, 0, -1, 1, -1, 0 }, { SYS_fchmodat, MODE, 0, 1, 2, -1, 0 }, { 452 /* fchmodat2 */, MODE, 0, 1, 2, 3, 0 },
+  { SYS_fchown, OWNER, 0, -1, 1, -1, 0 }, { SYS_fchownat, OWNER, 0, 1, 2, 4, 0 },
+  { SYS_utimensat, TIMES, 0, 1, 2, 3, 0 },
+  { SYS_setxattr, SET_ATTRIBUTE, -1, 0, 1, -1, 0 }, { SYS_lsetxattr, SET_ATTRIBUTE, -1, 0, 1, -1, 1 }, { SYS_fsetxattr, SET_ATTRIBUTE, 0, -1, 1, -1, 0 },
+  { SYS_removexattr, REMOVE_ATTRIBUTE, -1, 0, 1, -1, 0 }, { SYS_lremovexattr, REMOVE_ATTRIBUTE, -1, 0, 1, -1, 1 }, { SYS_fremovexattr, REMOVE_ATTRIBUTE, 0, -1, 1, -1, 0 },
+  { SYS_inotify_add_watch, WATCH, -1, 1, 2, -1, 0 },
+  { SYS_kill, SIGNAL, 0, -1, 1, -1, 0 }, { SYS_tkill, THREAD, 0, -1, -1, -1, 0 }, { SYS_tgkill, THREAD, 0, -1, -1, -1, 0 },
+  { SYS_rt_sigqueueinfo, THREAD, 0, -1, -1, -1, 0 }, { SYS_rt_tgsigqueueinfo, THREAD, 0, -1, -1, -1, 0 }, { 424 /* pidfd_send_signal */, DESCRIPTOR, 0, -1, 1, -1, 0 },
+  { SYS_prlimit64, PROCESS, 0, -1, -1, -1, 0 }, { SYS_sched_setparam, PROCESS, 0, -1, -1, -1, 0 }, { SYS_sched_setscheduler, PROCESS, 0, -1, -1, -1, 0 },
+  { SYS_sched_setaffinity, PROCESS, 0, -1, -1, -1, 0 }, { SYS_sched_setattr, PROCESS, 0, -1, -1, -1, 0 },
+  { SYS_setpriority, PRIORITY, 1, -1, -1, -1, 0 }, { SYS_ioprio_set, IO_PRIORITY, 1, -1, -1, -1, 0 },
+#if defined(__x86_64__)
+  { SYS_chmod, MODE, -1, 0, 1, -1, 0 }, { SYS_chown, OWNER, -1, 0, 1, -1, 0 }, { SYS_lchown, OWNER, -1, 0, 1, -1, 1 },
+  { SYS_utime, SECONDS, -1, 0, 1, -1, 0 }, { SYS_utimes, TIMEVALS, -1, 0, 1, -1, 0 }, { SYS_futimesat, TIMEVALS, 0, 1, 2, -1, 0 },
+#endif
+};
+#define CALLS (sizeof calls / sizeof *calls)
+
+/** Installs the filter and returns its notification descriptor. `connect` waits for this program's parent, and without a
+ * private view so do `calls`. A datagram Unix socket names its destination on each message, which no filter can read:
+ * none can be made. */
+static int install_filter(void) {
+  rule_count = 0;
+  RULE(LOAD(arch));
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NATIVE_ARCH, 1, 0));
+  RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+  RULE(LOAD(nr));
+#if defined(__x86_64__)
+  RULE(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1));
+  RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+#endif
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 0, 1));
+  RULE(ANSWER(SECCOMP_RET_USER_NOTIF));
+  if (!use_namespaces) {
+    for (size_t index = 0; index < CALLS; index++) {
+      int own = calls[index].subject == PROCESS;
+      RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)calls[index].number, 0, own ? 4 : 1));
+      if (own) {
+        // 0 is the caller itself.
+        RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+        RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1));
+        RULE(ANSWER(SECCOMP_RET_ALLOW));
+      }
+      RULE(ANSWER(SECCOMP_RET_USER_NOTIF));
+    }
+    // setxattrat, removexattrat and file_setattr, whose arguments are more than one call's: programs fall back.
+    const uint32_t newer[] = { 463, 466, 469 };
+    for (size_t index = 0; index < sizeof newer / sizeof *newer; index++) {
+      RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, newer[index], 0, 1));
+      RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+    }
+    // A file's flags change through one opened to read. A descriptor's owner is sent a signal by the kernel.
+    const uint32_t controls[] = { 0x40086602 /* FS_IOC_SETFLAGS */, 0x40046602, 0x401c5820 /* FS_IOC_FSSETXATTR */, 0x40806685 /* FS_IOC_ENABLE_VERITY */, 0x8901 /* FIOSETOWN */, 0x8902 /* SIOCSPGRP */ };
+    const uint32_t owners[] = { 8 /* F_SETOWN */, 15 /* F_SETOWN_EX */ };
+    const struct { uint32_t number; const uint32_t *values; size_t count; } refused[] = { { SYS_ioctl, controls, 6 }, { SYS_fcntl, owners, 2 } };
+    for (size_t index = 0; index < 2; index++) {
+      RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, refused[index].number, 0, (unsigned char)(refused[index].count * 2 + 2)));
+      RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+      for (size_t value = 0; value < refused[index].count; value++) {
+        RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, refused[index].values[value], 0, 1));
+        RULE(ANSWER(SECCOMP_RET_ERRNO | EPERM));
+      }
+      RULE(ANSWER(SECCOMP_RET_ALLOW));
+    }
+  }
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 2, 0));
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socketpair, 1, 0));
+  RULE(ANSWER(SECCOMP_RET_ALLOW));
+  RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 1, 0));
+  RULE(ANSWER(SECCOMP_RET_ALLOW));
+  RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
+  RULE(BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf));
+  // The kernel makes a datagram socket of an AF_UNIX SOCK_RAW.
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM, 1, 0));
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_RAW, 0, 1));
+  RULE(ANSWER(SECCOMP_RET_ERRNO | EACCES));
+  RULE(ANSWER(SECCOMP_RET_ALLOW));
+  struct sock_fprog filter = { .len = rule_count, .filter = rules };
+  return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &filter);
+}
+
+/** Copies the text at `address`, or `size` bytes where `text` is 0. Returns 0 or a negative error. */
+static int read_memory(uint32_t pid, uint64_t address, char *copy, size_t size, int text) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%u/mem", pid);
+  int memory = open(path, O_RDONLY | O_CLOEXEC);
+  if (memory < 0) return -EACCES;
+  int error = text ? -ENAMETOOLONG : 0;
+  for (size_t done = 0; done < size;) {
+    // Text may end just before memory that can't be read.
+    size_t part = 4096 - (size_t)((address + done) & 4095);
+    if (part > size - done) part = size - done;
+    ssize_t got = pread(memory, copy + done, part, (off_t)(address + done));
+    if (got <= 0) { error = -EFAULT; break; }
+    if (text && memchr(copy + done, 0, (size_t)got)) { error = 0; break; }
+    done += (size_t)got;
+  }
+  close(memory);
+  return error;
+}
+
+/** The descriptor the program names as a file of `/proc`, where this process's `/proc/self` would be another; -1 for any
+ * other name. `rest`: what follows it. */
+static int named_descriptor(char *name, int group, char **rest) {
+  char own[64];
+  snprintf(own, sizeof own, "/proc/%d/fd/", group);
+  const char *const folders[] = { "/proc/self/fd/", "/proc/thread-self/fd/", "/dev/fd/", own };
+  for (size_t index = 0; index < 4; index++) {
+    size_t length = strlen(folders[index]);
+    if (strncmp(name, folders[index], length) || name[length] < '0' || name[length] > '9') continue;
+    char *end;
+    long descriptor = strtol(name + length, &end, 10);
+    if ((*end && *end != '/') || descriptor > 0x7fffffff) return -1;
+    while (*end == '/') end++;
+    *rest = end;
+    return (int)descriptor;
+  }
+  return -1;
+}
+
+/** Opens the file `request` names, its name copied once, as the program would find it: whatever takes the name later,
+ * this stays the file. Returns a negative error. */
+static int open_named(const struct seccomp_notif *request, const struct call *call, int group) {
+  const uint64_t *arguments = request->data.args;
+  int flags = call->flags < 0 ? 0 : (int)arguments[call->flags];
+  int nofollow = call->nofollow || flags & AT_SYMLINK_NOFOLLOW || (call->subject == WATCH && arguments[call->value] & 0x02000000 /* IN_DONT_FOLLOW */);
+  int folder = call->folder < 0 ? AT_FDCWD : (int)arguments[call->folder];
+  if (call->path < 0 || (!arguments[call->path] && (call->subject == TIMES || call->subject == TIMEVALS))) return copy_descriptor(group, folder);
+  char name[4096], path[64], *rest = name;
+  int error = read_memory(request->pid, arguments[call->path], name, sizeof name, 1);
+  if (error) return error;
+  if (!name[0] && !(flags & AT_EMPTY_PATH)) return -ENOENT;
+  int descriptor = named_descriptor(name, group, &rest), base;
+  if (descriptor >= 0) base = copy_descriptor(group, descriptor);
+  else if (name[0] != '/' && folder != AT_FDCWD) base = copy_descriptor(group, folder);
+  else {
+    snprintf(path, sizeof path, name[0] == '/' ? "/proc/%u/root" : "/proc/%u/cwd", request->pid);
+    base = open(path, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (base < 0) return -EACCES;
+  }
+  if (base < 0 || !*rest) return base;
+  struct open_how_v0 how = { .flags = O_PATH | O_CLOEXEC | (nofollow ? O_NOFOLLOW : 0), .resolve = RESOLVE_NO_MAGICLINKS_FLAG | (*rest == '/' ? 0x10 /* RESOLVE_IN_ROOT */ : 0) };
+  int place = (int)syscall(NR_openat2, base, rest, &how, sizeof how);
+  error = errno;
+  close(base);
+  return place < 0 ? -error : place;
+}
+
+/** Does what `call` asks to the file it names, if that is the workspace's to change, or to see for a watch. */
+static int change_file(int listener, const struct seccomp_notif *request, const struct call *call, int64_t *value) {
+  const uint64_t *arguments = request->data.args;
+  int group = thread_group(request->pid), error = 0, instance = -1;
+  int place = open_named(request, call, group);
+  if (place < 0) return place;
+  struct stat info;
+  int opened = fcntl(place, F_GETFL);
+  // Landlock let the program open it to write.
+  int writing = !(opened & O_PATH) && (opened & O_ACCMODE) != O_RDONLY && !fstat(place, &info) && S_ISREG(info.st_mode);
+  // The program has no more rights than its user, which this process may have.
+  if (!writing && !in_boundary(place, call->subject == WATCH)) error = call->subject == WATCH ? -EACCES : -EPERM;
+  else if (call->subject != WATCH && (fstat(place, &info) || info.st_uid != geteuid())) error = -EPERM;
+  char at[64], name[256] = { 0 }, *content = NULL;
+  snprintf(at, sizeof at, "/proc/self/fd/%d", place);
+  struct timespec times[2] = { 0 };
+  long pairs[4] = { 0 };
+  uint64_t given = arguments[call->value];
+  if (!error && given && call->subject >= TIMES && call->subject <= SECONDS) {
+    error = read_memory(request->pid, given, (char *)pairs, call->subject == SECONDS ? sizeof pairs / 2 : sizeof pairs, 0);
+    for (int index = 0; index < 2 && !error; index++) {
+      if (call->subject == SECONDS) { times[index].tv_sec = pairs[index]; continue; }
+      long part = pairs[index * 2 + 1];
+      if (call->subject == TIMEVALS && (part < 0 || part > 999999)) error = -EINVAL;
+      times[index].tv_sec = pairs[index * 2];
+      times[index].tv_nsec = call->subject == TIMEVALS ? part * 1000 : part;
+    }
+  }
+  size_t size = call->subject == SET_ATTRIBUTE ? (size_t)arguments[call->value + 2] : 0;
+  if (!error && (call->subject == SET_ATTRIBUTE || call->subject == REMOVE_ATTRIBUTE)) {
+    error = read_memory(request->pid, given, name, sizeof name, 1);
+    if (error == -ENAMETOOLONG) error = -ERANGE;
+    if (!error && strncmp(name, "user.", 5) && strncmp(name, "system.posix_acl_", 17)) error = -EPERM;
+    if (!error && size > 65536) error = -E2BIG;
+    if (!error && size && !(content = malloc(size))) error = -ENOMEM;
+    if (!error && size) error = read_memory(request->pid, arguments[call->value + 1], content, size, 0);
+  }
+  if (!error && call->subject == WATCH && (instance = copy_descriptor(group, (int)arguments[0])) < 0) error = instance;
+  // Still the same program: a process that ended could have left its number to another.
+  if (!error && ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id)) error = -EACCES;
+  if (!error) {
+    long result = 0;
+    switch (call->subject) {
+      case MODE: result = chmod(at, (mode_t)given & 07777); break;
+      case OWNER: {
+        uid_t user = (uid_t)given;
+        gid_t owner = (gid_t)arguments[call->value + 1], groups[256];
+        int count = getgroups(256, groups), member = owner == (gid_t)-1 || owner == getegid() || owner == info.st_gid;
+        for (int index = 0; index < count; index++) member |= groups[index] == owner;
+        errno = EPERM;
+        result = (user != (uid_t)-1 && user != geteuid()) || !member ? -1 : fchownat(place, "", user, owner, AT_EMPTY_PATH);
+        break;
+      }
+      case SET_ATTRIBUTE: result = syscall(SYS_setxattr, at, name, content, size, (int)arguments[call->value + 3]); break;
+      case REMOVE_ATTRIBUTE: result = syscall(SYS_removexattr, at, name); break;
+      case WATCH: result = syscall(SYS_inotify_add_watch, instance, at, (uint32_t)given & ~0x02000000u); break;
+      default: result = syscall(SYS_utimensat, AT_FDCWD, at, given ? times : NULL, 0); break;
+    }
+    if (result < 0) error = -errno;
+    else *value = result;
+  }
+  free(content);
+  if (instance >= 0) close(instance);
+  close(place);
+  return error;
+}
+
+/** The parent and process group of `pid`; 0 when it is gone. */
+static int process_of(int pid, int *parent, int *group) {
+  char path[64], text[512];
+  snprintf(path, sizeof path, "/proc/%d/stat", pid);
+  int file = open(path, O_RDONLY | O_CLOEXEC);
+  if (file < 0) return 0;
+  ssize_t size = read(file, text, sizeof text - 1);
+  close(file);
+  if (size <= 0) return 0;
+  text[size] = 0;
+  char *end = strrchr(text, ')');
+  return end && sscanf(end + 1, " %*c %d %d", parent, group) == 2;
+}
+
+/** Whether `pid` runs in this boundary: this process is an ancestor of all that does, and takes in its orphans. */
+static int runs_here(int pid) {
+  int parent, group;
+  for (int depth = 0; depth < 4096 && pid > 1 && process_of(pid, &parent, &group); depth++) {
+    if (parent == getpid()) return 1;
+    pid = parent;
+  }
+  return 0;
+}
+
+/** Signals process `pid`, or, negative, each process of the boundary in that group (-1: each but the caller). */
+static int send_signal(int caller, int pid, int signal) {
+  if (pid > 0) {
+    // Held open, so its number can't pass to another between the look and the signal.
+    int process = (int)syscall(NR_pidfd_open, pid, 0);
+    if (process < 0) return -errno;
+    int error = !runs_here(pid) ? -EPERM : syscall(424, process, signal, NULL, 0) ? -errno : 0;
+    close(process);
+    return error;
+  }
+  int parent, group, wanted = -pid, error = -ESRCH;
+  if (!pid && !process_of(caller, &parent, &wanted)) return -ESRCH;
+  DIR *processes = opendir("/proc");
+  if (!processes) return -EPERM;
+  for (struct dirent *entry; (entry = readdir(processes));) {
+    int each = atoi(entry->d_name);
+    if (each <= 0 || !process_of(each, &parent, &group) || (pid == -1 ? each == caller : group != wanted)) continue;
+    int answer = send_signal(caller, each, signal);
+    if (!answer || error == -ESRCH) error = answer;
+  }
+  closedir(processes);
+  return error;
+}
+
+/** Answers a call on a process. `pass`: the call goes on as it is, which is only for one that names what it means in the
+ * call itself, not in memory the program could change. */
+static int reach_process(int listener, const struct seccomp_notif *request, const struct call *call, int *pass) {
+  const uint64_t *arguments = request->data.args;
+  int group = thread_group(request->pid), named = (int)arguments[call->folder];
+  char path[64];
+  struct stat theirs, ours;
+  snprintf(path, sizeof path, "/proc/%u/ns/pid", request->pid);
+  if (stat(path, &theirs) || stat("/proc/self/ns/pid", &ours)) return -EPERM;
+  // A program with a process list of its own names what is in it, by other numbers.
+  int own = theirs.st_ino != ours.st_ino;
+  if (call->subject == DESCRIPTOR) {
+    int process = copy_descriptor(group, named), pid = 0;
+    if (process < 0) return process;
+    snprintf(path, sizeof path, "/proc/self/fdinfo/%d", process);
+    FILE *info = fopen(path, "re");
+    char line[256];
+    while (info && fgets(line, sizeof line, info)) if (sscanf(line, "Pid: %d", &pid) == 1) break;
+    if (info) fclose(info);
+    int error = ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id) || !runs_here(pid) ? -EPERM : syscall(424, process, (int)arguments[call->value], NULL, 0) ? -errno : 0;
+    close(process);
+    return error;
+  }
+  if (call->subject == PRIORITY && arguments[0] != 0 /* PRIO_PROCESS */) return -EPERM;
+  if (call->subject == IO_PRIORITY && arguments[0] != 1 /* IOPRIO_WHO_PROCESS */) return -EPERM;
+  if (!own && call->subject == SIGNAL) return ioctl(listener, SECCOMP_IOCTL_NOTIF_ID_VALID, &request->id) ? -EPERM : send_signal(group, named, (int)arguments[call->value]);
+  // A thread is found by its number too.
+  if (own || named == group || named == (int)request->pid || (!named && call->subject >= PROCESS) || (named > 0 && runs_here(named))) { *pass = 1; return 0; }
+  snprintf(path, sizeof path, "/proc/%d", named);
+  return named > 0 && !access(path, F_OK) ? -EPERM : -ESRCH;
+}
+
+/** Answers one waiting call. A connection is made from a process of its own, so one that blocks holds up no other. */
 static void answer(int listener) {
   struct seccomp_notif request = { 0 };
   if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &request)) return;
   struct seccomp_notif_resp response = { .id = request.id };
+  for (size_t index = 0; index < CALLS; index++) {
+    if (calls[index].number != request.data.nr) continue;
+    int pass = 0;
+    if (calls[index].subject >= SIGNAL) response.error = reach_process(listener, &request, &calls[index], &pass);
+    else {
+      int64_t value = 0;
+      response.error = change_file(listener, &request, &calls[index], &value);
+      response.val = response.error ? 0 : value;
+    }
+    if (pass) response.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+    ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &response);
+    return;
+  }
   struct connection connection = { .socket = -1, .place = -1 };
   response.error = prepare(listener, &request, &connection);
   pid_t worker = response.error ? -1 : fork();
