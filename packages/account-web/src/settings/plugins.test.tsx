@@ -186,6 +186,27 @@ it('asks before turning on a plugin whose machine is offline, and turns it on on
   expect(line()).toContain('Label printer is on in Riverbend Bakery.');
 });
 
+it('turned back on, a plugin is on where it was before and nowhere else, which its panel says by name', async () => {
+  const places = () => [...grants].filter(([key]) => key.startsWith('team/')).map(([key, { enabled, projectSpaceEnabled, workspacesEnabled }]) => ({ key, enabled, projectSpaceEnabled, workspacesEnabled }));
+  grant('team', 'riverbend', 'error-tracker', { projectSpaceEnabled: false });
+  grant('team', 'storefront', 'github');
+  const before = places();
+  await render('owner', 'team');
+  for (const [key, says] of [
+    ['team:github', 'Turning it on puts it back in Riverbend Bakery and Storefront.'], ['team:error-tracker', 'Turning it on puts it back in Riverbend Bakery.'],
+    ['team:label-printer', 'It was on in no project, so it stays on nowhere until you pick one.'],
+  ] as const) {
+    await press(row(key));
+    await click('Turn off everywhere');
+    expect(panel()?.textContent, key).toContain(says);
+    await press([...panel()!.querySelectorAll('button')].find((entry) => entry.textContent === 'Turn on'));
+  }
+  expect(line()).toContain('Label printer is on nowhere until you pick a project.');
+  expect(rpc.setEnabled).toHaveBeenCalledTimes(6);
+  expect(rpc.put).not.toHaveBeenCalled();
+  expect(places()).toEqual(before);
+});
+
 it('turns a plugin off everywhere and back on, whatever carries it, and removes one only after asking', async () => {
   await render('owner', 'team');
   await press(row('team:github'));

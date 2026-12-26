@@ -101,12 +101,12 @@ export function OnIn({ projects, picked = null, setAt, fallback = null, onFallba
   </>;
 }
 
-/** In place of `OnIn` while something is off everywhere. `back`: the projects it was on in, where turning it on puts it
- * back; `onTurnOn` absent: Owners and Admins turn it on. */
+/** In place of `OnIn` while something is off everywhere. `back`: the projects it was on in before, kept while it is off;
+ * turning it on puts it back in those and no other. `onTurnOn` absent: Owners and Admins turn it on. */
 export function OffEverywhere({ projects, back, disabled = false, onTurnOn }: { projects: readonly NamedProject[]; back: ReadonlySet<string>; disabled?: boolean; onTurnOn?(): void }) {
   const names = projects.filter(({ id }) => back.has(id)).map(({ name }) => name);
-  const where = names.length === 0 ? 'no project' : names.length > 2 && names.length === projects.length ? 'every project' : new Intl.ListFormat('en', { type: 'conjunction' }).format(names);
+  const again = names.length === 0 ? 'It was on in no project, so it stays on nowhere until you pick one.' : `Turning it on puts it back in ${new Intl.ListFormat('en', { type: 'conjunction' }).format(names)}.`;
   return <Callout title="Off everywhere." actions={onTurnOn ? <Button variant="tertiary" size="compact" disabled={disabled} onClick={onTurnOn}>Turn on</Button> : undefined}>
-    <span>{onTurnOn ? `Turning it on puts it back in ${where}.` : 'Owners and Admins can turn it back on.'}</span>
+    <span>{onTurnOn ? again : 'Owners and Admins can turn it back on.'}</span>
   </Callout>;
 }

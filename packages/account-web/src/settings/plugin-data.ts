@@ -169,7 +169,7 @@ export function usePlugins(projects: Projects, { said, failed }: { said(text: st
     setEnabled(plugin, enabled) {
       const { key, connection } = plugin;
       const on = projects.filter(({ id }) => onProjects(plugin).has(id)).map(({ name }) => name);
-      const back = on.length === 0 ? 'can be turned on again' : `is back on in ${on.length > 2 ? `${on.length} projects` : on.join(' and ')}`;
+      const back = on.length === 0 ? 'is on nowhere until you pick a project' : `is back on in ${on.length > 2 ? `${on.length} projects` : on.join(' and ')}`;
       void run(key, `Turn ${connection.label} ${enabled ? 'on' : 'off'}`, () => writeEnabled(key, enabled), enabled ? `${connection.label} ${back}.` : `${connection.label} is off everywhere.`, () => writeEnabled(key, !enabled));
     },
     setTools(plugin, policy, done) {
