@@ -3,11 +3,12 @@ import {
   approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, scriptDeclarationRefusal, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
   scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
   type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView,
+  type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
+import { PROJECT_HOME_SCRIPT, projectHomeRefusal, type ProjectHomeResult } from '@gitspace/protocol/project-home';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
 import {
@@ -1026,6 +1027,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const description = input.description.trim();
     if (description.length === 0 || description.length > SCRIPT_DESCRIPTION_MAX) throw new Error(`Describe the script in 1–${SCRIPT_DESCRIPTION_MAX} characters`);
     const declaration = this.scriptDeclaration(input.declaration);
+    const unfit = name.data === PROJECT_HOME_SCRIPT ? projectHomeRefusal({ scope: input.scope, manifest: declaration.manifest }) : null;
+    if (unfit !== null) throw new Error(unfit);
     // A bot submitting may name its own secrets; a person has none of that kind.
     const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null, input.submittedBy).length === 0 && this.askRule(projectId, secret) === null);
     if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
@@ -1109,6 +1112,26 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   /** Ends run `runId` with its machine's exit code, or as failed (`ScriptLibrary.endRun`). */
   endScriptRun(runId: string, exitCode: number | null): ScriptRunView | null {
     return this.scripts.endRun(runId, exitCode);
+  }
+
+  /** The version that fills `projectId`'s project home (`ScriptLibrary.projectHome`). */
+  projectHomeScript(projectId: string): { script: ApprovedScriptView; version: ScriptVersionView } | null {
+    return this.scripts.projectHome(validateProjectId(projectId));
+  }
+
+  /** Records a run of it on `machineId` (`ScriptLibrary.startHomeRun`). */
+  startProjectHomeRun(input: { projectId: string; machineId: string }): { run: ScriptRunView; attemptId: string } {
+    return this.scripts.startHomeRun(input);
+  }
+
+  /** Ends that run with what it made (`ScriptLibrary.endHomeRun`). */
+  endProjectHomeRun(input: { runId: string; projectId: string; machineId: string; exitCode: number | null; result: ProjectHomeResult }): ScriptRunView | null {
+    return this.scripts.endHomeRun(input);
+  }
+
+  /** Which of `runIds` filled a project home, with what each made (`ScriptLibrary.homeResults`). */
+  projectHomeResults(runIds: readonly string[]): Record<string, ProjectHomeResult | null> {
+    return this.scripts.homeResults(runIds);
   }
 
   /** Step `step` of run `runId` asks a declared prompt, pausing the run (`ScriptLibrary.askPrompt`). */

@@ -63,6 +63,12 @@ export const controlOperationSchema = z.enum([
   'project.environment.signedCallers',
   /** When the project's lifecycle was retired (its first saved or approved Environment revision); null until then. */
   'project.environment.retired',
+  /** The approved script that fills the project's home here now (`project-home.ts`). */
+  'project.home.get',
+  /** Records a run of it on this machine, when one is due, and answers what it needs, its secrets among them. */
+  'project.home.start',
+  /** How that run ended. */
+  'project.home.finish',
   'project.workspaces.list',
   'project.mcp.grants.list',
   'project.routes.list',

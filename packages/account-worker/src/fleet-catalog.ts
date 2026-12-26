@@ -799,6 +799,17 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return row !== undefined && row.attachments !== 0;
   }
 
+  /** Whether the machine holds a non-detached attachment of any workspace of the project. */
+  async machineInProject(machineId: string, projectId: string): Promise<boolean> {
+    return (await this.projectMachines(projectId)).includes(machineId);
+  }
+
+  /** The machines holding a non-detached attachment of any workspace of the project. */
+  async projectMachines(projectId: string): Promise<string[]> {
+    await this.indexMachineWorkspaces();
+    return this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT DISTINCT machine_id FROM machine_workspaces WHERE project_id=? ORDER BY machine_id', projectId).toArray().map(row => row.machine_id);
+  }
+
   /** Active workspace count per machine (`machine_workspaces`), plus a monotonic round-robin cursor that advances on
    * each read so equal-count machines take turns across concurrent or repeated automatic placements. */
   async placementLoad(): Promise<{ counts: Record<string, number>; cursor: number }> {

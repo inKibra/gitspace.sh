@@ -8,6 +8,7 @@ import {
   type ApprovedScriptView, type ScriptDecider, type ScriptManifest, type ScriptResolution, type ScriptRunContext, type ScriptRunView, type ScriptScope,
   type ScriptPrompt, type ScriptScopeKind, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
+import { PROJECT_HOME_SCRIPT, ProjectHomeResultSchema, projectHomeRefusal, type ProjectHomeResult } from '@gitspace/protocol/project-home';
 import { z } from 'zod';
 
 interface ScriptRow extends Record<string, SqlStorageValue> {
@@ -139,6 +140,8 @@ export class ScriptLibrary {
         answered_by TEXT, answered_at INTEGER, reason TEXT,
         PRIMARY KEY(run_id, step)
       );
+      -- What a run of a project's project-home script, started by GitSpace on a machine, made there.
+      CREATE TABLE IF NOT EXISTS project_home_results(run_id TEXT PRIMARY KEY, result_json TEXT NOT NULL);
     `);
   }
 
@@ -192,6 +195,51 @@ export class ScriptLibrary {
     const row = this.storage.sql.exec<RunRow>("UPDATE approved_script_runs SET state = ?, exit_code = ?, ended_at = ? WHERE id = ? AND state IN ('running', 'paused') RETURNING *",
       failed ? 'failed' : 'ended', failed ? null : exitCode, now, runId).toArray()[0];
     return row === undefined ? null : this.runView(row);
+  }
+
+  /** The version that fills `projectId`'s project home: the newest approved one of its own `project-home` script; null
+   * without one, or when it declares what a run nobody started can't have (`projectHomeRefusal`). */
+  projectHome(projectId: string): { readonly script: ApprovedScriptView; readonly version: ScriptVersionView } | null {
+    const row = this.storage.sql.exec<ScriptRow>("SELECT * FROM approved_scripts WHERE scope = 'project' AND scope_id = ? AND name = ? AND revoked_at IS NULL", projectId, PROJECT_HOME_SCRIPT).toArray()[0];
+    if (row === undefined) return null;
+    const script = this.viewOf(row);
+    const version = script.versions.find((entry) => entry.state === 'approved');
+    return version === undefined || projectHomeRefusal({ scope: script.scope, manifest: version.manifest }) !== null ? null : { script, version };
+  }
+
+  /** Records a run of that version GitSpace starts on `machineId`, in the project's own space, with secrets as the person
+   * who approved it. A machine makes one project home at a time, so an earlier run it never reported ended with it. */
+  startHomeRun(input: { readonly projectId: string; readonly machineId: string }, now = Date.now()): { readonly run: ScriptRunView; readonly attemptId: string } {
+    return this.storage.transactionSync(() => {
+      const home = this.projectHome(input.projectId);
+      if (home === null) throw new Error(`This project has no approved ${PROJECT_HOME_SCRIPT} script`);
+      this.storage.sql.exec("UPDATE approved_script_runs SET state = 'failed', ended_at = ? WHERE machine_id = ? AND project_id = ? AND attempt_id LIKE ? AND state = 'running'",
+        now, input.machineId, input.projectId, `${PROJECT_HOME_SCRIPT}:%`);
+      const attemptId = `${PROJECT_HOME_SCRIPT}:${crypto.randomUUID()}`;
+      const run = this.startRun({
+        scriptId: home.script.id, n: home.version.n, contentHash: home.version.contentHash, projectId: input.projectId, workspaceId: input.projectId,
+        attemptId, principalId: home.version.decidedBy ?? home.version.submittedBy, machineId: input.machineId, inputs: {},
+      }, now);
+      return { run, attemptId };
+    });
+  }
+
+  /** Ends a run `startHomeRun` recorded for `machineId`, with what it made; null when it already ended. */
+  endHomeRun(input: { readonly runId: string; readonly projectId: string; readonly machineId: string; readonly exitCode: number | null; readonly result: ProjectHomeResult }, now = Date.now()): ScriptRunView | null {
+    return this.storage.transactionSync(() => {
+      const row = this.storage.sql.exec<RunRow>('SELECT * FROM approved_script_runs WHERE id = ?', input.runId).toArray()[0];
+      if (row === undefined || row.project_id !== input.projectId || row.machine_id !== input.machineId || !row.attempt_id.startsWith(`${PROJECT_HOME_SCRIPT}:`)) throw new Error('This machine has no such project home run');
+      const ended = this.endRun(input.runId, input.exitCode, now);
+      if (ended !== null) this.storage.sql.exec('INSERT INTO project_home_results(run_id, result_json) VALUES (?, ?)', input.runId, JSON.stringify(input.result));
+      return ended;
+    });
+  }
+
+  /** Which of `runIds` GitSpace ran for a project home, each with what it made (null until its machine reported it). */
+  homeResults(runIds: readonly string[]): Record<string, ProjectHomeResult | null> {
+    return Object.fromEntries(this.storage.sql.exec<{ id: string; result_json: string | null }>(
+      'SELECT id, result_json FROM approved_script_runs LEFT JOIN project_home_results ON run_id = id WHERE id IN (SELECT value FROM json_each(?)) AND attempt_id LIKE ?', JSON.stringify(runIds), `${PROJECT_HOME_SCRIPT}:%`,
+    ).toArray().map((row) => [row.id, row.result_json === null ? null : ProjectHomeResultSchema.parse(JSON.parse(row.result_json))]));
   }
 
   /** Holds run `runId`, recorded but not yet sent, in `waiting-sponsor` (TEAMS-DESIGN §10, Q-B11): it waits for a bot's

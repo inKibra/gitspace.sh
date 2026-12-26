@@ -167,6 +167,7 @@ import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
 import { notifyMachines } from './machine-notices.js';
+import { projectHomeControl } from './project-home.js';
 import { deliverSecrets, secretUser } from './secret-delivery.js';
 import {
   McpConnectionNotFoundError,
@@ -6615,9 +6616,9 @@ const worker = {
         if (body.operation === 'catalog.machine.put' && body.payload.id !== body.machineId) {
           return Response.json({ status: 'error', error: { code: 'MACHINE_FLEET_CONTROL_DENIED', message: 'A machine credential may only report its own machine.' } }, { status: 403, headers: { 'cache-control': 'no-store' } });
         }
-        // A cleared shell's values (`runtime.dispatch.secrets`) and a script run's (`runtime.script.secrets`) are plaintext
-        // secrets, as a materialize is.
-        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' ? 'credential.access'
+        // A cleared shell's values (`runtime.dispatch.secrets`), a script run's (`runtime.script.secrets`) and a project
+        // home run's (`project.home.start`) are plaintext secrets, as a materialize is.
+        const capability = body.operation === 'secrets.materialize' || body.operation === 'runtime.dispatch.secrets' || body.operation === 'runtime.script.secrets' || body.operation === 'project.home.start' ? 'credential.access'
           : body.operation.startsWith('runtime.repository.') || body.operation.startsWith('settings.') ? 'storage.access'
           : body.operation.startsWith('runtime.')
             || body.operation.startsWith('catalog.')
@@ -6627,6 +6628,7 @@ const worker = {
             || body.operation.startsWith('deploy.')
             || body.operation.startsWith('lfs.')
             || body.operation.startsWith('project.environment.')
+            || body.operation.startsWith('project.home.')
             || body.operation.startsWith('project.mcp.')
             || body.operation === 'project.services.token'
             || body.operation === 'project.base.update' ? 'space.control'
@@ -6940,6 +6942,11 @@ const worker = {
             }
             case 'project.environment.retired':
               value = await acrossRelease(() => authority.lifecycleRetiredAt());
+              break;
+            case 'project.home.get':
+            case 'project.home.start':
+            case 'project.home.finish':
+              value = await projectHomeControl(env, body.userId, machine, body.operation, body.payload);
               break;
             case 'project.workspaces.list':
               value = await authority.listWorkspaces();

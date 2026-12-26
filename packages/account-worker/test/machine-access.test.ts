@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
 import { GitHubAppDO } from '../src/github-app.js';
-import worker from '../src/index.js';
+import worker, { UserRelayDO } from '../src/index.js';
+import { projectHomeDecided } from '../src/project-home.js';
 import type { SecretUser } from '../src/project-secrets.js';
 import { hostnameServesWorkspace } from '../src/service-access.js';
 import { listComputers } from './machines.js';
@@ -634,5 +635,115 @@ describe('a teammate’s command on someone’s laptop', () => {
       expect(await control(machine, 'runtime.repository.githubToken', { ...place, access: 'read', attemptId })).toMatchObject({ http: 200 });
       expect(token.mock.lastCall?.[0]).toBe(used);
     }
+  });
+});
+
+describe('project homes', () => {
+  const secrets = () => env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
+  const commit = 'a'.repeat(40), moved = 'b'.repeat(40);
+  const submit = (body: string, more: { secrets?: string[]; scope?: 'project' | 'team' | 'personal'; inputs?: unknown[]; name?: string } = {}) => secrets().submitScript({
+    name: more.name ?? 'project-home', description: 'Downloads packages', scope: more.scope ?? 'project', submittedBy: 'p-mina', submittedVia: null,
+    declaration: { body, manifest: { secrets: more.secrets ?? [], inputs: more.inputs ?? [], prompts: [], network: [], profile: null } }, projectId: OVEN, projectName: 'Oven Ops', workspaceId: TIMERS, conversationId: null,
+  });
+  /** Maya approves version `n`, as `scripts.approve` records it. */
+  const approve = async (scriptId: string, n = 1) => runInDurableObject(secrets(), (_instance, state) => { state.storage.sql.exec("UPDATE approved_script_versions SET state = 'approved', decided_by = ? WHERE script_id = ? AND n = ?", env.ACCOUNT_ID, scriptId, n); });
+  const secret = async (name: string, value: string, whileHolding: boolean) => {
+    await secrets().put({ projectId: OVEN, name, value, updatedBy: env.ACCOUNT_ID });
+    await secrets().setRule({ target: { scope: 'project', projectId: OVEN, name }, rule: { accountRoles: ['owner'], projectRoles: [{ projectId: OVEN, roles: ['lead'] }], whileHolding, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
+  };
+  const start = (machine: Machine, last: unknown = null) => control(machine, 'project.home.start', { projectId: OVEN, last });
+  const RunSchema = z.object({ value: z.object({ runId: z.string() }) });
+  const runs = async (scriptId: string) => {
+    const listed = await secrets().scriptRuns(scriptId, 10, null);
+    const results = await secrets().projectHomeResults(listed.map(run => run.runId));
+    return listed.map(run => ({ state: run.state, exitCode: run.exitCode, principalId: run.principalId, result: results[run.runId] }));
+  };
+  const made = { commits: { origin: commit }, made: { bytes: 3_000, files: 2 }, leftOut: [], leftOutMore: 0, error: null, output: 'done' };
+
+  it('only the project’s own approved script fills one, and only a machine that holds a workspace of the project may ask', async () => {
+    vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);
+    expect(await start('team-mac')).toMatchObject({ http: 400, message: expect.stringContaining('holds no workspace of this project') });
+    await attach('team-mac', OVEN, TIMERS);
+    expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ http: 200, value: null });
+    expect(await start('team-mac')).toMatchObject({ http: 200, value: { state: 'none' } });
+    const { scriptId } = await submit('fetch-packages');
+    expect(await start('team-mac')).toMatchObject({ value: { state: 'none' } });
+    await approve(scriptId);
+    expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ value: { scriptId, n: 1 } });
+    const run = await start('team-mac');
+    expect(run).toMatchObject({ http: 200, value: { state: 'run', script: { scriptId, n: 1, body: 'fetch-packages' }, secrets: {}, repositories: [{ repoId: 'origin', path: '.', ref: 'refs/heads/main', plaintext: 'oven-repository-token' }] } });
+    expect(vi.mocked(ArtifactsCodeStore.prototype.credentials).mock.lastCall).toEqual([`project-${OVEN}`, 'read']);
+    // Another project's machine, and a Viewer's laptop that holds nothing here, get none of it.
+    await attach('maya-laptop', STOREFRONT, TILL);
+    for (const machine of ['maya-laptop', 'sam-laptop'] as const) expect(await start(machine)).toMatchObject({ http: 400 });
+    // Revoked: what it made is no longer used.
+    await runInDurableObject(secrets(), (_instance, state) => { state.storage.sql.exec("UPDATE approved_script_versions SET state = 'revoked' WHERE script_id = ?", scriptId); });
+    expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ value: null });
+  });
+
+  it('a run is recorded with what it made, and none is recorded while nothing changed', async () => {
+    vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);
+    await attach('team-mac', OVEN, TIMERS);
+    await attach('mina-laptop', OVEN, LABELS);
+    const { scriptId } = await submit('fetch-packages');
+    await approve(scriptId);
+    const contentHash = (await secrets().projectHomeScript(OVEN))?.version.contentHash;
+    const { runId } = RunSchema.parse(await start('team-mac')).value;
+    expect(await runs(scriptId)).toEqual([{ state: 'running', exitCode: null, principalId: env.ACCOUNT_ID, result: null }]);
+    const end = { projectId: OVEN, runId, exitCode: 0, result: made };
+    expect(await control('mina-laptop', 'project.home.finish', end)).toMatchObject({ http: 400, message: expect.stringContaining('no such project home run') });
+    // It let go of its last workspace here while the run went on.
+    await catalog().detachMachineWorkspace('team-mac', TIMERS);
+    expect(await control('team-mac', 'project.home.finish', end)).toMatchObject({ http: 200 });
+    expect(await start('team-mac')).toMatchObject({ http: 400 });
+    await catalog().attachMachineWorkspace('team-mac', { projectId: OVEN, workspaceId: TIMERS });
+    expect(await runs(scriptId)).toEqual([{ state: 'ended', exitCode: 0, principalId: env.ACCOUNT_ID, result: made }]);
+    const last = { contentHash, commits: { origin: commit } };
+    expect(await start('team-mac', last)).toMatchObject({ value: { state: 'current' } });
+    expect(await runs(scriptId)).toHaveLength(1);
+    vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(moved);
+    expect(await start('team-mac', last)).toMatchObject({ value: { state: 'run' } });
+    // The machine died in that run and starts again.
+    expect(await start('team-mac', last)).toMatchObject({ value: { state: 'run' } });
+    expect((await runs(scriptId)).map(run => run.state)).toEqual(['running', 'failed', 'ended']);
+  });
+
+  it('gets the secrets its approval lists as the approver, never a person’s own nor one kept for a holder', async () => {
+    vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);
+    // Maya holds the project's own space, and the run is still nobody's.
+    await index().putWorkspaceLocation(OVEN, OVEN);
+    await index().claimHandle({ workspaceId: OVEN, principalId: env.ACCOUNT_ID, via: 'claim' });
+    await attach('team-mac', OVEN, TIMERS);
+    await secret('REGISTRY_TOKEN', 'registry-value', false);
+    await secret('HELD_TOKEN', 'held-value', true);
+    // Maya's own value for what the project asks each holder for.
+    await secrets().setAsk({ projectId: OVEN, name: 'REGISTRY_TOKEN', description: 'Your own token', updatedBy: env.ACCOUNT_ID });
+    await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'REGISTRY_TOKEN', value: 'mayas-own' });
+    const { scriptId } = await submit('fetch-packages', { secrets: ['REGISTRY_TOKEN'] });
+    await approve(scriptId);
+    expect(await start('team-mac')).toMatchObject({ value: { state: 'run', secrets: { REGISTRY_TOKEN: 'registry-value' } } });
+    const second = await submit('fetch-more', { secrets: ['HELD_TOKEN'] });
+    await approve(scriptId, second.n);
+    const refused = await start('team-mac');
+    expect(refused).toMatchObject({ http: 200, value: { state: 'refused', reason: expect.stringContaining('HELD_TOKEN’s rule allows it only while holding the workspace') } });
+    expect(JSON.stringify(refused)).not.toContain('held-value');
+    expect((await runs(scriptId))[0]).toMatchObject({ state: 'failed', result: { made: null, error: expect.stringContaining('HELD_TOKEN') } });
+  });
+
+  it('a script by that name is refused where it could never run', async () => {
+    const refusal = (...input: Parameters<typeof submit>) => submit(...input).then(() => null, (error: unknown) => String(error));
+    expect(await refusal('x', { scope: 'personal' })).toContain('submit it with scope project');
+    expect(await refusal('x', { scope: 'team' })).toContain('submit it with scope project');
+    expect(await refusal('echo $STAGE', { inputs: [{ name: 'STAGE', kind: 'enum', values: ['a'] }] })).toContain('it can’t declare inputs');
+    expect(await submit('x', { scope: 'personal', name: 'other' })).toMatchObject({ state: 'pending' });
+  });
+
+  it('a decision about it reaches the machines the project is in use on', async () => {
+    await attach('team-mac', OVEN, TIMERS);
+    const notified = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
+    await projectHomeDecided(env, env.ACCOUNT_ID, { name: 'project-home', scope: 'project', scopeId: OVEN });
+    expect(notified.mock.calls).toEqual([[['team-mac'], { topics: ['environment'], workspaceId: OVEN, projectId: OVEN }]]);
+    for (const other of [{ name: 'bake', scope: 'project', scopeId: OVEN }, { name: 'project-home', scope: 'team', scopeId: '' }] as const) await projectHomeDecided(env, env.ACCOUNT_ID, other);
+    expect(notified).toHaveBeenCalledTimes(1);
   });
 });

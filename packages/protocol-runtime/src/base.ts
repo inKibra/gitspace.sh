@@ -63,6 +63,15 @@ export type RuntimeKeptFiles = z.infer<typeof RuntimeKeptFilesSchema>;
  * ends the wait. `named`: the workspace's `.gitignore` names it (`!name`), so a `git add` of everything there takes it. */
 export const RuntimeWaitingFilesSchema = z.object({ files: z.array(z.object({ path: z.string().min(1), named: z.boolean() })).max(KEPT_FILES_MAX), more: z.number().int().nonnegative() });
 export type RuntimeWaitingFiles = z.infer<typeof RuntimeWaitingFilesSchema>;
+/** What a workspace's home folder on a machine starts with, where the project has a home there (`project-home.ts` in
+ * `protocol`): `copying`; `copied` from the one made at `madeAt`; or `empty`, because the copy wasn't ready in time
+ * (`slow`), the disk had no room (`disk`) or it `failed`. */
+export const RuntimeWorkspaceHomeSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('copying') }),
+  z.object({ state: z.literal('copied'), madeAt: z.iso.datetime() }),
+  z.object({ state: z.literal('empty'), why: z.enum(['slow', 'disk', 'failed']) }),
+]);
+export type RuntimeWorkspaceHome = z.infer<typeof RuntimeWorkspaceHomeSchema>;
 export const RuntimeCacheObservationSchema = z.object({
   state: z.enum(['setup', 'live']),
   platform: z.string().nullable(),
@@ -75,6 +84,8 @@ export const RuntimeCacheObservationSchema = z.object({
   kept: RuntimeKeptFilesSchema.optional(),
   /** Absent when none waits, and from a machine that sends such files. */
   waiting: RuntimeWaitingFilesSchema.optional(),
+  /** Absent where the project has no home on the machine. */
+  home: RuntimeWorkspaceHomeSchema.optional(),
 });
 export type RuntimeCacheObservation = z.infer<typeof RuntimeCacheObservationSchema>;
 /** The last failure of a machine-side operation, recorded on the attachment it affected. `publish`: the machine's changes

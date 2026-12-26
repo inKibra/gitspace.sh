@@ -126,14 +126,16 @@ export async function deliverShellSecrets(env: Env, accountId: string, input: { 
  * `principalId` (null: no person's), in `projectId`'s workspace `workspaceId` (the project's id: its project space),
  * pulled by machine `machineId` for the dispatch it was sent as `attemptId`. On someone else's own computer its owner
  * must pass each secret's rule too (`machineOwner`). A `secret.use` row per value names the script channel and the
- * script's name. */
-export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; attemptId: string }): Promise<Record<string, string>> {
+ * script's name. `unheld`: GitSpace started the run and nobody holds a workspace for it, so it gets no one's own
+ * values, and no secret whose rule is for whoever holds the workspace. */
+export async function deliverScriptRunSecrets(env: Env, accountId: string, input: { runId: string; principalId: string | null; machineId: string; machineOwner: string | null; projectId: string; workspaceId: string; attemptId: string; unheld?: boolean }): Promise<Record<string, string>> {
   const place = input.workspaceId === input.projectId ? null : input.workspaceId;
   const people = await accountObject(env.CREDENTIALS, accountId).teamPeople();
-  const [user, keeper] = await Promise.all([
+  const [as, keeper] = await Promise.all([
     input.principalId === null ? null : secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place }),
     keeperAmong(env, accountId, people, { ...input, workspaceId: place }),
   ]);
+  const user = as !== null && input.unheld === true ? { ...as, actor: { ...as.actor, holding: false } } : as;
   const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({
     runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
   });

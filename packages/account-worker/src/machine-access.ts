@@ -100,6 +100,10 @@ export const MACHINE_RULES: Readonly<Record<ControlOperation, RuleOf>> = {
   'project.environment.profiles': read,
   'project.environment.signedCallers': read,
   'project.environment.retired': read,
+  'project.home.get': read,
+  // Each secret's own rule also decides for the owner (`deliverScriptRunSecrets`).
+  'project.home.start': read,
+  'project.home.finish': read,
   'project.workspaces.list': read,
   'project.mcp.grants.list': asInWeb('mcp.grants.list'),
   'project.routes.list': read,

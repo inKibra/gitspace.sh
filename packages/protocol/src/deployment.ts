@@ -385,6 +385,21 @@ export function commandSandboxWarns(sandbox: CommandSandboxReport | null): boole
  * can't, `required` refuses them there, `off` never sandboxes. */
 export const commandSandboxSettingSchema = z.enum(['on', 'required', 'off']);
 export type CommandSandboxSetting = z.infer<typeof commandSandboxSettingSchema>;
+/** How a machine with a command sandbox copies a project home for each new workspace (`project-home.ts`): `instant`, its
+ * disk shares the files' contents until one is changed; `full`, every file is written again. The machine tries it on the
+ * folders themselves and reports `home-copies:<value>` in `features`; one without a sandbox makes no copies and none. */
+export const HOME_COPIES = ['instant', 'full'] as const;
+export type HomeCopies = (typeof HOME_COPIES)[number];
+const HOME_COPIES_FEATURE = 'home-copies:';
+export function homeCopiesFeature(copies: HomeCopies): string { return `${HOME_COPIES_FEATURE}${copies}`; }
+export function reportedHomeCopies(features: readonly string[]): HomeCopies | null {
+  return HOME_COPIES.find((copies) => features.includes(homeCopiesFeature(copies))) ?? null;
+}
+/** How a machine copies project homes, as a person reads it. */
+export function homeCopiesDetail(copies: HomeCopies): string {
+  return copies === 'instant' ? 'Project home copies: instant. A new workspace’s copy takes almost no time or disk space.'
+    : 'Project home copies: slow. Each new workspace gets a full copy, which GitSpace makes ahead of time when it can. For instant copies, keep GitSpace’s folder on an XFS, btrfs or APFS disk.';
+}
 /** A machine's admission to agent execution, as the machine reads it (`deploy.machineProtocol` and its enrollment).
  * Machines on older releases read these names, so they stay: `state` is the execution protocol's, `ready` meaning the
  * machine speaks the protocol this account requires, not that it runs `releaseSha`, the release it is asked to follow.

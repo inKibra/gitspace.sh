@@ -3,6 +3,7 @@
 // profile). An approval covers the body and the manifest (Q-V1). Pure data and functions: the library store, the run
 // path and the approval card all use them.
 import { z } from 'zod';
+import { ProjectHomeResultSchema } from './project-home.js';
 import { accountRoleName, whyAccount, type AccountRole, type ProjectAction } from './teams.js';
 import { rolesLine, secretRefusal, type SecretActor, type SecretNames, type SecretRule, type SecretSubject } from './secret-rules.js';
 
@@ -505,7 +506,8 @@ export type ScriptRunView = z.infer<typeof ScriptRunViewSchema>;
 /** The most runs `scripts.get` shows of one script, newest first. */
 export const SCRIPT_USAGE_MAX = 50;
 /** One run as a script's usage history shows it: who ran it and the workspace by name (the id when it is gone), the
- * version, its state and exit code, and when it started and ended (ISO). */
+ * version, its state and exit code, and when it started and ended (ISO). `home`: GitSpace ran it for the project home
+ * (`project-home.ts`), on the machine named, using secrets as the person who approved it (`by`); `result` once it ended. */
 export const ScriptUsageSchema = z.object({
   runId: z.string(),
   n: z.number().int().positive(),
@@ -516,6 +518,7 @@ export const ScriptUsageSchema = z.object({
   exitCode: z.number().int().nullable(),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
+  home: z.object({ machine: z.string(), result: ProjectHomeResultSchema.nullable() }).strict().optional(),
 }).strict();
 export type ScriptUsage = z.infer<typeof ScriptUsageSchema>;
 /** A script as `scripts.get` answers it: its versions and its last `SCRIPT_USAGE_MAX` runs in projects the viewer

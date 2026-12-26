@@ -37,6 +37,7 @@
     "./mcp-authorization": "./src/mcp-authorization.ts",
     "./mcp-slice": "./src/mcp-slice.ts",
     "./approved-scripts": "./src/approved-scripts.ts",
+    "./project-home": "./src/project-home.ts",
     "./secret-rules": "./src/secret-rules.ts",
     "./secret-shell": "./src/secret-shell.ts",
     "./redact": "./src/redact.ts",

@@ -12,9 +12,11 @@ import {
   requestScriptChangesContract, revokeScriptContract, scriptApproversContract, scriptReviewContract, type PersonView,
 } from '@gitspace/protocol/rpc-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
+import { PROJECT_HOME_SCRIPT, type ProjectHomeResult } from '@gitspace/protocol/project-home';
 import { accountObject } from './account-objects.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import type { ProjectViewer } from './project-authority.js';
+import { projectHomeDecided } from './project-home.js';
 import type { ScriptDeciderContext } from './project-secrets.js';
 import { secretUserAmong } from './secret-delivery.js';
 import { appendAuditBestEffort } from './turn-starters.js';
@@ -121,13 +123,15 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     catch (error) { return err(errors.OperationFailed({ operation: 'list approved scripts', message: message(error) })); }
   });
   /** A script the caller sees, with its last `SCRIPT_USAGE_MAX` runs in projects they see: who ran each and where, by
-   * name. A project's own space is named by the project. */
+   * name, and for one that filled a project home what it made. A project's own space is named by the project. */
   const get = server.implement(getApprovedScriptContract).handler(async ({ input, errors }) => {
     try {
       const people = await vault.teamPeople();
       const visible = await visibility(people);
       const script = await visibleScript(input.scriptId, people);
       const runs = await library.scriptRuns(script.id, SCRIPT_USAGE_MAX, visible.projects);
+      const homes: Record<string, ProjectHomeResult | null> = script.name === PROJECT_HOME_SCRIPT ? await library.projectHomeResults(runs.map((run) => run.runId)) : {};
+      const machines = Object.keys(homes).length === 0 ? [] : await accountObject(env.FLEET_CATALOG, userId).listMachines();
       const names = namesOf(people);
       const places = new Map<string, Promise<string | null>>();
       const placeName = (projectId: string, workspaceId: string): Promise<string | null> => {
@@ -145,6 +149,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
           runId: run.runId, n: run.n, by: { principalId: run.principalId, name: names[run.principalId] ?? run.principalId }, projectId: run.projectId,
           workspace: { id: run.workspaceId, name: await placeName(run.projectId, run.workspaceId) ?? run.workspaceId },
           state: run.state, exitCode: run.exitCode, startedAt: run.startedAt, endedAt: run.endedAt,
+          ...(run.runId in homes ? { home: { machine: machines.find((machine) => machine.id === run.machineId)?.label ?? run.machineId ?? 'a machine', result: homes[run.runId] ?? null } } : {}),
         }))),
       });
     } catch (error) { return err(errors.OperationFailed({ operation: 'get approved script', message: message(error) })); }
@@ -197,6 +202,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
         const original = await library.script(input.scriptId);
         if (original !== null) await syncScriptAttention(env, userId, original, viewer.principalId, 'approved');
       }
+      await projectHomeDecided(env, userId, decided.script);
       return ok(decided.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'approve script', message: message(error) })); }
   });
@@ -249,6 +255,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
         ...(input.n === undefined ? {} : { n: String(input.n) }), ...(input.reason === undefined ? {} : { reason: input.reason }),
       });
       await syncScriptAttention(env, userId, revoked.script, viewer.principalId, 'revoked');
+      await projectHomeDecided(env, userId, revoked.script);
       return ok(revoked.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke script', message: message(error) })); }
   });

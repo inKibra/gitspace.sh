@@ -352,6 +352,24 @@ describe('script run', () => {
       { actor: lead.principalId, detail: { name: 'DATABASE_URL', scope: 'project', channel: 'script', script: 'seed-staging-db' } },
     ]);
   }, 60_000);
+
+  it('an Engineer can’t approve what fills a project home, a Lead can, and scripts.get shows what GitSpace’s run of it made', async () => {
+    const [engineer, lead] = await Promise.all([caller(), caller()]);
+    const place = await project([[engineer, 'engineer'], [lead, 'lead']]);
+    const { scriptId } = await secrets().submitScript({
+      name: 'project-home', description: 'Downloads packages', scope: 'project', submittedBy: engineer.principalId, submittedVia: null,
+      declaration: { body: 'fetch-packages', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null } }, projectId: place.projectId, projectName: place.name, workspaceId: place.workspaceId, conversationId: null,
+    });
+    await expect(approve(engineer, scriptId, 1, 'project', place.projectId)).rejects.toThrow();
+    expect(await secrets().projectHomeScript(place.projectId)).toBeNull();
+    await approve(lead, scriptId, 1, 'project', place.projectId);
+    const { run } = await secrets().startProjectHomeRun({ projectId: place.projectId, machineId: 'studio' });
+    const shown = async () => z.object({ runs: z.array(z.unknown()) }).parse(await call(lead, 'scripts.get', { scriptId })).runs;
+    expect(await shown()).toEqual([expect.objectContaining({ by: { principalId: lead.principalId, name: expect.any(String) }, state: 'running', home: { machine: 'studio', result: null } })]);
+    const result = { commits: { origin: 'c'.repeat(40) }, made: { bytes: 3_000, files: 2 }, leftOut: ['.toolrc'], leftOutMore: 0, error: null, output: 'done' };
+    await secrets().endProjectHomeRun({ runId: run.runId, projectId: place.projectId, machineId: 'studio', exitCode: 0, result });
+    expect(await shown()).toEqual([expect.objectContaining({ state: 'ended', exitCode: 0, home: { machine: 'studio', result } })]);
+  }, 60_000);
 });
 
 /** An automation of `place` that `by` enabled, messaging its workspace. Answers its id. */
