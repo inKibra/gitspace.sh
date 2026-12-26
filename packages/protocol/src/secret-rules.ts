@@ -88,27 +88,22 @@ export function withShellForbidden(rule: SecretRule, forbidden: boolean): Secret
   return { ...rule, shellForbidden: true, delivery: rule.delivery.kind === 'shell' ? { kind: 'scripts' } : rule.delivery };
 }
 
-/** The roles a team secret starts with: Owners and Admins. A project's: its Leads and Engineers. */
+/** The roles `startingRule` names. */
 function defaultRoles(secret: SecretSubject): Pick<SecretRule, 'accountRoles' | 'projectRoles'> {
   if (secret.scope === 'team') return { accountRoles: ['owner', 'admin'], projectRoles: [] };
   if (secret.scope === 'project') return { accountRoles: [], projectRoles: [{ projectId: secret.scopeId, roles: ['lead', 'engineer'] }] };
   return { accountRoles: [], projectRoles: [] };
 }
 
-/** The rule a new secret starts with: only while holding; a person's own in a 30-minute cleared shell, a bot's own only
- * to approved scripts; a team or project secret only to approved scripts when sensitive, else a 15-minute cleared
- * shell. A value's delivery is unused (Q-S7). */
+/** The rule a person's or a bot's own secret and a project's ask start with: only while holding; a person's own in a
+ * 30-minute cleared shell, a bot's own only to approved scripts; one of a team's or project's scope only to approved
+ * scripts when sensitive, else a 15-minute cleared shell. A value's delivery is unused (Q-S7). A new team or project
+ * secret has no rule instead (`legacyRule`). */
 export function startingRule(secret: SecretSubject, sensitive: boolean): SecretRule {
   const delivery: Delivery = secret.kind === 'value' || secret.ownerKind === 'bot' ? { kind: 'scripts' }
     : secret.scope === 'personal' ? { kind: 'shell', minutes: 30 }
     : sensitive ? { kind: 'scripts' } : { kind: 'shell', minutes: 15 };
   return { ...defaultRoles(secret), whileHolding: true, delivery, shellForbidden: false };
-}
-
-/** The rule a new team or project secret is saved with: its few roles (`defaultRoles`), whoever holds, only to scripts
- * and connections. */
-export function restrictedRule(secret: SecretSubject): SecretRule {
-  return { ...startingRule(secret, true), whileHolding: false };
 }
 
 type RuleProject = SecretRule['projectRoles'][number];
@@ -117,27 +112,26 @@ type RuleProject = SecretRule['projectRoles'][number];
 export function entryReaches({ applies }: RuleProject): boolean {
   return applies === undefined || applies.base || applies.workspaces;
 }
-/** `rule` with its team secret on in a project for the agents `place` says, or off there with neither. It never lets
- * anyone new use the secret: a project the rule has roles for keeps them, and one it doesn't name gets the roles that may
- * use it in every project it is on in. A rule that lets nobody in starts with Owners and Admins. */
-export function turnedOn(rule: SecretRule, projectId: string, place: { readonly base: boolean; readonly workspaces: boolean }): SecretRule {
+/** Whether a team secret's rule names no role at all: nobody has limited who may use it, and it is on in no project. */
+export function namesNoRole(rule: SecretRule): boolean {
+  return rule.accountRoles.length === 0 && rule.projectRoles.every(({ roles }) => roles.length === 0);
+}
+/** `rule` with its team secret on in a project for the agents `place` says, or off there with neither. One nobody has
+ * limited (`namesNoRole`) is for every role (`roleIds`) there. Any other lets nobody new use it: a project the rule has
+ * roles for keeps them, and one it doesn't name gets the roles that may use it in every project it is on in. */
+export function turnedOn(rule: SecretRule, projectId: string, place: { readonly base: boolean; readonly workspaces: boolean }, roleIds: readonly string[]): SecretRule {
   const current = rule.projectRoles.find((entry) => entry.projectId === projectId);
-  const on = place.base || place.workspaces;
-  if (current === undefined && !on) return rule;
+  if (current === undefined && !place.base && !place.workspaces) return rule;
   const reaching = rule.projectRoles.filter(entryReaches);
   const [first, ...others] = reaching.length > 0 ? reaching : rule.projectRoles;
-  const roles = current?.roles ?? first?.roles.filter((role) => others.every((entry) => entry.roles.includes(role))) ?? [];
+  const roles = namesNoRole(rule) ? [...roleIds] : current?.roles ?? first?.roles.filter((role) => others.every((entry) => entry.roles.includes(role))) ?? [];
   const entry: RuleProject = place.base && place.workspaces ? { projectId, roles } : { projectId, roles, applies: { base: place.base, workspaces: place.workspaces } };
-  const nobody = rule.accountRoles.length === 0 && rule.projectRoles.every((candidate) => candidate.roles.length === 0);
-  return {
-    ...rule, accountRoles: nobody ? ['owner', 'admin'] : rule.accountRoles,
-    projectRoles: current === undefined ? [...rule.projectRoles, entry] : rule.projectRoles.map((candidate) => candidate === current ? entry : candidate),
-  };
+  return { ...rule, projectRoles: current === undefined ? [...rule.projectRoles, entry] : rule.projectRoles.map((candidate) => candidate === current ? entry : candidate) };
 }
 
-/** Today's behaviour, for a secret with no stored rule: every role of each project it reaches (a team secret's granted
- * projects with their base/workspace flags, a project secret's own project), whoever holds, only to scripts (and the
- * implicit connection channel). Computed, never stored. */
+/** The rule of a secret with none stored, which nobody has limited: every role of each project it reaches (a team
+ * secret's granted projects with their base/workspace flags, a project secret's own project), whoever holds, only to
+ * scripts (and the implicit connection channel). A new secret has none. Computed; a grant stores a team secret's. */
 export function legacyRule(secret: SecretSubject, reach: {
   readonly roleIds: readonly string[];
   readonly grants: ReadonlyArray<{ readonly projectId: string; readonly base: boolean; readonly workspaces: boolean }>;
@@ -266,7 +260,8 @@ export function rolesLine(secret: SecretSubject, rule: SecretRule, names: Secret
   for (const entry of rule.projectRoles) {
     if (entry.roles.length && entryReaches(entry)) parts.push(`${andList(entry.roles.map((role) => plural(names.projectRole(role))))} in ${names.project(entry.projectId)}`);
   }
-  return parts.length ? parts.join(', ') : 'Nobody';
+  if (parts.length > 0) return parts.join(', ');
+  return secret.scope === 'team' && namesNoRole(rule) ? 'Everyone in each project it is turned on in' : 'Nobody';
 }
 /** How it's delivered, in a few words. */
 export function deliveryLine(delivery: Delivery): string {

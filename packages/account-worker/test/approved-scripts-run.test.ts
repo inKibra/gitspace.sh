@@ -221,6 +221,25 @@ describe('script run', () => {
     ]);
   }, 60_000);
 
+  it('gives a Contributor’s run a new project secret, and a team one turned on in their project, with no rule changed', async () => {
+    const [contributor, owner] = await Promise.all([caller(), caller('owner')]);
+    const place = await project([[contributor, 'contributor']]);
+    const shared = `SHARED_${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    await call(owner, 'secrets.put', { projectId: place.projectId, name: 'DATABASE_URL', value: 'project-value' });
+    await call(owner, 'secrets.account.put', { name: shared, value: 'team-value' });
+    await call(owner, 'secrets.account.grant', { name: shared, projectId: place.projectId, projectSpaceEnabled: true, workspacesEnabled: true });
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(contributor.principalId, { ...seed, body: `${seed.body} -v key="$${shared}"`, secrets: ['DATABASE_URL', shared] })));
+        await approve(owner, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        expect(await f.script(contributor.principalId, { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'staging' } })).toContain('Exit code: 0');
+        expect(f.pulls.map(pull => pull.values)).toEqual([{ DATABASE_URL: 'project-value', [shared]: 'team-value' }]);
+      } finally { await f.close(); }
+    });
+  }, 60_000);
+
   it('refuses before anything is sent: a machine from before approved scripts, with the update message, and an input off its declared type', async () => {
     const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
     const place = await project([[engineer, 'engineer']]);

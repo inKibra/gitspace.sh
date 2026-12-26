@@ -7,7 +7,7 @@ import { Browser, FileCode01, Fingerprint01, Terminal } from '@untitledui/icons'
 import { useState, type ReactNode } from 'react';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import {
-  SHELL_MAX_MINUTES, entryReaches, ruleRefusal, secretRuleSubject, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
+  SHELL_MAX_MINUTES, entryReaches, namesNoRole, ruleRefusal, secretRuleSubject, withShellForbidden, type Delivery, type SecretRule, type SecretRuleTarget,
 } from '@gitspace/protocol/secret-rules';
 import { glyph } from '../glyph.js';
 import { Term } from './frame.js';
@@ -35,14 +35,20 @@ function roleNames(ids: readonly string[], roles: readonly NamedRole[]): readonl
 function teamNames(rule: SecretRule): readonly string[] {
   return rule.accountRoles.includes('admin') ? ['Owners', 'Admins'] : rule.accountRoles.includes('owner') ? ['Owners'] : [];
 }
-/** Who can use a secret, in a few words. `team`: a team secret, which many projects can share. */
+const everyoneIn = (team: boolean): string => team ? 'Everyone in its projects' : 'Everyone in the project';
+/** Who can use a secret, in a few words. `team`: a team secret, which many projects can share; one nobody has limited is
+ * for everyone in each project it is turned on in. */
 export function whoCanUse(rule: SecretRule, roles: readonly NamedRole[], team: boolean): string {
-  const everyone = team ? 'Everyone in its projects' : 'Everyone in the project';
-  if (rule.accountRoles.includes('member')) return everyone;
+  const everyone = everyoneIn(team);
+  if (rule.accountRoles.includes('member') || (team && namesNoRole(rule))) return everyone;
   const [first, ...others] = inForce(rule);
   if (first !== undefined && others.some((entry) => !sameRoles(entry.roles, first.roles))) return 'Differs by project';
   const named = roleNames(first?.roles ?? [], roles);
   return named === null ? everyone : andList([...teamNames(rule), ...named]) || 'Nobody yet';
+}
+/** Whether everyone in a team secret's projects can use it: nobody limited it. */
+export function isForEveryone(rule: SecretRule, roles: readonly NamedRole[]): boolean {
+  return whoCanUse(rule, roles, true) === everyoneIn(true);
 }
 /** Who can use it in full: a line for each project when they differ. */
 function WhoLines({ rule, roles, team, nameOf }: { rule: SecretRule; roles: readonly NamedRole[]; team: boolean; nameOf(projectId: string): string }) {
@@ -105,11 +111,12 @@ export function minutesIn(text: string, most: number): number | null {
 const ADMINS = 'account:admin';
 const MEMBERS = 'account:member';
 interface RuleDraft { team: ReadonlySet<string>; same: ReadonlySet<string>; split: boolean; by: Readonly<Record<string, ReadonlySet<string>>>; holding: boolean; delivery: 'scripts' | 'shell' | 'autofill'; minutes: string; sites: string; forbidden: boolean }
-function draftOf(rule: SecretRule): RuleDraft {
+/** `rule` as the dialog's choices. A team secret nobody has limited starts with every role picked. */
+function draftOf(rule: SecretRule, roles: readonly NamedRole[], team: boolean): RuleDraft {
   const entries = inForce(rule), first = entries[0];
   return {
     team: new Set([...(rule.accountRoles.includes('admin') ? [ADMINS] : []), ...(rule.accountRoles.includes('member') ? [MEMBERS] : [])]),
-    same: new Set(entries.flatMap((entry) => entry.roles)), split: first !== undefined && entries.some((entry) => !sameRoles(entry.roles, first.roles)),
+    same: new Set(team && namesNoRole(rule) ? roles.map(({ roleId }) => roleId) : entries.flatMap((entry) => entry.roles)), split: first !== undefined && entries.some((entry) => !sameRoles(entry.roles, first.roles)),
     by: Object.fromEntries(rule.projectRoles.map((entry) => [entry.projectId, new Set(entry.roles)])),
     holding: rule.whileHolding, delivery: rule.delivery.kind === 'sponsor' ? 'scripts' : rule.delivery.kind,
     minutes: rule.delivery.kind === 'shell' ? String(rule.delivery.minutes) : '15', sites: rule.delivery.kind === 'autofill' ? rule.delivery.origins.join(', ') : '', forbidden: rule.shellForbidden,
@@ -152,9 +159,11 @@ export function RuleDialog({ target, rule: before, projects, roles, forbids, ste
   const { name } = target;
   const team = target.scope === 'team';
   const [step, setStep] = useState(0);
-  const [draft, setDraft] = useState(() => draftOf(before));
+  const [first] = useState(() => draftOf(before, roles, team));
+  const [draft, setDraft] = useState(first);
   const [refusal, setRefusal] = useState<string | null>(null);
-  const after = ruleOf(draft, before, projects.map(({ id }) => id));
+  const ids = projects.map(({ id }) => id);
+  const after = ruleOf(draft, before, ids);
   const change = useConfirmedChange(step === 2 ? stepUp(after) : null, async (proof) => {
     try {
       await send(after, proof);
@@ -167,7 +176,7 @@ export function RuleDialog({ target, rule: before, projects, roles, forbids, ste
   const problem = (): string | null => {
     if (step === 0) return ruleRefusal(secretRuleSubject(target), after) === null || after.accountRoles.length > 0 || after.projectRoles.some((entry) => entry.roles.length > 0) ? null : 'Pick at least one role. With none, nobody could use it.';
     if (step === 1) return draft.delivery === 'shell' && minutesIn(draft.minutes, SHELL_MAX_MINUTES) === null ? `Between 1 and ${SHELL_MAX_MINUTES} minutes.` : draft.delivery === 'autofill' ? sitesProblem(draft.sites) : null;
-    return JSON.stringify(after) === JSON.stringify(before) ? 'Nothing changed. Change something, or cancel.' : null;
+    return JSON.stringify(after) === JSON.stringify(ruleOf(first, before, ids)) ? 'Nothing changed. Change something, or cancel.' : null;
   };
   const next = () => {
     const found = problem();

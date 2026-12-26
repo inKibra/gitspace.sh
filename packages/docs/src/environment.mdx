@@ -119,7 +119,7 @@ Nobody can view a secret after it is saved, only its name, who can use it and wh
 
 Open a secret to see:
 
-- **On in**, for a team secret: the projects it is on in, for the project agent, the workspaces or both. Turning it on in another project lets nobody new use it.
+- **On in**, for a team secret: the projects it is on in, for the project agent, the workspaces or both. Everyone in a project it is on in can use it, unless somebody limited it: then it stays limited in any other project it is turned on in.
 - **Who can use it**.
 - **Used by**: the scripts, plugins, automations and repository setup that get it, among those you can see.
 
@@ -133,7 +133,7 @@ Leads and Owners see who has added theirs and who hasn't, never what was saved. 
 
 ### Rules
 
-Each secret has a **rule**. A new team secret is for Owners and Admins, and on in no project. A new project secret is for the project's Leads and Engineers. **Change who can use it** has three steps, **Who**, **When and how** and **Review**, and is saved with your passkey:
+Each secret has a **rule**. A new project secret is for everyone in the project. A new team secret is on in no project; once it is turned on in one, it is for everyone there. To limit a secret to some roles, choose **Change who can use it**. It has three steps, **Who**, **When and how** and **Review**, and is saved with your passkey:
 
 - **Who** can use it, by team role and project role.
 - **Only while that person is driving**, which means they hold the workspace.

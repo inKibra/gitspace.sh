@@ -9,7 +9,6 @@ import {
   ruleRefusal,
   secretRefusal,
   secretRuleSubject,
-  restrictedRule,
   ruleAdmits,
   startingRule,
   turnedOn,
@@ -244,25 +243,35 @@ describe('startingRule', () => {
   });
 });
 
-describe('turnedOn never lets anyone new in', () => {
+describe('turnedOn', () => {
   const on = { base: true, workspaces: true }, off = { base: false, workspaces: false };
   const rolesIn = (next: SecretRule, projectId: string) => next.projectRoles.find((entry) => entry.projectId === projectId)?.roles;
-  it('gives a new project only the roles that may use it in every project it is on in', () => {
-    const differs = { ...restrictedRule(team), projectRoles: [{ projectId: 'crumb', roles: ['lead', 'engineer'] }, { projectId: 'ledger', roles: ['lead', 'viewer'] }] };
-    expect(rolesIn(turnedOn(differs, 'ovens', on), 'ovens')).toEqual(['lead']);
-    expect(rolesIn(turnedOn(restrictedRule(team), 'ovens', on), 'ovens')).toEqual([]);
+  const fresh = legacyRule(team, { roleIds: ROLE_IDS, grants: [] });
+  const staff: SecretRule = { ...fresh, accountRoles: ['owner', 'admin'] };
+  it('lets everyone in each project use one nobody has limited, also after it was off everywhere', () => {
+    expect(ruleLine(team, fresh, names)).toBe('Everyone in each project it is turned on in · whoever holds · only to approved scripts');
+    const crumb = turnedOn(fresh, 'crumb', on, ROLE_IDS);
+    expect(crumb).toEqual(legacyRule(team, { roleIds: ROLE_IDS, grants: [{ projectId: 'crumb', base: true, workspaces: true }] }));
+    expect(rolesIn(turnedOn(crumb, 'ovens', on, ROLE_IDS), 'ovens')).toEqual(ROLE_IDS);
+    expect(rolesIn(turnedOn(turnedOn(crumb, 'crumb', off, ROLE_IDS), 'ovens', on, ROLE_IDS), 'ovens')).toEqual(ROLE_IDS);
+    expect(turnedOn(fresh, 'crumb', off, ROLE_IDS)).toEqual(fresh);
+  });
+  it('gives a new project only the roles that may use a limited one in every project it is on in', () => {
+    const differs = { ...staff, projectRoles: [{ projectId: 'crumb', roles: ['lead', 'engineer'] }, { projectId: 'ledger', roles: ['lead', 'viewer'] }] };
+    expect(rolesIn(turnedOn(differs, 'ovens', on, ROLE_IDS), 'ovens')).toEqual(['lead']);
+    expect(rolesIn(turnedOn(staff, 'ovens', on, ROLE_IDS), 'ovens')).toEqual([]);
     // One it is off in says nothing about the others.
-    expect(rolesIn(turnedOn(turnedOn(differs, 'ledger', off), 'ovens', on), 'ovens')).toEqual(['lead', 'engineer']);
+    expect(rolesIn(turnedOn(turnedOn(differs, 'ledger', off, ROLE_IDS), 'ovens', on, ROLE_IDS), 'ovens')).toEqual(['lead', 'engineer']);
   });
   it('keeps a project’s roles while it is off, and says nobody there uses it', () => {
-    const crumb = { ...restrictedRule(team), projectRoles: [{ projectId: 'crumb', roles: ['lead'] }] };
-    const without = turnedOn(crumb, 'crumb', off);
+    const crumb = { ...staff, projectRoles: [{ projectId: 'crumb', roles: ['lead'] }] };
+    const without = turnedOn(crumb, 'crumb', off, ROLE_IDS);
     expect(ruleLine(team, without, names)).toBe('Owners and Admins · whoever holds · only to approved scripts');
-    expect(turnedOn(without, 'crumb', on)).toEqual(crumb);
-    expect(turnedOn(crumb, 'ovens', off)).toEqual(crumb);
+    expect(turnedOn(without, 'crumb', on, ROLE_IDS)).toEqual(crumb);
+    expect(turnedOn(crumb, 'ovens', off, ROLE_IDS)).toEqual(crumb);
   });
   it('one matching role admits, an Owner as an Admin, and nobody by a role in another project', () => {
-    const rule = { ...restrictedRule(team), accountRoles: ['admin' as const], projectRoles: [{ projectId: 'crumb', roles: ['engineer'] }] };
+    const rule = { ...staff, accountRoles: ['admin' as const], projectRoles: [{ projectId: 'crumb', roles: ['engineer'] }] };
     const who = [['owner', null], ['member', 'engineer'], ['member', 'viewer'], ['member', null]] as const;
     expect(who.map(([accountRole, projectRole]) => ruleAdmits(rule, 'crumb', { accountRole, projectRole }))).toEqual([true, true, false, false]);
     expect(ruleAdmits(rule, 'ledger', { accountRole: 'member', projectRole: 'engineer' })).toBe(false);

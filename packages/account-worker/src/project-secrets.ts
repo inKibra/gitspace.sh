@@ -12,7 +12,7 @@ import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
 import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  botSecretSubject, entryReaches, legacyRule, narrowRule, restrictedRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule, turnedOn,
+  botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
@@ -447,7 +447,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (!parsed.success) throw new Error(`The rule for ${target.name} is invalid: ${parsed.error.issues[0]?.message ?? 'unknown field'}`);
     const rule = parsed.data;
     const subject = secretRuleSubject(target);
-    const refused = ruleRefusal(subject, rule);
+    // A team secret nobody has limited names no role until it is on somewhere; the rest of its rule can still change.
+    const unlimited = target.scope === 'team' && namesNoRole(rule) && namesNoRole(this.ruleView(target, input.roleIds).rule);
+    const refused = ruleRefusal(subject, unlimited ? { ...rule, accountRoles: ['owner'] } : rule);
     if (refused) throw new Error(refused);
     if (target.scope === 'project' && rule.projectRoles.some((entry) => entry.projectId !== target.projectId)) throw new Error(`${target.name} is a project secret: its rule names only its own project’s roles`);
     const unknown = rule.projectRoles.flatMap((entry) => entry.roles).find((role) => !input.roleIds.includes(role));
@@ -503,10 +505,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
-  /** Turns a team secret on in `projectId` for its project agent, its workspaces or both, or off there with neither: who
-   * may use it stays as its rule says (`turnedOn`). A team secret with no rule was never on anywhere, and starts with a
-   * new one's (`restrictedRule`). */
-  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; updatedBy: string }): AccountSecretMetadata {
+  /** Turns a team secret on in `projectId` for its project agent, its workspaces or both, or off there with neither. One
+   * nobody has limited is for every role there (`roleIds`: all there are); a limited one stays as limited (`turnedOn`). */
+  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; roleIds: readonly string[]; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
@@ -515,7 +516,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const workspaces = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
     if (typeof base !== 'boolean' || typeof workspaces !== 'boolean') throw new Error('Secret grant applicability must be boolean');
     const subject = secretRuleSubject({ scope: 'team', name });
-    this.writeRule(subject, turnedOn(this.storedRule(subject) ?? restrictedRule(subject), projectId, { base, workspaces }), input.updatedBy);
+    const rule = this.storedRule(subject) ?? legacyRule(subject, { roleIds: input.roleIds, grants: [] });
+    this.writeRule(subject, turnedOn(rule, projectId, { base, workspaces }, input.roleIds), input.updatedBy);
     return this.accountMetadata(row);
   }
 
@@ -528,7 +530,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const subject = secretRuleSubject({ scope: 'team', name });
     const stored = this.storedRule(subject);
     if (stored?.projectRoles.some((entry) => entry.projectId === projectId && entryReaches(entry))) {
-      this.writeRule(subject, turnedOn(stored, projectId, { base: false, workspaces: false }), input.updatedBy);
+      this.writeRule(subject, turnedOn(stored, projectId, { base: false, workspaces: false }, []), input.updatedBy);
     }
     return this.accountMetadata(row);
   }
@@ -1638,8 +1640,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     `, subject.scope, subject.scopeId, subject.name, JSON.stringify(rule), new Date().toISOString(), updatedBy);
   }
 
-  /** Sets or replaces a secret's value, sealed under its scope at its next revision. A new team or project secret is saved
-   * with its few roles (`restrictedRule`); replacing one leaves its rule, or that it has none, as it is. Nothing runs
+  /** Sets or replaces a secret's value, sealed under its scope at its next revision. A new one has no rule, so everyone
+   * in its project may use it (`legacyRule`); replacing one leaves its rule, or that it has none, as it is. Nothing runs
    * between reading the revision and the write, which `blockConcurrencyWhile` keeps alone. */
   private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null; description?: string }): Promise<SecretRow> {
     const value = validateSecretValue(input.value);
@@ -1647,21 +1649,14 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (!config) throw new Error('Project secrets are not configured');
     const sealedUnder = input.scope === 'team' ? ACCOUNT_SECRET_SCOPE : input.scope === 'project' ? input.scopeId : `${LOGIN_SECRET_SCOPE}${input.scopeId}`;
     return this.ctx.blockConcurrencyWhile(async () => {
-      const current = this.secretRow(input.scope, input.scopeId, input.name);
-      const revision = (current?.revision ?? 0) + 1;
+      const revision = (this.secretRow(input.scope, input.scopeId, input.name)?.revision ?? 0) + 1;
       const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), sealedUnder, input.name, revision);
-      return this.ctx.storage.transactionSync(() => {
-        if (current === undefined && input.scope !== 'personal') {
-          const subject = secretRuleSubject(input.scope === 'team' ? { scope: 'team', name: input.name } : { scope: 'project', projectId: input.scopeId, name: input.name });
-          this.writeRule(subject, restrictedRule(subject), input.updatedBy);
-        }
-        return this.ctx.storage.sql.exec<SecretRow>(`
-          INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
-            revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, description = excluded.description
-          RETURNING ${SECRET_COLUMNS}
-        `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy, input.description ?? null).one();
-      });
+      return this.ctx.storage.sql.exec<SecretRow>(`
+        INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
+          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, description = excluded.description
+        RETURNING ${SECRET_COLUMNS}
+      `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy, input.description ?? null).one();
     });
   }
 

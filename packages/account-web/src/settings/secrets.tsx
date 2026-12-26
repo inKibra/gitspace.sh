@@ -19,7 +19,7 @@ import { useNeedAction } from './needs.js';
 import { OnIn, onInText } from './on-in.js';
 import { ScopeBadge } from './scope.js';
 import { useSecretFlows, wordsOf, type SecretFlow, type SecretFlows } from './secret-flows.js';
-import { andList, givenText, RuleFacts, whoCanUse, type NamedRole } from './secret-rules.js';
+import { andList, givenText, isForEveryone, RuleFacts, whoCanUse, type NamedRole } from './secret-rules.js';
 import { itemId, useSecretAccess, useSecrets, type AskItem, type Item, type NamedProject, type SecretAccess, type SecretItem } from './secrets-data.js';
 import { Callout, FlowError, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 
@@ -237,7 +237,7 @@ function ItemPanel({ item, items, access, projects, picked, roles, flows, line, 
       <Hint>{team ? 'Every project’s agents see it, unless a project sets its own.' : `Agents in ${nameOf(projectId)} see it.`}{may('project.settings') ? '' : ` ${team ? 'Owners and Admins' : 'Leads'} can change it.`}</Hint></PanelSection>
   </SidePanel>;
   const who = <PanelSection title="Who can use it"><RuleFacts rule={item.rule} roles={roles} team={team} nameOf={nameOf} />
-    {team ? <Hint>Turning it on in another project lets nobody new use it.</Hint> : null}
+    {team ? <Hint>{isForEveryone(item.rule, roles) ? 'Turned on in another project, everyone there can use it too.' : 'It stays limited like this in any other project it is turned on in.'}</Hint> : null}
     {may('secrets.rules') ? null : <Hint>{team ? 'Owners and Admins set this.' : 'Leads set this.'}</Hint>}
   </PanelSection>;
   const uses = <UsedBy item={item} access={access} projects={projects} />;

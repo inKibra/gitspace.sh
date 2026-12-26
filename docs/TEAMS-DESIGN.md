@@ -569,7 +569,8 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
 
 **Every secret has a rule:**
 
-- **Who:** account and project role chips.
+- **Who:** account and project role chips. A new project secret is for everyone in the project, and a new team secret
+  for everyone in each project it is turned on in. One somebody has limited is never widened by turning it on elsewhere.
 - **Holding:** "only while holding the workspace".
 - **Delivery**, any of:
   - **only to approved scripts**, the default for sensitive secrets (section 14);

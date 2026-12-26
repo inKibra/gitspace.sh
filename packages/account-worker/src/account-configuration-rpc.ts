@@ -257,7 +257,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const grantAccountSecret = server.implement(grantAccountSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.grantAccount({ ...input, updatedBy: principalId }));
+      await project(input.projectId); return ok(await secrets.grantAccount({ ...input, roleIds: await roleIds(), updatedBy: principalId }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'grantAccountSecret', message: error instanceof Error ? error.message : String(error) }));
     }

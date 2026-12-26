@@ -3652,15 +3652,15 @@ describe('team management', () => {
       const { projectId, lead, engineer } = await secretsProject();
       const from = new Date().toISOString();
       const target = { scope: 'project', projectId, name: 'DEPLOY_KEY' };
-      // A new secret starts with the project's Leads and Engineers.
-      expect(RuleView.parse(await value(engineer, 'secrets.rule.get', target))).toEqual({ stored: true, revision: 1, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false } });
+      // A new secret is for everyone in the project.
+      expect(RuleView.parse(await value(engineer, 'secrets.rule.get', target))).toEqual({ stored: false, revision: 0, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer', 'designer', 'contributor', 'viewer'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false } });
       const leadsOnly = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
       const change = { ...target, change: { kind: 'rule', rule: leadsOnly } };
       expect(await call(engineer, 'secrets.rule.set', change)).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Engineer) can't edit secret rules` } }) });
       expect((await call(lead, 'secrets.rule.set', change)).text).toContain('use your recovery key, to confirm this');
       expect((await call(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'SHARED']))).text).toContain('issued for another action');
-      expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 2 });
-      expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 2 } }]);
+      expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 1 });
+      expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 1 } }]);
       // A Lead who is not an Admin never forbids the shell, alone or in a whole rule.
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your team role (Member) can\'t manage team secrets');
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
@@ -3676,18 +3676,18 @@ describe('team management', () => {
       await value(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']));
       const forbid = { ...target, change: { kind: 'shellForbidden', forbidden: true } };
       expect((await call(admin, 'secrets.rule.set', forbid)).text).toContain('use your recovery key, to confirm this');
-      expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 3 });
+      expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 2 });
       // The Lead keeps editing the rest of the rule; the shell stays forbidden.
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Shell delivery is forbidden for DEPLOY_KEY');
 
       const team = { scope: 'team', name: 'SHARED' };
-      // Its grant to the project is its rule there.
-      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 2, rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId, roles: [] }] } });
-      const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
+      // Turned on in the project, it is for everyone there.
+      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 1, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer', 'designer', 'contributor', 'viewer'] }] } });
+      const owners = { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId, roles: [] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
       expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Member) can\'t manage team secrets' } }) });
-      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 3 });
-      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true, projectRoles: [{ projectId, roles: [] }] }, stored: true, revision: 4 });
+      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 2 });
+      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 3 });
       expect(await ruleRows(from)).toEqual([
         [lead.principalId, projectId, 'DEPLOY_KEY', 'root'],
         [admin.principalId, projectId, 'DEPLOY_KEY', 'root'],

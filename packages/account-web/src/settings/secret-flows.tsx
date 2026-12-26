@@ -59,7 +59,7 @@ function AddDialog({ what, team, choices, first, taken, act, onClose }: {
     {team ? null : <ProjectSelect projects={choices} value={project} onChange={setProject} />}
     <Field label="Name" value={name} onChange={setName} placeholder={secret ? 'PAYMENTS_API_KEY' : 'SUPPORT_EMAIL'} hint="Capitals, digits and underscores." />
     <Field label={secret ? 'Secret' : 'Value'} type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : 'off'} value={value} onChange={setValue} />
-    {secret ? <Hint>{team ? 'It starts for Owners and Admins, and on in no project until you choose one.' : 'It starts for Leads and Engineers of the project.'}</Hint> : null}
+    {secret ? <Hint>{team ? 'It is on in no project until you choose one. Everyone there can then use it, in approved scripts and plugins.' : 'Everyone in the project can use it, in approved scripts and plugins. You can limit that afterwards.'}</Hint> : null}
   </ActionDialog>;
 }
 
@@ -275,7 +275,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
         const choices = projects.filter(({ id }) => access.may(id, secret ? 'secrets.edit' : 'project.settings'));
         return <AddDialog what={flow.what} team={flow.team} choices={choices} first={firstOf(choices)} taken={taken(flow.what)} onClose={close} act={async (name, value, projectId) => {
           const refusal = secret
-            ? await run('add', `Save ${name}`, () => put(projectId, name, value), projectId === null ? `${name} is saved. Choose the projects to give it to.` : `${name} is saved for ${nameOf(projectId)}, for Leads and Engineers.`, async () => {
+            ? await run('add', `Save ${name}`, () => put(projectId, name, value), projectId === null ? `${name} is saved. Choose the projects to give it to.` : `${name} is saved for everyone in ${nameOf(projectId)}.`, async () => {
               // Someone may have replaced it since: that one isn't this change's to take back.
               if (await revisionOf(projectId, name) !== 1) throw new Error(`${name} was replaced since. Delete it from its panel.`);
               await drop(projectId, name);

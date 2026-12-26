@@ -432,7 +432,7 @@ describe('account lifecycle authorization', () => {
     // A team machine that names no one: the account's own run, as before rules.
     expect(await materialize({})).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
     expect(await materialize({ principalId: a.userId, channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
-    expect(await materialize({ principalId: 'p-stranger', channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'error', error: { code: 'BAD_REQUEST', message: 'p-stranger isn’t a member of Crumb, so can’t use TOKEN: its rule allows Leads and Engineers in Crumb' } });
+    expect(await materialize({ principalId: 'p-stranger', channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'error', error: { code: 'BAD_REQUEST', message: 'p-stranger isn’t a member of Crumb, so can’t use TOKEN: its rule allows Leads, Engineers, Designers, Contributors and Viewers in Crumb' } });
     await a.vault.forwardAudit();
     const { rows } = await env.AUDIT_LOG.getByName(a.userId).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 100 });
     expect(rows.filter((row) => row.action === 'secret.use').map(({ actor, viaDevice, projectId: project, detail }) => ({ actor, viaDevice, project, detail }))).toEqual([

@@ -87,7 +87,7 @@ beforeEach(() => {
   rpc.grant.mockImplementation(async ({ name, projectId, ...switches }: { name: string; projectId: string; projectSpaceEnabled: boolean; workspacesEnabled: boolean }) => { setGrant(name, projectId, switches); return ok({}); });
   rpc.revoke.mockImplementation(async ({ name, projectId }: { name: string; projectId: string }) => { setGrant(name, projectId, null); return ok({}); });
   rpc.dropTeam.mockImplementation(async ({ name }: { name: string }) => { cloud.team = cloud.team.filter((secret) => secret.name !== name); return ok({}); });
-  rpc.putTeam.mockImplementation(async ({ name }: { name: string }) => { cloud.team = [...cloud.team, { ...shared(name, [], rule([], ['owner', 'admin'])), revision: 1 }]; return ok({}); });
+  rpc.putTeam.mockImplementation(async ({ name }: { name: string }) => { cloud.team = [...cloud.team, { ...shared(name, [], rule([])), revision: 1 }]; return ok({}); });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -220,10 +220,10 @@ it('deletes a secret only once its name is typed, saying what stops working', as
   expect(listed()).not.toContain('secret:PAYMENTS_API_KEY');
 });
 
-it('adds a team secret that is on nowhere and for Owners and Admins, and opens it', async () => {
+it('adds a team secret that is on nowhere and then for everyone where it is turned on, and opens it', async () => {
   await show(maya, 'team');
   await choose('Add', 'Team secret…');
-  expect(dialog()?.textContent).toContain('It starts for Owners and Admins, and on in no project until you choose one.');
+  expect(dialog()?.textContent).toContain('It is on in no project until you choose one. Everyone there can then use it, in approved scripts and plugins.');
   await type('mail key');
   await type('made-up-mail-value', dialog(), 1);
   await click('Save secret');
@@ -233,10 +233,32 @@ it('adds a team secret that is on nowhere and for Owners and Admins, and opens i
   expect(rpc.putTeam).toHaveBeenCalledWith({ name: 'MAIL_KEY', value: 'made-up-mail-value' });
   expect(panel()?.getAttribute('data-side-panel')).toBe('secret:MAIL_KEY');
   expect(panel()?.textContent).toContain('Not in use.');
+  expect(panel()?.textContent).toContain('Everyone in its projects');
+  expect(panel()?.textContent).toContain('Turned on in another project, everyone there can use it too.');
   expect(document.body.innerHTML).not.toContain('made-up-mail-value');
   // Undo takes it back while nobody replaced it.
   await click('Undo');
   expect(rpc.dropTeam).toHaveBeenCalledWith({ name: 'MAIL_KEY' });
+});
+
+it('limits a team secret nobody has limited from everyone, and says that it then stays limited', async () => {
+  cloud.team = [shared('MAIL_KEY', [], rule([])), ...cloud.team];
+  await show(maya, 'team', '&item=secret:MAIL_KEY');
+  await click('Change who can use it…');
+  const picked = () => [...dialog()?.querySelectorAll('[aria-label^="Project roles"] [aria-pressed="true"], [aria-label^="Project roles"] [aria-checked="true"]') ?? []].map((chip) => chip.textContent?.trim());
+  expect(picked()).toEqual(['Lead', 'Engineer', 'Designer', 'Contributor', 'Viewer']);
+  await click('Next');
+  await click('Next');
+  expect(dialog()?.textContent).toContain('Everyone in its projects→ Everyone in its projects');
+  await click('Cancel');
+  await open('secret:PAYMENTS_API_KEY');
+  expect(panel()?.textContent).toContain('It stays limited like this in any other project it is turned on in.');
+});
+
+it('adds a project secret for everyone in the project', async () => {
+  await show(theo, 'yours');
+  await choose('Add', 'Project secret…');
+  expect(dialog()?.textContent).toContain('Everyone in the project can use it, in approved scripts and plugins. You can limit that afterwards.');
 });
 
 it('turns a team secret on for a project’s workspaces at once, and Undo turns it off again', async () => {
