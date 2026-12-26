@@ -168,10 +168,11 @@ class Look {
     return null;
   }
 
-  /** Whether `project` has a repository in `organization`. */
-  async touches(project: JoinProject, organization: InstalledOrganization): Promise<boolean> {
-    for (const repository of project.repositories) if (repository !== null && (await this.locate(project, repository, organization))?.installationId === organization.installationId) return true;
-    return false;
+  /** `project`'s repositories in `organization`, each with the project and GitHub's number of it, as a preview names them for
+   * whoever then turns joining on. */
+  async repositoriesIn(project: JoinProject, organization: InstalledOrganization): Promise<string[]> {
+    const places = await Promise.all(project.repositories.map((repository) => repository === null ? null : this.locate(project, repository, organization)));
+    return places.flatMap((place) => place?.installationId === organization.installationId ? [`${project.id}:${place.number}`] : []);
   }
 }
 
@@ -466,7 +467,7 @@ export class GitHubJoining {
   private async places(look: Look, organization: InstalledOrganization, person: GitHubPerson, rule: Pick<JoinRule, 'on' | 'writers'> | undefined, also: ReadonlySet<string>): Promise<Place[]> {
     const places: Place[] = [];
     for (const project of look.projects) {
-      if (!also.has(project.id) && !await look.touches(project, organization)) continue;
+      if (!also.has(project.id) && (await look.repositoriesIn(project, organization)).length === 0) continue;
       const repositories = await look.repositoriesOf(project, organization, rule?.on ?? false);
       if (repositories === null) continue;
       const uses = await Promise.all(repositories.map((repository) => look.use(repository, person)));
@@ -661,7 +662,7 @@ export class GitHubJoining {
 
   /** Whether any project has a repository in `organization`. */
   private async touched(look: Look, organization: InstalledOrganization): Promise<boolean> {
-    for (const project of look.projects) if (await look.touches(project, organization)) return true;
+    for (const project of look.projects) if ((await look.repositoriesIn(project, organization)).length > 0) return true;
     return false;
   }
 
@@ -678,8 +679,11 @@ export class GitHubJoining {
     const free = members.filter((_, position) => standings[position] === 'free').sort((left, right) => (names.get(left.id) ?? left.login).localeCompare(names.get(right.id) ?? right.login));
     const gets = new Map<number, number>();
     const projects: Array<JoinPreview['projects'][number]> = [];
+    const all: string[] = [];
     for (const project of look.projects) {
-      if (!await look.touches(project, organization)) continue;
+      const there = await look.repositoriesIn(project, organization);
+      if (there.length === 0) continue;
+      all.push(...there);
       const places = await Promise.all(project.repositories.map(async (repository) => ({ repository, place: repository === null ? null : await look.locate(project, repository, organization) })));
       const outside = places.flatMap(({ repository, place }) => place === null ? [repository?.name ?? 'A repository that is not on GitHub'] : []);
       const seen = await Promise.all(places.flatMap(({ place }) => place ?? []).map(async (place) => ({ repository: place.repository, uses: await look.everyUse(place) })));
@@ -700,7 +704,7 @@ export class GitHubJoining {
     }
     return {
       organizationId: organization.id, writers: input.writers, people: gets.size, everywhere: [...gets.values()].filter((count) => count === projects.length).length, projects,
-      elsewhere: [], onTeam: members.filter((_, position) => standings[position] === 'member').map(shown),
+      elsewhere: [], onTeam: members.filter((_, position) => standings[position] === 'member').map(shown), shown: all,
     };
   }
 
@@ -722,7 +726,7 @@ export class GitHubJoining {
       if (found.some((entry) => entry !== null && entry.place === null && entry.owner.toLowerCase() === organization.login.toLowerCase())) throw new Error(`GitSpace can’t see a repository in @${organization.login}`);
       const seen = found.flatMap((entry) => entry?.place ?? []);
       const after = seen.length === found.length && seen.some((place) => place.installationId === organization.installationId) ? seen : null;
-      const before = current && await look.touches(current, organization) ? await look.repositoriesOf(current, organization, true) : null;
+      const before = current && (await look.repositoriesIn(current, organization)).length > 0 ? await look.repositoriesOf(current, organization, true) : null;
       const members = [...(await look.members(organization)).values()];
       const standings = await this.vault.githubJoinStandings(members);
       const called = await memberNames(await this.host.read(organization.installationId, true), organization.login);
@@ -754,25 +758,34 @@ export class GitHubJoining {
   }
 
   /** Turns joining on or off, or changes who may, as `actor`. An organization is let in only while GitSpace can see who is
-   * in it, and never one with its own sign-in, which GitSpace can't check. The projects with a repository there, which
-   * `actor` was shown with who gets them, let people in by it from then on (`RepositoryChanges.accept`). */
-  async set(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null }, actor: TeamActor): Promise<JoinState> {
+   * in it, and never one with its own sign-in, which GitSpace can't check. The projects with a repository there that
+   * `actor` was `shown`, with who gets them, let people in by it from then on (`RepositoryChanges.accept`). One that has
+   * another repository since then waits to be decided. */
+  async set(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null; shown: readonly string[] }, actor: TeamActor): Promise<JoinState> {
     const rules = await this.vault.githubJoinRules();
     let login = rules.find((rule) => rule.organizationId === input.organizationId)?.organization ?? null;
-    const shown: string[] = [];
+    const accepted: string[] = [];
+    const others: JoinProject[] = [];
     if (input.on) {
       const look = new Look(this.host, await this.projects(), false);
       const organization = await look.organization(input.organizationId);
       if (organization === null) throw new Error('This organization has not approved GitSpace’s Members permission, so nobody can join from it yet');
       if (await look.singleSignOn(organization)) throw new Error(`@${organization.login} has its own sign-in (SAML). GitSpace can’t check it, so nobody can join from there. Invite people instead.`);
       login = organization.login;
-      for (const project of look.projects) if (await look.touches(project, organization)) shown.push(project.id);
+      for (const project of look.projects) {
+        const there = await look.repositoriesIn(project, organization);
+        if (there.length === 0) continue;
+        if (there.every((repository) => input.shown.includes(repository))) accepted.push(project.id);
+        else others.push(project);
+      }
     }
     if (login === null) throw new Error('Nobody can join from this organization now');
     const set = await this.vault.setGitHubJoin({ ...input, organization: login, actor });
     if (set.status === 'error') throw new Error(set.error.message);
-    if (input.on) await this.host.accept(shown, actor.principalId);
-    else this.host.stopped(login);
+    if (input.on) {
+      await this.host.accept(accepted, actor.principalId);
+      for (const project of others) this.host.entered(project.id, project.url ?? '', login);
+    } else this.host.stopped(login);
     this.said.clear();
     return this.state();
   }

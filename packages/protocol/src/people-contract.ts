@@ -114,7 +114,8 @@ const JoinPersonCodec = wire.object({ login: wire.string, name: wire.nullable(wi
  * at least one project. A project's `people` are who would get it and as what (`roleId`, `role`); `short`: those who can
  * use some of its repositories and not all, with the ones they lack. `outside`: repositories of the project GitSpace
  * can't read access of, so nobody gets it. `elsewhere`: the projects an Admin who asks is not in, with how many would get
- * each. `onTeam`: members on the team already, whom joining changes nothing for. */
+ * each. `onTeam`: members on the team already, whom joining changes nothing for. `shown`: the projects' repositories this
+ * was read for, which `team.join.set` takes back: the caller accepts that people join by those, now or later. */
 export const JoinPreviewCodec = wire.object({
   organizationId: wire.integer({ min: 1 }), writers: wire.boolean, people: wire.integer({ min: 0 }), everywhere: wire.integer({ min: 0 }),
   projects: wire.array(wire.object({
@@ -123,7 +124,7 @@ export const JoinPreviewCodec = wire.object({
     short: wire.array(wire.object({ login: wire.string, name: wire.nullable(wire.string), lacks: wire.array(wire.string) })),
   })),
   elsewhere: wire.array(wire.object({ project: wire.string, people: wire.integer({ min: 0 }) })),
-  onTeam: wire.array(JoinPersonCodec),
+  onTeam: wire.array(JoinPersonCodec), shown: wire.array(wire.string),
 });
 export type JoinPreview = InputOf<typeof JoinPreviewCodec>;
 

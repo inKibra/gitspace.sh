@@ -11,7 +11,7 @@ import { GitHubAppDO } from '../src/github-app.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { originAccess } from '../src/origin-access.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { GitHubStandIn, joinAs as joinWith, joiningOn } from './fixtures/github-joining.js';
+import { GitHubStandIn, joinAs as joinWith, turnJoiningOn } from './fixtures/github-joining.js';
 import { browser, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
 import { actAs } from './principals.js';
@@ -52,7 +52,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 async function letIn(): Promise<void> {
-  await value(owner, 'team.join.set', joiningOn(owner));
+  await turnJoiningOn(owner);
 }
 /** Somebody joins while the Owner has GitSpace open. */
 const joinAs = (person: { id: number }) => joinWith(person, owner);

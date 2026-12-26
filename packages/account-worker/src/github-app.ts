@@ -1626,7 +1626,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   joinState(): Promise<JoinState> { return this.joining.state(); }
   unseenOrganizations(): Promise<{ organizationId: number; login: string; people: string[] }[]> { return this.joining.unseen(); }
   previewJoin(input: { organizationId: number; writers: boolean }): Promise<JoinPreview> { return this.joining.preview(input); }
-  setJoin(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
+  setJoin(input: { organizationId: number; on: boolean; writers: boolean; signed: string | null; shown: readonly string[] }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
   letIn(input: { requestId: string; signed: string }, actor: TeamActor): Promise<'in' | 'refused'> { return this.joining.letIn(input, actor); }
   letBack(input: { principalId: string; login: string }, actor: TeamActor): Promise<JoinState> { return this.joining.letBack(input, actor); }
   settleKeptOut(input: { principalId: string; login: string; correct: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.settle(input, actor); }

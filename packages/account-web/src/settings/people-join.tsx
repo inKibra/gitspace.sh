@@ -161,14 +161,14 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
   const count = preview?.people ?? 0;
   const change = useSceneChange(scene, {
     action: procedureStepUp('team.join.set', input)?.action ?? null, operation: `Let people in @${login} join`,
-    // Signed once their passkey confirmed it.
-    call: async (client) => client.team.join.set({ ...input, signed: await signJoinRule({ organizationId, writers, principalId: scene.viewer.principalId }) }),
+    // Signed once their passkey confirmed it, for the repositories shown.
+    call: async (client) => client.team.join.set({ ...input, signed: await signJoinRule({ organizationId, writers, principalId: scene.viewer.principalId }), shown: [...preview?.shown ?? []] }),
     done: () => { onClose(); return { text: confirms ? `People in @${login} can join.` : on ? `Joining from @${login} is changed.` : `${countPeople(count)} from @${login} can join.` }; },
   });
   // On GitHub, an organization often lets everyone read everything.
   const open = preview !== null && !writers && preview.projects.length + preview.elsewhere.length > 1 && preview.people > 2 && preview.everywhere / preview.people > 2 / 3;
   return <PasskeyDialog id="join" wide title={confirms ? `Confirm that people in @${login} can join?` : on ? `Joining from @${login}` : `Let people in @${login} join?`} description="They join without an invite, and get these projects. When their access changes on GitHub, their projects change too."
-    label={confirms ? 'Confirm' : on ? 'Save' : preview === null ? 'Let them join' : count ? `Let ${countPeople(count)} join` : 'Nobody could join'} change={change} ready={confirms ? preview !== null : on ? writers !== organization.writers : count > 0} onClose={onClose}
+    label={confirms ? 'Confirm' : on ? 'Save' : preview === null ? 'Let them join' : count ? `Let ${countPeople(count)} join` : 'Nobody could join'} change={change} ready={preview !== null && (confirms || (on ? writers !== organization.writers : count > 0))} onClose={onClose}
     extra={on ? <Button variant="ghost" className="mr-auto" onClick={() => onFlow({ kind: 'join-off', organization })}>Turn off…</Button> : null}>
     <div className="flex flex-col gap-1"><Switch label="Only people who can write" checked={writers} onToggle={() => setWriters((now) => !now)} /><Hint>People who can only read a project’s repositories don’t get it.</Hint></div>
     <Hint>{writers ? `Everyone gets ${withArticle('Contributor')}’s role.` : 'Who can write is a Contributor. Who can only read is a Viewer, and a Viewer reads agents’ conversations too.'}</Hint>
@@ -178,6 +178,7 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
     {preview?.projects.map((project) => <ProjectPreview key={project.projectId} project={project} writers={writers} />)}
     {preview?.elsewhere.length ? <Hint>Also projects you aren’t in: {joined(preview.elsewhere.map(({ project, people }) => `${project} (${countPeople(people)})`))}. An Owner sees who.</Hint> : null}
     {preview?.onTeam.length ? <Hint>Already on the team, so nothing changes: {joined(preview.onTeam.map(({ name, login: theirs }) => name ?? theirs))}.</Hint> : null}
+    {preview ? <Hint>Whoever gets these repositories on GitHub later can join too.</Hint> : null}
     {confirms ? <Hint>Your browser signs that they can join. The browsers of the other Owners and Admins let nobody in without it.</Hint> : null}
     {on ? <Hint>Who joined already stays.</Hint> : null}
   </PasskeyDialog>;

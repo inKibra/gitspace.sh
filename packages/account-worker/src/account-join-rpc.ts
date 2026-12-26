@@ -40,7 +40,7 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     } catch (error) { return err(errors.OperationFailed({ operation: 'read who could join', message: message(error) })); }
   });
   const set = server.implement(setTeamJoinContract).handler(async ({ input, errors }) => {
-    try { return ok(await acrossRelease(() => github.setJoin({ ...input, signed: input.signed ?? null }, actor))); }
+    try { return ok(await acrossRelease(() => github.setJoin({ ...input, signed: input.signed ?? null, shown: input.shown ?? [] }, actor))); }
     catch (error) { return err(errors.OperationFailed({ operation: 'change who can join', message: message(error) })); }
   });
   const waiting = server.implement(listJoinRequestsContract).handler(async ({ errors }) => {

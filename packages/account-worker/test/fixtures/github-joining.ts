@@ -7,7 +7,7 @@ import {
   type JoinAdmission, type JoinRuleStatement, type PasskeyRegistration,
 } from '@gitspace/protocol';
 import { passkeySignInOptionsSchema } from '@gitspace/protocol/passkey-access';
-import { JOIN_API_PATH, JoinAnswerSchema, JoinStartSchema, type JoinAnswer, type JoinRequest } from '@gitspace/protocol/people-contract';
+import { JOIN_API_PATH, JoinAnswerSchema, JoinStartSchema, type JoinAnswer, type JoinPreview, type JoinRequest, type JoinState } from '@gitspace/protocol/people-contract';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
 import { expect } from 'vitest';
 import { z } from 'zod';
@@ -220,6 +220,11 @@ export function signRule(from: TestBrowser, rule: Partial<JoinRuleStatement> = {
 /** What `from`'s page sends to let the organization's members join; `principalId`: whose browser it is. */
 export function joiningOn(from: TestBrowser, writers = false, principalId = env.ACCOUNT_ID): { organizationId: number; on: true; writers: boolean; signed: string } {
   return { organizationId: 501, on: true, writers, signed: signRule(from, { writers, principalId }) };
+}
+/** `from`, an Owner or Admin, lets the organization's members join after reading who could, as their page does. */
+export async function turnJoiningOn(from: TestBrowser, writers = false, principalId = env.ACCOUNT_ID): Promise<JoinState> {
+  const { shown } = z.custom<JoinPreview>().parse(await value(from, 'team.join.preview', { organizationId: 501, writers }));
+  return z.custom<JoinState>().parse(await value(from, 'team.join.set', { ...joiningOn(from, writers, principalId), shown }));
 }
 
 /** `from`'s open page: it signs for everybody who waits from an organization whose rule an Owner or Admin signed, which it

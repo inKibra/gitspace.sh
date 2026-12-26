@@ -285,9 +285,9 @@ now, and that others can be given it later, and accept or decline; accepting nam
 number, and GitSpace asks GitHub again. The project's settings say for whom it waits and what was declined, and
 **Withdraw** takes it back. A repository elsewhere, or any while joining is off, is set at once.
 
-A project's own repository can come into such an organization later, by a transfer on GitHub or because joining was turned on
-between a preview and its confirmation. It waits in the same list, with no **Withdraw**: until it is decided nobody joins the
-project by it, and nobody who joined loses it.
+A project's own repository can come into such an organization later, by a transfer on GitHub, or be another one than the
+preview showed whoever let the organization in. It waits in the same list, with no **Withdraw**: until it is decided nobody
+joins the project by it, and nobody who joined loses it.
 
 Restoring an archived project (`project.restore`) lets people in the same way. Somebody who is no Owner or Admin restores one
 whose repositories are elsewhere, or were accepted before and let in nobody new right now; otherwise they read whom to ask.

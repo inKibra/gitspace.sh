@@ -768,7 +768,7 @@ it('creates a bot from the name an address gives: its handle free, its roles wit
 // ── Joining with GitHub ──
 
 const preview = (writers: boolean): JoinPreview => ({
-  organizationId: 41, writers, people: writers ? 1 : 4, everywhere: writers ? 1 : 3, onTeam: [{ login: 'minasato', name: 'Mina Sato' }], elsewhere: [{ project: 'Oven Ops', people: 2 }],
+  organizationId: 41, writers, people: writers ? 1 : 4, everywhere: writers ? 1 : 3, onTeam: [{ login: 'minasato', name: 'Mina Sato' }], elsewhere: [{ project: 'Oven Ops', people: 2 }], shown: ['riverbend:7001', 'storefront:7002'],
   projects: [
     { projectId: 'riverbend', project: 'Riverbend Bakery', repositories: ['crumbco/bakery', 'crumbco/design'], outside: [], people: [{ login: 'rosablom', name: 'Rosa Blom', roleId: 'contributor', role: 'Contributor' }], short: [{ login: 'hanaweiss', name: 'Hana Weiss', lacks: ['crumbco/design'] }] },
     { projectId: 'storefront', project: 'Storefront', repositories: ['crumbco/storefront'], outside: [], people: [{ login: 'kofi', name: null, roleId: 'viewer', role: 'Viewer' }], short: [] },
@@ -791,7 +791,7 @@ it('shows who would join an organization’s projects, then lets them in with th
   await click('Let 1 person join with passkey');
   await vi.waitFor(async () => { await settle(); expect(sent('team.join.set')).toHaveLength(1); });
   expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'team.github-join.set', targets: ['41', 'writers'] });
-  expect(rpc.calls.find(({ path }) => path === 'team.join.set')).toEqual({ path: 'team.join.set', input: { organizationId: 41, on: true, writers: true, signed: expect.stringContaining('"statement":"github-join-rule"') }, proof: 'proof' });
+  expect(rpc.calls.find(({ path }) => path === 'team.join.set')).toEqual({ path: 'team.join.set', input: { organizationId: 41, on: true, writers: true, signed: expect.stringContaining('"statement":"github-join-rule"'), shown: ['riverbend:7001', 'storefront:7002'] }, proof: 'proof' });
   expect(line()).toContain('1 person from @crumbco can join.');
 });
 

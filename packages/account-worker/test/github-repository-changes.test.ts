@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { GitHubAppDO } from '../src/github-app.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
-import { GitHubStandIn, joinAs, joiningOn } from './fixtures/github-joining.js';
+import { GitHubStandIn, joinAs, joiningOn, turnJoiningOn } from './fixtures/github-joining.js';
 import { browser, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
 import { actAs } from './principals.js';
@@ -51,7 +51,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const letIn = () => value(owner, 'team.join.set', joiningOn(owner));
+const letIn = () => turnJoiningOn(owner);
 const current = async () => (await index().list('active')).find((project) => project.id === storefront);
 async function change(from: TestBrowser, repositoryUrl: string): Promise<{ text: string; ok: boolean }> {
   return call(from, 'project.setRepository', { projectId: storefront, expectedRevision: (await current())?.revision, repositoryUrl });
@@ -257,6 +257,18 @@ it('lets nobody join by a repository that moves into the organization until an O
   expect(shown.people.map(({ login }) => login)).toEqual(['samode']);
   await value(owner, 'team.repositories.decide', { projectId: storefront, changeId: entered?.changeId, accept: true, number: shown.number });
   expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'in', projects: [{ project: 'Storefront' }] });
+});
+
+it('accepts only what whoever let the organization in was shown: a repository changed since then waits', async () => {
+  const { shown } = z.object({ shown: z.array(z.string()) }).parse(await value(owner, 'team.join.preview', { organizationId: 501, writers: false }));
+  expect((await change(lead, HANDBOOK)).ok).toBe(true);
+  await value(owner, 'team.join.set', { ...joiningOn(owner), shown });
+  expect(await waiting()).toMatchObject([{ repository: 'crumbco/handbook', askedBy: null }]);
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'refused', reason: 'no-project' });
+  // Shown again with it, the Owner accepts it.
+  await letIn();
+  expect(await waiting()).toEqual([]);
+  expect((await joinAs({ id: SAM }, owner)).answer).toMatchObject({ status: 'in' });
 });
 
 it('gives an object from the release before its tables', async () => {

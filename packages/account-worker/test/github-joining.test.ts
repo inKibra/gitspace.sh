@@ -12,7 +12,7 @@ import { CredentialVaultDO } from '../src/application.js';
 import { GitHubAppDO } from '../src/github-app.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { SlackApp } from '../src/slack-app.js';
-import { askAs, GitHubStandIn, INSTALLATION, joinAs as joinWhileOpen, JoiningBrowser, joiningOn, openGitSpace, signAdmission, signInWith, signRule, waitingFor } from './fixtures/github-joining.js';
+import { askAs, GitHubStandIn, INSTALLATION, joinAs as joinWhileOpen, JoiningBrowser, joiningOn, openGitSpace, signAdmission, signInWith, signRule, turnJoiningOn, waitingFor } from './fixtures/github-joining.js';
 import { auditOutbox, browser, vault, type TestBrowser } from './fixtures/passkeys.js';
 import { call, value } from './fixtures/rpc-call.js';
 import { network } from './network.js';
@@ -54,9 +54,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function letIn(writers = false): Promise<JoinState> {
-  return z.custom<JoinState>().parse(await value(owner, 'team.join.set', joiningOn(owner, writers)));
-}
+const letIn = (writers = false): Promise<JoinState> => turnJoiningOn(owner, writers);
 /** The person who joined as `login`, as the team sees them. */
 async function joiner(login: string): Promise<PersonView | undefined> {
   return z.custom<PersonView[]>().parse(await value(owner, 'people.list')).find((person) => person.github?.login === login);
@@ -374,7 +372,7 @@ describe('asking, and the browser that signs', () => {
   it('has nobody let in once whoever let the organization in is no Owner or Admin any more, until another one confirms it', async () => {
     const admin = await browser();
     await actAs(admin.deviceId, 'p-sam', 'admin');
-    await value(admin, 'team.join.set', joiningOn(admin, false, 'p-sam'));
+    await turnJoiningOn(admin, false, 'p-sam');
     expect((await joinAs({ id: MINA })).answer.status).toBe('in');
     const { page } = await askAs({ id: THEO });
     await runInDurableObject(vault(), (_instance, state) => { state.storage.sql.exec("UPDATE principals SET account_role = 'member' WHERE principal_id = 'p-sam'"); });

@@ -3255,10 +3255,12 @@ export const previewTeamJoinContract = gitspaceRpc
   .query();
 /** Lets an organization's members join, changes who may (`writers`), or stops it. Turning it on or changing it takes a
  * `team.github-join.set` step-up, and what the caller's browser signed then (`signed`: `signedJoinRuleSchema`, JSON).
- * People who joined stay when it is turned off, and GitHub still decides their projects. */
+ * `shown`: what `team.join.preview` said it was read for; a project that has another repository there since then lets
+ * nobody join until an Owner or Admin accepts it. People who joined stay when it is turned off, and GitHub still decides
+ * their projects. */
 export const setTeamJoinContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean, signed: wire.optional(wire.string) }))
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean, signed: wire.optional(wire.string), shown: wire.optional(wire.array(wire.string)) }))
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
