@@ -1,7 +1,7 @@
 // What Secrets & values changes, each in its own dialog: adding, replacing and deleting a secret or a value, who can use
 // one, where a team secret is on, what a project asks each person for, and the viewer's own. A refusal shows in the dialog
 // and on the page's change line. A secret's value is typed once and never shown again.
-import { Button, InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
+import { Select, SelectContent, SelectItem, SelectTrigger, Switch } from '@gitspace/ui';
 import type { PersonalSecret, SecretAskTold, SecretUses, SecretUseView } from '@gitspace/protocol/rpc-contract';
 import { narrowRule, SecretRuleSchema, type Delivery, type SecretRule, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
@@ -9,7 +9,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { placeSaid, switchesOf, type Place } from './on-in.js';
 import { andList, givenText, minutesIn, RuleDialog, ShellDialog, sitesIn, sitesProblem, whoCanUse, type NamedRole } from './secret-rules.js';
-import { answered, usesOf, type AskItem, type Item, type NamedProject, type SecretAccess, type SecretItem, type ValueItem } from './secrets-data.js';
+import { SecretField } from './fields.js';
+import { valueOf } from './page-parts.js';
+import { usesOf, type AskItem, type Item, type NamedProject, type SecretAccess, type SecretItem, type ValueItem } from './secrets-data.js';
 import { ActionDialog, ChoiceCards, Facts, Field, FlowError, Hint, refusalOf, TypedName } from './team-kit.js';
 
 const NAME = /^[A-Z][A-Z0-9_]{0,127}$/u;
@@ -36,10 +38,6 @@ export function wordsOf(use: SecretUseView, viewerId: string, nameOf: (projectId
   return { name: use.name, where: use.owner !== null ? personalName(use, viewerId) : use.projectId === null ? 'Team' : nameOf(use.projectId) };
 }
 
-/** A dialog's one secret field. */
-function SecretField({ label, value, onChange }: { label: string; value: string; onChange(value: string): void }) {
-  return <InputGroup className="w-full"><InputField index={0} label={label} type="password" autoComplete="new-password" value={value} onChange={onChange} autoFocus /></InputGroup>;
-}
 function ProjectSelect({ projects, value, onChange }: { projects: readonly NamedProject[]; value: string; onChange(projectId: string): void }) {
   if (projects.length === 1) return <p className="text-body text-foreground">For {projects[0]?.name}.</p>;
   return <Select value={value} onValueChange={(id) => { if (id) onChange(id); }}><SelectTrigger aria-label="Project" className="w-full" />
@@ -60,7 +58,7 @@ function AddDialog({ what, team, choices, first, taken, act, onClose }: {
     act={async () => nameProblem(name.trim(), secret ? 'PAYMENTS_API_KEY' : 'SUPPORT_EMAIL') ?? taken(name.trim(), place) ?? (value ? act(name.trim(), value, place) : secret ? 'Paste the secret.' : 'Enter the value.')}>
     {team ? null : <ProjectSelect projects={choices} value={project} onChange={setProject} />}
     <Field label="Name" value={name} onChange={setName} placeholder={secret ? 'PAYMENTS_API_KEY' : 'SUPPORT_EMAIL'} hint="Capitals, digits and underscores." />
-    <InputGroup className="w-full"><InputField index={0} label={secret ? 'Secret' : 'Value'} type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : 'off'} value={value} onChange={setValue} /></InputGroup>
+    <Field label={secret ? 'Secret' : 'Value'} type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : 'off'} value={value} onChange={setValue} />
     {secret ? <Hint>{team ? 'It starts for Owners and Admins, and on in no project until you choose one.' : 'It starts for Leads and Engineers of the project.'}</Hint> : null}
   </ActionDialog>;
 }
@@ -72,7 +70,7 @@ function UseList({ title, uses, viewerId, nameOf }: { title: string; uses: reado
 function ReplaceDialog({ item, whose, viewerId, nameOf, act, onClose }: { item: SecretItem; whose: string; viewerId: string; nameOf(projectId: string): string; act(value: string): Promise<string | null>; onClose(): void }) {
   const [value, setValue] = useState('');
   return <ActionDialog id="replace-secret" title={`Replace ${item.name}`} description={`${whose}. Who can use it stays the same.`} label="Replace secret" act={async () => value ? act(value) : 'Paste the new secret.'} onClose={onClose}>
-    <SecretField label="New secret" value={value} onChange={setValue} />
+    <SecretField label="New secret" value={value} onChange={setValue} autoFocus />
     {item.uses?.length ? <UseList title="Used by" uses={item.uses} viewerId={viewerId} nameOf={nameOf} /> : null}
     <Hint>The next run uses the new one. The old one can’t be brought back.</Hint>
   </ActionDialog>;
@@ -131,7 +129,7 @@ function AskDialog({ item, choices, first, taken, act, onClose }: { item: AskIte
 function MineDialog({ entry, act, onClose }: { entry: PersonalSecret; act(value: string): Promise<string | null>; onClose(): void }) {
   const [value, setValue] = useState('');
   return <ActionDialog id="my-secret" title={`${entry.value === null ? 'Add' : 'Replace'} your ${entry.name}`} description={entry.description} label="Save" act={async () => value ? act(value) : 'Paste it here first.'} onClose={onClose}>
-    <SecretField label={`Your ${entry.name}`} value={value} onChange={setValue} />
+    <SecretField label={`Your ${entry.name}`} value={value} onChange={setValue} autoFocus />
     <Hint>Nobody can view it after you save it, including you.</Hint>
   </ActionDialog>;
 }

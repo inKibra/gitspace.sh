@@ -36,7 +36,7 @@ describe('Settings as a full page', () => {
   };
   const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, inference: <p>Inference surface</p>, browsers: <p>Browsers surface</p> };
   const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
-  const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log'];
+  const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Slack', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log', 'Mail & Contacts'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
   const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);

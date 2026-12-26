@@ -11,7 +11,7 @@ import { glyph } from '../glyph.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
-import { Fold, makeChange, valueOf } from './page-parts.js';
+import { dateText, Fold, makeChange, valueOf } from './page-parts.js';
 import type { SettingsPageProps } from './props.js';
 import { CopyManifest, READING_KINDS, SlackDialog, type SlackFlow } from './slack-flows.js';
 import { Callout, FlowError, Hint, Pill, refusalOf, Row, Rows, Section } from './team-kit.js';
@@ -104,7 +104,7 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
       </Section>
       <Section title="The app" description="One bot for the team. It answers with what the person asking can see in GitSpace. A change it suggests is made only when a teammate linked to Slack presses Do it, as that person.">
         <Rows label="The app">
-          <Row title="GitSpace for Slack" description={`${teamName} · installed by ${installedBy} on ${new Date(installedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. ${update ? 'Update it to use everything below' : 'Answers mentions and direct messages'}`}>
+          <Row title="GitSpace for Slack" description={`${teamName} · installed by ${installedBy} on ${dateText(installedAt)}. ${update ? 'Update it to use everything below' : 'Answers mentions and direct messages'}`}>
             <Button variant="tertiary" size="compact" onClick={() => setFlow({ kind: 'disconnect' })}>Disconnect…</Button>
           </Row>
           <Row title={<span data-slack-assistant-view="">Slack’s Agents & AI Apps</span>} description={app.assistantView && lacksPanel ? 'It starts once you update the app. Until then direct messages are answered as before.' : 'People can open GitSpace in Slack’s assistant panel, beside a conversation, with three questions to start from.'}>

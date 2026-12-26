@@ -1,7 +1,7 @@
 // What Team › Slack does to the team's Slack app, each change in its dialog: setting it up (create the app in Slack from
 // GitSpace's manifest, paste back its credentials, install it), bringing an older install up to date, adding a channel
 // and choosing what it gets, and disconnecting.
-import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
+import { Button, Switch } from '@gitspace/ui';
 import { LinkExternal01 } from '@untitledui/icons';
 import { useState } from 'react';
 import {
@@ -9,6 +9,7 @@ import {
   type SlackChannelView, type SlackPostKind, type SlackState,
 } from '@gitspace/protocol/slack';
 import { rpcClient } from '../rpc-client.js';
+import { SecretField } from './fields.js';
 import { makeChange, valueOf, type ChangeLine } from './page-parts.js';
 import { useConfirmedChange } from './team-flows.js';
 import { ActionDialog, Callout, ChipPicker, Facts, Field, FlowDialog, FlowError, Hint, refusalOf } from './team-kit.js';
@@ -73,8 +74,8 @@ function SetupDialog({ first, state, onState, onClose }: { first: 0 | 1 | 2; sta
     </> : step === 1 ? <>
       <Hint>In Slack, open the app’s Basic Information and copy its App Credentials. They can’t be viewed here after saving.</Hint>
       <Field label="Client ID" value={credentials.clientId} onChange={type('clientId')} placeholder="1234567890.1234567890" />
-      <InputGroup className="w-full"><InputField index={0} label="Client secret" type="password" autoComplete="off" value={credentials.clientSecret} onChange={type('clientSecret')} /></InputGroup>
-      <InputGroup className="w-full"><InputField index={0} label="Signing secret" type="password" autoComplete="off" value={credentials.signingSecret} onChange={type('signingSecret')} /></InputGroup>
+      <SecretField label="Client secret" value={credentials.clientSecret} onChange={type('clientSecret')} />
+      <SecretField label="Signing secret" value={credentials.signingSecret} onChange={type('signingSecret')} />
       {save.error ? <FlowError>{save.error}</FlowError> : null}
     </> : <>
       <p className="text-body text-foreground">Your credentials are saved. Slack asks you to allow the bot, then brings you back here.</p>

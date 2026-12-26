@@ -27,8 +27,10 @@ export function PageLink({ page, children }: { page: SettingsPageId; children: R
     onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigateProductUrl(settingsForUrl(page, null)); }}>{children}</a>;
 }
 
-/** A call's value; its error is thrown. */
-export async function valueOf<T>(call: Promise<{ status: 'ok'; value: T } | { status: 'error'; error: unknown }>): Promise<T> {
+/** What a call to the server answers. */
+export type Answer<T> = { status: 'ok'; value: T } | { status: 'error'; error: Error };
+/** A call's value; its error is thrown, for `refusalOf` to word. */
+export async function valueOf<T>(call: Promise<Answer<T>>): Promise<T> {
   const answer = await call;
   if (answer.status === 'error') throw answer.error;
   return answer.value;

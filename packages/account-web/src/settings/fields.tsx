@@ -1,8 +1,8 @@
-// The fields the plugin and skill dialogs fill in beyond a line of text (`Field`): one of a few, several lines, and a
-// value that is typed and never read back.
-import { InputField, InputGroup, Select, SelectContent, SelectItem, SelectTrigger, useShape } from '@gitspace/ui';
+// The fields Settings' dialogs fill in beyond a line of text (`Field`): one of a few, several lines, and a value that is
+// typed and never read back.
+import { Select, SelectContent, SelectItem, SelectTrigger, useShape } from '@gitspace/ui';
 import type { ReactNode } from 'react';
-import { FlowError, Hint } from './team-kit.js';
+import { Field, FlowError, Hint } from './team-kit.js';
 
 export function PickOne<Id extends string>({ label, value, options, onPick }: { label: string; value: Id; options: readonly { id: Id; label: string }[]; onPick(id: NoInfer<Id>): void }) {
   return <div className="flex flex-col gap-1.5"><span className="text-body text-foreground">{label}</span>
@@ -22,9 +22,6 @@ export function TextArea({ label, value, rows, placeholder, hint, error, onChang
 }
 
 /** A value that is typed and never read back. */
-export function SecretField({ label, value, hint, onChange }: { label: string; value: string; hint: string; onChange(value: string): void }) {
-  return <div className="flex flex-col gap-1.5">
-    <InputGroup className="w-full"><InputField index={0} label={label} type="password" autoComplete="off" value={value} onChange={onChange} /></InputGroup>
-    <Hint>{hint}</Hint>
-  </div>;
+export function SecretField({ label, value, hint, autoFocus, onChange }: { label: string; value: string; hint?: string; autoFocus?: boolean; onChange(value: string): void }) {
+  return <Field label={label} type="password" autoComplete="new-password" autoFocus={autoFocus} value={value} onChange={onChange} hint={hint} />;
 }

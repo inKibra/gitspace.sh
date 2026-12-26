@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { COMPOSIO_TOOL_GROUPS } from '../composio-tool-policy.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView } from '../SettingsPage.js';
-import { valueOf } from './answer.js';
+import { valueOf } from './page-parts.js';
 import { PickOne, SecretField, TextArea } from './fields.js';
 import { inWindow, pluginKey, type OfflineAsk, type Plugin } from './plugin-data.js';
 import { ActionDialog, Callout, ChipPicker, ChoiceCards, Field, FlowDialog, FlowError, Hint, refusalOf } from './team-kit.js';

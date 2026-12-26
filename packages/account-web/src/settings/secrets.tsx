@@ -31,7 +31,7 @@ const answerer = ({ askedBy }: PersonalSecretAsked): string => askedBy?.name ?? 
 /** `whose`: You › Secrets & values (`yours`) or Team › Secrets & values (`team`). */
 export function SecretsPage({ whose, heading, projects }: Pick<SettingsPageProps, 'projects'> & { whose: 'yours' | 'team'; heading: SettingsHeading }) {
   const access = useSecretAccess();
-  if (access === null) return <SettingsCanvas {...heading}><Hint>Loading…</Hint></SettingsCanvas>;
+  if (access === null) return <SettingsCanvas {...heading}><EmptyState title="Loading secrets and values…" /></SettingsCanvas>;
   return <Secrets whose={whose} heading={heading} projects={projects} access={access} />;
 }
 
@@ -114,7 +114,7 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
       {whose === 'team' && items.length ? <ListTabs<Scope> label="Belongs to" tabs={(['all', 'team', 'project'] as const).map((id) => ({ id, label: SCOPE_LABEL[id], count: within(id).length }))} current={scope} onPick={setScope} /> : null}
       <ListFilter rows={count} value={filter} onChange={setFilter} label="Filter secrets and values" />
     </ListBar>
-    {data.loading ? <Hint>Loading…</Hint> : <div className="flex flex-col gap-8">
+    {data.loading ? <EmptyState title="Loading secrets and values…" /> : <div className="flex flex-col gap-8">
       {!own ? null : mine.length || shared ? <Section title={`Your secrets · ${mine.length}`} description={<>Used instead of a shared secret with the same name, only while you’re <Term of="driving">driving</Term>. Nobody else can use them.</>}>
         {mine.length ? <Rows label="Your secrets">{mine.map((entry, index) => <Mine key={`${entry.projectId}:${entry.name}`} index={index} entry={entry} project={nameOf(entry.projectId)} roles={data.roles} flows={flows} />)}</Rows>
           : <Note>{words ? 'None match.' : project === null ? 'You haven’t saved one.' : `You haven’t saved one for ${nameOf(project)}.`}</Note>}

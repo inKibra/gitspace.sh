@@ -12,9 +12,9 @@ import { glyph } from '../glyph.js';
 import { navigateProductUrl, SETTINGS_ITEM_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from '../SettingsPage.js';
-import { valueOf } from './answer.js';
+import { dateText, valueOf } from './page-parts.js';
 import { useDifference } from './difference.js';
-import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
+import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { OffEverywhere, OnIn, onInText, PLACE_LABEL, placeOf, placeSaid, switchesOf, type Place } from './on-in.js';
 import { ScopeBadge } from './scope.js';
@@ -206,7 +206,7 @@ function SkillPanel({ item, projects, project, led, whose, manager, data, nameOf
     </PanelSection> : null}
     {written ? <PanelSection title="Instructions">
       {text === null ? <Hint>Loading…</Hint> : 'text' in text ? <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap rounded-xl bg-muted px-3 py-2.5 font-mono text-caption text-foreground [overflow-wrap:anywhere]">{text.text}</pre> : <FlowError>{text.refusal}</FlowError>}
-      {main.written ? <Hint>Last edited by {nameOf(main.written.by)}, {main.written.at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</Hint> : null}
+      {main.written ? <Hint>Last edited by {nameOf(main.written.by)}, {dateText(main.written.at.getTime())}</Hint> : null}
       {!own && !manager && led.length ? <Hint>Owners and Admins can edit this.</Hint> : null}
     </PanelSection> : <PanelSection title="What agents read about it"><p className="text-caption">{main.description}</p><Hint>Built in. Its text can’t be changed.</Hint></PanelSection>}
     <Hint>This decides which agents find the skill, not what they may do. Tools and secrets keep their own rules.</Hint>

@@ -13,7 +13,7 @@ import { glyph } from '../glyph.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
-import { valueOf } from './answer.js';
+import { valueOf } from './page-parts.js';
 import { useDifference } from './difference.js';
 import { SettingsCanvas, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';

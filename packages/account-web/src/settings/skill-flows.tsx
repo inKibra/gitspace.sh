@@ -3,7 +3,7 @@ import { newSkillSchema, SKILL_LIMITS, skillTextSchema, type LibrarySkill, type 
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { useState } from 'react';
 import { rpcClient } from '../rpc-client.js';
-import { valueOf } from './answer.js';
+import { valueOf } from './page-parts.js';
 import { PickOne, TextArea } from './fields.js';
 import { PLACE_LABEL, switchesOf, type Place } from './on-in.js';
 import { ActionDialog, ChipPicker, ChoiceCards, Field, Hint, refusalOf } from './team-kit.js';

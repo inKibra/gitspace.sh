@@ -14,6 +14,7 @@ import { rpcClient } from '../rpc-client.js';
 import { useAccountDirectorySnapshot, useViewer } from '../SynchronizationProvider.js';
 import type { ListItem } from './list.js';
 import { placeOf, type Place } from './on-in.js';
+import { valueOf } from './page-parts.js';
 import type { NamedRole } from './secret-rules.js';
 import { refusalOf } from './team-kit.js';
 
@@ -59,14 +60,6 @@ export function itemId(kind: Item['kind'], projectId: string | null, name: strin
 export function usesOf(uses: readonly SecretUses[] | null, kind: 'secret' | 'ask', projectId: string | null, name: string): readonly SecretUseView[] | null {
   const scope = kind === 'ask' ? 'ask' : projectId === null ? 'team' : 'project';
   return uses === null ? null : uses.find((entry) => entry.scope === scope && entry.projectId === projectId && entry.name === name)?.uses ?? [];
-}
-
-type Answer<T> = Promise<{ status: 'ok'; value: T } | { status: 'error'; error: Error }>;
-/** A call's value, or its refusal thrown. */
-export async function answered<T>(call: Answer<T>): Promise<T> {
-  const answer = await call;
-  if (answer.status === 'error') throw answer.error;
-  return answer.value;
 }
 
 interface Values { team: Readonly<Record<string, string>>; projects: Readonly<Record<string, Readonly<Record<string, string>>>> }

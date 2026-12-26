@@ -5,7 +5,7 @@ import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { LibrarySkill, SkillListScope } from '@gitspace/protocol/skills-contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { rpcClient } from '../rpc-client.js';
-import { valueOf, type Answer } from './answer.js';
+import { valueOf, type Answer } from './page-parts.js';
 import { placeOf, switchesOf, type Place } from './on-in.js';
 import { refusalOf } from './team-kit.js';
 

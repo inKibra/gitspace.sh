@@ -2,7 +2,7 @@
 // project or chosen for each), when and how (only while driving; scripts and plugins, autofill or a shell), then a
 // review of before and after that takes a passkey. An Owner or Admin who isn't a project's Lead only forbids or allows
 // its shell. The cloud checks a rule each time it delivers the secret (`ProjectSecretsDO.materialize`).
-import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
+import { Button, Switch } from '@gitspace/ui';
 import { Browser, FileCode01, Fingerprint01, Terminal } from '@untitledui/icons';
 import { useState, type ReactNode } from 'react';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
@@ -12,7 +12,7 @@ import {
 import { glyph } from '../glyph.js';
 import { Term } from './frame.js';
 import { useConfirmedChange } from './team-flows.js';
-import { ChipPicker, ChoiceCards, FlowDialog, FlowError, Hint, refusalOf, Summary } from './team-kit.js';
+import { ChipPicker, ChoiceCards, Field, FlowDialog, FlowError, Hint, refusalOf, Summary } from './team-kit.js';
 
 /** What a rule change sends: a whole rule, or the shell forbidden or allowed. */
 export type SecretRuleChange = { kind: 'rule'; rule: SecretRule } | { kind: 'shellForbidden'; forbidden: boolean };
@@ -200,8 +200,8 @@ export function RuleDialog({ target, rule: before, projects, roles, forbids, ste
         { id: 'autofill', title: 'Those, and browser autofill on sites you name', icon: Browser, detail: 'The browser fills it in. Agents never see it.' },
         ...(draft.forbidden ? [] : [{ id: 'shell', title: 'Those, and a shell after a passkey', icon: Terminal, detail: 'For a set number of minutes, in work that person starts.' }]),
       ]} />
-      {draft.delivery === 'shell' ? <InputGroup className="w-full"><InputField index={0} label={`Minutes after each passkey (1 to ${SHELL_MAX_MINUTES})`} inputMode="numeric" value={draft.minutes} onChange={(minutes) => set({ minutes })} /></InputGroup> : null}
-      {draft.delivery === 'autofill' ? <div className="flex flex-col gap-1.5"><InputGroup className="w-full"><InputField index={0} label="Sites it fills on" placeholder="staging.example.com" value={draft.sites} onChange={(sites) => set({ sites })} /></InputGroup><Hint>Separate them with commas. https only.</Hint></div> : null}
+      {draft.delivery === 'shell' ? <Field label={`Minutes after each passkey (1 to ${SHELL_MAX_MINUTES})`} inputMode="numeric" value={draft.minutes} onChange={(minutes) => set({ minutes })} /> : null}
+      {draft.delivery === 'autofill' ? <Field label="Sites it fills on" placeholder="staging.example.com" value={draft.sites} onChange={(sites) => set({ sites })} hint="Separate them with commas. https only." /> : null}
       <div className="flex flex-col gap-1"><Switch label="Never in a shell" checked={draft.forbidden} disabled={!forbids} onToggle={() => set({ forbidden: !draft.forbidden, ...(!draft.forbidden && draft.delivery === 'shell' ? { delivery: 'scripts' as const } : {}) })} />
         <Hint>{forbids ? 'Nobody can choose a shell until this is off.' : 'Only Owners and Admins change this.'}</Hint></div>
     </> : null}
