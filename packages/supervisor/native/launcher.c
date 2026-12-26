@@ -3,6 +3,7 @@
 //   launcher [--listen SOCKET] [--lock FILE] POLICY PROGRAM ARG...
 //   launcher --serve SOCKET POLICY
 //   launcher --join SOCKET FOLDER [--extra LINE]... -- PROGRAM ARG...
+//   launcher --engine FOLDER POLICY PROGRAM ARG...   (engine.c)
 //   launcher --probe
 //
 // POLICY is a text file, one directive a line, a tab between the word and its value:
@@ -91,12 +92,16 @@ static struct entry *entries;
 static size_t entry_count;
 static int use_namespaces, use_landlock, use_sockets;
 static char *temp_path, *scratch_path;
+/** Whether this process builds the walls of a project's container engine (`engine.c`), and what its policy adds. */
+static int as_engine, idle_seconds = 900;
+static char *extra_users, *extra_groups;
+static const char *refusal = "GitSpace could not apply this workspace's sandbox, so the command did not run";
 
 static void die(const char *format, ...) {
   int error = errno;
   va_list args;
   va_start(args, format);
-  fputs("GitSpace could not apply this workspace's sandbox, so the command did not run: ", stderr);
+  fprintf(stderr, "%s: ", refusal);
   vfprintf(stderr, format, args);
   if (error) fprintf(stderr, ": %s", strerror(error));
   fputc('\n', stderr);
@@ -113,6 +118,9 @@ static void add_entry(char *line) {
   if (!strcmp(line, "landlock")) { use_landlock = *value == '1'; return; }
   if (!strcmp(line, "sockets")) { use_sockets = *value == '1'; return; }
   if (!strcmp(line, "scratch")) { scratch_path = strdup(value); return; }
+  if (!strcmp(line, "users")) { extra_users = strdup(value); return; }
+  if (!strcmp(line, "groups")) { extra_groups = strdup(value); return; }
+  if (!strcmp(line, "idle")) { idle_seconds = atoi(value); return; }
   struct entry entry = { .optional = 0, .path = strdup(value) };
   size_t word = strlen(line);
   if (word && line[word - 1] == '?') { entry.optional = 1; line[word - 1] = 0; }
@@ -257,6 +265,10 @@ static void seal_kernel_settings(void) {
   }
 }
 
+// What an engine's view holds besides (`engine.c`).
+static void mount_engine_folders(void);
+static void attach_engine_sockets(void);
+
 /** Builds the view under /view, with the machine's files still at /old. */
 static void build_view_beside(void) {
   // This process's own: the one that waits keeps the machine's /proc, to look after this one.
@@ -272,7 +284,8 @@ static void build_view_beside(void) {
 
   // Mounted while the machine's /proc is still visible, which the kernel requires.
   mount_new("proc", "/proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
-  seal_kernel_settings();
+  if (as_engine) mount_engine_folders();
+  else seal_kernel_settings();
   mount_new("tmpfs", "/dev", MS_NOSUID, "mode=0755");
   const char *const devices[] = { "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty" };
   for (size_t index = 0; index < sizeof devices / sizeof *devices; index++) {
@@ -295,6 +308,7 @@ static void build_view_beside(void) {
     close(source);
   }
   for (size_t index = 0; index < entry_count; index++) if (entries[index].kind != TEMP) attach_entry(&entries[index]);
+  if (as_engine) attach_engine_sockets();
 }
 
 /** Moves this process into the view and lets go of the machine's files. */
@@ -450,13 +464,15 @@ static int install_rules(void) {
   // add_key, request_key, keyctl, io_uring_setup, fanotify_init; for 32-bit x86 also socketcall, whose arguments no
   // filter can read.
 #if defined(__x86_64__)
-  const uint32_t native[] = { 248, 249, 250, 425, 300 }, compatible[] = { 286, 287, 288, 425, 338, 102 };
-  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, 5);
-  rules_for(AUDIT_ARCH_I386, 359, compatible, 6);
+  // For a container engine, whose containers may hold every right in its own user namespace, also perf_event_open,
+  // open_by_handle_at (a file by its number, not its name), bpf and userfaultfd.
+  const uint32_t native[] = { 248, 249, 250, 425, 300, 298, 304, 321, 323 }, compatible[] = { 286, 287, 288, 425, 338, 102, 336, 342, 357, 374 };
+  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, as_engine ? 9 : 5);
+  rules_for(AUDIT_ARCH_I386, 359, compatible, as_engine ? 10 : 6);
 #elif defined(__aarch64__)
-  const uint32_t native[] = { 217, 218, 219, 425, 262 }, compatible[] = { 309, 310, 311, 425, 367 };
-  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, 5);
-  rules_for(AUDIT_ARCH_ARM, 281, compatible, 5);
+  const uint32_t native[] = { 217, 218, 219, 425, 262, 241, 265, 280, 282 }, compatible[] = { 309, 310, 311, 425, 367, 364, 371, 386, 388 };
+  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, as_engine ? 9 : 5);
+  rules_for(AUDIT_ARCH_ARM, 281, compatible, as_engine ? 9 : 5);
 #endif
   RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
   struct sock_fprog filter = { .len = rule_count, .filter = rules };
@@ -1297,11 +1313,16 @@ static int serve(const char *path) {
   return serve_requests(server);
 }
 
+#include "engine.c"
+
 int main(int argc, char **argv) {
   const char *listen_path = NULL, *lock_path = NULL, *serve_path = NULL;
   int index = 1;
   if (argc == 2 && !strcmp(argv[1], "--probe")) return probe();
   if (argc > 2 && !strcmp(argv[1], "--join")) return join_boundary(argc, argv);
+  if (argc > 4 && !strcmp(argv[1], "--engine")) return engine(argv[2], argv[3], &argv[4]);
+  if (argc > 2 && !strcmp(argv[1], "--engine-inside")) return engine_inside(&argv[2]);
+  if (argc > 3 && !strcmp(argv[1], "--as-everyone")) return run_as_everyone(argv[2], &argv[3]);
   for (; index + 1 < argc && !strncmp(argv[index], "--", 2); index += 2) {
     if (!strcmp(argv[index], "--listen")) listen_path = argv[index + 1];
     else if (!strcmp(argv[index], "--lock")) lock_path = argv[index + 1];

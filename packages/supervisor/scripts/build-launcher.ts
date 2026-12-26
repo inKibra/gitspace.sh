@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Builds `native/launcher.c` for both Linux architectures with a pinned compiler and writes them, compressed, into
+// Builds `native/launcher.c`, with the `engine.c` it includes, for both Linux architectures with a pinned compiler and writes them, compressed, into
 // `src/launcher-binaries.ts`. The output is the same on every Linux x64 computer, so `--check` proves the committed
 // binaries come from the committed source.
 import { createHash } from 'node:crypto';
@@ -42,7 +42,8 @@ try {
     const bytes = await readFile(binary);
     binaries.push(`  ${arch}: {\n    sha256: '${sha256(bytes)}',\n    gzip: '${gzipSync(bytes, { level: 9 }).toString('base64')}',\n  },`);
   }
-  const text = `// Written by scripts/build-launcher.ts from native/launcher.c. Do not edit.\n/** SHA-256 of the source these were built from. */\nexport const LAUNCHER_SOURCE_SHA256 = '${sha256(await readFile(source))}';\nexport const LAUNCHER_BINARIES = {\n${binaries.join('\n')}\n} as const;\n`;
+  const sources = Buffer.concat(await Promise.all([source, join(import.meta.dir, '../native/engine.c')].map(path => readFile(path))));
+  const text = `// Written by scripts/build-launcher.ts from native/launcher.c and the engine.c it includes. Do not edit.\n/** SHA-256 of the two sources these were built from, one after the other. */\nexport const LAUNCHER_SOURCE_SHA256 = '${sha256(sources)}';\nexport const LAUNCHER_BINARIES = {\n${binaries.join('\n')}\n} as const;\n`;
   if (process.argv.includes('--check')) {
     if (await readFile(output, 'utf8') !== text) throw new Error('src/launcher-binaries.ts is not what native/launcher.c builds');
     console.log('The committed launchers are what native/launcher.c builds');
