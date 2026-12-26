@@ -122,7 +122,7 @@ GitSpace runs the script by itself, on each machine where the project is in use:
 - as soon as a version is approved;
 - after a workspace is opened, when the base branch has moved and the last run began at least 24 hours ago. A run that failed is tried again after an hour at the earliest.
 
-It runs in a sandbox of its own, on a fresh checkout of the base branch without submodules or Git LFS contents, for at most 30 minutes. It gets no one's logins, and only the secrets its approval lists. What it leaves in its home folder becomes the project's home on that machine. Until a run succeeds, new workspaces keep getting the last good one.
+It runs in a sandbox of its own, on a fresh checkout of the base branch without [submodules](#submodules) or Git LFS contents, for at most 30 minutes. It gets no one's logins, and only the secrets its approval names. What it leaves in its home folder becomes the project's home on that machine. Until a run succeeds, new workspaces keep getting the last good one.
 
 Its runs are listed under **Approved scripts** › `project-home` › **Usage**: when each ran, on which machine and commit, how large the result is, what was left out, and why a run changed nothing.
 
@@ -141,7 +141,28 @@ If the script used secrets, GitSpace leaves out of the project home:
 
 It can't find a value inside a compressed or encrypted file. Don't let the script write secrets there.
 
-A secret whose rule is **Only while holding the workspace** can't be used, because nobody holds the run. The run says so under **Usage**.
+Nobody holds a workspace while GitSpace runs this script, so its approval covers the secrets instead. The approval card names each one: approving lets this script use it, even when its rule is **Only while holding the workspace**. That is for this script only, and the rule stays as it is for everything else. The approver's role must allow the secret, and is checked again at each run. The run never uses anyone's own value: set the secret for the project or the team.
+
+### Submodules
+
+The run's checkout has no submodules, and the run has no login of yours or the machine's. If installing needs none of them, there is nothing to do. The packages of those that are left out download in each workspace, as before.
+
+For public submodules, start the script with `git submodule update --init --recursive`.
+
+For private ones:
+
+1. Create a token that can only read those repositories. On GitHub, that is a fine-grained token with read access to **Contents**.
+2. Add it as a secret of the project, for example `SUBMODULE_TOKEN`.
+3. Start the script with this, and name the secret when it is submitted:
+
+```bash
+git -c credential.helper= \
+  -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$SUBMODULE_TOKEN"; }; f' \
+  -c url."https://github.com/".insteadOf=git@github.com: \
+  submodule update --init --recursive
+```
+
+Git asks for the token when it needs it and stores it nowhere. The last setting is for submodules with SSH addresses. A submodule with a relative address needs `git remote add origin <address>` first.
 
 ### Disk space
 
