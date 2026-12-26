@@ -134,6 +134,8 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
  * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
  * name, is told they are not in it. */
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+/** A project someone is in, with their role there and what it allows. */
+export interface ViewerProject { id: string; name: string; roleId: string; allowed: ProjectAction[] }
 /** One membership row of a project, with its role's name. `source`: whether GitHub gives the role and changes it, and who
  * set the place by hand (`followGitHub`). */
 export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string; source: { follows: boolean; by: string | null } }
@@ -687,6 +689,16 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (roleId === undefined) return { status: 'refused', reason: (viewer.accountRole === 'admin' ? whyMembers({ accountRole: 'admin', projectRole: null }, project.name) : null) ?? PROJECT_NOT_IN_ACCOUNT };
     const { allowed, ...role } = this.projectRole(roleId);
     return { status: 'member', project: project.name, role: { ...role, allowed: [...allowed] } };
+  }
+
+  /** The projects `viewer` is in, by name, with what their role in each allows: an Owner leads them all. It reads no
+   * workspace. */
+  viewerProjects(viewer: ProjectViewer): ViewerProject[] {
+    const roles = viewer.accountRole === 'owner' ? null : this.memberships(viewer.principalId);
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string }>("SELECT project_id,name FROM user_projects WHERE lifecycle='active' AND archived_at IS NULL ORDER BY name").toArray().flatMap((row) => {
+      const roleId = roles === null ? DEFAULT_PROJECT_ROLES.lead.id : roles.get(row.project_id);
+      return roleId === undefined ? [] : [{ id: row.project_id, name: row.name, roleId, allowed: [...this.projectRole(roleId).allowed] }];
+    });
   }
 
   /** Why `viewer` may not reach `projectId` for a call whose policy's `team` action (`ProcedurePolicy.team`) is
