@@ -139,6 +139,8 @@ export class ContainerEngines {
     if (state === 'waiting' && (await readEngine(folder))?.digest !== engine.digest) { await ask(folder, 'stop'); state = null; }
     if (state !== null) {
       const told = this.told.get(projectId) ?? new Map<string, string>();
+      // One that runs keeps a checkout closed meanwhile until it ends; the next starts without it.
+      for (const root of told.keys()) if (!roots.has(root) && await ask(folder, `remove\t${root}`) !== null) told.delete(root);
       for (const [root, identity] of roots) {
         if (told.get(root) === identity) continue;
         const answer = await ask(folder, `add\t${root}`);

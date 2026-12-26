@@ -653,7 +653,8 @@ static int in_use(const char *path) {
     unsigned state;
     line[strcspn(line, "\n")] = 0;
     char *name = strchr(line, '/');
-    connected = name && sscanf(line, "%*s %*s %*s %*s %*s %x", &state) == 1 && state == 3 && !strcmp(name, path);
+    // 3 is a connection, 2 one the engine has not taken yet, as while it starts.
+    connected = name && sscanf(line, "%*s %*s %*s %*s %*s %x", &state) == 1 && (state == 2 || state == 3) && !strcmp(name, path);
   }
   if (file) fclose(file);
   return connected;
