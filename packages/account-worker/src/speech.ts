@@ -31,7 +31,7 @@ import { workspaceDrive, type WorkspaceDrive } from './workspace-drive.js';
 /** Where a workspace's drive keeps narration clips; the Drive surface does not list dot folders. */
 export const SPEECH_CLIP_FOLDER = '.speech/';
 const OPENAI_SPEECH_URL = 'https://api.openai.com/v1/audio/speech';
-const OFF_MESSAGE = 'Speech is off in this inference profile, so walkthroughs show captions only. Turn it on in Inference → Services → Speech.';
+const OFF_MESSAGE = 'Speech is off in this inference profile, so walkthroughs show captions only. Turn it on in Inference → Other models → Voice.';
 
 export type Speaker = { provider: string; model: string; voice: string };
 /** `text` spoken by `speaker`, as MP3. */

@@ -37,6 +37,7 @@ import { Result } from 'better-result';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { SpaceContextDO } from '../src/space-context.js';
 import { CredentialVaultDO } from '../src/application.js';
+import { ProjectAutomationsDO } from '../src/project-automations.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
 import { FleetCatalogDO } from '../src/fleet-catalog.js';
@@ -909,6 +910,9 @@ describe('account cloud RPC without machines', () => {
       { provider: 'anthropic', id: 'claude-fable-5-1', unavailable: null },
       { provider: 'anthropic', id: 'claude-mythos-5-2', name: 'claude-mythos-5-2', contextWindow: 1_000_000, images: true, unavailable: null },
     ] } });
+    // This release's pages ask for each connection's own.
+    const own = await (await SELF.fetch(fixture.request(single('providers.models', { profileId: 'default', byConnection: true })))).text();
+    expect(parse(own)).toMatchObject({ status: 'ok', value: { models: [{ provider: 'claude-subscription', id: 'claude-fable-5-1' }, { provider: 'claude-subscription', id: 'claude-mythos-5-2' }] } });
     // An account that is out makes its models unavailable until it serves again; the picker still lists them.
     const [claude] = await fixture.vault.cloudCredentialAccounts('default', 'anthropic');
     const out = await fixture.vault.cloudCredentialFailure({ profileId: 'default', credentialId: claude!.id, kind: 'rotate', until: Date.now() + 3_600_000, reason: 'usage limit' });
@@ -2362,6 +2366,54 @@ describe('the account policy by account role', () => {
     expect(parse((await call(lead, 'configuration.values.put', { scope: 'project', projectId, name: 'REGION', value: 'north' })).text)).toMatchObject({ status: 'ok', value: { project: { REGION: 'north' } } });
   });
 
+  it('lets a Member read the inference profiles and choose their own models, and only Owners and Admins change the profiles', async () => {
+    const owner = await account();
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const member = await person('member');
+    const admin = await person('admin');
+    const form = { settings: { enabledModels: ['anthropic/*'], modelRoles: { default: 'anthropic/claude-opus-5-5' } }, roleNotes: {}, ownModels: true };
+    const changes: Array<[string, unknown]> = [
+      ['inference.profile.create', { name: 'Shop', form, projectIds: [] }], ['inference.profile.save', { profileId: 'default', expectedRevision: 0, name: 'Mine', form }],
+      ['inference.profile.default', { profileId: 'default' }], ['inference.profile.project', { projectId, profileId: null, expectedRevision: 0 }],
+      ['inference.role.change', { profileId: 'default', expectedRevision: 0, role: 'writer', to: null }], ['inference.assistant.set', { profileId: null, model: null }],
+    ];
+    for (const [path, input] of changes) expect(await call(member, path, input), path).toEqual(refusal('Your team role (Member) can\'t edit inference profiles'));
+    const Team = z.object({ status: z.literal('ok'), value: z.object({ defaultProfileId: z.string(), profiles: z.array(z.object({ id: z.string(), name: z.string(), revision: z.number() })), assignments: z.array(z.object({ projectId: z.string(), profileId: z.string(), followsDefault: z.boolean() })) }) });
+    const team = async (reader: { request: (envelope: unknown) => Request }) => Team.parse(parse((await call(reader, 'inference.team')).text)).value;
+    expect((await team(member)).profiles.map(({ name }) => name)).toEqual(['Default']);
+
+    const made = z.object({ status: z.literal('ok'), value: z.object({ profileId: z.string() }) }).parse(parse((await call(admin, 'inference.profile.create', { name: 'Shop', form, projectIds: [projectId] })).text)).value.profileId;
+    expect(parse((await call(admin, 'inference.profile.create', { name: 'shop', form, projectIds: [] })).text)).toMatchObject({ status: 'error', error: { data: { message: 'Another inference profile has that name.' } } });
+    expect((await team(member)).assignments).toContainEqual({ projectId, profileId: made, followsDefault: false });
+    expect(parse((await call(owner, 'inference.profile.default', { profileId: made })).text)).toMatchObject({ status: 'ok', value: { defaultProfileId: made } });
+    expect(parse((await call(owner, 'inference.delete', { profileId: made, expectedRevision: 0 })).text)).toMatchObject({ status: 'error' });
+
+    const choice = { projectId, role: 'default', model: 'anthropic/claude-haiku-4-5' };
+    expect(parse((await call(member, 'personal.models.set', choice)).text)).toMatchObject({ status: 'ok', value: { choices: [choice] } });
+    expect(parse((await call(admin, 'personal.models.list')).text)).toMatchObject({ status: 'ok', value: { choices: [] } });
+    expect(parse((await call(member, 'personal.models.set', { ...choice, model: null })).text)).toMatchObject({ status: 'ok', value: { choices: [] } });
+  });
+
+  it('changes the automations that start with a role when it is renamed or deleted, and names the projects it could not reach', async () => {
+    const owner = await account();
+    const { projectId } = await inspectorWorkspace(owner.userId, 'https://github.com/crumbco/oven-ops');
+    const form = { settings: { enabledModels: ['anthropic/*'], modelRoles: { default: 'anthropic/claude-opus-5-5', writer: 'anthropic/claude-sonnet-5' } }, roleNotes: { writer: 'When writing.' }, ownModels: true };
+    const Saved = z.object({ status: z.literal('ok'), value: z.object({ profiles: z.array(z.object({ id: z.string(), revision: z.number() })) }) });
+    const { revision } = Saved.parse(parse((await call(owner, 'inference.team')).text)).value.profiles[0]!;
+    Saved.parse(parse((await call(owner, 'inference.profile.save', { profileId: 'default', expectedRevision: revision, name: 'Default', form })).text));
+    const automations = env.PROJECT_AUTOMATIONS.getByName(`${owner.userId}:${projectId}`);
+    const created = await automations.create({ projectId, by: { principalId: owner.userId, name: 'Maya' }, draft: { name: 'Menu notes', enabled: true, trigger: { kind: 'github', events: [{ event: 'issues', actions: ['labeled'] }] }, conditions: [], action: { kind: 'startWorkspace', mode: 'code', role: 'writer', instruction: 'Write the notes.' } } });
+    expect(created.status).toBe('ok');
+    const role = async () => (await automations.list(projectId)).automations.map(({ action }) => action.kind === 'startWorkspace' ? action.role ?? null : undefined);
+    expect(parse((await call(owner, 'inference.role.change', { profileId: 'default', expectedRevision: revision + 1, role: 'writer', to: 'menu-writer' })).text)).toMatchObject({ status: 'ok', value: { automations: 1, missed: [] } });
+    expect(await role()).toEqual(['menu-writer']);
+    const unreachable = vi.spyOn(ProjectAutomationsDO.prototype, 'renameRole').mockRejectedValue(new Error('overloaded'));
+    expect(parse((await call(owner, 'inference.role.change', { profileId: 'default', expectedRevision: revision + 2, role: 'menu-writer', to: 'scribe' })).text)).toMatchObject({ status: 'ok', value: { automations: 0, missed: [projectId] } });
+    unreachable.mockRestore();
+    expect(await automations.renameRole({ projectId, role: 'menu-writer', to: null })).toBe(1);
+    expect(await role()).toEqual([null]);
+  });
+
   it('keeps a Member\'s own provider accounts theirs: another person never sees them, team listings leave them out, and the team still signs in subscriptions', async () => {
     const owner = await account();
     const member = await person('member');
@@ -2407,7 +2459,7 @@ describe('the account policy by account role', () => {
     await runInDurableObject(env.ACCOUNT_STATE.get(env.ACCOUNT_STATE.idFromName('account')), async (_instance, state) => { await state.storage.delete('platform-authority'); });
     // A platform that offers credits but predates the /credits route offers no view.
     expect(parse((await call(member, 'credits.view')).text)).toMatchObject({ status: 'ok', value: { offered: false, reason: notOffered, view: null } });
-    expect(failure((await call(owner, 'providers.credits.enable', { profileId: personalCredentialsId(owner.userId) })).text)).toBe('GitSpace credits pay for the team, so they go in a team profile, not among your own accounts (Inference, Yours).');
+    expect(failure((await call(owner, 'providers.credits.enable', { profileId: personalCredentialsId(owner.userId) })).text)).toBe('GitSpace credits pay for the team, so they go in a team profile, not among your own connections.');
     expect(failure((await call(member, 'personal.providers.apiKey.set', { providerId: 'gitspace', key: 'gitspace-credits' })).text)).toBe('This provider does not accept API-key credentials');
     expect(parse((await call(admin, 'providers.credits.enable', { profileId: 'default' })).text))
       .toMatchObject({ status: 'ok', value: { provider: { id: 'gitspace', name: 'GitSpace', hasAuth: true, credits: { offered: true, reason: null }, accounts: [{ type: 'api_key', disabled: false }] } } });

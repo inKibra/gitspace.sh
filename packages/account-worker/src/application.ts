@@ -804,6 +804,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.profiles = new InferenceProfileStore(ctx.storage, {
       changed: () => this.inferenceChanged(),
       knownProviders: () => describeCloudProviders().flatMap(({ id }) => providersNamed(id)),
+      modelIds: provider => describeModelProviders({}, {}).find(({ id }) => id === provider)?.models.map(({ id }) => id) ?? [],
     });
     const vaultKey = () => {
       const config = this.config();
@@ -4377,7 +4378,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * sealed credential is a marker: the gateway is read from the offer each time it resolves. */
   async cloudEnableCredits(profileId: string): Promise<void> {
     await this.ensureInference();
-    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not among your own accounts (Inference, Yours).');
+    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not among your own connections.');
     this.credentialProfile(profileId);
     if (!await this.creditsOffer()) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
     const rows = this.ctx.storage.sql.exec<{ row_id: number; state: string }>('SELECT rowid AS row_id, state FROM inference_credentials WHERE profile_id = ? AND provider = ? ORDER BY rowid', profileId, GITSPACE_PROVIDER).toArray();

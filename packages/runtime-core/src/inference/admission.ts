@@ -1,6 +1,7 @@
 import { createProvider, isModelType, type Api, type AnyModel, type Model, type Models, type Provider, type ProviderStreams } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { BUILT_IN_MODEL_ROLES, applyInferenceSettings, contextLimitsSchema, inferenceSettingsSchema, parseModelRoleSelector, type ModelRoleSelector, type InferenceProfile } from '@gitspace/protocol/inference';
+import { patternAllows } from '@gitspace/protocol/inference-profiles';
 import { z } from 'zod';
 import { applyProviderCatalog } from './catalog.js';
 import type { ModelSelectionIntent } from '@gitspace/protocol-runtime/session-controls';
@@ -76,8 +77,7 @@ export function admitProfileProviders(settings: InferenceProfile['settings'], pr
   validateRouting(effective);
   // A profile's list allows what it names, and nothing when it names nothing; settings with no list are no profile's.
   const allowed = z.object({ enabledModels: z.array(z.string()).optional() }).parse(effective).enabledModels;
-  const patterns = allowed?.map(pattern => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*')}$`, 'iu'));
-  const enabled = (model: Pick<AnyModel, 'provider' | 'id'>): boolean => patterns?.some(pattern => pattern.test(`${model.provider}/${model.id}`) || pattern.test(model.id)) ?? true;
+  const enabled = (model: Pick<AnyModel, 'provider' | 'id'>): boolean => allowed?.some(pattern => patternAllows(pattern, model.provider, model.id)) ?? true;
   const configured = configsSchema.parse(effective).providers?.models ?? {};
   const result = new Map(providers.map(provider => [provider.id, provider]));
   const allModels = providers.flatMap(provider => [...provider.getModels()]);
@@ -168,12 +168,7 @@ function profileSelectors(settings: InferenceProfile['settings'], models: Models
     enabledModels: z.array(z.string()).optional(),
     visionFallback: z.string().optional(),
   }).parse(effective);
-  const matches = (pattern: string, model: Model<Api>): boolean => {
-    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*');
-    const expression = new RegExp(`^${escaped}$`, 'iu');
-    return expression.test(`${model.provider}/${model.id}`) || expression.test(model.id);
-  };
-  const candidates = models.getModels().filter(model => selection.enabledModels?.some(pattern => matches(pattern, model)) ?? true);
+  const candidates = models.getModels().filter(model => selection.enabledModels?.some(pattern => patternAllows(pattern, model.provider, model.id)) ?? true);
   const visited = new Set<string>();
   /** The first model of a role's list that `accept` takes. */
   const resolve = (value: string | string[], accept: ReadyModel = () => true): ResolvedProfileModel | undefined => {
@@ -189,7 +184,7 @@ function profileSelectors(settings: InferenceProfile['settings'], models: Models
         visited.delete(alias);
         if (found) return thinking === null ? found : { ...found, thinking };
       } else {
-        const found = candidates.find(model => matches(pattern, model) && accept(model));
+        const found = candidates.find(model => patternAllows(pattern, model.provider, model.id) && accept(model));
         if (found) return { model: found, thinking };
       }
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { formerSettings, patternAllows, upgradedSettings, withFormerEdits } from '../src/inference-profiles.js';
+import { formerSettings, patternAllows, upgradedSettings, withFormerEdits, withOwnModels } from '../src/inference-profiles.js';
 import type { InferenceProfile } from '../src/inference.js';
 
 type Settings = InferenceProfile['settings'];
@@ -52,10 +52,25 @@ describe('a profile stored by a former release', () => {
     expect(upgradedSettings({ enabledModels: ['anthropic*'] }, ['claude-subscription']).enabledModels).toEqual(['anthropic*', 'claude-subscription/*']);
   });
 
+  it('says nothing of a gateway by naming a company, and goes on reaching there what an older list did', () => {
+    expect(allows({ enabledModels: ['openai/*'] }, 'openrouter', 'openai/gpt-5')).toBe(false);
+    const ids = (provider: string) => provider === 'openrouter' ? ['openai/gpt-5', 'qwen/qwen3-coder'] : [];
+    const upgraded = upgradedSettings({ enabledModels: ['openai/gpt-5*'], modelRoles: { default: 'openai/gpt-5:low', fast: 'openai/o3' } }, ['openai', 'openrouter'], ids);
+    expect(upgraded.enabledModels).toEqual(['openai/gpt-5*', 'openrouter/openai/gpt-5*']);
+    expect(upgraded.modelRoles).toEqual({ default: ['openai/gpt-5:low', 'openrouter/openai/gpt-5:low'], fast: 'openai/o3' });
+    expect(allows(upgraded, 'openrouter', 'openai/gpt-5')).toBe(true);
+  });
+
   it('keeps an address of its own for each provider the name covered', () => {
     const gateway = { baseUrl: 'https://gateway.crumbco.example' };
     expect(upgradedSettings({ providers: { models: { anthropic: gateway }, personal: ['openai:api_key'] } }, ['claude-subscription', 'anthropic']).providers).toEqual({ models: { 'claude-subscription': gateway, anthropic: gateway } });
   });
+});
+
+it('puts a person\'s own model before the role\'s, at the role\'s thinking level, and only one the profile allows', () => {
+  const settings: Settings = { enabledModels: ['anthropic/*'], modelRoles: { default: ['anthropic/claude-opus-5-5:high', 'pi/fast'], fast: 'anthropic/claude-haiku-4-5' } };
+  expect(withOwnModels(settings, { default: 'anthropic/claude-sonnet-5', fast: 'openrouter/qwen/qwen3-coder' }).modelRoles)
+    .toEqual({ default: ['anthropic/claude-sonnet-5:high', 'anthropic/claude-opus-5-5:high', 'pi/fast'], fast: 'anthropic/claude-haiku-4-5' });
 });
 
 describe('going back to a former release', () => {

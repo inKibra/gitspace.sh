@@ -380,7 +380,7 @@ describe('Cloud inference credential authority', () => {
     await refusedRefresh();
     expect(await state()).toMatchObject({ signIn: 'HTTP 400, invalid_grant', row: { outUntil: null, outReason: 'The provider refused its sign-in (HTTP 400, invalid_grant)' } });
     expect(await orderedAccounts({ profileId: 'default', provider: 'anthropic', providerName: 'Anthropic', workspaceId: 'workspace', vault: selection(vault) }).catch((error: Error) => error.message))
-      .toBe('No Anthropic account could be used: person@example.com was refused (HTTP 400, invalid_grant). Sign it in again in Inference → Providers.');
+      .toBe('No Anthropic account could be used: person@example.com was refused (HTTP 400, invalid_grant). Sign it in again in Inference → Connections.');
     // Signing the account in again ends the refusal.
     await login();
     expect(await state()).toMatchObject({ signIn: null, row: { outUntil: null, outReason: null } });

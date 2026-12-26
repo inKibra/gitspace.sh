@@ -857,7 +857,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         ensureModels(),
       ]);
       const configured = runtime.settings.search;
-      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Services.');
+      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
       const selector = typeof configured === 'string' ? configured : DEFAULT_SEARCH_SELECTOR;
       const target = parseServiceSelector(selector);
       if (!target) throw new Error(`Invalid search selector: ${selector}`);
@@ -920,7 +920,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         ensureModels(),
       ]);
       const configured = runtime.settings.images;
-      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Services.');
+      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
       const selected = parsed.model ?? (typeof configured === 'string' ? configured : undefined);
       const target = selected === undefined ? null : parseServiceSelector(selected);
       const selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));

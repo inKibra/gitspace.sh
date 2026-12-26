@@ -73,11 +73,11 @@ export function accountName(account: CredentialAccount): string {
 /** What a request says of `refused`, accounts whose sign-in the provider refused: it moved on to `next`. A person's own
  * account is named, not explained: only its owner is told how to sign it in again. */
 export function refusedSignInNote(providerName: string, refused: readonly CredentialAccount[], next: CredentialAccount): string {
-  return `${refused.map(account => account.owner === undefined ? `${providerName} account ${accountName(account)} was refused (${account.signIn}): sign it in again in Inference → Providers.` : `${providerName} account ${accountName(account)} is out: its owner was asked to sign it in again.`).join(' ')} GitSpace moved to ${accountName(next)}.`;
+  return `${refused.map(account => account.owner === undefined ? `${providerName} account ${accountName(account)} was refused (${account.signIn}): sign it in again in Inference → Connections.` : `${providerName} account ${accountName(account)} is out: its owner was asked to sign it in again.`).join(' ')} GitSpace moved to ${accountName(next)}.`;
 }
 /** Why a request has no account left: each of `refused` had its sign-in refused. */
 export function noAccountLeft(providerName: string, refused: readonly CredentialAccount[]): string {
-  return `No ${providerName} account could be used: ${refused.map(account => `${accountName(account)} was refused (${account.signIn})`).join('; ')}. Sign ${refused.length === 1 ? 'it' : 'them'} in again in Inference → Providers.`;
+  return `No ${providerName} account could be used: ${refused.map(account => `${accountName(account)} was refused (${account.signIn})`).join('; ')}. Sign ${refused.length === 1 ? 'it' : 'them'} in again in Inference → Connections.`;
 }
 /** The account that served a conversation's latest request, so a deferred response is fetched with it; `owner` names
  * a person's own account. */

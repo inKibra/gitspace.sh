@@ -3297,10 +3297,12 @@ export const exportAuditContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** `models`: the profile's chat models; `imageModels`: its image models and `decisionModels` its classifier models
- * (both `contextWindow` null; `images`: takes input images). */
+ * (both `contextWindow` null; `images`: takes input images). `byConnection` names a model's provider as profiles do, a
+ * company's subscription apart from its API; without it both are the company's, one row a model, as pages and clients
+ * of the releases before that read them. */
 export const listAvailableModelsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ profileId: wire.string }))
+  .input(wire.object({ profileId: wire.string, byConnection: wire.optional(wire.boolean) }))
   .output(wire.object({ models: wire.array(AvailableModelCodec), imageModels: wire.array(AvailableModelCodec), decisionModels: wire.array(AvailableModelCodec) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();

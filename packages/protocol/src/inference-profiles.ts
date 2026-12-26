@@ -104,10 +104,10 @@ export function withOwnModels(settings: Settings, choices: Readonly<Record<strin
 /** What allows nothing in a former release, where an empty list allows everything. */
 const ALLOWS_NOTHING = 'no-model/allowed';
 const glob = (pattern: string): RegExp => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*')}$`, 'iu');
-/** Whether a pattern of an allowed list is `<provider>/<id>`'s: the whole name, or the model's own. */
+/** Whether a pattern is `<provider>/<id>`'s: the whole name, or, for a pattern with no `/`, the model's own anywhere. A
+ * gateway names models by their makers (`openrouter/openai/gpt-5`), so `openai/*` says nothing of it. */
 export function patternAllows(pattern: string, provider: string, id: string): boolean {
-  const expression = glob(pattern);
-  return expression.test(`${provider}/${id}`) || expression.test(id);
+  return glob(pattern).test(pattern.includes('/') ? `${provider}/${id}` : id);
 }
 const same = (left: RuntimeSettingValue | undefined, right: RuntimeSettingValue | undefined): boolean => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 const strings = (value: RuntimeSettingValue | undefined): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : [];
@@ -127,29 +127,36 @@ const formerName = (selector: string): string => {
   return parts ? `${companyProvider(parts.provider)}${parts.rest}` : selector;
 };
 
+/** The ids a provider's models have, to find what a former release's pattern reached there by a gateway's id. */
+export type ModelIds = (provider: string) => readonly string[];
 /** `connected`: the providers a profile has accounts of, by this release's names. */
 type Upgrade = { providers(company: string): readonly string[]; selectors(value: RuntimeSettingValue | undefined): string[]; patterns(pattern: string): string[] };
-function upgrade(connected: readonly string[]): Upgrade {
+function upgrade(connected: readonly string[], ids: ModelIds): Upgrade {
   const providers = (company: string) => {
     const all = providersNamed(company), held = all.filter(provider => connected.includes(provider));
     return held.length ? held : all;
+  };
+  /** `pattern`, whose name a former release also looked for among the ids of every connected gateway, at each of them. */
+  const atGateways = (pattern: string, provider: string) => {
+    const { selector } = parseModelRoleSelector(pattern), expression = glob(selector);
+    return connected.filter(gateway => gateway !== provider && ids(gateway).some(id => expression.test(id))).map(gateway => `${gateway}/${pattern}`);
   };
   return {
     providers,
     selectors: value => unique(strings(value).flatMap(selector => {
       const parts = named(selector);
-      return parts ? providers(parts.provider).map(provider => `${provider}${parts.rest}`) : [selector];
+      return parts ? [...providers(parts.provider).map(provider => `${provider}${parts.rest}`), ...atGateways(selector, parts.provider)] : [selector];
     })),
     /** A pattern keeps what it allowed: one that reached a company's models by the company's name reaches them by the
      * name of each provider it now is; one that names models only reaches them as before. */
     patterns(pattern) {
       const parts = named(pattern);
-      if (parts && providersNamed(parts.provider.toLowerCase()).length > 1) return providers(parts.provider.toLowerCase()).map(provider => `${provider}${parts.rest}`);
+      if (parts && !parts.provider.includes('*')) return [...providers(parts.provider.toLowerCase()).map(provider => `${provider}${parts.rest}`), ...atGateways(pattern, parts.provider)];
       const star = pattern.indexOf('*');
-      const added = star < 0 ? [] : ['anthropic', 'openai'].flatMap(company => {
+      const added = star < 0 ? [] : unique(['anthropic', 'openai', ...connected.map(companyProvider)]).flatMap(company => {
         const head = pattern.slice(0, star).toLowerCase();
         const reached = glob(pattern).test(`${company}/ `) ? '*' : head !== '' && `${company}/`.startsWith(head) ? pattern.slice(star) : null;
-        return reached === null || head === '' && pattern === '*' ? [] : providers(company).filter(isSubscriptionProvider).map(provider => `${provider}/${reached}`);
+        return reached === null || head === '' && pattern === '*' ? [] : providers(company).map(provider => `${provider}/${reached}`);
       });
       return unique([pattern, ...added]);
     },
@@ -165,9 +172,9 @@ const NAMING_ONE = ['visionFallback', 'search', 'images', 'decisions'];
  * were sent; at both when it is connected to neither. An empty list of models allowed every model of every connected
  * provider, so that is written out: each connected provider whole, and each provider the profile names or defines.
  */
-export function upgradedSettings(former: Settings, connected: readonly string[]): Settings {
+export function upgradedSettings(former: Settings, connected: readonly string[], ids: ModelIds = () => []): Settings {
   const settings = rootSettings(former);
-  const { providers, selectors, patterns } = upgrade(connected);
+  const { providers, selectors, patterns } = upgrade(connected, ids);
   const next: Settings = { ...settings };
   const roles = isRecord(settings.modelRoles) ? settings.modelRoles : {};
   if (settings.modelRoles !== undefined) next.modelRoles = Object.fromEntries(Object.entries(roles).map(([role, value]) => [role, oneOrMore(selectors(value))]));
@@ -232,9 +239,9 @@ export function formerSettings(form: Settings, known: () => readonly string[], l
  * `form` after a former release, or a tab of one, saved `edited` over what it was shown of it (`shown`). What was left
  * as shown keeps all this release says of it; what was changed is taken as `upgradedSettings` would take it.
  */
-export function withFormerEdits(form: Settings, shown: Settings, edited: Settings, connected: readonly string[]): Settings {
+export function withFormerEdits(form: Settings, shown: Settings, edited: Settings, connected: readonly string[], ids: ModelIds = () => []): Settings {
   const before = rootSettings(shown), after = rootSettings(edited), current = rootSettings(form);
-  const taken = upgradedSettings(edited, connected);
+  const taken = upgradedSettings(edited, connected, ids);
   const next: Settings = {};
   for (const path of Object.keys(after)) next[path] = same(before[path], after[path]) ? current[path] ?? taken[path] ?? null : taken[path] ?? null;
   if (isRecord(after.modelRoles)) {
@@ -242,7 +249,7 @@ export function withFormerEdits(form: Settings, shown: Settings, edited: Setting
     next.modelRoles = Object.fromEntries(Object.entries(after.modelRoles).map(([role, value]) => [role, (same(was[role], value) ? now[role] : undefined) ?? new_[role] ?? value]));
   }
   const listed = strings(after.enabledModels), shownList = strings(before.enabledModels), list = strings(current.enabledModels);
-  const { patterns } = upgrade(connected);
+  const { patterns } = upgrade(connected, ids);
   next.enabledModels = same(before.enabledModels, after.enabledModels) ? list
     : listed.length ? unique(listed.flatMap(pattern => shownList.includes(pattern) ? list.filter(kept => formerName(kept) === pattern) : patterns(pattern))).filter(pattern => pattern !== ALLOWS_NOTHING)
     : strings(taken.enabledModels);

@@ -11,7 +11,7 @@ import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, inferenceProfileSch
 import {
   SAME_AS_PROJECT, allowsProvider, formerSettings, personModelInputSchema, personModelSchema, profileCreateInputSchema, profileDefaultInputSchema, profileFormSchema,
   profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, rootSettings, upgradedSettings, withFormerEdits,
-  type PersonModel, type ProfileForm, type TeamInference,
+  type ModelIds, type PersonModel, type ProfileForm, type TeamInference,
 } from '@gitspace/protocol/inference-profiles';
 
 type Settings = InferenceProfile['settings'];
@@ -38,7 +38,7 @@ export function inferenceProfileTables(sql: SqlStorage): void {
 }
 
 export class InferenceProfileStore {
-  constructor(private readonly storage: DurableObjectStorage, private readonly hooks: { changed(): void; knownProviders(): readonly string[] }) {}
+  constructor(private readonly storage: DurableObjectStorage, private readonly hooks: { changed(): void; knownProviders(): readonly string[]; modelIds: ModelIds }) {}
   private get sql(): SqlStorage { return this.storage.sql; }
 
   /** Takes what a former release wrote: profiles it made or edited, projects it assigned, profiles it deleted. Runs as
@@ -53,10 +53,10 @@ export class InferenceProfileStore {
           if (held?.revision === former.revision) continue;
           const connected = credentials ? this.connected(row.profile_id) : [];
           if (held === null) {
-            const settings = upgradedSettings(former.settings, [...new Set([...connected, ...this.permittedPersonal(former.settings)])]);
+            const settings = upgradedSettings(former.settings, [...new Set([...connected, ...this.permittedPersonal(former.settings)])], this.hooks.modelIds);
             this.write(former, { settings, roleNotes: {}, ownModels: true }, { form: settings, former: former.settings });
           } else {
-            const settings = withFormerEdits(held.settings, held.former, former.settings, connected);
+            const settings = withFormerEdits(held.settings, held.former, former.settings, connected, this.hooks.modelIds);
             this.write(former, { settings, roleNotes: held.roleNotes, ownModels: held.ownModels }, { form: settings, former: former.settings });
           }
         } catch (error) {
@@ -194,7 +194,7 @@ export class InferenceProfileStore {
   /** A save by a tab or client of a former release, over the form it was shown. */
   saveFormer(input: { profileId: string; expectedRevision: number; name: string; settings: Settings }): ProfileWrite<void> {
     return this.edit(input.profileId, input.expectedRevision, ({ form, shown }) =>
-      ({ name: input.name, former: input.settings, form: { ...form, settings: withFormerEdits(form.settings, shown, input.settings, this.connected(input.profileId)) } }));
+      ({ name: input.name, former: input.settings, form: { ...form, settings: withFormerEdits(form.settings, shown, input.settings, this.connected(input.profileId), this.hooks.modelIds) } }));
   }
   /** Puts a provider the team just connected on the profile's list, whole, when the list has nothing of it: somebody who
    * may change the list connected it there. */

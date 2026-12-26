@@ -309,7 +309,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     async generateImage(input: { args: z.infer<typeof RuntimeGenerateImageArgumentsSchema>; conversationId: string; signal?: AbortSignal }): Promise<RuntimeToolResult['content']> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
       const configured = admission.profile.settings.images;
-      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Services.');
+      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
       const selected = input.args.model ?? (typeof configured === 'string' ? configured : undefined);
       const target = selected === undefined ? null : parseServiceSelector(selected);
       let selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));
@@ -328,7 +328,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         return [await workersAiImage(env.AI, selector.slice('cloudflare/'.length), input.args, input.signal)];
       } catch (error) {
         if (input.signal?.aborted) throw error;
-        const where = input.args.model === undefined ? 'Change it in Inference → Services.' : 'Name another model, or leave model out to use Inference → Services.';
+        const where = input.args.model === undefined ? 'Change it in Inference → Other models.' : 'Name another model, or leave model out to use the one in Inference → Other models.';
         throw new Error(`Image generation uses ${selector}: ${error instanceof Error ? error.message : String(error)}. ${where}`);
       }
     },
@@ -351,7 +351,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
     async webSearch(input: RuntimeWebSearchInput): Promise<RuntimeWebSearchResult> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
       const configured = admission.profile.settings.search;
-      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Services.');
+      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
       const selector = typeof configured === 'string' ? configured : DEFAULT_SEARCH_SELECTOR;
       const target = parseServiceSelector(selector);
       const limit = input.args.limit ?? DEFAULT_WEB_SEARCH_LIMIT;
@@ -374,7 +374,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
         }
       } catch (error) {
         if (input.signal?.aborted) throw error;
-        throw new Error(`Web search uses ${selector}: ${error instanceof Error ? error.message : String(error)}. Change it in Inference → Services.`);
+        throw new Error(`Web search uses ${selector}: ${error instanceof Error ? error.message : String(error)}. Change it in Inference → Other models.`);
       }
       return { query: input.args.query, provider: selector, answer: found.answer, results: found.results.slice(0, limit).map(result => result.description ? { ...result, description: result.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : result) };
     },
