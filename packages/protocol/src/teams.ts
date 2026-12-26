@@ -580,6 +580,7 @@ export const PROCEDURE_POLICY = {
   'deployment.checkCanonical': view,
   'deployment.backToDefault': source,
   'deployment.launchPublished': source,
+  'deployment.launchRelease': source,
   'deployment.discardLaunch': source,
   'secrets.list': { project: 'secrets.view' },
   'secrets.put': { project: 'secrets.edit' },

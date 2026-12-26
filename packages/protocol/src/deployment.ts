@@ -445,6 +445,8 @@ export const deploymentStatusSchema = z.object({
     machines: z.record(idSchema, z.object({ sha: z.string().nullable(), generation: z.string().nullable() })),
   }),
   releases: z.array(releaseRecordSchema),
+  /** By release: why it can't be launched any more, for those that can't. */
+  refusals: z.record(idSchema, z.string()).optional(),
   machineExecution: z.record(idSchema, machineExecutionStatusSchema).optional(),
   /** The features each current machine last reported (`MACHINE_FEATURES` of its build); a machine that reported none is absent. */
   machineFeatures: z.record(idSchema, z.array(z.string())).optional(),

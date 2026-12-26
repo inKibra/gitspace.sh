@@ -5158,6 +5158,13 @@ export async function launchPublishedRelease(env: Env, userId: string, tag: stri
   await tenantReleases(env, userId).startHeldLaunch(sha, targets);
   return readTenantDeployment(env, userId);
 }
+/** Launches a release the account already holds to `targets`, with no machine. A direct install refuses a Worker or
+ * frontend target (`InstallManagedReleases`). */
+export async function launchHeldRelease(env: Env, userId: string, sha: string, targets: readonly ReleaseTarget[]): Promise<DeploymentStatus> {
+  requireLaunchable(accountHost(env), targets);
+  await tenantReleases(env, userId).startHeldLaunch(sha, [...targets]);
+  return readTenantDeployment(env, userId);
+}
 export async function discardTenantLaunch(env: Env, userId: string, launchId: string): Promise<DeploymentStatus> {
   await tenantReleases(env, userId).discardLaunch(launchId);
   return readTenantDeployment(env, userId);

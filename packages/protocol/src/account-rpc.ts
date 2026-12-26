@@ -142,6 +142,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'deployment.checkCanonical': 'cloud',
   'deployment.backToDefault': 'cloud',
   'deployment.launchPublished': 'cloud',
+  'deployment.launchRelease': 'cloud',
   'deployment.discardLaunch': 'cloud',
   'secrets.list': 'cloud',
   'secrets.put': 'cloud',

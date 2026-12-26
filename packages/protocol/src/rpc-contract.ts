@@ -4500,6 +4500,8 @@ export const ReleaseRecordWireCodec = wire.object({
   /** Worker startup Cloudflare measured at the release's last upload; `startupWarning` is set from 700 ms. */
   startupTimeMs: wire.optional(wire.nullable(wire.number)),
   startupWarning: wire.optional(wire.nullable(wire.string)),
+  /** Why the release can't be launched any more, in words: the team's storage has moved past it. Null when it can. */
+  refusal: wire.optional(wire.nullable(wire.string)),
 });
 /** The account's latest launch, as the building machine (or, for a release it holds, the account) reported it; phases
  * also arrive as `deployment` fact events. */
@@ -4586,6 +4588,17 @@ export const deploymentBackToDefaultContract = gitspaceRpc
 export const deploymentLaunchPublishedContract = gitspaceRpc
   .procedure()
   .input(wire.object({ tag: wire.string }))
+  .output(DeploymentStatusWireCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Launch a release the account holds (`deployment.status.releases`) to `targets`, applied by the account with no
+ * machine: nothing is built. One whose record carries a `refusal` is refused before anything changes. A commit of the
+ * GitSpace project's branch or a published release launched to every target becomes the default once its Worker runs;
+ * anything less is a trial. Returns at once; the outcome is `deployment.status.launch`. A direct install refuses Worker
+ * and frontend targets with `RELEASES_INSTALL_MANAGED`. */
+export const deploymentLaunchReleaseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ sha: wire.string, targets: wire.array(ReleaseTargetWireCodec) }))
   .output(DeploymentStatusWireCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4741,7 +4754,7 @@ export const gitspaceContract = gitspaceRpc.contract({
   team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },
-  deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract },
+  deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract, launchRelease: deploymentLaunchReleaseContract },
   secrets: {
     list: listProjectSecretsContract,
     put: putProjectSecretContract,

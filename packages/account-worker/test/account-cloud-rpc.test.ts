@@ -1183,9 +1183,9 @@ describe('account routing of machine work', () => {
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-c']);
   });
 
-  it('a direct install refuses Back to default and a published launch before anything runs', async () => {
+  it('a direct install refuses Back to default, and a published or held release for more than machines, before anything runs', async () => {
     const fixture = await account(['rpc.read', 'rpc.write', 'deployment.control']);
-    const refused: Array<[string, Record<string, unknown>]> = [['deployment.backToDefault', {}], ['deployment.launchPublished', { tag: 'v1.0.0' }]];
+    const refused: Array<[string, Record<string, unknown>]> = [['deployment.backToDefault', {}], ['deployment.launchPublished', { tag: 'v1.0.0' }], ['deployment.launchRelease', { sha: 'older', targets: ['frontend', 'machine'] }]];
     for (const [path, input] of refused) {
       const response = await worker.fetch(fixture.request(single(path, input)), directInstall);
       expect([path, response.status, await response.json()]).toMatchObject([path, 409, installManaged]);
@@ -2204,6 +2204,15 @@ describe('the account policy by account role', () => {
     return { status: response.status, text: await response.text() };
   };
   const refusal = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message } }) });
+
+  it('lets only an Owner launch a release the team holds', async () => {
+    const mayDeploy: DeviceCapability[] = ['rpc.read', 'rpc.write', 'deployment.control'];
+    const launch = { sha: 'no-such-release', targets: ['frontend'] };
+    for (const [role, name] of [['member', 'Member'], ['admin', 'Admin']] as const) {
+      expect(await call(await person(role, mayDeploy), 'deployment.launchRelease', launch), role).toEqual(refusal(`Your team role (${name}) can't manage source, releases and the GitHub App`));
+    }
+    expect((await call(await account(mayDeploy), 'deployment.launchRelease', launch)).text).toContain('Release no-such-release is not staged');
+  });
 
   it('refuses each account action a role lacks with the role named, before any machine work, and lets Owners and Admins through per the matrix', async () => {
     const owner = await account();

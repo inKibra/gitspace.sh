@@ -21,7 +21,7 @@ import {
   listProjectsContract, listDevicesContract, revokeDeviceContract,
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
-  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentCheckCanonicalContract,
+  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
@@ -31,7 +31,7 @@ import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { readRpcEnvelope, type RpcEnvelope } from '@gitspace/protocol/rpc-envelope';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
+import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchHeldRelease, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
 import { INSTALL_UPGRADES_SENTENCE, RELEASES_INSTALL_MANAGED, releaseTargetSchema, type DeploymentStatus, type ReleaseTarget } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { accountHost, installManaged } from './host.js';
@@ -365,7 +365,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
     desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, machineFeatures: status.machineFeatures, launch: status.launch, canonical: status.canonical, upgrades: status.upgrades,
-    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
+    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning, refusal: status.refusals?.[sha] ?? null })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
     try { return ok(deploymentView(await readTenantDeployment(env, userId))); }
@@ -386,6 +386,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const deploymentLaunchPublished = server.implement(deploymentLaunchPublishedContract).handler(async ({ input, errors }) => {
     try { return ok(deploymentView(await launchPublishedRelease(env, userId, input.tag))); }
     catch (error) { return err(errors.OperationFailed({ operation: `launch GitSpace ${input.tag}`, message: message(error) })); }
+  });
+  const deploymentLaunchRelease = server.implement(deploymentLaunchReleaseContract).handler(async ({ input, errors }) => {
+    try { return ok(deploymentView(await launchHeldRelease(env, userId, input.sha, input.targets))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'launch a release', message: message(error) })); }
   });
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
@@ -651,7 +655,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
-    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished },
+    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
     personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite),
@@ -844,7 +848,7 @@ function installLaunchRefusal(env: Env, items: readonly { path: string; input: u
   const host = accountHost(env);
   for (const { path, input } of items) {
     const targets = path === 'deployment.backToDefault' || path === 'deployment.launchPublished' ? ALL_TARGETS
-      : path === 'deployment.launch' ? launchTargetsSchema.safeParse(input).data?.targets : undefined;
+      : path === 'deployment.launch' || path === 'deployment.launchRelease' ? launchTargetsSchema.safeParse(input).data?.targets : undefined;
     if (targets && installManaged(host, targets)) return { code: RELEASES_INSTALL_MANAGED, message: INSTALL_UPGRADES_SENTENCE };
   }
   return null;

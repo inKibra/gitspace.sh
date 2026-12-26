@@ -300,6 +300,7 @@ export const PROCEDURE_AUDIT = {
   'deployment.discardLaunch': resource,
   'deployment.backToDefault': resource,
   'deployment.launchPublished': resource,
+  'deployment.launchRelease': resource,
   'secrets.list': null,
   'secrets.put': resource,
   'secrets.delete': resource,

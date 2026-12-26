@@ -332,7 +332,7 @@ Every change here appends a row to the vault's account audit table. Account-scop
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
 | `deployment.status` | `rpc.read` | T | - | - | F | Tool | Read saved state or metadata. Secrets/private keys must not enter outputs; status is not a live probe unless explicitly documented. |
-| `deployment.launch`<br>`deployment.backToDefault`<br>`deployment.launchPublished` | `deployment.control` | F | T | F | F | Tool | Launches running GitSpace release targets. `launch` builds on exactly the named online enrolled machine (`machineId`), with no available-machine fallback; resume a paused build cache first. `backToDefault` and `launchPublished` (by tag, from the channel) run in the account with no machine. Preserve launch IDs and the target set. Accepted is not activated. |
+| `deployment.launch`<br>`deployment.backToDefault`<br>`deployment.launchPublished`<br>`deployment.launchRelease` | `deployment.control` | F | T | F | F | Tool | Launches running GitSpace release targets. `launch` builds on exactly the named online enrolled machine (`machineId`), with no available-machine fallback; resume a paused build cache first. `backToDefault`, `launchPublished` (by tag, from the channel) and `launchRelease` (one the account holds, by sha, to the chosen targets) run in the account with no machine. A release whose record carries a `refusal` is refused before anything changes. Preserve launch IDs and the target set. Accepted is not activated. |
 
 ### secrets
 

@@ -226,6 +226,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": true
   },
+  "deployment.launchRelease": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "incidents.record": {
     "readOnlyHint": false,
     "destructiveHint": false,
