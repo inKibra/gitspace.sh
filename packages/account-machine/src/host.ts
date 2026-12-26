@@ -9,6 +9,7 @@ import { sampleMachineTelemetry } from './machine-telemetry.js';
 import { hostCommandSandboxReport, reportedMachineFeatures } from './command-sandbox.js';
 import { acquireMachineLock, alive, atomicJson, readJson, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
+import { machineSecret, takeMachineSecrets } from './machine-secrets.js';
 
 function requiredEnvironment(name: string): string {
   const value = process.env[name];
@@ -16,6 +17,8 @@ function requiredEnvironment(name: string): string {
   return value;
 }
 
+takeMachineSecrets();
+const signingPrivateKey = machineSecret('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY');
 const environmentRoot = requiredEnvironment('GITSPACE_ENVIRONMENT_ROOT');
 const bundleRoot = process.env.GITSPACE_BUNDLE_ROOT ?? import.meta.dir;
 await mkdir(environmentRoot, { recursive: true });
@@ -39,9 +42,9 @@ const releaseLock = acquireMachineLock(environmentRoot, 'host');
 // Retired: the artifact cache of envelope-era releases held ciphertext (`sealed`) and its plaintext twin (`plain`).
 // Tenant objects now travel as verified plaintext and no machine code reads this directory.
 await rm(join(environmentRoot, 'cache'), { recursive: true, force: true });
-process.env.GITSPACE_CONTROL_TOKEN ??=
-  (await readJson<{ token: string }>(join(environmentRoot, 'host-control.json')))?.token ?? crypto.randomUUID();
-await atomicJson(join(environmentRoot, 'host-control.json'), { token: process.env.GITSPACE_CONTROL_TOKEN });
+const controlToken = machineSecret('GITSPACE_CONTROL_TOKEN')
+  ?? (await readJson<{ token: string }>(join(environmentRoot, 'host-control.json')))?.token ?? crypto.randomUUID();
+await atomicJson(join(environmentRoot, 'host-control.json'), { token: controlToken });
 process.env.GITSPACE_HOST_PID = String(process.pid);
 process.env.GITSPACE_HOST_HASH = selection.hash;
 const previousMachine = await readJson<{ pid: number; hostPid: number; url: string }>(
@@ -51,7 +54,7 @@ if (previousMachine && alive(previousMachine.pid)) {
   if (alive(previousMachine.hostPid)) throw new Error('Another host still owns the running machine');
   const retired = await fetch(`${previousMachine.url}/__control/retire`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.GITSPACE_CONTROL_TOKEN}` },
+    headers: { authorization: `Bearer ${controlToken}` },
     signal: AbortSignal.timeout(30_000),
   });
   if (!retired.ok || ((await retired.json()) as { stopMode?: string }).stopMode !== 'replace')
@@ -82,7 +85,7 @@ const environment = new ReplacementEnvironment({
   rpcHost: process.env.GITSPACE_HOST_RPC_HOST,
   webPort: Number(process.env.GITSPACE_HOST_WEB_PORT),
   machineId: requiredEnvironment('GITSPACE_MACHINE_ID'),
-  controlToken: process.env.GITSPACE_CONTROL_TOKEN,
+  controlToken,
   // The host holds the relay connection; the running generation observes terminals.
   liveNotices: (notices) => { for (const notice of notices) relay?.liveNotice(notice); },
 });
@@ -130,15 +133,13 @@ relay = relayUrl
       machineGrant: signedCredentialAuthorityGrantSchema.parse(
         JSON.parse(requiredEnvironment('GITSPACE_MACHINE_GRANT')),
       ),
-      signingPrivateKey: Uint8Array.from(
-        Buffer.from(requiredEnvironment('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY'), 'base64'),
-      ),
+      signingPrivateKey: Uint8Array.from(Buffer.from(signingPrivateKey ?? requiredEnvironment('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY'), 'base64')),
       localOrigin: `http://${environment.options.rpcHost}:${environment.options.rpcPort}`,
       // The running generation fetches what each notice names; one that misses a notice catches up when it starts.
       onNotice: async (notices) => {
         const response = await fetch(`http://${environment.options.rpcHost}:${environment.options.rpcPort}/__control/notice`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${process.env.GITSPACE_CONTROL_TOKEN}`, 'content-type': 'application/json' },
+          headers: { authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
           body: JSON.stringify({ notices }),
           signal: AbortSignal.timeout(10_000),
         });
@@ -147,7 +148,7 @@ relay = relayUrl
       onUnwatched: (notice) => {
         void fetch(`http://${environment.options.rpcHost}:${environment.options.rpcPort}/__control/live-unwatched`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${process.env.GITSPACE_CONTROL_TOKEN}`, 'content-type': 'application/json' },
+          headers: { authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
           body: JSON.stringify(notice),
           signal: AbortSignal.timeout(10_000),
         }).then((response) => { if (!response.ok) throw new Error(`Live unwatched delivery answered ${response.status}`); })

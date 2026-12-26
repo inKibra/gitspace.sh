@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { artifactsPushRefusal, smallerArtifactsPush } from '@gitspace/protocol-workspace';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
-import { checkoutGitCommand } from '@gitspace/supervisor';
+import { checkoutGitCommand, ContainedFiles, gitScratchRoot } from '@gitspace/supervisor';
 import { gitCommandName, hardenedGitEnvironment } from './git-hardening.js';
+import { gitFolderFile, removeScratch, whenNoFile } from './checkout-files.js';
 
 /** `workspaceId`: the workspace whose repository it is, sent for a name that does not say (an extra repository's
  * `repo-<digest>`); the account leases such a name only with its workspace. */
@@ -73,9 +73,9 @@ export class ArtifactsRefDivergedError extends ArtifactsGitError {
   }
 }
 
-async function git(repositoryPath: string, args: string[], environment: Record<string, string> = {}, watch: ArtifactsWatch & { input?: string } = {}): Promise<string> {
+async function git(repositoryPath: string, args: string[], environment: Record<string, string> = {}, watch: ArtifactsWatch & { input?: string; apart?: boolean } = {}): Promise<string> {
   watch.signal?.throwIfAborted();
-  const command = await checkoutGitCommand(repositoryPath, args, hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_NO_REPLACE_OBJECTS: '1' }));
+  const command = await checkoutGitCommand(repositoryPath, args, hardenedGitEnvironment({ ...Bun.env, ...environment, GIT_NO_REPLACE_OBJECTS: '1' }), { apart: watch.apart });
   watch.signal?.throwIfAborted();
   const child = Bun.spawn(command.argv, { cwd: repositoryPath, env: command.env, stdin: watch.input === undefined ? 'ignore' : new Blob([watch.input]), stdout: 'pipe', stderr: 'pipe' });
   const kill = () => child.kill();
@@ -111,25 +111,41 @@ async function git(repositoryPath: string, args: string[], environment: Record<s
 
 const MAX_BLOB_BYTES = 32_000_000;
 
-/** The commits a shallow file names; none when there is no such file. */
-async function shallowCommits(file: string): Promise<string[]> {
-  return existsSync(file) ? (await readFile(file, 'utf8')).split('\n').filter(Boolean) : [];
+/** The commits a shallow file names; none when there is no such file. A workspace can write it, so a line that is no
+ * commit, which git would repeat in its answer, is left out. */
+async function shallowCommits(files: ContainedFiles, path: string): Promise<string[]> {
+  return (await files.readText(path).catch(whenNoFile) ?? '').split('\n').filter(line => /^[0-9a-f]{40}$/u.test(line));
 }
 
 /** The checkout's own shallow boundaries: commits whose parents it does not hold. */
 async function checkoutBoundaries(repositoryPath: string): Promise<string[]> {
-  return shallowCommits(await git(repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow']));
+  const { files, path } = await gitFolderFile(repositoryPath, 'shallow');
+  return shallowCommits(files, path);
+}
+
+/** Git with a lease that may write, on the objects of the checkout at `repositoryPath`. It runs in an empty repository
+ * of its own that borrows them and in a boundary of its own, so nothing a workspace configures in its checkout (another
+ * address, a proxy, a program to run) reads the token. `args` name commits by id: the checkout's refs are not there. */
+async function leasedGit(repositoryPath: string, args: string[], environment: Record<string, string>, watch: ArtifactsWatch): Promise<string> {
+  const objects = await git(repositoryPath, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], {}, { signal: watch.signal });
+  const boundaries = environment.GIT_SHALLOW_FILE === undefined ? await checkoutBoundaries(repositoryPath) : [];
+  const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-lease-'));
+  try {
+    await Promise.all([mkdir(join(directory, 'refs')), mkdir(join(directory, 'objects')), writeFile(join(directory, 'HEAD'), 'ref: refs/heads/none\n'), writeFile(join(directory, 'config'), '[core]\n\trepositoryformatversion = 0\n\tbare = true\n')]);
+    if (boundaries.length) await writeFile(join(directory, 'shallow'), boundaries.map(commit => `${commit}\n`).join(''));
+    return await git(directory, args, { ...environment, GIT_DIR: directory, GIT_OBJECT_DIRECTORY: objects }, { ...watch, apart: true });
+  } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
 /** Runs `run` with `boundary` and `held` as the only shallow commits, so nothing older than them is ever read or
  * pushed. The push sends none of `held`: the remote holds them, or they lie below `boundary`. */
 async function withShallowBoundary<T>(boundary: string | null, held: string[], run: (environment: Record<string, string>) => Promise<T>): Promise<T> {
   if (boundary === null) return run({});
-  const directory = await mkdtemp(join(tmpdir(), 'gitspace-push-'));
+  const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-push-'));
   try {
     await writeFile(join(directory, 'shallow'), [...new Set([boundary, ...held])].map(commit => `${commit}\n`).join(''));
     return await run({ GIT_SHALLOW_FILE: join(directory, 'shallow') });
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally { await removeScratch(directory); }
 }
 
 /** Every current layer of `commit` (the commits down to and including `head`) must fit Artifacts' 32 MB file
@@ -170,7 +186,7 @@ const WHOLE_OBJECTS = ['-c', 'pack.window=0', '-c', 'pack.depth=0', '-c', 'pack.
 /** The commits `remote` holds without their parents. Artifacts advertises none, but a fetch reports those of the
  * history it sends; it refuses a commits-only (filtered) fetch with HTTP 400, so this downloads the tips' trees. */
 async function remoteShallowBoundaries(input: ArtifactsPush): Promise<string[]> {
-  const directory = await mkdtemp(join(tmpdir(), 'gitspace-boundaries-'));
+  const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-boundaries-'));
   try {
     await git(directory, ['init', '--quiet', '--bare']);
     input.watch.progress?.('Reading the shallow boundaries of the GitSpace repository');
@@ -183,8 +199,9 @@ async function remoteShallowBoundaries(input: ArtifactsPush): Promise<string[]> 
 /** A lease's remote and the git environment carrying its token. */
 type PushLease = Pick<RepositoryLease, 'remote' | 'environment'>;
 
-/** One push to Artifacts: `refspec` from the checkout at `repositoryPath`, with the publication's shallow boundaries
- * (`shallow`) as git environment. `update` says whether the push may move a ref the remote holds: only forward
+/** One push to Artifacts: `refspec`, naming its source by commit id, from the checkout at `repositoryPath`, with the
+ * publication's shallow boundaries (`shallow`) as git environment. `update` says whether the push may move a ref the
+ * remote holds: only forward
  * (`fast-forward`), to anything (`force`), or only while it still names `from`. `also` are refspecs creating refs that
  * go in the same push, naming commits the remote holds. `lease` runs one git invocation against the remote with a write
  * lease current for it, renewing a lease the remote refuses and running it once more; `watch` (its own when given to
@@ -220,18 +237,18 @@ async function pushPack(input: ArtifactsPush): Promise<void> {
   const ref = input.refspec.slice(input.refspec.lastIndexOf(':') + 1);
   const update = input.update === 'fast-forward' ? [] : input.update === 'force' ? ['--force'] : [`--force-with-lease=${ref}:${input.update.from}`];
   input.watch.progress?.(`Pushing ${input.refspec} to GitSpace in one push`);
-  try { await input.lease(lease => git(input.repositoryPath, [...PUSH, ...input.watch.progress ? ['--progress'] : [], ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, ...input.shallow, GIT_LFS_SKIP_PUSH: '1' }, input.watch)); }
+  try { await input.lease(lease => leasedGit(input.repositoryPath, [...PUSH, ...input.watch.progress ? ['--progress'] : [], ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, ...input.shallow, GIT_LFS_SKIP_PUSH: '1' }, input.watch)); }
   catch (error) {
     if (!(error instanceof ArtifactsGitError) || artifactsPushRefusal(error.message) !== 'pack') throw error;
     // The push's own boundaries: the ones publication set, or the checkout's.
-    const own = input.shallow.GIT_SHALLOW_FILE === undefined ? await checkoutBoundaries(input.repositoryPath) : await shallowCommits(input.shallow.GIT_SHALLOW_FILE);
+    const own = input.shallow.GIT_SHALLOW_FILE === undefined ? await checkoutBoundaries(input.repositoryPath) : await shallowCommits(new ContainedFiles(dirname(input.shallow.GIT_SHALLOW_FILE)), 'shallow');
     // A remote whose tips cannot be fetched (it answers HTTP 500 for a missing object) gets the whole-object push alone.
     const remote = await remoteShallowBoundaries(input).catch(() => []);
-    const directory = await mkdtemp(join(tmpdir(), 'gitspace-push-'));
+    const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-push-'));
     try {
       await writeFile(join(directory, 'shallow'), [...new Set([...own, ...remote])].map(commit => `${commit}\n`).join(''));
       input.watch.progress?.(`GitSpace refused the pack for ${input.refspec} (${error.message.split('\n').map(line => line.trim()).filter(Boolean).at(-1)?.slice(0, 200)}); pushing it again as whole objects`);
-      await input.lease(lease => git(input.repositoryPath, [...WHOLE_OBJECTS, ...PUSH, ...input.watch.progress ? ['--progress'] : [], '--no-thin', ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, GIT_SHALLOW_FILE: join(directory, 'shallow'), GIT_LFS_SKIP_PUSH: '1' }, input.watch));
+      await input.lease(lease => leasedGit(input.repositoryPath, [...WHOLE_OBJECTS, ...PUSH, ...input.watch.progress ? ['--progress'] : [], '--no-thin', ...update, lease.remote, input.refspec, ...input.also ?? []], { ...lease.environment, GIT_SHALLOW_FILE: join(directory, 'shallow'), GIT_LFS_SKIP_PUSH: '1' }, input.watch));
     } finally { await rm(directory, { recursive: true, force: true }); }
   }
 }
@@ -248,7 +265,7 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
   const source = input.refspec.slice(input.refspec.startsWith('+') ? 1 : 0, input.refspec.lastIndexOf(':'));
   const commit = (await git(input.repositoryPath, ['rev-parse', '--verify', `${source}^{commit}`])).trim();
   input.watch.progress?.('Reading what the GitSpace repository holds, to push in steps');
-  const advertised = (await input.lease(lease => git(input.repositoryPath, ['ls-remote', lease.remote], lease.environment, { signal: input.watch.signal }))).split('\n')
+  const advertised = (await input.lease(lease => leasedGit(input.repositoryPath, ['ls-remote', lease.remote], lease.environment, { signal: input.watch.signal }))).split('\n')
     .map(line => line.split('\t'));
   const held = advertised.map(([oid]) => oid ?? '').filter(oid => /^[0-9a-f]{40}$/u.test(oid));
   // Staging refs publications cut short left here are deleted with this one's, so a repository written in steps keeps none.
@@ -295,7 +312,7 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
     // objects, so it sends no shallow boundaries either (`DELETE_SHALLOW`).
     const cleanup = { signal: AbortSignal.timeout(STAGING_CLEANUP_MS) };
     const deleted = [...abandoned, ...refs];
-    if (deleted.length) await input.lease(lease => git(input.repositoryPath, [...PUSH, lease.remote, ...deleted.map(ref => `:${ref}`)], { ...lease.environment, ...DELETE_SHALLOW }, cleanup), cleanup).catch(() => undefined);
+    if (deleted.length) await input.lease(lease => leasedGit(input.repositoryPath, [...PUSH, lease.remote, ...deleted.map(ref => `:${ref}`)], { ...lease.environment, ...DELETE_SHALLOW }, cleanup), cleanup).catch(() => undefined);
   }
 }
 
@@ -528,11 +545,11 @@ export class ArtifactsGitRemote {
   async clearStaging(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string; watch?: ArtifactsWatch }): Promise<number> {
     const watch = input.watch ?? {};
     const auth = await this.auth(input.binding, 'write', watch);
-    const staging = (await this.transfer(input.binding, git(input.repositoryPath, ['ls-remote', '--refs', auth.remote, 'refs/gitspace/staging/*'], auth.environment, { signal: watch.signal })))
+    const staging = (await this.transfer(input.binding, leasedGit(input.repositoryPath, ['ls-remote', '--refs', auth.remote, 'refs/gitspace/staging/*'], auth.environment, { signal: watch.signal })))
       .split('\n').map(line => line.split('\t')[1] ?? '').filter(abandonedStaging(Date.now()));
     if (!staging.length) return 0;
     watch.progress?.(`Deleting ${staging.length} staging refs cut-short publications left in ${input.binding.repository}`);
-    await this.transfer(input.binding, git(input.repositoryPath, [...PUSH, auth.remote, ...staging.map(ref => `:${ref}`)], { ...auth.environment, ...DELETE_SHALLOW }, { signal: watch.signal }));
+    await this.transfer(input.binding, leasedGit(input.repositoryPath, [...PUSH, auth.remote, ...staging.map(ref => `:${ref}`)], { ...auth.environment, ...DELETE_SHALLOW }, { signal: watch.signal }));
     return staging.length;
   }
 
@@ -544,9 +561,9 @@ export class ArtifactsGitRemote {
   /** The remote's refs (those matching `pattern` when given) and their commits. Asks with read credentials first: even
    * those may create the remote repository. ls-remote patterns match ref suffixes, so callers look up exact names. */
   private async remoteRefs(input: { binding: ArtifactsRepositoryBinding; repositoryPath: string }, pattern: string | undefined, watch: ArtifactsWatch): Promise<Map<string, string>> {
-    const probe = await this.auth(input.binding, 'read', watch);
+    const probe = await this.auth(input.binding, 'any', watch);
     watch.progress?.(`Reading the refs of ${input.binding.repository}`);
-    const advertised = await this.transfer(input.binding, git(input.repositoryPath, ['ls-remote', '--refs', probe.remote, ...pattern === undefined ? [] : [pattern]], probe.environment, { signal: watch.signal }));
+    const advertised = await this.transfer(input.binding, leasedGit(input.repositoryPath, ['ls-remote', '--refs', probe.remote, ...pattern === undefined ? [] : [pattern]], probe.environment, { signal: watch.signal }));
     return new Map(advertised.split('\n').filter(Boolean).map(line => {
       const [commit = '', name = ''] = line.split('\t');
       return [name, commit];
@@ -596,15 +613,17 @@ export class ArtifactsGitRemote {
     if (!ref.startsWith('refs/gitspace/') || ref.includes('..') || !/^[A-Za-z0-9._/-]+$/u.test(ref)) throw new ArtifactsGitError('checkpoint', 'Invalid private checkpoint ref');
   }
 
-  /** A lease is reused until `headroomMs` (a minute unless given) before it expires, and a write lease also serves
-   * reads: every lease costs the cloud a workspace wake-up, and sync runs git several times a minute. A request the
-   * account does not answer within `leaseTimeoutMs` fails, and `watch` hears that one is being asked for. */
-  private async auth(binding: ArtifactsRepositoryBinding, scope: 'read' | 'write', watch: ArtifactsWatch = {}, headroomMs = LEASE_RENEWAL_MS): Promise<RepositoryLease> {
+  /** A lease is reused until `headroomMs` (a minute unless given) before it expires: every lease costs the cloud a
+   * workspace wake-up, and sync runs git several times a minute. `read` answers with a read lease and nothing more, for
+   * git that follows a checkout's own configuration; `any` with the write lease when one is held. A request the account
+   * does not answer within `leaseTimeoutMs` fails, and `watch` hears that one is being asked for. */
+  private async auth(binding: ArtifactsRepositoryBinding, asked: 'read' | 'write' | 'any', watch: ArtifactsWatch = {}, headroomMs = LEASE_RENEWAL_MS): Promise<RepositoryLease> {
     const key = JSON.stringify([binding.projectId, binding.repository]);
     const held = this.leases.get(key);
     const now = Date.now();
-    if (held?.write && held.write.expiresAt - now > headroomMs) return held.write;
-    if (scope === 'read' && held?.read && held.read.expiresAt - now > headroomMs) return held.read;
+    if (asked !== 'read' && held?.write && held.write.expiresAt - now > headroomMs) return held.write;
+    if (asked !== 'write' && held?.read && held.read.expiresAt - now > headroomMs) return held.read;
+    const scope = asked === 'write' ? 'write' : 'read';
     const timeoutMs = this.options.leaseTimeoutMs ?? LEASE_REQUEST_MS;
     watch.progress?.(`Requesting a ${scope} lease on ${binding.repository} from the account`);
     const deadline = AbortSignal.timeout(timeoutMs);

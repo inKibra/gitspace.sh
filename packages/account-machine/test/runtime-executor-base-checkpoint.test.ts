@@ -13,9 +13,10 @@ import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { createGitIntermediateCheckpoint, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { createMachineExecutor, type MachineExecutorRuntime } from '../src/runtime-executor.js';
 import { ManualWorktreeClock } from './git-worktree-clock.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 
 const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => { restoreGitConfiguration(); for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function git(cwd: string, ...args: string[]) {
   const child = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -162,6 +163,7 @@ test('a clean checkout admitted at the checkpoint the cloud wrote for its base b
   await mkdir(checkout, { recursive: true });
   await git(checkout, 'init', '-b', 'main');
   await git(checkout, 'config', `url.file://${repository}.insteadOf`, REMOTE);
+  redirectArtifacts(`file://${repository}`, REMOTE);
   await git(checkout, 'fetch', '--depth', '1', REMOTE, older);
   await git(checkout, 'checkout', '-B', 'main', older);
   const { published, announced, state, failure } = await attach(root, cloud);
@@ -178,6 +180,7 @@ test('a checkout left attaching with an unconfirmed capture of nothing new attac
   const synced = await commit(repository, 'synced\n', 'synced');
   await git(root, 'clone', '--quiet', repository, checkout);
   await git(checkout, 'config', `url.file://${repository}.insteadOf`, REMOTE);
+  redirectArtifacts(`file://${repository}`, REMOTE);
   // The capture taken right after the checkout was admitted at the cloud's version: the same files, listed with their
   // LFS objects (none).
   const unconfirmed = await createGitIntermediateCheckpoint({ repositoryPath: checkout, spaceId: 'workspace', revision: 2, checkpointRef: 'refs/gitspace/spaces/cache-proof/snapshot' });

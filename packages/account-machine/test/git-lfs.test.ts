@@ -8,10 +8,11 @@ import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, appl
 import { checkoutGitLfs, gitLfsPointerFiles, hydrateGitLfs, restoredGitLfsPaths } from '../src/git-lfs.js';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { committedLfsInventory } from '../src/git-lfs-inventory.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 const fetchImplementation = (implementation: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) => Object.assign(implementation, { preconnect: fetch.preconnect });
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { restoreGitConfiguration(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function git(root: string, ...args: string[]) {
   const result = Bun.spawnSync(['git', ...args], { cwd: root, env: { ...Bun.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@test.invalid', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@test.invalid' } });
   if (result.exitCode) throw new Error(result.stderr.toString());
@@ -179,7 +180,7 @@ it('does not interpret working attributes as authority for an ordinary file', as
 it('publishes only private Git refs without invoking snapshot LFS or pre-push origin uploads', async () => {
   const f = fixture(); const checkpoint = await f.capture(1);
   const remote = join(f.root, 'artifacts.git'); git(f.root, 'init', '--bare', remote); git(remote, 'config', 'receive.shallowUpdate', 'true');
-  git(f.root, 'config', `url.${remote}.insteadOf`, 'https://artifacts.invalid/repository');
+  redirectArtifacts(remote);
   const marker = join(f.root, 'hook-ran');
   const hook = join(f.root, '.git/hooks/pre-push');
   writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`); chmodSync(hook, 0o755);
@@ -310,7 +311,7 @@ it('reuses durable inventory at unchanged HEAD and scans only added history unti
   commands.length = 0;
   expect([...(await committedLfsInventory(f.root, head, run, scan)).values()]).toEqual([f.base.object]);
   expect(walks).toEqual([[head]]);
-  expect(commands).toEqual([['rev-parse', '--git-path', 'gitspace-lfs-inventory.json']]);
+  expect(commands).toEqual([]);
   git(f.root, 'commit', '--allow-empty', '-m', 'new');
   const next = git(f.root, 'rev-parse', 'HEAD');
   await committedLfsInventory(f.root, next, run, scan);

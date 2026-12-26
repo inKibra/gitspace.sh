@@ -1,17 +1,19 @@
-import { connect } from 'node:net';
 import type { ProtectedTerminalEvent } from '@gitspace/protocol';
+import type { ContainedFiles } from '@gitspace/supervisor';
 
 export const PROTECTED_LIFECYCLE_SOCKET = 'GITSPACE_PROTECTED_LIFECYCLE_SOCKET';
+/** The socket a protected terminal's runner makes in its folder, which the workspace's programs can write too. */
+export const PROTECTED_LIFECYCLE_SOCKET_FILE = 'live.sock';
 const MAX_FRAME_BYTES = 256 * 1024;
 
 /** A fresh connection has no cursor and receives only bytes produced after attach. */
-export async function* protectedLifecycleLive(path: string, signal: AbortSignal): AsyncGenerator<ProtectedTerminalEvent> {
+export async function* protectedLifecycleLive(folder: ContainedFiles, signal: AbortSignal): AsyncGenerator<ProtectedTerminalEvent> {
   if (signal.aborted) return;
-  const socket = connect(path);
+  const socket = await folder.connect(PROTECTED_LIFECYCLE_SOCKET_FILE);
   socket.setEncoding('utf8');
   const abort = () => socket.destroy();
   signal.addEventListener('abort', abort, { once: true });
-  socket.on('connect', () => socket.write('{"op":"live"}\n'));
+  if (signal.aborted) abort(); else socket.write('{"op":"live"}\n');
   let pending = '';
   let completed = false;
   try {
@@ -38,25 +40,25 @@ export async function* protectedLifecycleLive(path: string, signal: AbortSignal)
   }
 }
 
-export async function sendProtectedLifecycleInput(path: string, data: string): Promise<void> {
+export async function sendProtectedLifecycleInput(folder: ContainedFiles, data: string): Promise<void> {
   if (Buffer.byteLength(data) > 16_384) throw new Error('Protected terminal input exceeds its bound');
   const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const socket = connect(path);
-    let response = '';
-    const finish = (error?: Error) => { socket.destroy(); error ? reject(error) : resolve(); };
-    socket.setTimeout(5_000, () => finish(new Error('Protected terminal did not acknowledge input')));
-    socket.on('error', reject);
-    socket.on('connect', () => socket.write(`${JSON.stringify({ op: 'input', data })}\n`));
-    socket.on('data', (bytes) => {
-      response += bytes.toString('utf8');
-      if (response.length > 1024) return finish(new Error('Invalid protected terminal response'));
-      if (!response.includes('\n')) return;
-      try {
-        const frame = JSON.parse(response.trim()) as { ok?: boolean };
-        finish(frame.ok ? undefined : new Error('Protected terminal is not accepting input'));
-      } catch { finish(new Error('Invalid protected terminal response')); }
-    });
-    socket.on('end', () => finish(new Error('Protected terminal closed before acknowledging input')));
+  const socket = await folder.connect(PROTECTED_LIFECYCLE_SOCKET_FILE);
+  let response = '';
+  const finish = (error?: Error) => { socket.destroy(); error ? reject(error) : resolve(); };
+  socket.setTimeout(5_000, () => finish(new Error('Protected terminal did not acknowledge input')));
+  socket.on('error', reject);
+  socket.on('data', (bytes) => {
+    response += bytes.toString('utf8');
+    if (response.length > 1024) return finish(new Error('Invalid protected terminal response'));
+    if (!response.includes('\n')) return;
+    try {
+      const frame = JSON.parse(response.trim()) as { ok?: boolean };
+      finish(frame.ok ? undefined : new Error('Protected terminal is not accepting input'));
+    } catch { finish(new Error('Invalid protected terminal response')); }
+  });
+  socket.on('end', () => finish(new Error('Protected terminal closed before acknowledging input')));
+  socket.write(`${JSON.stringify({ op: 'input', data })}\n`);
   await promise;
 }
 

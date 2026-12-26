@@ -51,8 +51,8 @@ test('no absolute path outside /tmp, and no /tmp symlink leading out of it, reac
   await symlink(outside, join(work, 'escape'));
   await expect(run(checkout, 'read', { path: join(homedir(), '.bashrc') })).rejects.toThrow('Absolute paths must be inside /tmp');
   await expect(run(checkout, 'write', { path: '/tmp/../etc/gitspace-escape', content: 'x' })).rejects.toThrow('Absolute paths must be inside /tmp');
-  await expect(run(checkout, 'write', { path: join(work, 'escape', 'planted.txt'), content: 'x' })).rejects.toThrow('Symlink leaves authorized /tmp');
-  await expect(run(checkout, 'write', { path: '../outside.txt', content: 'x' })).rejects.toThrow('Path leaves authorized checkout');
+  await expect(run(checkout, 'write', { path: join(work, 'escape', 'planted.txt'), content: 'x' })).rejects.toThrow('leads outside /tmp');
+  await expect(run(checkout, 'write', { path: '../outside.txt', content: 'x' })).rejects.toThrow('../outside.txt leads outside');
   await expect(run(checkout, 'bash', { command: 'pwd', cwd: outside })).rejects.toThrow('Absolute paths must be inside /tmp');
   await expect(readFile(join(outside, 'planted.txt'), 'utf8')).rejects.toThrow();
 });

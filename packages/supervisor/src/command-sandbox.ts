@@ -7,13 +7,14 @@
 // socket files where the system blocks those (`partial`). macOS: Seatbelt. Elsewhere, and on a kernel without them,
 // there is no boundary (`none`) and commands run as the machine's user.
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, existsSync } from 'node:fs';
-import { access, lstat, mkdir, readdir, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
+import { constants, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { access, lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { LAUNCHER_BINARIES } from './launcher-binaries.js';
+import { ContainedFiles } from './contained-files.js';
 import { seatbeltProfile } from './seatbelt.js';
 
 /** What this computer can apply. */
@@ -25,11 +26,13 @@ export const SandboxMeasurementSchema = z.object({
   /** Whether connections can be checked one by one (seccomp user notification). */
   sockets: z.boolean(),
   seatbelt: z.boolean(),
+  /** macOS: its own check found something beyond the boundary to see, though no file's content, login or key. */
+  gaps: z.boolean().optional(),
 });
 export type SandboxMeasurement = z.infer<typeof SandboxMeasurementSchema>;
 
-/** `full`: the whole boundary. `partial`: files, memory and socket files, but not other programs' names, terminals and shared memory. `none`:
- * this computer can apply no boundary. */
+/** `full`: the whole boundary. `partial`: files, logins, keys and socket files, but something of other programs shows
+ * (their names, terminals, shared memory or file names). `none`: this computer can apply no boundary. */
 export type SandboxLevel = 'full' | 'partial' | 'none';
 
 /** A machine's setting: `on` confines commands where the computer can and runs them unconfined where it can't,
@@ -44,7 +47,7 @@ const USABLE_LANDLOCK = 2;
 const SCOPING_LANDLOCK = 6;
 
 export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
-  if (measured.seatbelt) return 'full';
+  if (measured.seatbelt) return measured.gaps ? 'partial' : 'full';
   if (measured.namespaces && (measured.landlock >= SCOPING_LANDLOCK || measured.sockets)) return 'full';
   if (!measured.namespaces && measured.landlock >= PARTIAL_LANDLOCK && measured.sockets) return 'partial';
   return 'none';
@@ -56,11 +59,11 @@ const NOTHING: SandboxMeasurement = { namespaces: false, landlock: 0, sockets: f
 export async function measureCommandSandbox(folder: string): Promise<SandboxMeasurement> {
   if (process.platform === 'darwin') {
     if (!existsSync(SEATBELT)) return NOTHING;
-    const child = Bun.spawn([SEATBELT, '-p', '(version 1)(allow default)', '/usr/bin/true'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+    const child = Bun.spawn([SEATBELT, '-p', '(version 1)(allow default)', '/usr/bin/true'], { env: {}, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
     return { ...NOTHING, seatbelt: await child.exited === 0 };
   }
   if (process.platform !== 'linux') return NOTHING;
-  const child = Bun.spawn([await installLauncher(folder), '--probe'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
+  const child = Bun.spawn([await installLauncher(folder), '--probe'], { env: {}, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
   const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   if (code !== 0) return NOTHING;
   return SandboxMeasurementSchema.omit({ seatbelt: true }).transform(measured => ({ ...measured, seatbelt: false })).parse(JSON.parse(output));
@@ -88,11 +91,12 @@ export interface SandboxWorkspace {
   readonly rootPath: string;
   /** Each repository's folder. */
   readonly repositories: readonly string[];
+  /** The stores its repositories borrow Git objects from, made if absent: read-only inside. */
+  readonly objects: readonly string[];
 }
 
-/** One path a program inside may use. `keep` (inside a writable folder) stays read-only and `pin` stays where it is,
- * where the boundary can express it. */
-export interface SandboxGrant { readonly kind: 'read' | 'write' | 'temp' | 'pin' | 'keep'; readonly path: string; readonly optional?: boolean }
+/** One path a program inside may use. `pin`: it stays where it is, where the boundary can express it. */
+export interface SandboxGrant { readonly kind: 'read' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
 
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
@@ -105,6 +109,8 @@ export interface CommandSandboxOptions {
   readonly shared: readonly string[];
   readonly measured: SandboxMeasurement;
   readonly setting: SandboxSetting;
+  /** Awaited before a boundary of the workspace is made. */
+  readonly beforeUse?: (workspace: SandboxWorkspace) => Promise<void>;
 }
 
 /** Refused before anything started: the machine's setting requires a boundary this computer can't apply, or the
@@ -114,13 +120,16 @@ export class CommandSandboxRefusal extends Error {
 }
 
 /** Folders of `home` that hold tools and no logins, linked into a workspace's own home at the same place. */
-const HOME_TOOLS = ['.rustup', '.nvm', '.pyenv', '.asdf', '.volta', '.sdkman', '.rbenv', '.fnm', '.local/share/fnm', '.local/share/mise', '.local/share/uv/python', '.local/share/pnpm', 'Library/pnpm', 'Library/Android/sdk', 'Android/Sdk'];
+const HOME_TOOLS = ['.rustup', '.nvm', '.pyenv', '.asdf', '.volta', '.sdkman', '.rbenv', '.fnm', '.local/share/fnm', '.local/share/mise', '.local/share/uv/python', 'Library/Android/sdk', 'Android/Sdk'];
 /** Tool folders whose entries are linked one by one, so a workspace can add its own beside them. */
 const HOME_TOOL_COLLECTIONS = ['.cache/ms-playwright', '.cache/puppeteer/chrome', 'Library/Caches/ms-playwright'];
 /** Settings of the machine user's git that say how git behaves, and name no command, address or login. */
 const USER_GIT = ['user.name', 'user.email', 'init.defaultbranch', 'core.autocrlf', 'core.eol', 'core.quotepath', 'core.precomposeunicode', 'pull.rebase', 'pull.ff', 'push.default', 'push.autosetupremote', 'fetch.prune', 'merge.conflictstyle', 'diff.algorithm', 'diff.renames', 'rebase.autosquash', 'rebase.autostash', 'rerere.enabled'];
 /** Beside a `bin` folder on the machine's `PATH`: what its programs load. */
 const TOOL_PARTS = ['lib', 'lib64', 'libexec', 'include', 'share', 'install'];
+/** Beside programs that package managers install (`~/.bun/install`, `~/.local/share/pnpm`): packages every project of
+ * the machine's user installed, private ones included. */
+const PACKAGE_CACHES = ['cache', 'store', '.cache', '_cacache'];
 
 const LINUX_SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/nix', '/sys', '/run/current-system', '/home/linuxbrew/.linuxbrew', '/var/cache/fontconfig', '/var/lib/dpkg'];
 
@@ -134,13 +143,39 @@ interface WorkspaceFolders { readonly root: string; readonly home: string; reado
 /** How long what a boundary is made of is taken as it was found. */
 const RECENT_MS = 5_000;
 
+/** How long after its last use a boundary kept for GitSpace's git is still used. The launcher ends it a minute later. */
+const GIT_HOST_MS = 14 * 60_000;
+
 export interface ConfinedCommand { readonly argv: string[]; readonly digest: string }
+/** A written policy. `places`: folders it names that can be made again at the same path. */
+interface Boundary { readonly file: string; readonly digest: string; readonly places: readonly string[] }
+
+/** Which folders stand at `places` now: a checkout made again at the same path is another boundary. */
+const identity = (places: readonly string[]) => Promise.all(places.map(path => lstat(path).then(entry => `${entry.dev}:${entry.ino}`, () => null)));
+
+function policyLine(grant: SandboxGrant): string {
+  if (/[\n\t\0]/u.test(grant.path)) throw new CommandSandboxRefusal(`${JSON.stringify(grant.path)} can’t be part of a sandbox, so the command did not run.`);
+  return `${grant.kind}${grant.optional ? '?' : ''}\t${grant.path}`;
+}
+
+/** Starts a boundary that runs what is asked for on `socket`, and answers once it does. It ends with this process. */
+async function startGitHost(launcher: string, socket: string, policy: string): Promise<{ ended: Promise<number> }> {
+  const child = Bun.spawn([launcher, '--serve', socket, policy], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH ?? '' } });
+  child.unref();
+  const errors = new Response(child.stderr).text();
+  const reader = child.stdout.getReader();
+  const { value } = await reader.read();
+  void reader.cancel();
+  if (value === undefined) throw new Error((await errors).trim() || 'GitSpace could not start the sandbox for its own git');
+  return { ended: child.exited };
+}
 
 export class CommandSandbox {
   readonly level: SandboxLevel;
   private readonly prepared = new Map<string, { at: number; folders: Promise<WorkspaceFolders> }>();
   private launcher?: Promise<string>;
-  private readonly recent = new Map<string, { at: number; command: Promise<{ file: string; digest: string }> }>();
+  private readonly recent = new Map<string, { at: number; boundary: Promise<Boundary> }>();
+  private readonly gitHosts = new Map<string, { key: string; socket: string; used: number; ready: Promise<{ ended: Promise<number> }> }>();
   private git?: { at: number; settings: Promise<{ text: string; ignore: string | null }> };
   private tools?: { at: number; path: string; grants: Promise<SandboxGrant[]> };
   constructor(readonly options: CommandSandboxOptions) {
@@ -149,6 +184,8 @@ export class CommandSandbox {
 
   /** Whether `path` lies in a workspace's checkout here. */
   holds(path: string): boolean { return this.options.workspaceOf(resolve(path)) !== null; }
+  /** The root of the checkout `path` lies in, or null when it lies in none. */
+  checkoutRoot(path: string): string | null { return this.options.workspaceOf(resolve(path))?.rootPath ?? null; }
   /** Whether commands run confined here. */
   get applies(): boolean { return this.options.setting !== 'off' && this.level !== 'none'; }
 
@@ -171,6 +208,17 @@ export class CommandSandbox {
     const { handoff } = this.folders(workspaceId);
     await mkdir(handoff, { recursive: true, mode: 0o700 });
     return handoff;
+  }
+
+  private scratch?: string;
+  /** Where the scratch folders of GitSpace's git are made: a folder of GitSpace's own, of which a call sees the one it is
+   * handed. In the system's temporary folder each would leave its name in the workspace's. */
+  gitScratch(): string {
+    if (this.scratch !== undefined) return this.scratch;
+    const folder = join(this.options.environmentRoot, 'scratch');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    this.scratch = realpathSync(folder);
+    return this.scratch;
   }
 
   /** The workspace whose boundary a program working in `path` belongs to; null where commands run unconfined. Refuses a
@@ -200,7 +248,7 @@ export class CommandSandbox {
     if (this.level === 'none') { this.workspace(cwd); return null; }
     const rootPath = join(this.folders(`server:${id}`).root, 'server');
     await mkdir(rootPath, { recursive: true, mode: 0o700 });
-    const own: SandboxWorkspace = { workspaceId: `server:${id}`, rootPath, repositories: [] };
+    const own: SandboxWorkspace = { workspaceId: `server:${id}`, rootPath, repositories: [], objects: [] };
     const home = await realpath(homedir());
     const folder = await realpath(cwd).catch(() => cwd);
     const shared = folder !== home && !this.isPrivate(folder, home);
@@ -236,16 +284,14 @@ export class CommandSandbox {
 
   private async makeFolders(workspaceId: string): Promise<WorkspaceFolders> {
     const folders = this.folders(workspaceId);
-    await Promise.all([join(folders.home, '.config'), join(folders.home, '.cache'), join(folders.home, '.local/share'), join(folders.tools, 'bin'), folders.handoff, folders.policies]
-      .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+    await Promise.all(Object.values(folders).map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+    // Both are the workspace's to write. What it put in the way of these is its own to live with.
+    const home = new ContainedFiles(folders.home), tools = new ContainedFiles(folders.tools);
+    await Promise.all([home.makeFolder('.config'), home.makeFolder('.cache'), home.makeFolder('.local/share'), tools.makeFolder('bin')].map(made => made.catch(() => undefined)));
     const real = await realpath(homedir());
     const link = async (name: string) => {
       const target = await realpath(join(real, name)).catch(() => null);
-      if (target === null) return;
-      const place = join(folders.home, name);
-      if (await lstat(place).then(() => true, () => false)) return;
-      await mkdir(dirname(place), { recursive: true, mode: 0o700 });
-      await symlink(target, place).catch(() => undefined);
+      if (target !== null && !await home.exists(name)) await home.makeLink(name, target).catch(() => undefined);
     };
     await Promise.all(HOME_TOOLS.map(link));
     for (const collection of HOME_TOOL_COLLECTIONS) {
@@ -268,7 +314,7 @@ export class CommandSandbox {
   private userGit(): Promise<{ text: string; ignore: string | null }> {
     if (this.git && Date.now() - this.git.at < 60_000) return this.git.settings;
     const settings = (async () => {
-      const child = Bun.spawn(['git', 'config', '--global', '--includes', '--null', '--list'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
+      const child = Bun.spawn(['git', 'config', '--global', '--includes', '--null', '--list'], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
       const [listed] = await Promise.all([new Response(child.stdout).text(), child.exited]);
       const found = new Map(listed.split('\0').flatMap(entry => {
         const at = entry.indexOf('\n');
@@ -298,7 +344,8 @@ export class CommandSandbox {
    * folders of its home. Never a folder that holds GitSpace's state, a checkout or a login. */
   private sharedTools(): Promise<SandboxGrant[]> {
     const path = process.env.PATH ?? '';
-    if (this.tools && this.tools.path === path && Date.now() - this.tools.at < 60_000) return this.tools.grants;
+    const known = this.tools;
+    if (known?.path === path && Date.now() - known.at < 60_000) return known.grants;
     const grants = (async () => {
       const home = await realpath(homedir());
       const found = new Set<string>();
@@ -322,11 +369,21 @@ export class CommandSandbox {
         }
       }
       for (const name of [...HOME_TOOLS, ...HOME_TOOL_COLLECTIONS]) await add(join(home, name));
+      // A folder beside a package cache is shared entry by entry, without it.
+      for (const folder of [...found]) {
+        const entries = await readdir(folder).catch(() => []);
+        if (!entries.some(name => PACKAGE_CACHES.includes(name))) continue;
+        found.delete(folder);
+        for (const name of entries) if (!PACKAGE_CACHES.includes(name)) await add(join(folder, name));
+      }
       const sorted = [...found].sort();
       return sorted.filter(candidate => !sorted.some(other => other !== candidate && inside(other, candidate))).map((candidate): SandboxGrant => ({ kind: 'read', path: candidate, optional: true }));
     })();
-    this.tools = { at: Date.now(), path, grants };
-    return grants;
+    if (known?.path !== path) { this.tools = { at: Date.now(), path, grants }; return grants; }
+    // Looking through every tool folder takes a while: the last answer serves until this one is there.
+    known.at = Date.now();
+    void grants.then(() => { if (this.tools === known) this.tools = { at: Date.now(), path, grants }; }, () => undefined);
+    return known.grants;
   }
 
   /** Whether sharing `path` would share something that isn't a tool. */
@@ -338,6 +395,7 @@ export class CommandSandbox {
 
   /** Everything `workspace`'s programs may use, in the order it is applied. */
   async grants(workspace: SandboxWorkspace, extra: readonly SandboxGrant[] = []): Promise<SandboxGrant[]> {
+    await this.options.beforeUse?.(workspace);
     const { home, tools, handoff } = await this.prepare(workspace);
     const temporary = await realpath(await this.options.temporaryFolder(workspace.workspaceId));
     const root = await realpath(workspace.rootPath);
@@ -360,14 +418,16 @@ export class CommandSandbox {
     grants.push({ kind: 'read', path: await realpath(handoff) });
     for (const path of [home, tools]) grants.push({ kind: 'write', path: await realpath(path) });
     grants.push({ kind: 'write', path: temporary }, { kind: 'write', path: root }, ...extra);
+    for (const store of workspace.objects) {
+      await mkdir(store, { recursive: true, mode: 0o700 });
+      grants.push({ kind: 'read', path: await realpath(store) });
+    }
     for (const repository of workspace.repositories) {
       const at = join(root, relative(workspace.rootPath, repository));
       if (at !== root) for (let folder = at; folder !== root; folder = dirname(folder)) grants.push({ kind: 'pin', path: folder });
       const git = join(at, '.git');
-      // One still to be cloned is protected by the next boundary, which its arrival changes (`identity`).
-      if (!await lstat(git).then(entry => entry.isDirectory(), () => false)) continue;
-      await mkdir(join(git, 'hooks')).catch(() => undefined);
-      grants.push({ kind: 'pin', path: git }, { kind: 'keep', path: join(git, 'config') }, { kind: 'keep', path: join(git, 'hooks') });
+      // One still to be cloned is held in place by the next boundary, which its arrival changes (`identity`).
+      if (await lstat(git).then(entry => entry.isDirectory(), () => false)) grants.push({ kind: 'pin', path: git });
     }
     // An outer folder is attached before what lies in it.
     const depth = (path: string) => path.split('/').length;
@@ -380,42 +440,75 @@ export class CommandSandbox {
   async confine(path: string, argv: readonly string[], options: { extra?: readonly SandboxGrant[]; listen?: string; lock?: string } = {}): Promise<ConfinedCommand | null> {
     const workspace = this.workspace(path);
     if (!workspace) return null;
-    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, options.extra ?? [], options.listen ?? null]);
-    const known = options.listen === undefined && argv.length > 0 ? this.recent.get(key) : undefined;
-    const written = known && Date.now() - known.at < RECENT_MS ? known.command : this.policy(workspace, options);
-    if (written !== known?.command) {
-      for (const [other, entry] of this.recent) if (Date.now() - entry.at >= RECENT_MS) this.recent.delete(other);
-      this.recent.set(key, { at: Date.now(), command: written });
-      void written.catch(() => this.recent.delete(key));
-    }
-    const { file, digest: name } = await written;
-    const { measured } = this.options;
-    if (measured.seatbelt) return { digest: name, argv: [SEATBELT, '-f', file, ...argv] };
-    this.launcher ??= installLauncher(join(this.options.environmentRoot, 'sandbox'));
-    const launcher = await this.launcher.catch((error: unknown) => { this.launcher = undefined; throw error; });
-    return { digest: name, argv: [launcher, ...options.listen ? ['--listen', options.listen] : [], ...options.lock ? ['--lock', options.lock] : [], file, ...argv] };
+    const { file, digest: policy, places } = await this.boundary(workspace, options, argv.length > 0);
+    const name = digest(JSON.stringify([policy, await identity(places)])).slice(0, 32);
+    if (this.options.measured.seatbelt) return { digest: name, argv: [SEATBELT, '-f', file, ...argv] };
+    return { digest: name, argv: [await this.launcherPath(), ...options.listen ? ['--listen', options.listen] : [], ...options.lock ? ['--lock', options.lock] : [], file, ...argv] };
   }
 
-  /** Writes the workspace's policy where the launcher reads it. Its digest names the folders themselves too: a checkout
-   * made again at the same path is another boundary. */
-  private async policy(workspace: SandboxWorkspace, options: { extra?: readonly SandboxGrant[]; listen?: string }) {
+  /** `argv`, GitSpace's git, inside the boundary of the workspace `path` lies in; null where commands run unconfined. On
+   * Linux one boundary per workspace is kept running for these, which run many times a minute; each still has its own
+   * process list and rules, and alone sees the folders in `extra`. The workspace's own commands can't reach it. */
+  async confineGit(path: string, argv: readonly string[], extra: readonly SandboxGrant[]): Promise<string[] | null> {
+    const workspace = this.workspace(path);
+    if (!workspace) return null;
+    if (this.options.measured.seatbelt) return (await this.confine(path, argv, { extra }))?.argv ?? null;
+    const lines = extra.flatMap(grant => ['--extra', policyLine(grant)]);
+    const { file, digest: policy, places } = await this.boundary(workspace, {}, true);
+    const [launcher, present] = await Promise.all([this.launcherPath(), identity(places)]);
+    const key = JSON.stringify([policy, present]);
+    let host = this.gitHosts.get(workspace.workspaceId);
+    if (host?.key !== key || Date.now() - host.used >= GIT_HOST_MS) {
+      const socket = join(this.folders(workspace.workspaceId).policies, `git-${randomUUID().slice(0, 8)}.sock`);
+      host = { key, socket, used: 0, ready: startGitHost(launcher, socket, file) };
+      const started = host;
+      // The one it replaces finishes what it runs and ends on its own.
+      this.gitHosts.set(workspace.workspaceId, started);
+      const forget = () => { if (this.gitHosts.get(workspace.workspaceId) === started) this.gitHosts.delete(workspace.workspaceId); };
+      void started.ready.then(({ ended }) => ended.then(forget), forget);
+    }
+    host.used = Date.now();
+    await host.ready;
+    return [launcher, '--join', host.socket, ...lines, '--', ...argv];
+  }
+
+  private launcherPath(): Promise<string> {
+    this.launcher ??= installLauncher(join(this.options.environmentRoot, 'sandbox')).catch((error: unknown) => { this.launcher = undefined; throw error; });
+    return this.launcher;
+  }
+
+  /** The workspace's policy file, as written in the last seconds where `reuse` allows it. */
+  private boundary(workspace: SandboxWorkspace, options: { extra?: readonly SandboxGrant[]; listen?: string }, reuse: boolean): Promise<Boundary> {
+    const key = JSON.stringify([workspace.workspaceId, workspace.rootPath, workspace.repositories, options.extra ?? [], options.listen ?? null]);
+    const known = options.listen === undefined && reuse ? this.recent.get(key) : undefined;
+    if (known && Date.now() - known.at < RECENT_MS) return known.boundary;
+    const boundary = this.policy(workspace, options);
+    for (const [other, entry] of this.recent) if (Date.now() - entry.at >= RECENT_MS) this.recent.delete(other);
+    this.recent.set(key, { at: Date.now(), boundary });
+    void boundary.catch(() => this.recent.delete(key));
+    return boundary;
+  }
+
+  /** Writes the workspace's policy where the launcher reads it. */
+  private async policy(workspace: SandboxWorkspace, options: { extra?: readonly SandboxGrant[]; listen?: string }): Promise<Boundary> {
     const grants = await this.grants(workspace, options.extra);
-    for (const grant of grants) if (/[\n\t\0]/u.test(grant.path)) throw new CommandSandboxRefusal(`${JSON.stringify(grant.path)} can’t be part of a sandbox, so the command did not run.`);
+    const lines = grants.map(policyLine);
     const { measured } = this.options;
     const policy = measured.seatbelt ? seatbeltProfile(grants, { listen: options.listen, home: await realpath(homedir()) }) : [
       `namespaces\t${measured.namespaces ? 1 : 0}`,
       `landlock\t${measured.landlock >= USABLE_LANDLOCK ? 1 : 0}`,
       `sockets\t${measured.namespaces && measured.landlock >= SCOPING_LANDLOCK ? 0 : 1}`,
-      ...grants.map(grant => `${grant.kind}${grant.optional ? '?' : ''}\t${grant.path}`),
+      `scratch\t${this.gitScratch()}`,
+      ...lines,
     ].map(line => `${line}\n`).join('');
-    const identity = await Promise.all([workspace.rootPath, ...workspace.repositories.map(repository => join(repository, '.git'))].map(path => lstat(path).then(entry => `${entry.dev}:${entry.ino}`, () => null)));
     const file = join(this.folders(workspace.workspaceId).policies, digest(policy).slice(0, 32));
     if (!await access(file, constants.R_OK).then(() => true, () => false)) {
       const staged = `${file}.${randomUUID()}`;
       await writeFile(staged, policy, { mode: 0o400 });
       await rename(staged, file);
     }
-    return { file, digest: digest(JSON.stringify([policy, identity])).slice(0, 32) };
+    const places = [...workspace.repositories.map(repository => join(repository, '.git')), ...grants.filter(grant => grant.kind === 'write' && !grant.optional).map(grant => grant.path)];
+    return { file, digest: digest(policy), places };
   }
 
   /** Lines telling an agent why a command failed at the boundary, for the paths and programs its `output` names; empty
@@ -435,10 +528,9 @@ export class CommandSandbox {
         const written = resolve(found);
         const target = await realpath(written).catch(() => written);
         const grant = allowed.filter(entry => inside(entry.path, target)).at(-1);
-        if (grant?.kind === 'read' || grant?.kind === 'keep') { if (/Read-only|EROFS|Permission denied|EACCES|not permitted|EPERM|busy|EBUSY/u.test(line)) readOnly.add(target); }
+        if (grant?.kind === 'read') { if (/Read-only|EROFS|Permission denied|EACCES|not permitted|EPERM|busy|EBUSY/u.test(line)) readOnly.add(target); }
         else if (!grant && (inside(real, target) || ['/home', '/root', '/Users', '/mnt', '/media', '/srv', '/var', '/run', '/tmp', '/private', '/Volumes', this.options.environmentRoot].some(area => inside(area, target))) && !(this.options.measured.namespaces && inside('/tmp', target))) named.add(target);
       }
-      if (/\.git\/(?:config|hooks)/u.test(line)) readOnly.add('.git/config and .git/hooks');
     }
     const notes: string[] = [];
     for (const target of [...named].slice(0, 5)) notes.push(`${target} is outside this workspace: its commands may not reach it.`);
@@ -462,29 +554,32 @@ export async function confinedCommand(path: string, argv: readonly string[], opt
   return (await current?.confine(path, argv, options))?.argv ?? [...argv];
 }
 
-/** A folder GitSpace makes for one operation in the system's temporary folder (`mkdtemp`), as its git is handed it. */
+/** The folder GitSpace makes the folders of its git operations in (`mkdtemp(join(gitScratchRoot(), 'gitspace-…'))`). */
+export function gitScratchRoot(): string { return current?.applies ? current.gitScratch() : tmpdir(); }
+/** The name of one, as git is handed it. */
 const SCRATCH = /^gitspace-[a-z]+(?:-[a-z]+)*-[A-Za-z0-9]{6}$/u;
 
 /** GitSpace's own git, `git args`, in `cwd` with `environment`. One that touches a workspace's checkout runs inside that
- * workspace's boundary: git follows what it finds there (links, configuration, nested repositories, borrowed objects),
- * and all of that is the workspace's to write. It gets GitSpace's scratch folders it is handed, and `write`, besides.
- * One that touches no checkout (an origin cache) runs as it is. The machine's own variables stay out either way. */
-export async function checkoutGitCommand(cwd: string | undefined, args: readonly string[], environment: Record<string, string>, write: readonly string[] = []): Promise<{ argv: string[]; env: Record<string, string> }> {
+ * workspace's boundary: git follows what it finds there (links, configuration, hooks, nested repositories, borrowed
+ * objects), and all of that is the workspace's to write. It gets GitSpace's scratch folders it is handed, and `write`,
+ * besides. One that touches no checkout (an origin cache) runs as it is. The machine's own variables stay out either
+ * way. `apart`: in a boundary made for it alone, for one whose environment holds what the workspace may not have. */
+export async function checkoutGitCommand(cwd: string | undefined, args: readonly string[], environment: Record<string, string>, options: { write?: readonly string[]; apart?: boolean } = {}): Promise<{ argv: string[]; env: Record<string, string> }> {
   const env = Object.fromEntries(Object.entries(environment).filter(([name, value]) => !name.startsWith('GITSPACE_') || value !== process.env[name]));
   const argv = ['git', ...args];
-  const named = [cwd, env.GIT_DIR, env.GIT_WORK_TREE, ...args].filter((path): path is string => path !== undefined && isAbsolute(path));
+  const named = [cwd, env.GIT_DIR, env.GIT_WORK_TREE, env.GIT_OBJECT_DIRECTORY, ...args].filter((path): path is string => path !== undefined && isAbsolute(path));
   const checkout = current?.applies ? named.find(path => current?.holds(path)) : undefined;
   if (!current || checkout === undefined) return { argv, env };
   const scratch = new Set<string>();
-  const base = tmpdir();
+  const base = gitScratchRoot();
   for (const value of [...cwd === undefined ? [] : [cwd], ...Object.values(env), ...args]) {
     for (const part of value.split('=')) {
       const name = isAbsolute(part) && inside(base, part) ? relative(base, part).split('/')[0] : undefined;
       if (name !== undefined && SCRATCH.test(name)) scratch.add(await realpath(join(base, name)).catch(() => join(base, name)));
     }
   }
-  const extra = [...scratch, ...write].map((path): SandboxGrant => ({ kind: 'write', path, optional: true }));
-  const command = await current.confine(checkout, argv, { extra });
+  const extra = [...scratch, ...options.write ?? []].map((path): SandboxGrant => ({ kind: 'write', path, optional: true }));
+  const confined = options.apart ? (await current.confine(checkout, argv, { extra }))?.argv : await current.confineGit(checkout, argv, extra);
   const configuration = current.gitConfiguration(checkout);
-  return { argv: command?.argv ?? argv, env: { ...env, ...await current.environment(checkout), ...configuration === null ? {} : { GIT_CONFIG_GLOBAL: configuration } } };
+  return { argv: confined ?? argv, env: { ...env, ...await current.environment(checkout), ...configuration === null ? {} : { GIT_CONFIG_GLOBAL: configuration } } };
 }

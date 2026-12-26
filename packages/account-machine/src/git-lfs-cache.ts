@@ -1,8 +1,6 @@
-import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, open, rename, rm, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { GitLfsObjectSchema, type GitLfsObject } from '@gitspace/protocol-workspace';
+import { whenNoFile, type GitFolderFile } from './checkout-files.js';
 
 /** Consumers must exhaust the source before publishing any bytes as an object. */
 export async function* verifiedLfsSource(object: GitLfsObject, source: AsyncIterable<Uint8Array>, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
@@ -20,36 +18,23 @@ export async function* verifiedLfsSource(object: GitLfsObject, source: AsyncIter
   if (received !== object.size || hash.digest('hex') !== object.oid) throw new Error(`Git LFS object ${object.oid} failed integrity verification`);
 }
 
-export async function cachedLfsObject(path: string, object: GitLfsObject): Promise<boolean> {
-  try {
-    if ((await stat(path)).size !== object.size) throw new Error(`Git LFS object ${object.oid} failed integrity verification`);
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-  for await (const _chunk of verifiedLfsSource(object, createReadStream(path))) { /* Verify without retaining the payload. */ }
+/** The bytes of the object at `cached`, verified again: the workspace can change its cache at any time. */
+export async function* cachedLfsPayload(cached: GitFolderFile, object: GitLfsObject, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+  const file = await cached.files.open(cached.path);
+  try { yield* verifiedLfsSource(object, file.createReadStream({ autoClose: false }), signal); }
+  finally { await file.close(); }
+}
+
+/** Whether the cache has the object. A link in the cache counts as absent: the object is then fetched as any other. */
+export async function cachedLfsObject(cached: GitFolderFile, object: GitLfsObject): Promise<boolean> {
+  const entry = await cached.files.lstat(cached.path).catch(whenNoFile);
+  if (!entry || entry.isSymbolicLink()) return false;
+  if (entry.size !== object.size) throw new Error(`Git LFS object ${object.oid} failed integrity verification`);
+  for await (const _chunk of cachedLfsPayload(cached, object)) { /* Verify without retaining the payload. */ }
   return true;
 }
 
-/** A sibling temporary directory keeps rename atomic and incomplete content invisible. */
-export async function installLfsObject(path: string, object: GitLfsObject, source: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = await mkdtemp(`${path}.tmp-`);
-  try {
-    const pending = join(temporary, 'object');
-    const file = await open(pending, 'wx', 0o600);
-    try {
-      for await (const chunk of verifiedLfsSource(object, source, signal)) {
-        let offset = 0;
-        while (offset < chunk.byteLength) {
-          signal?.throwIfAborted();
-          const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
-          if (!bytesWritten) throw new Error('LFS cache write made no progress');
-          offset += bytesWritten;
-        }
-      }
-    } finally { await file.close(); }
-    signal?.throwIfAborted();
-    await rename(pending, path);
-  } finally { await rm(temporary, { recursive: true, force: true }); }
+/** The object appears in the cache whole or not at all. */
+export async function installLfsObject(cached: GitFolderFile, object: GitLfsObject, source: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void> {
+  await cached.files.write(cached.path, verifiedLfsSource(object, source, signal), { mode: 0o600 });
 }

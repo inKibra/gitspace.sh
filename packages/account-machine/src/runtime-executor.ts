@@ -1,5 +1,5 @@
 import { timeoutSignal } from './timeout-signal.js';
-import { mkdir, chmod, lstat, rm, rmdir, stat } from 'node:fs/promises';
+import { mkdir, chmod, rmdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -12,14 +12,13 @@ import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
-import { writeCheckoutConfig } from './shared-git-identity.js';
 import { waitingFiles } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
-import type { LocalAttachment, ExecutorOperationHandler, ExecutorContent, MachineToolOptions } from '@gitspace/runtime-machine';
+import { objectStoresPath, type LocalAttachment, type ExecutorOperationHandler, type ExecutorContent, type MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
-import { commandSandbox, gitSpaceClientFor, stopProjectBrokers } from '@gitspace/supervisor';
+import { commandSandbox, ContainedFiles, gitSpaceClientFor, stopProjectBrokers } from '@gitspace/supervisor';
 import type { WorkspaceGateway } from './workspace-gateway.js';
 import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
@@ -303,7 +302,8 @@ export async function createMachineExecutor(options: {
   const keptStill = async (local: LocalAttachment): Promise<RuntimeKeptFiles | undefined> => {
     const kept = cacheFor(local).kept;
     if (!kept) return undefined;
-    const files = (await Promise.all(kept.files.map(file => lstat(join(local.rootPath, file.kept)).then(() => [file], () => [])))).flat();
+    const found = await new ContainedFiles(local.rootPath).lstatAll(kept.files.map(file => file.kept)).catch(() => new Map<string, unknown>());
+    const files = kept.files.filter(file => found.get(file.kept));
     return files.length ? { files, more: kept.more } : undefined;
   };
   /** Records ignored files about to be moved aside, by their workspace paths. */
@@ -966,12 +966,15 @@ export async function createMachineExecutor(options: {
     const targets = checkpointRepositories(local);
     // A repository below a plain workspace root is named.
     const named = (target: CheckoutRepository) => target.root === root ? '' : `${target.repo.path}: `;
+    const checkout = new ContainedFiles(root);
     for (const target of targets) {
-      const [own, parent] = await Promise.all([stat(target.root), stat(dirname(target.root))]);
+      const [own, parent] = await Promise.all([checkout.lstat(target.root), target.root === root ? stat(dirname(root)) : checkout.lstat(dirname(target.root))]);
       if (own.dev !== parent.dev) return `${named(target)}it is a mounted filesystem`;
     }
-    // Lifecycle scripts are root files, read at the first repository's root (multi-repo flag 6).
-    if (await stat(join(checkpointRepository(local).root, '.gitspace', 'lifecycle', 'workspace', 'dematerialize')).then(() => true, () => false)
+    // Lifecycle scripts are root files, read at the first repository's root (multi-repo flag 6). A repository may link the
+    // folder to another of its own; a link that leaves the checkout fails the check, and the checkout is kept.
+    const first = new ContainedFiles(checkpointRepository(local).root);
+    if (await first.exists(await first.resolve('.gitspace/lifecycle/workspace/dematerialize'))
       && !await options.lifecycleRetired(local)) return 'it declares workspace/dematerialize scripts';
     for (const target of targets) {
       const key = keyOf(local.attachment, extraRepoId(local, target));
@@ -1051,8 +1054,10 @@ export async function createMachineExecutor(options: {
         const killed = await killPathsProcesses(tmpDir === null ? [root] : [root, tmpDir], { signal: stopping.signal }).catch(() => []);
         if (killed.length) console.log('[runtime-retire]', `killed ${killed.length} lingering process(es) in ${root}`);
         const movedCheckout = await moveToTrash(root, checkoutTrashRoots, item.workspaceId);
-        if (movedCheckout === 'cross-device') await rm(root, { recursive: true, force: true });
-        await rmdir(dirname(root)).catch(() => undefined);
+        if (movedCheckout === 'cross-device') await new ContainedFiles(dirname(root)).remove(root);
+        // The project's last checkout here is gone: nothing borrows from its object stores any more.
+        const last = await rmdir(dirname(root)).then(() => true, () => false);
+        if (last) await moveToTrash(objectStoresPath(spacesRoot, item.projectId), checkoutTrashRoots, item.projectId).catch(() => null);
         if (tmpDir !== null) await moveToTrash(tmpDir, [tmpTrashRoot], item.workspaceId).catch(() => null);
         const own = commandSandbox()?.privateFolder(item.workspaceId);
         if (own !== undefined) await moveToTrash(own, checkoutTrashRoots, item.workspaceId).catch(() => null);
@@ -1145,7 +1150,7 @@ export async function createMachineExecutor(options: {
     };
     enter('acquiring the checkout');
     const local = await prepareMachineAttachment(journal, {
-      enrolled: assignment.grant, canonicalPath, repositories, deadlineAt, signal,
+      enrolled: assignment.grant, canonicalPath, spacesRoot, repositories, deadlineAt, signal,
       source: source?.remote ? {
         repositories: checkpointRepositories(grant).flatMap(target => {
           const offer = offerOf(assignment, grant, target);
@@ -1172,11 +1177,6 @@ export async function createMachineExecutor(options: {
               },
             },
             hydrateLfs: async (path: string) => {
-              if (repoSource.origin) {
-                for (const [name, value] of [['remote.origin.url', repoSource.origin], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*']]) {
-                  await writeCheckoutConfig(path, [name, value]);
-                }
-              }
               await hydrateGitLfs(path, [repoSource.commit], restore?.lfs, await lfs?.read(grant, target), signal);
               const leftAsPointers = await checkoutGitLfs(path, repoSource.commit, undefined, signal);
               if (leftAsPointers.length > 0) {
@@ -1187,6 +1187,7 @@ export async function createMachineExecutor(options: {
               }
             },
             submoduleEnvironment: (path: string) => options.originEnvironment(grant, { repo: target.repo, root: path }, true),
+            origin: repoSource.origin,
             originCache: originCachePath(options.environmentRoot, attachment.projectId, extraRepoId(grant, target)),
           }];
         }),

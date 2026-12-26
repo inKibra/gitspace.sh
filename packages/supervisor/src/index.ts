@@ -1,5 +1,7 @@
-export { daemonClientForProject, gitSpaceClientFor, closeDaemonClients, stopProjectBrokers, DaemonBrokerClient } from './client.js';
-export { CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, checkoutGitCommand, commandSandbox, configureCommandSandbox, confinedCommand, measureCommandSandbox, sandboxLevel, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
+export { daemonClientForProject, gitSpaceClientFor, closeDaemonClients, hasLiveBroker, stopProjectBrokers, DaemonBrokerClient } from './client.js';
+export { ContainedFiles, ContainedPathError, type ContainedContent } from './contained-files.js';
+export type { ContainedWatcher } from './inotify.js';
+export { CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, checkoutGitCommand, commandSandbox, configureCommandSandbox, confinedCommand, gitScratchRoot, measureCommandSandbox, sandboxLevel, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
 export { getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';
 export { reconcileBrokers, type BrokerReconciliation } from './reconcile.js';
 export { ProcessSupervisor } from './supervisor.js';

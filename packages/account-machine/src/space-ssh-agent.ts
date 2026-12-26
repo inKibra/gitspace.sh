@@ -35,7 +35,7 @@ export class SpaceSshAgentManager {
     await rm(runtimeDir, { recursive: true, force: true });
     await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
     const process = Bun.spawn(['ssh-agent', '-D', '-a', socketPath], {
-      stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
+      env: Bun.env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
     });
     const live = { process, socketPath, runtimeDir };
     this.live.set(spaceId, live);
@@ -95,7 +95,7 @@ export class SpaceSshAgentManager {
 }
 
 async function git(cwd: string, args: string[]): Promise<void> {
-  const process = Bun.spawn(['git', ...args], { cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const process = Bun.spawn(['git', ...args], { cwd, env: Bun.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [exitCode, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
   if (exitCode !== 0) throw new Error(stderr.trim() || `git ${args[0] ?? ''} exited with ${exitCode}`);
 }

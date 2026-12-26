@@ -163,7 +163,7 @@ export async function originConfirmation(root: string, head: string | null, git:
   const location = { origin: cleanOrigin(options?.canonicalOrigin ?? origin), endpoint: cleanUrl(endpoint.href) };
   return async (objects: readonly GitLfsObject[]): Promise<GitLfsConfirmedObject[]> => {
     const operation = (confirmations.get(root) ?? Promise.resolve()).then(async () => {
-      const inventory = await originLfsInventory(root, identity, git);
+      const inventory = await originLfsInventory(root, identity);
       const missing = objects.filter(object => inventory.attempted.get(object.oid)?.size !== object.size);
       const fresh = await confirmGitLfsObjects({ endpoint: endpoint.href, objects: missing, headers, signal: timeoutSignal(30_000, `The origin's Git LFS server did not confirm ${missing.length} objects within 30 seconds`) });
       for (const object of missing) inventory.attempted.set(object.oid, object);

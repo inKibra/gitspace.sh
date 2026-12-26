@@ -47,7 +47,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
       SSH_ASKPASS: '',
       SSH_ASKPASS_REQUIRE: 'never',
       GIT_SSH_COMMAND: `${run.environment.GIT_SSH_COMMAND ?? process.env.GIT_SSH_COMMAND ?? 'ssh'} -o BatchMode=yes`,
-    }), run.cwd === undefined ? [] : [run.cwd]);
+    }), { write: run.cwd === undefined ? [] : [run.cwd] });
   const child = Bun.spawn(command.argv, {
     ...(run.cwd ? { cwd: run.cwd } : {}),
     env: command.env,

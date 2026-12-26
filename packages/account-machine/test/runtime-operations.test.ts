@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createHmac, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,9 @@ import { CommitHooks } from '../src/commit-attribution.js';
 import { ArtifactsGitRemote, type ArtifactsRepositoryBinding } from '../src/artifacts-git-remote.js';
 import { artifactsRepositoryOf } from '@gitspace/protocol/workspace-repositories';
 import { daemonClientForProject } from '@gitspace/supervisor';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
+
+afterEach(restoreGitConfiguration);
 
 function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(['git', ...args], { cwd, env: { ...Bun.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -117,7 +120,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     const artifacts = join(root, 'artifacts.git');
     git(root, 'init', '-q', '--bare', artifacts);
     git(artifacts, 'config', 'receive.shallowUpdate', 'true');
-    git(checkout, 'config', `url.${artifacts}.insteadOf`, 'https://artifacts.invalid/repository');
+    redirectArtifacts(artifacts);
     git(checkout, 'push', '-q', artifacts, `${head}:refs/heads/main`);
     const repositories = new Set<string>();
     const gitRemote = new ArtifactsGitRemote({ credentials: async binding => {
@@ -174,7 +177,7 @@ test('publish_commit publishes a commit to the workspace repository, fetching it
     const fullArtifacts = join(root, 'full-artifacts.git');
     git(root, 'init', '-q', '--bare', fullArtifacts);
     git(fullArtifacts, 'config', 'receive.shallowUpdate', 'true');
-    git(full, 'config', `url.${fullArtifacts}.insteadOf`, 'https://artifacts.invalid/repository');
+    redirectArtifacts(fullArtifacts);
     git(full, 'push', '-q', fullArtifacts, `${head}:refs/heads/main`);
     await publish(side, full);
     // The third origin read: the unfetchable commit above asked once too.

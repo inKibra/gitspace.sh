@@ -1,10 +1,10 @@
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { watch } from 'node:fs';
+import { constants } from 'node:fs';
 import { streamCursorSchema, type StreamEvent } from '@gitspace/protocol-sync';
 import { ProtectedTerminalTail, TerminalSnapshotJournal, type TerminalSnapshot } from './terminal-stream.js';
-import { PROTECTED_LIFECYCLE_SOCKET, protectedLifecycleLive, protectedLifecycleWrapper, sendProtectedLifecycleInput } from './protected-lifecycle.js';
+import { PROTECTED_LIFECYCLE_SOCKET, PROTECTED_LIFECYCLE_SOCKET_FILE, protectedLifecycleLive, protectedLifecycleWrapper, sendProtectedLifecycleInput } from './protected-lifecycle.js';
 import { terminalLiveResource, terminalStreamResource, type MachineLiveNotice, type ProtectedTerminalBatch } from '@gitspace/protocol';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { DEFAULT_LIFECYCLE_TIMEOUT_MS, LifecycleLogReader, type LifecycleRun, type LifecycleRunPhase, type ServiceIngressGroup } from '@gitspace/protocol-environment';
@@ -13,11 +13,13 @@ import { gitPersonEnvironment } from './github-credential-helper.js';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
 import {
   commandSandbox,
+  ContainedFiles,
   daemonClientForProject,
   gitSpaceClientFor,
   type DaemonBrokerClient,
 } from '@gitspace/supervisor';
 import type {
+  ContainedWatcher,
   DaemonSnapshot,
   DaemonSpec,
   DaemonStartSpec,
@@ -141,7 +143,8 @@ export class WorkspaceHubTerminalCoordinator {
   private readonly terminalObservers = new Map<string, TerminalObserver>();
   private readonly protectedObservers = new Map<string, ProtectedObserver>();
   private protectedRevision = 0;
-  private readonly protectedSockets = new Map<string, string>();
+  /** The folder of each protected terminal's socket, by terminal name. */
+  private readonly protectedSockets = new Map<string, ContainedFiles>();
   constructor(
     private readonly machineId: string,
     private readonly checkouts: WorkspaceCheckouts,
@@ -355,7 +358,8 @@ export class WorkspaceHubTerminalCoordinator {
       : await this.scope(spaceId);
     // Setup its machine's owner approved for the machine itself changes the machine, so it runs as GitSpace's own work.
     const scope = options.machineSetup ? { ...at, client: await this.ownClientFor(at.space.rootPath) } : at;
-    const scratch = options.machineSetup ? tmpdir() : await commandSandbox()?.scratchRoot(spaceId) ?? tmpdir();
+    // The workspace's temporary folder, or the machine's: no workspace can change either one's own name.
+    const scratch = new ContainedFiles(await realpath(options.machineSetup ? tmpdir() : await commandSandbox()?.scratchRoot(spaceId) ?? tmpdir()));
     const name = `life-${options.runId ?? crypto.randomUUID()}`;
     const marker = (kind: 'START' | 'END', id: string) => `__GITSPACE_${kind}__${Buffer.from(id).toString('base64url')}`;
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -374,13 +378,23 @@ export class WorkspaceHubTerminalCoordinator {
         'if [ \"$__gitspace_status\" -ne 0 ]; then exit \"$__gitspace_status\"; fi',
       ];
     }).join('\n');
-    const ownSpool = !env.GITSPACE_LIFECYCLE_OUTPUT;
-    const spoolRoot = ownSpool ? await mkdtemp(join(scratch, 'gitspace-lifecycle-log-')) : dirname(env.GITSPACE_LIFECYCLE_OUTPUT!);
+    /** Folders made for this run, removed once its runner is known to have ended. */
+    const made: string[] = [];
+    const spoolRoot = env.GITSPACE_LIFECYCLE_OUTPUT ? dirname(env.GITSPACE_LIFECYCLE_OUTPUT) : join(scratch.root, await scratch.makeTemporaryFolder('gitspace-lifecycle-log-'));
+    if (!env.GITSPACE_LIFECYCLE_OUTPUT) made.push(spoolRoot);
+    const spoolFolder = new ContainedFiles(spoolRoot);
     const spoolPath = join(spoolRoot, 'runner.log');
-    const spool = await open(spoolPath, 'wx+', 0o600);
+    const spool = await spoolFolder.open('runner.log', constants.O_RDWR | constants.O_CREAT | constants.O_EXCL, 0o600);
     const deadline = options.deadlineAt ? Date.parse(options.deadlineAt) : Date.now() + DEFAULT_LIFECYCLE_TIMEOUT_MS;
-    const privateRoot = options.interactive ? await mkdtemp(join(scratch, 'gitspace-pty-')) : null;
-    const socketPath = privateRoot ? join(privateRoot, 'live.sock') : null;
+    // Its short name keeps the socket's whole path within what a Unix socket's may have.
+    const privateRoot = options.interactive ? await mkdtemp(join(scratch.root, 'gitspace-pty-')) : null;
+    if (privateRoot) made.push(privateRoot);
+    const socketPath = privateRoot ? join(privateRoot, PROTECTED_LIFECYCLE_SOCKET_FILE) : null;
+    // The runner is Bun, which runs what `bunfig.toml` in the folder it starts in names and reads `.env` there. In the
+    // checkout that is the workspace's own code with the workspace's own rights, inside its boundary. Machine setup runs
+    // outside it, so its runner and script start in an empty folder of GitSpace's.
+    const cwd = options.machineSetup ? join(scratch.root, await scratch.makeTemporaryFolder('gitspace-setup-')) : scope.space.rootPath;
+    if (options.machineSetup) made.push(cwd);
     // Forward the caller's machine-user environment snapshot and explicit overrides,
     // not additional bootstrap credentials inherited by Hub. Redact granted secrets before spooling.
     const wrapper = `
@@ -393,7 +407,7 @@ export class WorkspaceHubTerminalCoordinator {
       const retained = Math.max(256, ...secrets.map(value => value.length));
       const clean = value => (${redactKnown.toString()})(value, secrets)
         .replace(/(https?:\\/\\/)[^\\s/@]+:[^\\s/@]+@/g, '$1[redacted]@');
-      const child = Bun.spawn(['/bin/sh', '-c', ${JSON.stringify(`exec 2>&1\n${plan}`)}], {cwd: ${JSON.stringify(scope.space.rootPath)}, env: childEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe'});
+      const child = Bun.spawn(['/bin/sh', '-c', ${JSON.stringify(`exec 2>&1\n${plan}`)}], {cwd: ${JSON.stringify(cwd)}, env: childEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe'});
       let deadlineTimer;
       const enforceDeadline = () => {
         const remaining = ${deadline} - Date.now();
@@ -417,9 +431,9 @@ export class WorkspaceHubTerminalCoordinator {
     const spec: DaemonStartSpec = {
       name,
       application: process.execPath,
-      args: ['-e', socketPath ? protectedLifecycleWrapper({ socketPath, spoolPath, cwd: scope.space.rootPath, deadline, envNames: Object.keys(env), steps }) : wrapper],
+      args: ['-e', socketPath ? protectedLifecycleWrapper({ socketPath, spoolPath, cwd, deadline, envNames: Object.keys(env), steps }) : wrapper],
       env: socketPath ? { ...env, [PROTECTED_LIFECYCLE_SOCKET]: socketPath } : env,
-      cwd: scope.space.rootPath,
+      cwd,
       pty: false,
       ...(socketPath ? { ready: { log: 'Protected lifecycle terminal ready\\.', timeoutMs: Math.max(1, deadline - Date.now()) } } : {}),
       restart: 'no',
@@ -427,8 +441,14 @@ export class WorkspaceHubTerminalCoordinator {
       detached: false,
     };
     let finished = false;
-    if (socketPath) this.protectedSockets.set(name, socketPath);
+    if (privateRoot) this.protectedSockets.set(name, new ContainedFiles(privateRoot));
+    let logChanged = true;
+    let notify: (() => void) | undefined;
+    let waitFailure: unknown;
+    let spoolWatcher: ContainedWatcher | undefined;
     try {
+      spoolWatcher = await spoolFolder.watch('runner.log', () => { logChanged = true; notify?.(); });
+      spoolWatcher.on('error', (error) => { waitFailure = error; notify?.(); });
       const started = await scope.client.request({ op: 'start', spec, owner: `${ownerFor(spaceId, 'lifecycle')}:${phase}` });
       if (started.op !== 'start') throw new Error(`Supervisor returned an invalid lifecycle start response for ${phase}`);
       if (socketPath) {
@@ -447,12 +467,7 @@ export class WorkspaceHubTerminalCoordinator {
         output = (output + chunk).slice(-16_000);
         scriptLog.push(chunk, { final });
       };
-      let logChanged = true;
-      let notify: (() => void) | undefined;
-      let waitFailure: unknown;
       const waitController = new AbortController();
-      const spoolWatcher = watch(spoolPath, () => { logChanged = true; notify?.(); });
-      spoolWatcher.on('error', (error) => { waitFailure = error; notify?.(); });
       // A single event-driven wait supervises completion. Log delivery follows
       // durable file notifications and never scans the spool on a sleep timer.
       void scope.client.request({ op: 'wait', name, for: 'exit', timeoutMs: Math.max(1, deadline - Date.now() + 5_000) }, waitController.signal).then((waited) => {
@@ -482,14 +497,14 @@ export class WorkspaceHubTerminalCoordinator {
           }
           if (!logChanged) await changed.promise;
         }
-      } finally { spoolWatcher.close(); waitController.abort(); }
+      } finally { waitController.abort(); }
       if (socketPath && !output.includes('__GITSPACE_PROTECTED_CLEAN__')) throw new Error('Protected lifecycle process cleanup was not confirmed; explicit recovery is required');
       return { terminalName: name, exitCode: daemon.exitCode ?? 1, output, steps: scriptLog.results.map((step) => ({ ...step, output: step.output.trimEnd() })) };
     } finally {
       this.protectedSockets.delete(name);
+      spoolWatcher?.close();
       await spool.close();
-      if (ownSpool && finished) await rm(spoolRoot, { recursive: true, force: true });
-      if (privateRoot && finished) await rm(privateRoot, { recursive: true, force: true });
+      if (finished) for (const folder of made) await scratch.remove(folder);
     }
   }
 
@@ -581,9 +596,9 @@ export class WorkspaceHubTerminalCoordinator {
     let observer = existing;
     if (!observer) {
       const { spec } = await this.terminal(spaceId, name);
-      const path = spec.envNames.includes(PROTECTED_LIFECYCLE_SOCKET) ? this.protectedSockets.get(name) : undefined;
-      if (!path) throw new Error('Protected live stream is unavailable; its owning lifecycle coordinator must still be running');
-      observer = this.protectedObservers.get(resource) ?? this.attachProtected(spaceId, resource, path);
+      const socket = spec.envNames.includes(PROTECTED_LIFECYCLE_SOCKET) ? this.protectedSockets.get(name) : undefined;
+      if (!socket) throw new Error('Protected live stream is unavailable; its owning lifecycle coordinator must still be running');
+      observer = this.protectedObservers.get(resource) ?? this.attachProtected(spaceId, resource, socket);
       // The state arrives just after attaching: answered here, the tab connects even if the notice of it is lost.
       await Promise.race([observer.opened, Bun.sleep(PROTECTED_STATE_WAIT_MS)]);
       if (observer.failure) {
@@ -595,13 +610,13 @@ export class WorkspaceHubTerminalCoordinator {
     return observer.tail.read(after);
   }
 
-  private attachProtected(spaceId: string, resource: string, path: string): ProtectedObserver {
+  private attachProtected(spaceId: string, resource: string, socket: ContainedFiles): ProtectedObserver {
     const controller = new AbortController();
     const opened = Promise.withResolvers<void>();
     const observer: ProtectedObserver = { spaceId, controller, tail: new ProtectedTerminalTail(() => ++this.protectedRevision, this.protectedRevision), ended: false, failure: null, lastRead: 0, opened: opened.promise };
     this.protectedObservers.set(resource, observer);
     void (async () => {
-      for await (const event of protectedLifecycleLive(path, controller.signal)) {
+      for await (const event of protectedLifecycleLive(socket, controller.signal)) {
         this.notify?.({ workspace: spaceId, resource, cursor: observer.tail.append(event) });
         opened.resolve();
       }
@@ -623,10 +638,10 @@ export class WorkspaceHubTerminalCoordinator {
 
   async send(spaceId: string, name: string, data: string): Promise<WorkspaceTerminalView> {
     const { client, spec } = await this.terminal(spaceId, name);
-    const path = this.protectedSockets.get(name);
+    const socket = this.protectedSockets.get(name);
     if (spec.envNames.includes(PROTECTED_LIFECYCLE_SOCKET)) {
-      if (!path) throw new Error('Protected live stream is unavailable; its owning lifecycle coordinator must still be running');
-      await sendProtectedLifecycleInput(path, data);
+      if (!socket) throw new Error('Protected live stream is unavailable; its owning lifecycle coordinator must still be running');
+      await sendProtectedLifecycleInput(socket, data);
       const described = await client.request({ op: 'describe', name });
       if (described.op !== 'describe') throw new Error('Unable to confirm protected terminal identity');
       return this.view(spaceId, described.daemon, spec);

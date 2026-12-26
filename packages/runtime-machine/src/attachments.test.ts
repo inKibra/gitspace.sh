@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { ExecutorJournal, type LocalAttachment } from './journal.js';
-import { findObjectDonor, prepareMachineAttachment } from './attachments.js';
+import { prepareMachineAttachment } from './attachments.js';
 import { CHECKOUT_ACQUIRING_MARKER } from './artifactfs.js';
+import { moveLinkedObjects, objectStorePath } from './object-store.js';
 import type { RunExecutorCommand } from './commands.js';
 
 const runGit: RunExecutorCommand = async command => {
@@ -23,7 +24,7 @@ async function fixture() {
   const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'checkout', projectId: 'project', workspaceId: 'workspace', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
   // No source: a checkout the attach does not accept as existing reaches acquisition, which then reports the missing source.
   const prepare = () => prepareMachineAttachment(journal, {
-    enrolled: { attachment, executionSecret: 'secret' }, source: null, canonicalPath: rootPath,
+    enrolled: { attachment, executionSecret: 'secret' }, source: null, canonicalPath: rootPath, spacesRoot: directory,
     deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal, prerequisites: async () => {},
   }, runGit);
   /** A checkout with one commit, HEAD detached on it, as acquisition leaves it before the branch step. */
@@ -66,102 +67,16 @@ test('a finished checkout someone detached is kept and named, not removed', asyn
   } finally { await f.close(); }
 });
 
-const checkout = (projectId: string, workspaceId: string, rootPath: string, state: 'ready' | 'detached' = 'ready', repositories?: LocalAttachment['repositories']): LocalAttachment => ({
-  attachment: RuntimeAttachmentSchema.parse({ attachmentId: `${projectId}-${workspaceId}`, projectId, workspaceId, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: workspaceId }, state, capabilities: [], updatedAt: new Date().toISOString() }),
-  rootPath, executionSecret: 'secret', prerequisitesComplete: true, repositories,
-});
-
-test('a new checkout borrows objects from its project\'s base checkout first, then a live sibling, then the origin cache', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'donor-'));
-  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
-  try {
-    const root = (workspaceId: string) => join(directory, 'spaces', workspaceId);
-    for (const name of ['project', 'sibling', 'stopped', 'other', 'tools', 'new']) await mkdir(join(root(name), '.git'), { recursive: true });
-    const cache = join(directory, 'origins', 'project.git');
-    await mkdir(cache, { recursive: true });
-    journal.installAttachment(checkout('elsewhere', 'other', root('other')));
-    journal.installAttachment(checkout('project', 'tools', root('tools'), 'ready', [{ repoId: 'tools', path: '.' }]));
-    journal.installAttachment(checkout('project', 'stopped', root('stopped'), 'detached'));
-    journal.installAttachment(checkout('project', 'sibling', root('sibling')));
-    journal.installAttachment(checkout('project', 'project', root('project')));
-    const local = checkout('project', 'new', root('new'));
-    journal.installAttachment(local);
-    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(join(root('project'), '.git'));
-    // A base checkout still being acquired lends nothing.
-    await writeFile(join(root('project'), '.git', CHECKOUT_ACQUIRING_MARKER), '');
-    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(join(root('sibling'), '.git'));
-    await rm(join(root('sibling'), '.git'), { recursive: true });
-    expect(await findObjectDonor(journal, local, 'origin', cache)).toBe(cache);
-    // Another repository borrows from a checkout of that repository before any origin cache.
-    expect(await findObjectDonor(journal, local, 'tools', cache)).toBe(join(root('tools'), '.git'));
-    // A repository other than the first, which no checkout here holds, borrows from the cache of its own origin.
-    const docsCache = join(directory, 'origins', 'project', 'docs.git');
-    await mkdir(docsCache, { recursive: true });
-    expect(await findObjectDonor(journal, local, 'docs', docsCache)).toBe(docsCache);
-  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
-});
-
-test('a checkout of another project never lends its objects', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'donor-'));
-  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
-  try {
-    await mkdir(join(directory, 'elsewhere', '.git'), { recursive: true });
-    journal.installAttachment(checkout('elsewhere', 'elsewhere', join(directory, 'elsewhere')));
-    const local = checkout('project', 'new', join(directory, 'new'));
-    journal.installAttachment(local);
-    expect(await findObjectDonor(journal, local, 'origin', join(directory, 'origins', 'project.git'))).toBeNull();
-  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
-});
-
 const output = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
   if (result.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 };
-/** Links of every object file in a repository's `.git/objects`. */
-const objectLinks = async (repository: string) => {
-  const objects = join(repository, '.git', 'objects');
-  const files = (await readdir(objects, { recursive: true })).filter(name => /^(pack\/|[0-9a-f]{2}\/)/u.test(name));
-  return Promise.all(files.map(async name => (await stat(join(objects, name))).nlink));
-};
+/** Every object file in a git directory's `objects`, as paths. */
+const objectFiles = async (gitDirectory: string) => (await readdir(join(gitDirectory, 'objects'), { recursive: true }))
+  .filter(name => /^(?:pack\/.*\.|[0-9a-f]{2}\/)/u.test(name)).map(name => join(gitDirectory, 'objects', name)).toSorted();
 
-/** A source repository behind the Artifacts remote, a shallow base checkout of its first commit (the donor), and a new
- * workspace acquiring its second. */
-async function borrowing() {
-  const directory = await mkdtemp(join(tmpdir(), 'borrow-'));
-  const server = join(directory, 'server');
-  output(directory, 'init', '-q', '-b', 'main', server);
-  for (const [index, content] of ['one', 'two'].entries()) {
-    await writeFile(join(server, 'shared'), 'kept across commits\n'.repeat(500));
-    await writeFile(join(server, 'file'), content);
-    output(server, 'add', '.');
-    output(server, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `commit ${index}`);
-  }
-  const [second, first] = output(server, 'rev-list', 'main').split('\n');
-  const spaces = join(directory, 'spaces', 'project');
-  const base = join(spaces, 'project');
-  output(directory, 'init', '-q', base);
-  output(base, 'fetch', '-q', '--depth', '1', server, first!);
-  output(base, 'checkout', '-q', '-B', 'project', first!);
-  output(base, 'repack', '-q', '-a', '-d');
-  const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
-  journal.installAttachment(checkout('project', 'project', base));
-  const rootPath = join(spaces, 'feature');
-  const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'feature', projectId: 'project', workspaceId: 'feature', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
-  const prepare = () => prepareMachineAttachment(journal, {
-    enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal, prerequisites: async () => {},
-    source: {
-      repositories: [{
-        repoId: 'origin', repository: { remote: 'https://artifacts.invalid/repository', ref: 'refs/heads/main', commit: second!, layers: [] }, requiresFiltersOrSubmodules: false,
-        host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${server}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
-        hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
-      }],
-    },
-  }, runGit);
-  return { base, rootPath, second: second!, prepare, close: async () => { journal.close(); await rm(directory, { recursive: true, force: true }); } };
-}
-
-/** A source repository with two commits; returns them newest first. */
+/** A source repository with two commits. */
 async function server(directory: string, name: string): Promise<{ path: string; second: string; first: string }> {
   const path = join(directory, name);
   output(directory, 'init', '-q', '-b', 'main', path);
@@ -171,85 +86,163 @@ async function server(directory: string, name: string): Promise<{ path: string; 
     output(path, 'add', '.');
     output(path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `commit ${index}`);
   }
-  const [second, first] = output(path, 'rev-list', 'main').split('\n');
-  return { path, second: second!, first: first! };
+  const [second = '', first = ''] = output(path, 'rev-list', 'main').split('\n');
+  return { path, second, first };
 }
 
-test('a workspace of two repositories acquires each in its folder at its commit, borrowing from the same repository of the base workspace', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'two-repositories-'));
+/** A machine whose projects' repositories are at `sources`, reached through Artifacts addresses. */
+async function machine() {
+  const directory = await mkdtemp(join(tmpdir(), 'stores-'));
+  const spacesRoot = join(directory, 'spaces');
   const journal = new ExecutorJournal(join(directory, 'journal.sqlite'));
+  return {
+    directory, spacesRoot, journal,
+    /** Attaches a workspace at `sources`' commits, by repository id, and returns its root. */
+    async attach(projectId: string, workspaceId: string, sources: Record<string, { path: string; commit: string }>, options: { repositories?: LocalAttachment['repositories']; originCache?: string } = {}) {
+      const rootPath = join(spacesRoot, projectId, workspaceId);
+      const attachment = RuntimeAttachmentSchema.parse({ attachmentId: `${projectId}-${workspaceId}`, projectId, workspaceId, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: workspaceId }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
+      let acquired: string[] = [];
+      await prepareMachineAttachment(journal, {
+        enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, spacesRoot, repositories: options.repositories, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal,
+        prerequisites: async (_local, _signal, created) => { acquired = [...created].sort(); },
+        source: {
+          repositories: Object.entries(sources).map(([repoId, source]) => ({
+            repoId, repository: { remote: `https://artifacts.invalid/${repoId}`, ref: 'refs/heads/main', commit: source.commit, layers: [] }, requiresFiltersOrSubmodules: false,
+            host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${source.path}.insteadOf`, GIT_CONFIG_VALUE_0: `https://artifacts.invalid/${repoId}` }) },
+            hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), originCache: options.originCache,
+          })),
+        },
+      }, runGit);
+      return { rootPath, acquired };
+    },
+    close: async () => { journal.close(); await rm(directory, { recursive: true, force: true }); },
+  };
+}
+
+test('a project’s checkouts are made of the objects GitSpace fetched for it once', async () => {
+  const m = await machine();
+  try {
+    const source = await server(m.directory, 'app');
+    const base = await m.attach('project', 'project', { origin: { path: source.path, commit: source.first } });
+    const feature = await m.attach('project', 'feature', { origin: { path: source.path, commit: source.second } });
+    const store = objectStorePath(m.spacesRoot, 'project', 'origin');
+    for (const [{ rootPath, acquired }, branch, commit, content] of [[base, 'project', source.first, 'app one'], [feature, 'feature', source.second, 'app two']] as const) {
+      expect(acquired).toEqual(['origin']);
+      expect(output(rootPath, 'symbolic-ref', '--short', 'HEAD')).toBe(branch);
+      expect(output(rootPath, 'rev-parse', 'HEAD')).toBe(commit);
+      expect(readFileSync(join(rootPath, 'file'), 'utf8')).toBe(content);
+      expect(output(rootPath, 'status', '--porcelain')).toBe('');
+      expect(output(rootPath, 'for-each-ref', '--format=%(refname)')).toBe(`refs/heads/${branch}`);
+      expect(output(rootPath, 'fsck', '--no-dangling')).toBe('');
+      expect(await objectFiles(join(rootPath, '.git'))).toEqual([]);
+      expect(readFileSync(join(rootPath, '.git/objects/info/alternates'), 'utf8')).toBe(`${join(store, 'objects')}\n`);
+    }
+    // A commit the store holds needs no remote.
+    const again = await m.attach('project', 'again', { origin: { path: join(m.directory, 'gone'), commit: source.second } });
+    expect(readFileSync(join(again.rootPath, 'file'), 'utf8')).toBe('app two');
+    // Nothing but the stores is left of putting them together, and one checkout's removal leaves the others whole.
+    expect(await readdir(join(m.spacesRoot, '.gitspace-objects/project'))).toEqual(['origin.git']);
+    await rm(base.rootPath, { recursive: true });
+    expect(output(feature.rootPath, 'fsck', '--no-dangling')).toBe('');
+  } finally { await m.close(); }
+});
+
+test('a new checkout takes nothing from another’s folder, whatever its workspace put there', async () => {
+  const m = await machine();
+  try {
+    const app = await server(m.directory, 'app'), ledger = await server(m.directory, 'ledger');
+    const theirs = await m.attach('crumb-co', 'ledger', { origin: { path: ledger.path, commit: ledger.second } });
+    const mine = await m.attach('riverbend-bakery', 'riverbend-bakery', { origin: { path: app.path, commit: app.first } });
+    await rm(join(mine.rootPath, '.git/objects/pack'), { recursive: true });
+    await symlink(objectStorePath(m.spacesRoot, 'crumb-co', 'origin') + '/objects/pack', join(mine.rootPath, '.git/objects/pack'));
+    await writeFile(join(mine.rootPath, '.git/objects/info/alternates'), `${join(theirs.rootPath, '.git/objects')}\n${join(objectStorePath(m.spacesRoot, 'crumb-co', 'origin'), 'objects')}\n`);
+    await writeFile(join(mine.rootPath, '.git/packed-refs'), `${ledger.second} refs/heads/theirs\n`);
+    const next = await m.attach('riverbend-bakery', 'next', { origin: { path: app.path, commit: app.second } });
+    expect(readFileSync(join(next.rootPath, 'file'), 'utf8')).toBe('app two');
+    expect(Bun.spawnSync(['git', 'cat-file', '-e', ledger.second], { cwd: next.rootPath }).exitCode).not.toBe(0);
+    expect(output(next.rootPath, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/next');
+  } finally { await m.close(); }
+});
+
+test('a new store starts from GitSpace’s cache of the origin, and without what it can’t take from it', async () => {
+  const m = await machine();
+  try {
+    const source = await server(m.directory, 'app');
+    const originCache = join(m.directory, 'origins/project.git');
+    output(m.directory, 'clone', '-q', '--bare', `file://${source.path}`, originCache);
+    const taken = await m.attach('project', 'taken', { origin: { path: source.path, commit: source.second } }, { originCache });
+    expect(output(taken.rootPath, 'fsck', '--no-dangling')).toBe('');
+    const store = objectStorePath(m.spacesRoot, 'project', 'origin');
+    expect(Math.max(...await Promise.all((await objectFiles(store)).map(async path => (await stat(path)).nlink)))).toBeGreaterThan(1);
+    // The pack links, then this entry does not.
+    await mkdir(join(originCache, 'objects/ff/unlinkable'), { recursive: true });
+    const partly = await m.attach('other', 'partly', { origin: { path: source.path, commit: source.second } }, { originCache });
+    expect(readFileSync(join(partly.rootPath, 'file'), 'utf8')).toBe('app two');
+    expect(output(partly.rootPath, 'fsck', '--no-dangling')).toBe('');
+  } finally { await m.close(); }
+});
+
+test('a workspace of two repositories acquires each in its folder at its commit, from a store each', async () => {
+  const m = await machine();
   try {
     const repositories = [{ repoId: 'origin', path: 'app' }, { repoId: 'lib', path: 'lib' }];
-    const sources = { origin: await server(directory, 'app-server'), lib: await server(directory, 'lib-server') };
-    const spaces = join(directory, 'spaces', 'project');
-    // The base workspace holds both repositories at their first commits, each in its own folder.
-    const base = join(spaces, 'project');
-    for (const [repoId, folder] of [['origin', 'app'], ['lib', 'lib']] as const) {
-      const root = join(base, folder);
-      output(directory, 'init', '-q', root);
-      output(root, 'fetch', '-q', '--depth', '1', sources[repoId].path, sources[repoId].first);
-      output(root, 'checkout', '-q', '-B', 'project', sources[repoId].first);
-      output(root, 'repack', '-q', '-a', '-d');
-    }
-    journal.installAttachment(checkout('project', 'project', base, 'ready', repositories));
-    const rootPath = join(spaces, 'feature');
-    const attachment = RuntimeAttachmentSchema.parse({ attachmentId: 'feature', projectId: 'project', workspaceId: 'feature', machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
-    const env = { GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: `url.${sources.origin.path}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/app', GIT_CONFIG_KEY_1: `url.${sources.lib.path}.insteadOf`, GIT_CONFIG_VALUE_1: 'https://artifacts.invalid/lib' };
-    let acquired: string[] = [];
-    await prepareMachineAttachment(journal, {
-      enrolled: { attachment, executionSecret: 'secret' }, canonicalPath: rootPath, repositories, deadlineAt: new Date(Date.now() + 60_000).toISOString(), signal: new AbortController().signal,
-      prerequisites: async (_local, _signal, created) => { acquired = [...created].sort(); },
-      source: {
-        repositories: (['origin', 'lib'] as const).map(repoId => ({
-          repoId, repository: { remote: `https://artifacts.invalid/${repoId === 'origin' ? 'app' : 'lib'}`, ref: 'refs/heads/main', commit: sources[repoId].second, layers: [] }, requiresFiltersOrSubmodules: false,
-          host: { ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => env },
-          hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}),
-        })),
-      },
-    }, runGit);
+    const app = await server(m.directory, 'app-server'), lib = await server(m.directory, 'lib-server');
+    const { rootPath, acquired } = await m.attach('project', 'feature', { origin: { path: app.path, commit: app.second }, lib: { path: lib.path, commit: lib.first } }, { repositories });
     expect(acquired).toEqual(['lib', 'origin']);
     // The workspace root is a plain folder holding the two checkouts.
     expect(existsSync(join(rootPath, '.git'))).toBe(false);
-    for (const [repoId, folder] of [['origin', 'app'], ['lib', 'lib']] as const) {
+    for (const [folder, commit, content] of [['app', app.second, 'app-server two'], ['lib', lib.first, 'lib-server one']] as const) {
       const root = join(rootPath, folder);
       expect(output(root, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
-      expect(output(root, 'rev-parse', 'HEAD')).toBe(sources[repoId].second);
-      expect(readFileSync(join(root, 'file'), 'utf8')).toBe(`${folder}-server two`);
+      expect(output(root, 'rev-parse', 'HEAD')).toBe(commit);
+      expect(readFileSync(join(root, 'file'), 'utf8')).toBe(content);
       expect(existsSync(join(root, '.git', CHECKOUT_ACQUIRING_MARKER))).toBe(false);
-      // Its objects are linked from the base workspace's checkout of the same repository.
-      const donated = (await readdir(join(base, folder, '.git', 'objects', 'pack'))).filter(name => name.endsWith('.pack'));
-      expect(donated).toHaveLength(1);
-      expect(await readdir(join(root, '.git', 'objects', 'pack'))).toContain(donated[0]!);
-      expect((await stat(join(root, '.git', 'objects', 'pack', donated[0]!))).ino).toBe((await stat(join(base, folder, '.git', 'objects', 'pack', donated[0]!))).ino);
     }
-  } finally { journal.close(); await rm(directory, { recursive: true, force: true }); }
+    // A folder replaced by a link is refused, not followed.
+    await rm(join(rootPath, 'lib'), { recursive: true });
+    await symlink(m.directory, join(rootPath, 'lib'));
+    await expect(m.attach('project', 'feature', { origin: { path: app.path, commit: app.second }, lib: { path: lib.path, commit: lib.first } }, { repositories })).rejects.toThrow('is not a folder');
+  } finally { await m.close(); }
 });
 
-test('a checkout acquired beside another of its project shares its objects and is on its branch at the assigned commit', async () => {
-  const f = await borrowing();
+test('checkouts linked to one another before stores existed share through the store instead, once', async () => {
+  const m = await machine();
   try {
-    await f.prepare();
-    expect(output(f.rootPath, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
-    expect(output(f.rootPath, 'rev-parse', 'HEAD')).toBe(f.second);
-    expect(readFileSync(join(f.rootPath, 'file'), 'utf8')).toBe('two');
-    expect(output(f.rootPath, 'status', '--porcelain')).toBe('');
-    expect(output(f.rootPath, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/feature');
-    expect(Math.max(...await objectLinks(f.rootPath))).toBeGreaterThan(1);
-    // Hardlinks: the donor's removal leaves the checkout whole.
-    await rm(f.base, { recursive: true });
-    expect(output(f.rootPath, 'fsck', '--connectivity-only', '--no-dangling')).toBe('');
-  } finally { await f.close(); }
-});
-
-test('a donor whose objects cannot all be linked leaves the checkout fetching everything, as without one', async () => {
-  const f = await borrowing();
-  try {
-    // The pack links, then this entry does not.
-    await mkdir(join(f.base, '.git', 'objects', 'ff', 'unlinkable'), { recursive: true });
-    await f.prepare();
-    expect(output(f.rootPath, 'symbolic-ref', '--short', 'HEAD')).toBe('feature');
-    expect(output(f.rootPath, 'rev-parse', 'HEAD')).toBe(f.second);
-    expect(readFileSync(join(f.rootPath, 'file'), 'utf8')).toBe('two');
-    expect((await objectLinks(f.rootPath)).every(links => links === 1)).toBe(true);
-  } finally { await f.close(); }
+    const source = await server(m.directory, 'app');
+    const store = objectStorePath(m.spacesRoot, 'project', 'origin');
+    const checkouts = ['one', 'two'].map(name => join(m.spacesRoot, 'project', name));
+    const [one = '', two = ''] = checkouts;
+    output(m.directory, 'clone', '-q', '--no-local', source.path, one);
+    await writeFile(join(one, 'loose'), 'a loose object');
+    output(one, 'add', 'loose');
+    // As they were made: the same files under both names.
+    if (Bun.spawnSync(['cp', '-al', one, two]).exitCode !== 0) throw new Error('cp failed');
+    const shared = await objectFiles(join(one, '.git'));
+    expect(shared.length).toBeGreaterThan(2);
+    let busy = true;
+    await moveLinkedObjects({ checkout: one, store: `${store}.other`, busy: async () => busy });
+    expect(await objectFiles(join(one, '.git'))).toEqual(shared);
+    busy = false;
+    await moveLinkedObjects({ checkout: two, store, busy: async () => busy });
+    const third = join(m.spacesRoot, 'project', 'three');
+    if (Bun.spawnSync(['cp', '-al', one, third]).exitCode !== 0) throw new Error('cp failed');
+    await moveLinkedObjects({ checkout: third, store, busy: async () => busy });
+    for (const checkout of [two, third]) {
+      expect(output(checkout, 'fsck', '--no-dangling')).toBe('');
+      expect(output(checkout, 'show', ':loose')).toBe('a loose object');
+      for (const path of await objectFiles(join(checkout, '.git'))) expect([path, (await stat(path)).nlink]).toEqual([path, 1]);
+    }
+    expect((await objectFiles(store)).filter(path => path.endsWith('.pack'))).toHaveLength(1);
+    // What a workspace links later is its own, for the next machine process too.
+    await writeFile(join(two, 'later'), 'a later object');
+    output(two, 'add', 'later');
+    output(two, 'repack', '-q', '-d', '-l');
+    const own = (await objectFiles(join(two, '.git'))).filter(path => /\.(?:pack|idx)$/u.test(path));
+    expect(own).toHaveLength(2);
+    for (const path of own) await link(path, `${path}-again`);
+    const next = Bun.spawnSync([process.execPath, '-e', `import { moveLinkedObjects } from ${JSON.stringify(join(import.meta.dir, 'object-store.ts'))}; await moveLinkedObjects(${JSON.stringify({ checkout: two, store }).slice(0, -1)}, busy: async () => false });`], { cwd: import.meta.dir, env: process.env });
+    expect([next.exitCode, next.stderr.toString()]).toEqual([0, '']);
+    expect((await objectFiles(store)).filter(path => path.endsWith('.pack'))).toHaveLength(1);
+    expect(own.every(existsSync)).toBe(true);
+  } finally { await m.close(); }
 });

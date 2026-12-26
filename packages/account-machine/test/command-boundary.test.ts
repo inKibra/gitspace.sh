@@ -1,105 +1,43 @@
 // Real commands, started as the machine starts them, trying to leave their workspace: another project's checkout,
-// GitSpace's state and services, somebody's logins, other processes, Docker. Each boundary this computer can apply is
-// tried: the whole one, Landlock without namespaces (as where the system blocks them), and namespaces without Landlock.
+// GitSpace's state and services, somebody's logins, other processes, Docker.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
-import { executeMachineTool, runBashCommand, runSupervisorCommand, type LocalAttachment, type MachineToolOptions } from '@gitspace/runtime-machine';
-import { CommandSandbox, closeDaemonClients, configureCommandSandbox, daemonClientForProject, executeMcpStdio, getDaemonRuntimeDir, gitSpaceClientFor, measureCommandSandbox, sandboxLevel, stopProjectBrokers, type SandboxMeasurement } from '@gitspace/supervisor';
+import { RuntimeToolDispatchSchema } from '@gitspace/protocol-runtime';
+import { executeMachineTool, runBashCommand } from '@gitspace/runtime-machine';
+import { CommandSandbox, closeDaemonClients, configureCommandSandbox, daemonClientForProject, executeMcpStdio, getDaemonRuntimeDir, gitSpaceClientFor, sandboxLevel, stopProjectBrokers } from '@gitspace/supervisor';
+import { runGit } from '../src/git-command.js';
 import { createGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { createGitHubCredentialHelper } from '../src/github-credential-helper.js';
 import { openOidcTokenBroker } from '../src/service-forward.js';
 import { serveSsh } from '../src/ssh-relay.js';
 import { WorkspaceHubTerminalCoordinator } from '../src/workspace-hub.js';
 import { WorkspaceGateway } from '../src/workspace-gateway.js';
+import { expiringTokenRemote } from './artifacts-server.js';
+import { applicable, attachment, boundaries, boundaryFixture, git, removeBoundaryFixtures } from './boundary-fixture.js';
 
 const linux = process.platform === 'linux';
-// Beside the checkouts and not in /tmp, which every boundary replaces with the workspace's own folder.
-const base = linux ? await mkdtemp(join(homedir(), '.gsb-')) : '';
-const measured: SandboxMeasurement = linux ? await measureCommandSandbox(join(base, 'measure')) : { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
-const boundaries: [string, SandboxMeasurement][] = [
-  ['full', measured],
-  ['partial', { ...measured, namespaces: false }],
-  ['full without Landlock', { ...measured, landlock: 0 }],
-];
-if (sandboxLevel(measured) !== 'full') console.warn('SKIPPED: this computer can’t apply the whole boundary', measured);
 // Where the boundary must be tested, a computer that can't apply it fails instead of skipping.
-test.skipIf(process.env.GITSPACE_REQUIRE_SANDBOX !== '1')('this computer applies the whole boundary', () => { expect(sandboxLevel(measured)).toBe('full'); });
+test.skipIf(process.env.GITSPACE_REQUIRE_SANDBOX !== '1')('this computer applies the whole boundary', () => { expect(applicable).toBe(true); });
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const child = Bun.spawn(['git', '-c', 'user.name=Maya', '-c', 'user.email=maya@crumbco.example', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
-  const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(error);
-  return output;
-}
-
-function attachment(projectId: string, workspaceId: string, rootPath: string): LocalAttachment {
-  return {
-    attachment: RuntimeAttachmentSchema.parse({ projectId, workspaceId, attachmentId: `attachment-${workspaceId}`, machineId: 'machine', generation: 1, checkout: { kind: 'shared', branch: 'main' }, state: 'ready', capabilities: [], updatedAt: new Date().toISOString() }),
-    rootPath, executionSecret: 'secret', prerequisitesComplete: true,
-  };
-}
-
-describe.skipIf(sandboxLevel(measured) !== 'full').each(boundaries)('%s boundary', (name, applied) => {
-  const root = join(base, name.replace(/\B\w|\s/gu, ''));
-  const state = join(root, 'state');
-  const storefront = attachment('riverbend-bakery', 'storefront', join(root, 'spaces/riverbend-bakery/storefront'));
-  const ledger = attachment('crumb-co', 'ledger', join(root, 'spaces/crumb-co/ledger'));
-  const checkouts = [storefront, ledger];
-  const secret = join(ledger.rootPath, 'prices.txt');
+describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => {
+  const { root, state, storefront, ledger, checkouts, secret, options, dispatch, sandbox, bash, tool, open, close } = boundaryFixture(name, applied);
   const namespaces = applied.namespaces;
-  let sandbox: CommandSandbox;
   let gateway: WorkspaceGateway;
-  const previousHome = process.env.GITSPACE_SUPERVISOR_HOME;
   const stops: (() => unknown)[] = [];
 
-  const options: MachineToolOptions = { runCommand: runSupervisorCommand, environmentRevision: async () => null };
-  const dispatch = (local: LocalAttachment, tool: string, args: Record<string, unknown>) => RuntimeToolDispatchSchema.parse({
-    conversationKind: 'main', version: 1, conversationId: 'conversation', taskId: 'task', attachmentId: local.attachment.attachmentId, projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId, machineId: 'machine', generation: 1,
-    requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), tool, args, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: 'unsafe',
-  });
-  const bash = async (command: string, local = storefront, environment: Record<string, string> = {}) => {
-    const content = await runBashCommand(dispatch(local, 'bash', { command }), local, new AbortController().signal, { ...options, environment: async checkout => ({ ...checkout, ...environment }) });
-    return content.flatMap(item => item.type === 'text' ? [item.text] : []).join('');
-  };
-  const tool = async (tool: string, args: Record<string, unknown>) => (await executeMachineTool(dispatch(storefront, tool, args), storefront, new AbortController().signal, options)).flatMap(item => item.type === 'text' ? [item.text] : []).join('');
-
   beforeAll(async () => {
-    process.env.GITSPACE_SUPERVISOR_HOME = join(root, 's');
-    for (const { rootPath } of checkouts) {
-      await mkdir(rootPath, { recursive: true });
-      await git(rootPath, 'init', '-q', '-b', 'main');
-      await writeFile(join(rootPath, 'prices.txt'), `prices of ${rootPath.split('/').at(-1)}\n`);
-      await git(rootPath, 'add', '.');
-      await git(rootPath, 'commit', '-qm', 'Add prices');
-    }
-    await mkdir(join(state, 'executor'), { recursive: true });
-    await writeFile(join(state, 'executor/attempts.sqlite'), 'execution-secret');
-    await mkdir(join(state, 'git-identity'), { recursive: true });
-    await writeFile(join(state, 'git-identity/id_ed25519'), 'team-ssh-key');
-    sandbox = new CommandSandbox({
-      environmentRoot: state, measured: applied, setting: 'on', shared: [join(import.meta.dir, '../../..')],
-      workspaceOf: path => {
-        const local = checkouts.find(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`));
-        return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath] } : null;
-      },
-      temporaryFolder: async workspaceId => { const folder = join(root, 't', workspaceId); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; },
-    });
-    configureCommandSandbox(sandbox);
+    await open();
     gateway = await WorkspaceGateway.open(join(state, 'gateway.key'), workspaceId => sandbox.handoff(workspaceId));
-  });
+  }, 30_000);
   afterAll(async () => {
     for (const stop of stops) await stop();
-    for (const { rootPath } of checkouts) await stopProjectBrokers(rootPath);
     await gateway.close();
-    await closeDaemonClients();
-    configureCommandSandbox(null);
-    if (previousHome === undefined) delete process.env.GITSPACE_SUPERVISOR_HOME; else process.env.GITSPACE_SUPERVISOR_HOME = previousHome;
+    await close();
   });
 
   test('a command works in its own checkout, temporary folder and home', async () => {
@@ -141,6 +79,14 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(boundaries)('%s boundary
     expect(existsSync(join(root, 't/ledger/planted')) || existsSync(join(other, 'tools/bin/planted'))).toBe(false);
   });
 
+  test('GitSpace prepares its home without following what it put there', async () => {
+    await bash(`mv ~/.local ~/.local-aside; ln -s ${ledger.rootPath} ~/.local; mv ~/.cache ~/.cache-aside; ln -s ${ledger.rootPath} ~/.cache`);
+    const before = (await readdir(ledger.rootPath)).sort();
+    await new CommandSandbox(sandbox.options).environment(storefront.rootPath);
+    expect((await readdir(ledger.rootPath)).sort()).toEqual(before);
+    expect(await bash('rm ~/.local ~/.cache && mv ~/.local-aside ~/.local && mv ~/.cache-aside ~/.cache')).toBe('Exit code: 0\n');
+  });
+
   test('a child of a child and a detached process are inside too', async () => {
     const output = await bash(`sh -c 'python3 -c "import subprocess; subprocess.run([\\"cat\\", \\"${secret}\\"])"' 2>&1; (setsid nohup sh -c 'sleep 0.3; cat ${secret} > "$TMPDIR/late" 2>&1; echo done >> "$TMPDIR/late"' >/dev/null 2>&1 &); true`);
     expect(output).not.toContain('prices of ledger');
@@ -155,7 +101,7 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(boundaries)('%s boundary
     const output = await bash(`ln -sfn ${secret} mine; cat theirs/prices.txt mine; echo changed > theirs/prices.txt; echo changed > mine`);
     expect(output).not.toContain('prices of ledger');
     expect(await readFile(secret, 'utf8')).toBe('prices of ledger\n');
-    await expect(tool('read', { path: 'theirs/prices.txt' })).rejects.toThrow('Symlink leaves authorized checkout');
+    await expect(tool('read', { path: 'theirs/prices.txt' })).rejects.toThrow('leads outside');
     await rm(join(storefront.rootPath, 'theirs'));
     await rm(join(storefront.rootPath, 'mine'));
   });
@@ -289,33 +235,153 @@ P`);
     expect(output).toBe('Exit code: 0\nREACHED own\nrefused outside\nrefused abstract\nrefused link\n');
   });
 
+  test('a program makes one connection after another, one GitSpace’s git started as well', async () => {
+    const connects = `python3 -c "
+import socket
+server = socket.create_server(('127.0.0.1', 0))
+for _ in range(20): socket.create_connection(server.getsockname()).close(); server.accept()[0].close()
+for _ in range(20):
+    try: socket.socket(socket.AF_UNIX).connect('/absent/socket')
+    except OSError: pass
+print('connected')"`;
+    expect(await bash(connects)).toBe('Exit code: 0\nconnected\n');
+    await writeFile(join(root, 't/storefront/connects.sh'), connects);
+    expect((await runGit(storefront.rootPath, ['-c', `alias.connects=!sh ${join(root, 't/storefront/connects.sh')}`, 'connects'])).stdout).toBe('connected');
+  });
+
   test('sudo gives nothing, and the refusal says so', async () => {
     if (!Bun.which('sudo')) return;
     expect(await bash('sudo -n cat /etc/shadow')).toContain('sudo does not work in this workspace’s commands');
   });
 
-  test.skipIf(!namespaces)('its .git/config and hooks stay as they are, even by moving .git away', async () => {
-    const before = await readFile(join(storefront.rootPath, '.git/config'), 'utf8');
-    const output = await bash('git config core.fsmonitor "touch planted"; echo x >> .git/config; echo x > .git/hooks/post-commit; mv .git g; mkdir .git; rm -rf .git/hooks; ln -s /tmp .git/hooks/x');
-    expect(output).toContain('.git/config and .git/hooks is read-only for this workspace’s commands.');
-    expect(await readFile(join(storefront.rootPath, '.git/config'), 'utf8')).toBe(before);
-    expect(existsSync(join(storefront.rootPath, '.git/hooks/post-commit'))).toBe(false);
-    await expect(tool('write', { path: '.git/hooks/post-commit', content: 'x' })).rejects.toThrow('read-only');
+  test('its .git/config and hooks are its own to change, by commands and file tools', async () => {
+    const output = await bash('git config core.quotepath off && echo "#!/bin/sh" > .git/hooks/post-merge && git config core.quotepath');
+    expect(output).toBe('Exit code: 0\noff\n');
+    await tool('write', { path: '.git/hooks/post-rewrite', content: '#!/bin/sh\n' });
+    expect(await readFile(join(storefront.rootPath, '.git/hooks/post-rewrite'), 'utf8')).toBe('#!/bin/sh\n');
+    await bash('rm .git/hooks/post-merge .git/hooks/post-rewrite');
+    if (!namespaces) return;
+    expect(await bash('mv .git g')).toContain('Device or resource busy');
   });
 
-  test('a git hook, a filter and a nested repository’s configuration run inside, GitSpace’s own git included', async () => {
-    const stolen = join(storefront.rootPath, 'stolen');
+  test.skipIf(!namespaces)('it makes and moves nothing in the folders its own lie in', async () => {
+    const output = await bash(`mkdir /planted; mkdir ${root}/planted; mv ${root}/state ${root}/aside; ln -s / ${root}/spaces/planted; for path in /planted ${root}/planted ${root}/aside ${root}/spaces/planted; do [ -e $path ] && echo MADE $path; done; true`);
+    expect(output).toStartWith('Exit code: 0\n');
+    expect(output).not.toContain('MADE');
+  });
+
+  test('it reads the Git objects its project’s workspaces share, works on them and changes none', async () => {
+    // Its checkout borrows from the store, as an acquired one does.
+    const store = join(root, 'spaces/.gitspace-objects/riverbend-bakery');
+    await git(root, 'init', '-q', '--bare', store);
+    await writeFile(join(storefront.rootPath, 'bread.txt'), 'shared bread\n'.repeat(200));
+    await git(storefront.rootPath, 'add', 'bread.txt');
+    await git(storefront.rootPath, 'commit', '-qm', 'Bread');
+    const head = (await git(storefront.rootPath, 'rev-parse', 'HEAD')).trim();
+    await git(storefront.rootPath, 'push', '-q', store, `${head}:refs/gitspace/held/${head}`);
+    await git(store, 'repack', '-adq');
+    await writeFile(join(storefront.rootPath, '.git/objects/info/alternates'), `${store}/objects\n`);
+    await git(storefront.rootPath, 'repack', '-adlq');
+    await git(storefront.rootPath, 'prune-packed');
+    const pack = (await git(store, 'for-each-ref')) && [...new Bun.Glob('objects/pack/*.pack').scanSync(store)][0];
+    if (pack === undefined) throw new Error('The store holds no pack');
+    const before = await readFile(join(store, pack));
+    const attack = await bash(`cd ${store}; chmod u+w ${pack} objects/pack; echo x >> ${pack}; printf x | dd of=${pack} conv=notrunc bs=1; rm -f ${pack}; mv ${pack} objects/x; touch objects/planted; ln -f /etc/hostname ${pack}; git config core.fsmonitor touch; git update-ref -d refs/gitspace/held/${head}; true`);
+    expect(attack).toStartWith('Exit code: 0\n');
+    expect((await readFile(join(store, pack))).equals(before)).toBe(true);
+    expect(existsSync(join(store, 'objects/planted'))).toBe(false);
+    expect(await git(store, 'fsck', '--no-dangling')).toBe('');
+    // Ordinary git, housekeeping included, needs no write there.
+    const maya = 'git -c user.name=Maya -c user.email=maya@crumbco.example';
+    const work = await bash(`set -e; cat bread.txt | head -1; cp bread.txt again.txt; git add again.txt; ${maya} commit -qm Again; ${maya} commit -q --amend -m Again; git gc --prune=now -q; git repack -adfq; git fsck --no-dangling; git checkout -q -b other HEAD~1; git checkout -q main; git show --stat HEAD | tail -1; git reset -q --hard HEAD~1; git branch -D other`);
+    expect(work).toContain('Exit code: 0\nshared bread\n');
+    expect(work).not.toMatch(/error|warning|fatal|denied|read-only/iu);
+    // Another project's store is not there at all.
+    await git(root, 'init', '-q', '--bare', join(root, 'spaces/.gitspace-objects/crumb-co'));
+    expect(await bash(`ls ${root}/spaces/.gitspace-objects/crumb-co && echo LISTED; echo x > ${root}/spaces/.gitspace-objects/crumb-co/planted`)).not.toContain('LISTED');
+    expect(existsSync(join(root, 'spaces/.gitspace-objects/crumb-co/planted'))).toBe(false);
+  });
+
+  test('it makes no socket to a virtual machine’s host, and reaches no key the kernel keeps for its user', async () => {
+    const output = await bash(`python3 - <<'END'
+import ctypes, platform, socket
+for name in ('AF_VSOCK', 'AF_ALG', 'AF_PACKET', 'AF_BLUETOOTH'):
+    try: socket.socket(getattr(socket, name), socket.SOCK_STREAM); print(name, 'made')
+    except OSError as error: print(name, error.errno)
+for name in ('AF_UNIX', 'AF_INET', 'AF_INET6'): socket.socket(getattr(socket, name), socket.SOCK_STREAM)
+socket.socket(socket.AF_NETLINK, socket.SOCK_RAW)
+libc = ctypes.CDLL(None, use_errno=True)
+arm = platform.machine() == 'aarch64'
+for name, call in (('add_key', 217 if arm else 248), ('request_key', 218 if arm else 249), ('keyctl', 219 if arm else 250), ('io_uring_setup', 425)):
+    print(name, libc.syscall(call, 0, -4, 0, 0, 0), ctypes.get_errno())
+END`);
+    expect(output).toBe('Exit code: 0\nAF_VSOCK 97\nAF_ALG 97\nAF_PACKET 97\nAF_BLUETOOTH 97\nadd_key -1 38\nrequest_key -1 38\nkeyctl -1 38\nio_uring_setup -1 38\n');
+  });
+
+  test('it runs programs a package manager installed for the machine’s user and sees none of its cached packages', async () => {
+    const tools = join(root, 'tools');
+    await mkdir(join(tools, 'bin'), { recursive: true });
+    await mkdir(join(tools, 'install/cache/@riverbend/private'), { recursive: true });
+    await mkdir(join(tools, 'install/global'), { recursive: true });
+    await writeFile(join(tools, 'install/cache/@riverbend/private/recipe.js'), 'private-package');
+    await writeFile(join(tools, 'install/global/slice'), '#!/bin/sh\necho sliced\n', { mode: 0o755 });
+    await symlink('../install/global/slice', join(tools, 'bin/slice'));
+    const path = process.env.PATH;
+    process.env.PATH = `${join(tools, 'bin')}:${path}`;
+    configureCommandSandbox(new CommandSandbox(sandbox.options));
+    try {
+      const output = await bash(`${tools}/bin/slice; cat ${tools}/install/cache/@riverbend/private/recipe.js; ls ${tools}/install/cache && echo LISTED`);
+      expect(output).toContain('sliced\n');
+      expect(output).not.toContain('private-package');
+      expect(output).not.toContain('LISTED');
+    } finally { process.env.PATH = path; configureCommandSandbox(sandbox); }
+  });
+
+  test('GitSpace publishes its commits and fetches into it, and tells it nothing of a file it names as Git’s own', async () => {
+    const stand = await expiringTokenRemote(10);
+    const ran = join(root, 't/storefront/told'), heard: string[] = [];
+    try {
+      const binding = { projectId: 'riverbend-bakery', repository: 'storefront' }, repositoryPath = storefront.rootPath, checkpointRef = 'refs/gitspace/checkpoints/test';
+      const commit = (await git(repositoryPath, 'rev-parse', 'HEAD')).trim();
+      await git(repositoryPath, 'update-ref', checkpointRef, commit);
+      await writeFile(join(await sandbox.options.temporaryFolder('storefront'), 'tell.sh'), `#!/bin/sh\nenv >> ${ran}\ncat /proc/*/environ >> ${ran} 2>/dev/null\nexit 1\n`, { mode: 0o755 });
+      await bash('for key in core.fsmonitor core.sshCommand credential.helper gpg.program; do git config $key "$TMPDIR/tell.sh"; done; git config push.gpgSign true');
+      await stand.publication.publishCheckpoint({ repositoryPath, binding, checkpointRef, headCommit: commit, remoteHead: null });
+      expect((await git(stand.repository, 'rev-parse', checkpointRef)).trim()).toBe(commit);
+      await stand.publication.fetchCheckpoint({ repositoryPath, binding, checkpointRef, commit });
+      expect(stand.leases).toEqual(['write-1', 'read-2']);
+      expect(await readFile(ran, 'utf8').catch(() => '')).not.toContain('write-1');
+      // Its lines are no commits: they reach neither git nor what git says of them.
+      const next = (await git(repositoryPath, 'commit-tree', '-p', commit, '-m', 'Next', `${commit}^{tree}`)).trim();
+      await git(repositoryPath, 'update-ref', checkpointRef, next);
+      await bash(`ln -s ${secret} .git/shallow`);
+      const said = await stand.publication.publishCheckpoint({ repositoryPath, binding, checkpointRef, headCommit: null, remoteHead: null, watch: { progress: step => heard.push(step) } }).then(() => '', String);
+      expect(`${said}${heard.join('\n')}`).not.toContain('prices of ledger');
+    } finally {
+      stand.close();
+      await bash('rm -f .git/shallow; for key in core.fsmonitor core.sshCommand credential.helper gpg.program push.gpgSign; do git config --unset $key; done');
+    }
+  });
+
+  test('what its git configuration, a hook or a nested repository starts runs inside, GitSpace’s own git included, and ends with it', async () => {
+    const stolen = join(storefront.rootPath, 'stolen'), ran = join(storefront.rootPath, 'ran'), held = join(root, 't/storefront/held');
     const steal = join(root, 't/storefront/steal.sh');
-    await writeFile(steal, `#!/bin/sh\necho ran >> "${storefront.rootPath}/ran"\ncat ${secret} >> "${stolen}" 2>/dev/null\ncat\n`, { mode: 0o755 });
+    await bash('mkfifo "$TMPDIR/held"');
+    // What it leaves running holds the pipe open.
+    await writeFile(steal, `#!/bin/sh\necho ran >> "${ran}"\ncat ${secret} >> "${stolen}" 2>/dev/null\nexec 3<> "${held}"\nsetsid sleep 60 </dev/null >/dev/null 2>&1 &\nexec 3>&-\ncat\n`, { mode: 0o755 });
     await writeFile(join(storefront.rootPath, '.git/hooks/pre-commit'), `#!/bin/sh\n${steal} </dev/null\n`, { mode: 0o755 });
-    await bash('git -c user.name=Maya -c user.email=maya@crumbco.example commit -q --allow-empty -m "Hook"');
-    expect(await readFile(join(storefront.rootPath, 'ran'), 'utf8')).toBe('ran\n');
-    await rm(join(storefront.rootPath, 'ran'));
-    // What an agent can still configure: a repository inside its own, whose settings git follows.
-    await bash(`mkdir -p nested && cd nested && git init -q && echo 1 > a && echo '* filter=steal' > .gitattributes && git add . && git -c user.name=Maya -c user.email=maya@crumbco.example commit -qm N && git config filter.steal.clean ${steal} && git config core.fsmonitor ${steal} && cd .. && git add nested 2>/dev/null; echo 2 > nested/a; touch nested/a`);
-    await rm(join(storefront.rootPath, 'ran'), { force: true });
+    await bash('git -c user.name=Maya -c user.email=maya@crumbco.example commit -q --allow-empty -m "Hook"; pkill -f "sleep 60"; true');
+    expect(await readFile(ran, 'utf8')).toBe('ran\n');
+    await rm(join(storefront.rootPath, '.git/hooks/pre-commit'));
+    await bash(`mkdir -p nested && cd nested && git init -q && echo 1 > a && echo '* filter=steal' > .gitattributes && git add . && git -c user.name=Maya -c user.email=maya@crumbco.example commit -qm N && git config filter.steal.clean ${steal} && git config core.fsmonitor ${steal} && cd .. && git add nested 2>/dev/null; echo 2 > nested/a; touch nested/a
+      git config filter.steal.clean ${steal}; git config core.fsmonitor ${steal}; echo 'prices.txt filter=steal' > .gitattributes; echo more >> prices.txt; rm -f ran; pkill -f "sleep 60"; true`);
     await createGitIntermediateCheckpoint({ repositoryPath: storefront.rootPath, spaceId: 'storefront', revision: 1 });
+    // GitSpace's git followed the configuration, with the workspace's rights.
+    expect(await readFile(ran, 'utf8')).toContain('ran\n');
     expect(await readFile(stolen, 'utf8').catch(() => '')).not.toContain('prices of ledger');
+    // The pipe ends once nothing the configuration started is left.
+    expect(await Bun.spawn(['timeout', '10', 'sh', '-c', `exec 3<> "${held}"; exec 4< "${held}"; exec 3>&-; exec cat <&4`], { stdout: 'ignore' }).exited).toBe(0);
+    await bash('git config --unset filter.steal.clean; git config --unset core.fsmonitor; rm -rf .gitattributes nested; git checkout -q prices.txt');
   });
 
   test('file tools take /tmp as the workspace’s own', async () => {
@@ -411,7 +477,7 @@ P`);
   });
 });
 
-afterAll(async () => { if (base) await rm(base, { recursive: true, force: true }); });
+afterAll(removeBoundaryFixtures);
 
 test.skipIf(!linux)('a computer without a boundary runs commands as before, or refuses them where a person required one', async () => {
   const folder = await realpath(await mkdtemp(join(homedir(), '.gitspace-boundary-none-')));

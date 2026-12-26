@@ -260,7 +260,9 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     await mkdir(bin, { mode: 0o700 });
     const shim = join(directory, 'gitspace-prompt.mjs');
     await writeFile(shim, SHIM, { mode: 0o600 });
-    await writeFile(join(bin, 'gitspace'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} "$@"\n`, { mode: 0o700 });
+    // Bun runs what `bunfig.toml` in the folder it starts in names, and this one is asked from the working copy: it
+    // starts in the run's own folder, so no code of the workspace's runs with the script's secrets and answers.
+    await writeFile(join(bin, 'gitspace'), `#!/bin/sh\ncd ${JSON.stringify(directory)} && exec ${JSON.stringify(process.execPath)} ${JSON.stringify(shim)} "$@"\n`, { mode: 0o700 });
     const socketPath = join(directory, 'p.sock');
     closePrompts = await servePrompts({
       socketPath, dispatch, local, runId: args.runId, label: `${args.name} v${args.n}`, declared: args.prompts ?? [], options,

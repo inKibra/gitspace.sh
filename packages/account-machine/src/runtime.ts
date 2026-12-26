@@ -48,9 +48,10 @@ import { driveTransferOperation } from './drive-transfer.js';
 import { machineImageStore } from './machine-images.js';
 import { createGitHubCredentialHelper } from './github-credential-helper.js';
 import { RuntimeSnapshotCommitInputSchema, RuntimeSnapshotCommitResultSchema } from '@gitspace/protocol-runtime';
-import { checkpointRepositories, checkpointRepository, configureTokenBroker, prepareWorkspaceTempDir, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
+import { checkpointRepositories, checkpointRepository, configureTokenBroker, moveLinkedObjects, objectStorePath, prepareWorkspaceTempDir, type CheckoutRepository, type LocalAttachment } from '@gitspace/runtime-machine';
 import { ServiceTokenRequestSchema } from '@gitspace/protocol-environment';
-import { commandSandbox, reconcileBrokers } from '@gitspace/supervisor';
+import { commandSandbox, hasLiveBroker, reconcileBrokers } from '@gitspace/supervisor';
+import { machineSecret, takeMachineSecrets } from './machine-secrets.js';
 import { ProjectCopies, readProjectOriginBranches, type ProjectCopyOptions } from './project-lifecycle.js';
 
 function requiredEnvironment(name: string): string {
@@ -60,12 +61,15 @@ function requiredEnvironment(name: string): string {
 }
 
 function signingKey(): Uint8Array {
-  const key = Uint8Array.from(Buffer.from(requiredEnvironment('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY'), 'base64'));
+  const secret = machineSecret('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY');
+  if (!secret) throw new Error('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY is required');
+  const key = Uint8Array.from(Buffer.from(secret, 'base64'));
   if (key.byteLength !== 32) throw new Error('GITSPACE_MACHINE_SIGNING_PRIVATE_KEY must decode to 32 bytes');
   return key;
 }
 
 export async function startMachineRuntime() {
+  takeMachineSecrets();
   const processStartedAt = new Date().toISOString();
   const started = Date.now();
   // A host waits 120 s for "GitSpace RPC ready"; each step says how far startup got and when.
@@ -83,6 +87,7 @@ export async function startMachineRuntime() {
   Object.assign(process.env, machineToolEnvironment(process.env, native));
   startup('native-tools');
   const environmentRoot = requiredEnvironment('GITSPACE_ENVIRONMENT_ROOT');
+  const managedSpaceRoot = requiredEnvironment('GITSPACE_MANAGED_SPACE_ROOT');
   let executorRuntime: MachineExecutorRuntime | null = null;
   // Every checkout this machine holds: a command's boundary, and a service's answer, is its own checkout's.
   const machineCheckouts = () => executorRuntime?.journal.attachments() ?? [];
@@ -92,7 +97,10 @@ export async function startMachineRuntime() {
     environmentRoot,
     workspaceOf: path => {
       const local = machineCheckouts().filter(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`)).toSorted((left, right) => right.attachment.generation - left.attachment.generation)[0];
-      return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root) } : null;
+      return local ? {
+        workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: checkpointRepositories(local).map(target => target.root),
+        objects: checkpointRepositories(local).map(target => objectStorePath(managedSpaceRoot, local.attachment.projectId, target.repo.repoId)),
+      } : null;
     },
     temporaryFolder: async workspaceId => {
       const folder = await prepareWorkspaceTempDir(workspaceId);
@@ -106,6 +114,12 @@ export async function startMachineRuntime() {
       dirname(process.execPath), ...native.gitLfs ? [dirname(native.gitLfs)] : [], ...native.ripgrep ? [dirname(native.ripgrep)] : [],
       join(homedir(), '.local/share/gitspace/releases'), join(environmentRoot, 'commit-hooks'), join(environmentRoot, 'lifecycle-runs/tools'),
     ],
+    beforeUse: async workspace => {
+      for (const [index, checkout] of workspace.repositories.entries()) {
+        const store = workspace.objects[index];
+        if (store !== undefined) await moveLinkedObjects({ checkout, store, busy: () => hasLiveBroker(workspace.rootPath) });
+      }
+    },
   });
   startup('command-sandbox');
   // Process brokers outlive machine processes: keep those running something, end the rest before any is used.
@@ -207,7 +221,7 @@ export async function startMachineRuntime() {
     machineId,
     environmentRoot,
     hostUrl: process.env.GITSPACE_HOST_URL ?? null,
-    controlToken: process.env.GITSPACE_CONTROL_TOKEN ?? null,
+    controlToken: machineSecret('GITSPACE_CONTROL_TOKEN') ?? null,
     runningMachineSha: machineReleaseSha,
     generation: process.env.GITSPACE_GENERATION_HASH ?? null,
     // A packaged generation's own updater; a source run's module.
@@ -221,7 +235,6 @@ export async function startMachineRuntime() {
       idle: async () => { await Promise.all([projectCopies.idle(), executorRuntime?.idle()]); },
     },
   });
-  const managedSpaceRoot = requiredEnvironment('GITSPACE_MANAGED_SPACE_ROOT');
   const settings = new CanonicalSettingsCoordinator(
     authority,
     (userSettings) => gitIdentity.apply(userSettings),
@@ -274,7 +287,7 @@ export async function startMachineRuntime() {
     for (let start = 0; start < notices.length; start += 256) {
       const response = await fetch(`${hostUrl}/__environment/live-notices`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${process.env.GITSPACE_CONTROL_TOKEN}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${machineSecret('GITSPACE_CONTROL_TOKEN')}`, 'content-type': 'application/json' },
         body: JSON.stringify({ notices: notices.slice(start, start + 256) }),
         signal: AbortSignal.timeout(10_000),
       });
@@ -446,7 +459,7 @@ export async function startMachineRuntime() {
       if (service) return service;
       const url = new URL(request.url);
       if (!url.pathname.startsWith('/__control/') || request.method !== 'POST') return null;
-      const token = process.env.GITSPACE_CONTROL_TOKEN;
+      const token = machineSecret('GITSPACE_CONTROL_TOKEN');
       if (!token || request.headers.get('authorization') !== `Bearer ${token}`) {
         return Response.json({ error: 'unauthorized' }, { status: 401 });
       }

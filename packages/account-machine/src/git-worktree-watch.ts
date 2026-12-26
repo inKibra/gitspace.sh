@@ -1,17 +1,20 @@
-import { watch, type FSWatcher } from 'node:fs';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { watch } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { GIT_RECORD_LIMIT, gitFolderFile, whenMissing, whenNoFile } from './checkout-files.js';
 import { coalesced } from './coalesced.js';
-import { checkoutGitCommand } from '@gitspace/supervisor';
+import { checkoutGitCommand, commandSandbox, ContainedFiles, type ContainedWatcher } from '@gitspace/supervisor';
 import { hardenedGitEnvironment } from './git-hardening.js';
+import { forEachConcurrent } from './release-objects.js';
 
 export type GitWorktreeClock = { schedule(milliseconds: number, action: () => void): () => void };
 export const gitWorktreeClock: GitWorktreeClock = {
   schedule(milliseconds, action) { const timer = setTimeout(action, milliseconds); return () => clearTimeout(timer); },
 };
 export type GitWorktreeEvents = (root: string, changed: (path: string) => Promise<void>, failed: (error: Error) => void) => () => void;
-/** One watch over the whole checkout: macOS reports a folder tree as one stream, whatever it holds. */
+/** One watch over the whole checkout: macOS reports a folder tree as one stream, whatever it holds, and follows no link
+ * in it. No workspace can change where the checkout itself is. */
 const recursiveWorktreeEvents: GitWorktreeEvents = (root, changed, failed) => {
   const watcher = watch(root, { recursive: true }, (_event, filename) => { void changed(filename?.toString().replaceAll('\\', '/') ?? '').catch(failed); });
   watcher.on('error', failed);
@@ -48,10 +51,12 @@ const GIT_BULK = /(?:^|\/)\.git\/(?:.+\/)?(?:objects|lfs|logs|refs\/(?:remotes|t
  * none of Git's bulk folders (`GIT_BULK`). A
  * folder that appears is watched; an ignore file's change (`.gitignore`, `.git/info/exclude`, `.git/config`) asks Git
  * again and lets go of what it now ignores. A folder only a global excludes file stops ignoring is watched from the next
- * look.
+ * look. A folder is watched where it is, never through a link that took its name: names from outside the checkout are
+ * nobody's to hear.
  */
 export const linuxWorktreeEvents: GitWorktreeEvents = (root, changed, failed) => {
-  const watchers = new Map<string, FSWatcher>();
+  const files = new ContainedFiles(root);
+  const watchers = new Map<string, ContainedWatcher>();
   let closed = false;
   let ignored = new Set<string>();
   const skipped = (path: string) => GIT_BULK.test(path) || ignored.has(path);
@@ -59,39 +64,58 @@ export const linuxWorktreeEvents: GitWorktreeEvents = (root, changed, failed) =>
   const drop = (path: string) => {
     for (const [watched, watcher] of watchers) if (watched === path || watched.startsWith(`${path}/`)) { watcher.close(); watchers.delete(watched); }
   };
-  /** Watches `path` and each folder under it that is not skipped. */
-  const walk = async (path: string): Promise<void> => {
-    if (closed || skipped(path)) return;
-    const absolute = path ? join(root, path) : root;
+  /** Watches `path` and answers the folders in it. */
+  const enter = async (path: string): Promise<string[]> => {
+    if (closed || skipped(path)) return [];
     if (!watchers.has(path)) {
-      try {
-        const watcher = watch(absolute, (_event, name) => { if (name) void event(path ? `${path}/${name}` : name.toString()); });
+      // Gone, or a link by now: its parent's event says so.
+      const watcher = await files.watch(path, (_event, name) => { if (name) void event(path ? `${path}/${name}` : name); }).catch(whenNoFile);
+      if (!watcher) return [];
+      if (closed || watchers.has(path)) watcher.close();
+      else {
         watcher.on('error', fail);
         watchers.set(path, watcher);
-      } catch (error) {
-        // Gone before it was watched: its parent's event already said so.
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-        throw error;
       }
     }
-    const entries = await readdir(absolute, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) if (entry.isDirectory()) await walk(path ? `${path}/${entry.name}` : entry.name);
+    const entries = await files.list(path).catch(() => null);
+    // Gone since: what stands there next is watched anew.
+    if (!entries) drop(path);
+    return entries?.flatMap(entry => entry.isDirectory() ? [path ? `${path}/${entry.name}` : entry.name] : []) ?? [];
+  };
+  /** Watches each folder of `level` and each one under it that is not skipped. */
+  const walk = async (level: readonly string[]): Promise<void> => {
+    while (level.length) {
+      const below: string[] = [];
+      await forEachConcurrent(level, 16, async folder => { below.push(...await enter(folder)); });
+      level = below;
+    }
   };
   const look = coalesced(async () => {
     const others = await watchGit(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
     if (closed) return;
     ignored = new Set(others.split('\0').filter(path => path.endsWith('/')).map(path => path.slice(0, -1)));
     for (const path of [...watchers.keys()]) if (watchers.has(path) && skipped(path)) drop(path);
-    await walk('');
+    await walk(['']);
+  });
+  /** Names reported since the last look at what stands there: a burst of events for one costs one look. */
+  const arrived = new Set<string>();
+  const follow = coalesced(async () => {
+    const names = [...arrived], folders: string[] = [];
+    arrived.clear();
+    await forEachConcurrent(names, 16, async name => {
+      const stat = await files.lstat(name).catch(() => null);
+      if (stat?.isDirectory()) folders.push(name);
+      else if (!stat) drop(name);
+    });
+    await walk(folders);
   });
   const event = async (name: string) => {
     if (closed) return;
     void changed(name).catch(fail);
     try {
       if (name === '.gitignore' || name.endsWith('/.gitignore') || name === '.git/info/exclude' || name === '.git/config') { await look(); return; }
-      const stat = await lstat(join(root, name)).catch(() => null);
-      if (stat?.isDirectory()) await walk(name);
-      else if (!stat) drop(name);
+      arrived.add(name);
+      await follow();
     } catch (error) { fail(error); }
   };
   void look().catch(fail);
@@ -123,38 +147,31 @@ export async function watchGitWorktree(options: {
   let generation = 0;
   let closed = false;
   let pollCancel: (() => void) | undefined;
-  const readOptional = async (path: string) => {
-    try { return await readFile(path, 'utf8'); }
-    catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
-      throw error;
-    }
-  };
   // The index and this checkout's exclude file stay where they are; the excludes file moves only with configuration, so
   // it is looked up again when `.git/config` changes and once a minute for global configuration, which nothing watches.
   // The 5 s poll then only reads files: it ran three `git` processes per checkout (2026-11-02).
-  const [info, index] = await Promise.all([
-    watchGit(options.root, ['rev-parse', '--git-path', 'info/exclude']),
-    watchGit(options.root, ['rev-parse', '--git-path', 'index']),
-  ]);
-  const infoPath = resolve(options.root, info.trim());
-  const indexPath = resolve(options.root, index.trim());
-  const excludesFile = async () => {
-    const configured = await watchGit(options.root, ['config', '--path', '--get', 'core.excludesFile']);
-    return configured === '' ? join(Bun.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore') : configured.replace(/\n$/, '');
+  const [info, index] = await Promise.all([gitFolderFile(options.root, 'info/exclude'), gitFolderFile(options.root, 'index')]);
+  /** `own`: the checkout's configuration names it, which its workspace can write. */
+  const excludesFile = async (): Promise<{ path: string; own: boolean }> => {
+    const configured = await watchGit(options.root, ['config', '--show-scope', '--path', '--get', 'core.excludesFile']);
+    if (configured === '') return { path: join(Bun.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore'), own: false };
+    const [scope = '', ...path] = configured.replace(/\n$/, '').split('\t');
+    return { path: path.join('\t'), own: (scope === 'local' || scope === 'worktree') && commandSandbox()?.holds(options.root) === true };
   };
   let excludes = await excludesFile();
+  const checkout = new ContainedFiles(options.root);
+  /** The excludes file's content. One a workspace names is read only in its checkout: Git, inside the boundary, reads one
+   * it names elsewhere, and its edits are seen with the checkout's next change. */
+  const excluded = async (): Promise<string | null> => {
+    if (excludes.path === '') return null;
+    const path = resolve(options.root, excludes.path);
+    return excludes.own ? checkout.readText(path, GIT_RECORD_LIMIT).catch(whenNoFile) : readFile(path, 'utf8').catch(whenMissing);
+  };
   const metadata = async () => {
-    const index = await lstat(indexPath, { bigint: true }).catch(error => {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
-      throw error;
-    });
-    return JSON.stringify([
-      excludes,
-      excludes === '' ? null : await readOptional(resolve(options.root, excludes)),
-      await readOptional(infoPath),
-      index && [index.ino.toString(), index.size.toString(), index.mtimeNs.toString(), index.ctimeNs.toString()],
-    ]);
+    // Only compared, never judged by: a link says nothing here, and Git alone decides what is ignored.
+    const [rules, own, stats] = await Promise.all([excluded(), info.files.readText(info.path, GIT_RECORD_LIMIT).catch(whenNoFile), index.files.lstatAll([index.path])]);
+    const stat = stats.get(index.path);
+    return JSON.stringify([excludes.path, rules, own, stat && [stat.ino.toString(), stat.size.toString(), stat.mtimeNs.toString(), stat.ctimeNs.toString()]]);
   };
   let previousMetadata = await metadata();
   const invalidate = () => { generation++; cache.clear(); };

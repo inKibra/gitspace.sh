@@ -358,7 +358,7 @@ export class ReleaseFollower {
       const inputs = join(staging, '.inputs');
       await writeAssemblyInputs(inputs, portable, read);
       await mkdir(join(staging, 'machine'));
-      const child = Bun.spawn([join(staging, 'bin', 'bun'), assembler, MACHINE_ASSEMBLY_COMMAND, inputs, join(staging, 'machine')], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+      const child = Bun.spawn([join(staging, 'bin', 'bun'), assembler, MACHINE_ASSEMBLY_COMMAND, inputs, join(staging, 'machine')], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
       const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       if (code !== 0) throw new Error(`Bun ${portable.bunVersion} could not build this machine's generation (exit ${code}): ${(stderr || stdout).trim().slice(-2_000)}`);
       const built = assembledGenerationSchema.parse(JSON.parse(stdout.trim().split('\n').at(-1) ?? ''));

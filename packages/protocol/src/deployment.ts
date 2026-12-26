@@ -371,7 +371,7 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null): stri
   switch (sandbox) {
     case null: return 'This machine doesn’t say whether it keeps projects apart. Treat it as not sandboxed.';
     case 'full': return 'Commands in one workspace can’t reach other projects, logins or GitSpace’s keys on this machine.';
-    case 'partial': return 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. They can still see other programs’ names and command lines, open the same user’s other terminals and shared memory, on older systems stop the same user’s programs, and change their own .git/config and hooks.';
+    case 'partial': return 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. Depending on the system they can still see other programs’ names and command lines or other files’ names, open the same user’s other terminals and shared memory, and on older systems stop the same user’s programs.';
     case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating its system may allow it.';
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
     case 'refused': return 'This computer can’t keep projects apart, and an Owner or Admin set it to run no commands without a sandbox.';

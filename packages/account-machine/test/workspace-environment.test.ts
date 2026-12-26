@@ -2,69 +2,20 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { cloudWorkspaceDefinitionSchema, type CloudWorkspaceDefinition } from '@gitspace/protocol';
-import { applyMachineProfiles, executionHash, machineProfileHash, profileApprovalsOn, profileReadinessOfRun, serviceIngressContent, serviceIngressGroupsContent, transitionLifecycle, type EnvironmentLifecycleAuthority, type HostedIngressRegistration, type LifecycleActor, type LifecycleMutation, type LifecycleState, type LifecycleRunRecord, type MachineProfileDecision, type ProfileTeamApproval, type ProjectMachineProfile, type ServiceIngressGroup } from '@gitspace/protocol-environment';
+import { cloudWorkspaceDefinitionSchema } from '@gitspace/protocol';
+import { applyMachineProfiles, executionHash, machineProfileHash, profileReadinessOfRun, serviceIngressContent, serviceIngressGroupsContent } from '@gitspace/protocol-environment';
 import { RuntimeAttachmentSchema } from '@gitspace/protocol-runtime';
 import { WorkspaceEnvironmentManager, type EnvironmentLifecycleRunner } from '../src/workspace-environment.js';
 import { WorkspaceServiceManager } from '../src/workspace-services.js';
 import type { WorkspaceCheckouts } from '../src/workspace-hub.js';
 import type { SecretUse } from '../src/cloud-space-authority.js';
 import { HostedRoutesFake } from './hosted-routes-fake.js';
+import { LifecycleLedgerFake, teamApprovalsOf } from './lifecycle-ledger-fake.js';
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-
-class Ledger implements EnvironmentLifecycleAuthority {
-  readonly workspaces: CloudWorkspaceDefinition[] = [];
-  async listProjectWorkspaces() { return structuredClone(this.workspaces); }
-  /** The project's revision's machine profiles; null: the project has no revision. */
-  profiles: ProjectMachineProfile[] | null = null;
-  async machineProfiles() { return structuredClone(this.profiles); }
-  /** `machine-a`'s owner (null: a team machine), its decisions and the team approvals, from which the cloud derives
-   * the profile executions a claim may run (`profileApprovalsOn`). */
-  owner: string | null = null;
-  decisions: MachineProfileDecision[] = [];
-  teamApprovals: ProfileTeamApproval[] = [];
-  /** The project's revision's Signed callers; null: the project has no revision. */
-  revisionSignedCallers: ServiceIngressGroup[] | null = null;
-  async signedCallers() { return structuredClone(this.revisionSignedCallers); }
-  /** When the project's lifecycle was retired; null: not retired. */
-  retiredAt: number | null = null;
-  async lifecycleRetiredAt() { return this.retiredAt; }
-  /** Each signed-caller registration with its run's status when it arrived. */
-  readonly registrations: Array<{ input: HostedIngressRegistration; status: string | undefined }> = [];
-  async registerHostedIngress(input: HostedIngressRegistration) {
-    this.registrations.push({ input: structuredClone(input), status: this.state.runs.find((run) => run.id === input.runId)?.status });
-    return { hostnames: input.registrations.map((registration) => registration.hostname) };
-  }
-  readonly bindingWritten = Promise.withResolvers<void>();
-  private readonly records = new Map<string, LifecycleRunRecord>();
-  readonly state: LifecycleState = {
-    revision: 0, projectId: 'project-a', spaceId: 'workspace-a', bundleJson: null, selectedProfile: null,
-    values: { global: {}, project: {}, workspace: {} }, approvals: [], policy: { automatic: false },
-    bindings: {}, provisioned: null, destroyedAt: null, runs: [], claim: null, executions: [], browserOrigins: [],
-  };
-  async getLifecycleState() { return structuredClone(this.state); }
-  async getLifecycleRunLog(_projectId: string, _spaceId: string, runId: string) {
-    return { output: this.state.runs.find((run) => run.id === runId)?.output ?? '', nextOffset: null, cursor: 1 };
-  }
-  async mutateLifecycleState(_projectId: string, _spaceId: string, input: LifecycleMutation) {
-    if (input.op === 'value' && input.scope === 'global') {
-      if (input.value === null) delete this.state.values.global[input.name]; else this.state.values.global[input.name] = input.value;
-      return structuredClone(this.state);
-    }
-    // The account gateway authenticates attachment admission before forwarding a cache claim.
-    const actor: LifecycleActor = { actorId: 'machine-a', machineId: 'machine-a', kind: 'machine', lifecycleControl: false, ...(input.op === 'claim' && input.attachment ? { attachment: input.attachment } : {}) };
-    const profileApprovals = input.op === 'claim' ? await profileApprovalsOn({ id: 'machine-a', owner: this.owner }, this.profiles ?? [], this.decisions, this.teamApprovals) : {};
-    const transition = transitionLifecycle({ state: this.state, runs: [...this.records.values()], actor, now: new Date().toISOString(), profileApprovals }, input);
-    if (transition.record) this.records.set(transition.record.run.id, transition.record);
-    Object.assign(this.state, transition.state);
-    if (this.state.bindings.resourceId) this.bindingWritten.resolve();
-    return structuredClone(this.state);
-  }
-}
 
 function fixture(script: string, phase = 'cloud/provision') {
   const root = mkdtempSync(join(tmpdir(), 'gitspace-environment-'));
@@ -84,7 +35,7 @@ function fixture(script: string, phase = 'cloud/provision') {
     list: () => ['workspace-a'],
     use: async () => {}, environmentRevision: async () => null, signedCallers: async () => null,
   };
-  const ledger = new Ledger();
+  const ledger = new LifecycleLedgerFake();
   ledger.workspaces.push(cloudWorkspaceDefinitionSchema.parse({
     id: 'workspace-a', projectId: 'project-a', kind: 'worktree', name: 'Workspace', branch: 'feature', phase: 'code',
     sourceKind: 'branch', sourceRef: 'main', lifecycle: 'active', goalId: null, revision: 1, archivedAt: null,
@@ -99,7 +50,8 @@ function fixture(script: string, phase = 'cloud/provision') {
       const results: Array<{ id: string; exitCode: number; output: string }> = [];
       for (const step of steps) {
         await options?.onOutput?.(`__GITSPACE_START__${Buffer.from(step.id).toString('base64url')}\n`);
-        const child = Bun.spawn(['/bin/sh', '-c', `exec 2>&1\n${step.content ?? step.command}`], { cwd: options?.directory ?? checkout, env, stdout: 'pipe', stderr: 'pipe' });
+        // A profile's setup starts in a folder of GitSpace's, the rest in the checkout.
+        const child = Bun.spawn(['/bin/sh', '-c', `exec 2>&1\n${step.content ?? step.command}`], { cwd: options?.machineSetup ? root : options?.directory ?? checkout, env, stdout: 'pipe', stderr: 'pipe' });
         const [exitCode, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
         results.push({ id: step.id, exitCode, output });
         await options?.onOutput?.(output);
@@ -114,7 +66,7 @@ function fixture(script: string, phase = 'cloud/provision') {
     async listEffectiveSecrets() { return [{ projectId: 'project-a', name: 'TOKEN', revision: 1, updatedAt: '2026-09-01T00:00:00.000Z', updatedBy: 'human-browser', source: 'project' }]; },
     async materializeProjectSecrets(_projectId, _names, _workspaceId, use) { uses.push(use); return { TOKEN: 'private-provider-credential' }; },
   }, runner, ledger, { machineId: 'machine-a', stateRoot: join(root, 'runs'), services });
-  return { root, checkout, scriptPath, ledger, manager, materializations: () => uses.length, uses: () => uses, beforeRun: (callback: () => void) => { beforeRun = callback; } };
+  return { root, checkout, scriptPath, ledger, manager, installed: join(root, 'runs/tools/tool-installed'), materializations: () => uses.length, uses: () => uses, beforeRun: (callback: () => void) => { beforeRun = callback; } };
 }
 
 /** `api` takes signed callers on both of its `http` ports; `web-app` has a workspace URL and no declared routes. */
@@ -131,16 +83,14 @@ EOF
 printf '%s\\n' "$GITSPACE_SERVICE_URL_API" "$GITSPACE_SERVICE_URL_API_ADMIN" "$GITSPACE_SERVICE_URL_WEB_APP" "$GITSPACE_SERVICE_URLS_JSON" > urls.txt
 `;
 
-async function approveActive(manager: WorkspaceEnvironmentManager, ledger: Ledger) {
+async function approveActive(manager: WorkspaceEnvironmentManager, ledger: LifecycleLedgerFake) {
   ledger.state.approvals = (await manager.view('workspace-a')).executions.map((execution) => ({
     scope: 'workspace', executionHash: execution.hash, approvedBy: 'human-browser', approvedAt: new Date().toISOString(),
   }));
 }
 
-/** Each profile's current version approved for team machines by an Admin. */
-function teamApprovalsOf(profiles: readonly ProjectMachineProfile[]): ProfileTeamApproval[] {
-  return profiles.map((profile) => ({ profileId: profile.id, hash: profile.hash, by: 'p-admin', at: 1 }));
-}
+/** A machine profile's version whose setup installs the tool its check looks for. */
+const WEB_PROFILE = { checks: [{ label: 'Tool', command: 'test -f "$GITSPACE_MACHINE_TOOLS/tool-installed"', install: 'Run setup' }], setup: 'printf yes > "$GITSPACE_MACHINE_TOOLS/tool-installed"\n', teardown: '' };
 
 describe('WorkspaceEnvironmentManager', () => {
   it.each([false, true])('uses only recorded source provenance despite changed local HEAD and inherited overrides (legacy=%s)', async (legacy) => {
@@ -304,7 +254,7 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
 
   /** Prepares a new attachment of a checkout whose repository has an approved workspace/materialize script; returns
    * the setup steps it recorded, whether the script ran and the signed callers registered. `before` runs after `change`. */
-  async function prepareWithMaterialize(change: (ledger: Ledger) => Promise<void> | void, before?: (context: { checkout: string; manager: WorkspaceEnvironmentManager; ledger: Ledger }) => Promise<void>) {
+  async function prepareWithMaterialize(change: (ledger: LifecycleLedgerFake) => Promise<void> | void, before?: (context: { checkout: string; manager: WorkspaceEnvironmentManager; ledger: LifecycleLedgerFake }) => Promise<void>) {
     const script = 'printf ran > materialized.txt\n';
     const context = fixture(script, 'workspace/materialize');
     context.ledger.state.approvals = [{ scope: 'workspace', executionHash: await executionHash({ kind: 'script', command: script }), approvedBy: 'human-browser', approvedAt: new Date().toISOString() }];
@@ -348,7 +298,7 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
 
   it('runs only its machine profiles\' setup and checks for a retired project, never the repository\'s materialize', async () => {
     const prepared = await prepareWithMaterialize(async (ledger) => {
-      const web = { checks: [{ label: 'Tool', command: 'true', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+      const web = WEB_PROFILE;
       ledger.retiredAt = 1;
       ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }];
       ledger.teamApprovals = teamApprovalsOf(ledger.profiles);
@@ -370,7 +320,7 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
 
   it('runs a revision\'s machine profiles in place of the repository\'s checks and setup, with the hashes the cloud derives', async () => {
     const context = fixture('printf repository > repository-setup.txt\n', 'machine/prepare');
-    const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+    const web = WEB_PROFILE;
     const ios = { checks: [{ label: 'Simulator', command: 'exit 3', install: 'Install the simulator runtime' }], setup: '', teardown: '' };
     context.ledger.profiles = [{ id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web }, { id: 'ios', name: 'iOS', hash: await machineProfileHash(ios), ...ios }];
     // A team machine runs the versions approved for team machines.
@@ -379,7 +329,7 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
     const attachment = RuntimeAttachmentSchema.parse({ projectId: 'project-a', workspaceId: 'workspace-a', attachmentId: 'cache', machineId: 'machine-a', generation: 1, role: 'cache', checkout: { kind: 'shared', branch: 'feature' }, state: 'attaching', capabilities: [], updatedAt: new Date().toISOString() });
     await context.manager.prepareAttachment({ attachment, rootPath: context.checkout, executionSecret: 'secret', prerequisitesComplete: false }, new AbortController().signal);
     // The profile's setup ran from the content the cloud sent; the repository's machine/prepare script did not.
-    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
+    expect(readFileSync(context.installed, 'utf8')).toBe('yes');
     expect(existsSync(join(context.checkout, 'repository-setup.txt'))).toBe(false);
     const cloud = await applyMachineProfiles([], context.ledger.profiles);
     const checks = context.ledger.state.runs.find((run) => run.phase === 'checks');
@@ -392,14 +342,14 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
       { profileId: 'ios', versionHash: context.ledger.profiles[1]!.hash, state: 'missing', missing: ['Simulator'] },
     ]);
     // Run from the machine's own checkout too, the setup runs from the content the cloud sent: no file holds it.
-    rmSync(join(context.checkout, 'tool-installed'));
+    rmSync(context.installed);
     await context.manager.runPhase('workspace-a', 'machine/prepare', true);
-    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
+    expect(readFileSync(context.installed, 'utf8')).toBe('yes');
   });
 
   it('runs a profile\'s setup on a personal machine only once its owner approved that version there', async () => {
     const context = fixture('printf repository > repository-setup.txt\n', 'machine/prepare');
-    const web = { checks: [{ label: 'Tool', command: 'test -f tool-installed', install: 'Run setup' }], setup: 'printf yes > tool-installed\n', teardown: '' };
+    const web = WEB_PROFILE;
     const profile = { id: 'web', name: 'Web', hash: await machineProfileHash(web), ...web };
     context.ledger.profiles = [profile];
     context.ledger.owner = 'p-ada';
@@ -407,11 +357,11 @@ printf '%s|%s|%s|%s' "$GITSPACE_PLATFORM" "$GITSPACE_ARCH" "$GITSPACE_MACHINE_PL
     context.ledger.teamApprovals = teamApprovalsOf([profile]);
     await approveActive(context.manager, context.ledger);
     await expect(context.manager.runPhase('workspace-a', 'machine/prepare', true)).rejects.toThrow();
-    expect(existsSync(join(context.checkout, 'tool-installed'))).toBe(false);
+    expect(existsSync(context.installed)).toBe(false);
     // Ada approves this version on her machine: its setup runs.
     context.ledger.decisions = [{ machineId: 'machine-a', profileId: 'web', decision: 'approved', hash: profile.hash, by: 'p-ada', at: 1 }];
     await context.manager.runPhase('workspace-a', 'machine/prepare', true);
-    expect(readFileSync(join(context.checkout, 'tool-installed'), 'utf8')).toBe('yes');
+    expect(readFileSync(context.installed, 'utf8')).toBe('yes');
   });
 
   it('registers the signed callers an approved materialize script wrote, a bearer only as its secret\'s hash, and tells scripts the workspace URLs', async () => {

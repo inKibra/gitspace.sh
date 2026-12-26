@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { lstat, realpath, open, type FileHandle } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import { z } from 'zod';
+import { ContainedFiles } from '@gitspace/supervisor';
 import type { LocalAttachment, ExecutorJournal } from './journal.js';
 
 const Change = z.object({ path: z.string(), before: z.string(), after: z.string() });
@@ -11,20 +12,6 @@ const Proposal = z.object({ scope: z.string(), state: z.enum(['staged', 'applyin
 function scope(local: LocalAttachment): string {
   const a = local.attachment;
   return JSON.stringify([a.projectId, a.workspaceId, a.machineId, a.attachmentId, a.generation, a.checkout, local.rootPath]);
-}
-export async function proposalPath(root: string, path: string): Promise<string> {
-  const canonical = await realpath(root);
-  if (canonical !== resolve(root)) throw new Error('AST checkout root must not be a symlink');
-  const target = resolve(root, path), rel = relative(canonical, target);
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('AST path leaves checkout');
-  let current = canonical;
-  for (const part of rel.split(sep)) {
-    current = resolve(current, part);
-    const entry = await lstat(current);
-    if (entry.isSymbolicLink()) throw new Error('AST paths must not contain symlinks');
-  }
-  if (!(await lstat(target)).isFile()) throw new Error('AST target must be a regular file');
-  return target;
 }
 export function stageProposal(journal: ExecutorJournal, local: LocalAttachment, attemptId: string, changes: z.infer<typeof Change>[]): string {
   const proposal = Proposal.parse({ scope: scope(local), state: 'staged', changes });
@@ -58,20 +45,19 @@ async function resolveStoredProposal(journal: ExecutorJournal, local: LocalAttac
     return 'rejected';
   }
   const paths = new Set<string>();
+  const checkout = new ContainedFiles(local.rootPath);
   const files: { handle: FileHandle; after: string; before: string; current: string }[] = [];
   try {
-    // Open and validate every preimage before the first source write. O_NOFOLLOW
-    // also rejects replacement of the final path by a symlink after inspection.
+    // Open and validate every preimage before the first source write. What is open stays the checkout's file, whatever
+    // its name leads to by the time it is written.
     for (const change of proposal.changes) {
-      const path = await proposalPath(local.rootPath, change.path);
+      const path = resolve(local.rootPath, change.path);
       if (paths.has(path)) throw new Error('Duplicate AST proposal path');
       paths.add(path);
-      const handle = await open(path, constants.O_RDWR | constants.O_NOFOLLOW);
-      files.push({ handle, after: change.after, before: change.before, current: '' });
-      const file = files[files.length - 1]!;
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.nlink !== 1) throw new Error('AST target must be an unlinked regular checkout file');
-      if (await proposalPath(local.rootPath, change.path) !== path) throw new Error('AST source path changed');
+      const handle = await checkout.open(path, constants.O_RDWR);
+      const file = { handle, after: change.after, before: change.before, current: '' };
+      files.push(file);
+      if ((await handle.stat()).nlink !== 1) throw new Error('AST target must be an unlinked regular checkout file');
       file.current = await handle.readFile('utf8');
       if (file.current !== change.before && !(proposal.state === 'applying' && file.current === change.after)) throw new Error('AST proposal source changed; no further writes performed');
     }

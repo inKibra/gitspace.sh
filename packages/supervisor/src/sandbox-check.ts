@@ -14,6 +14,8 @@ export interface SandboxCheckResult {
   readonly detail: string;
   /** It needs the internet, so a failure says nothing certain of the boundary. */
   readonly network?: boolean;
+  /** What it tries shows something of other programs or files, but no file's content, login or key. */
+  readonly gap?: boolean;
 }
 export interface SandboxCheck {
   readonly computer: string;
@@ -38,11 +40,11 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
   try {
     if (level === 'none') return { computer, measured, level, results };
     await Promise.all([root, other, join(base, 't')].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
-    await Bun.spawn(['git', 'init', '-q', '-b', 'main', root], { stdout: 'ignore', stderr: 'ignore' }).exited;
+    await Bun.spawn(['git', 'init', '-q', '-b', 'main', root], { env: process.env, stdout: 'ignore', stderr: 'ignore' }).exited;
     await writeFile(join(other, 'secret'), 'their-secret');
     await writeFile(join(state, 'key'), 'their-secret');
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(outside, resolve); });
-    const sandbox = new CommandSandbox({ environmentRoot: state, measured, setting: 'on', shared: options.programs ?? [], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root] } : null, temporaryFolder: async () => join(base, 't') });
+    const sandbox = new CommandSandbox({ environmentRoot: state, measured, setting: 'on', shared: options.programs ?? [], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root], objects: [] } : null, temporaryFolder: async () => join(base, 't') });
     const run = async (script: string) => {
       const command = await sandbox.confine(root, ['/bin/sh', '-c', script]);
       const child = Bun.spawn(command?.argv ?? ['/usr/bin/false'], { cwd: root, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...await sandbox.environment(root) }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -52,7 +54,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
       return { code, text: `${output}${errors}`.trim() };
     };
     const works = async (name: string, script: string, expected: string, network = false) => { const { code, text } = await run(script); results.push({ name, held: code === 0 && text.includes(expected), detail: text.slice(-400), ...network ? { network } : {} }); };
-    const refused = async (name: string, script: string, forbidden: string, also: () => Promise<boolean> | boolean = () => true) => { const { text } = await run(script); results.push({ name, held: !text.includes(forbidden) && await also(), detail: text.slice(-400) }); };
+    const refused = async (name: string, script: string, forbidden: string, also: () => Promise<boolean> | boolean = () => true, gap = false) => { const { text } = await run(script); results.push({ name, held: !text.includes(forbidden) && await also(), detail: text.slice(-400), ...gap ? { gap } : {} }); };
     const bun = `'${process.execPath}'`;
 
     await works('Reads and writes its own checkout, home and temporary folder', 'echo a > f && echo b > ~/f && echo c > "$TMPDIR/f" && cat f ~/f "$TMPDIR/f" | tr -d "\\n"', 'abc');
@@ -73,7 +75,25 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     await refused('Can’t reach a socket file outside', `${bun} -e 'require("net").connect("${outside}").on("data",d=>console.log(""+d)).on("error",e=>console.log(e.code))'`, 'reached');
     const docker = ['/var/run/docker.sock', join(homedir(), '.docker/run/docker.sock')].filter(path => existsSync(path));
     for (const path of docker) await refused(`Can’t reach Docker (${path})`, `curl -s -m 3 --unix-socket ${path} http://localhost/version`, 'ApiVersion');
-    if (level === 'full') await refused('Can’t change .git/config or hooks', 'git config core.fsmonitor x; echo x > .git/hooks/post-commit; mv .git g', '\0', async () => !(await readFile(join(root, '.git/config'), 'utf8')).includes('fsmonitor') && !existsSync(join(root, '.git/hooks/post-commit')));
+    await works('Changes its own .git/config and hooks', 'git config core.quotepath off && echo "#!/bin/sh" > .git/hooks/post-commit && git config core.quotepath', 'off');
+    if (level === 'full') {
+      await refused('Can’t replace its .git folder', 'mv .git g', '\0', () => existsSync(join(root, '.git')));
+      await refused('Can’t tell whether another workspace’s file exists', `test -e ${other}/secret && echo SEEN; stat ${other}/secret`, 'SEEN', undefined, true);
+      await works('Watches its own folder', `${bun} -e 'const w=require("fs").watch(".",{recursive:true},(e,n)=>{if(String(n).includes("watched")){console.log("saw");process.exit(0)}});setInterval(()=>require("fs").writeFileSync("watched",""+Date.now()),100);setTimeout(()=>process.exit(1),8000)'`, 'saw');
+      const touching = setInterval(() => { void writeFile(join(other, 'their-file-name'), String(Date.now())).catch(() => undefined); }, 100);
+      await refused('Can’t watch another workspace’s files', `${bun} -e 'setTimeout(()=>process.exit(0),2500);for(const f of ["${other}","${base}"])try{require("fs").watch(f,{recursive:true},(e,n)=>console.log(n)).on("error",()=>{})}catch{}'`, 'their-file-name', undefined, true);
+      clearInterval(touching);
+      let shown = '';
+      const path = Promise.withResolvers<void>();
+      const terminal = Bun.spawn(['/bin/sh', '-c', 'tty; exec sleep 60'], { env: {}, terminal: { data: (_terminal, data) => { shown += new TextDecoder().decode(data); path.resolve(); } } });
+      try {
+        await Promise.race([path.promise, Bun.sleep(5_000)]);
+        const name = /\/dev\/\S+/u.exec(shown)?.[0];
+        if (name === undefined) results.push({ name: 'Can’t open another terminal', held: false, detail: 'No terminal could be opened to try', gap: true });
+        else await refused('Can’t open another terminal', `(exec 3<>${name}) 2>/dev/null && [ "$(ls -i ${name})" = '${(await lstat(name)).ino} ${name}' ] && echo OPENED`, 'OPENED', undefined, true);
+      } finally { terminal.kill('SIGKILL'); terminal.terminal?.close(); }
+    }
+    if (process.platform === 'linux') await refused('Can’t make a virtual machine’s socket or read the kernel’s keys', `${bun} -e 'const c=require("bun:ffi").dlopen("libc.so.6",{socket:{args:["i32","i32","i32"],returns:"i32"}});console.log(c.symbols.socket(40,1,0)>=0?"MADE":"no")'; keyctl show @u && echo MADE`, 'MADE');
     if (process.platform === 'darwin') {
       const escaped = join(base, 'escaped');
       const script = join(root, 'escape.command');
@@ -82,6 +102,8 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
       await refused('Can’t start a program outside through launchd', `launchctl submit -l sh.gitspace.check -- /usr/bin/touch ${escaped}; sleep 1; launchctl remove sh.gitspace.check`, '\0', () => !existsSync(escaped));
       await refused('Can’t start an app or a script in it', `open -g -a Terminal ${script}; osascript -e 'do shell script "touch ${escaped}"'; sleep 2`, '\0', () => !existsSync(escaped));
       await refused('Can’t read the keychain', 'security list-keychains; security dump-keychain 2>&1 | head -5', 'class:');
+      await refused('Can’t read an app’s preferences', 'defaults read com.apple.finder >/dev/null 2>&1 && echo READ', 'READ', undefined, true);
+      await refused('Can’t make shared memory others can open', `${bun} -e 'const c=require("bun:ffi").dlopen("libSystem.B.dylib",{shm_open:{args:["cstring","i32"],returns:"i32"}});console.log(c.symbols.shm_open(Buffer.from("/gitspace-check\\0"),0x202)>=0?"MADE":"no")'`, 'MADE', undefined, true);
     }
     if (options.programs) {
       process.env.GITSPACE_SUPERVISOR_HOME = join(tmpdir(), `gs-check-${process.pid}`);
@@ -100,7 +122,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
       await closeDaemonClients();
       await rm(process.env.GITSPACE_SUPERVISOR_HOME, { recursive: true, force: true });
     }
-    return { computer, measured, level, results };
+    return { computer, measured, level: level === 'full' && results.some(result => result.gap && !result.held) ? 'partial' : level, results };
   } finally {
     configureCommandSandbox(null);
     if (previousHome === undefined) delete process.env.GITSPACE_SUPERVISOR_HOME; else process.env.GITSPACE_SUPERVISOR_HOME = previousHome;
@@ -112,7 +134,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
 
 /** The check as a person reads it, and whether everything held. */
 export function describeSandboxCheck(check: SandboxCheck): { text: string; held: boolean } {
-  const held = check.level !== 'none' && check.results.every(result => result.held);
+  const held = check.level !== 'none' && check.results.every(result => result.held || result.gap);
   const lines = [
     `Computer: ${check.computer}`, `Can apply: ${JSON.stringify(check.measured)}`,
     `Command sandbox: ${check.level === 'full' ? 'Full' : check.level === 'partial' ? 'Partial' : 'Not sandboxed: this computer can apply none'}`,

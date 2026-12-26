@@ -8,6 +8,7 @@ import { prepareMachineNativeRuntime } from '../../deployment/src/native-runtime
 import { executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspace/deployment/machine-assembly';
 import { z } from 'zod';
+import { machineSecretEnvironment } from './machine-secrets.js';
 
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
  * follower reports to the account. Updaters older than `at` wrote it without one. */
@@ -245,7 +246,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
       if (alive(pending.pid)) return;
       throw new Error('An interrupted complete-machine update requires bootstrap recovery');
     }
-    let environment = { ...process.env };
+    let environment: NodeJS.ProcessEnv = { ...process.env, ...machineSecretEnvironment() };
     let hostPid = Number(process.env.GITSPACE_HOST_PID);
     let legacyHostEntry: string | undefined;
     if (!hostPid) {
@@ -260,7 +261,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
         throw new Error('Cannot authenticate legacy host parent identity');
       }
       environment = {
-        ...process.env,
+        ...process.env, ...machineSecretEnvironment(),
         ...parent.environment,
         GITSPACE_CONTROL_TOKEN: token,
         GITSPACE_RPC_PORT: parent.environment.GITSPACE_RPC_PORT,

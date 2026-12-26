@@ -8,9 +8,11 @@ import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
 import { holdExposedFiles, settleWaitingFiles, waitingFiles } from '../src/git-waiting-files.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 
 const roots: string[] = [];
 afterEach(() => {
+  restoreGitConfiguration();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -760,7 +762,7 @@ describe('Git intermediate checkpoint', () => {
 
   it('retains the last good snapshot and local edits, retrying a preflight rejection on every capture until the input is repaired', async () => {
     const { source, remote } = fixture();
-    git(source, 'config', `url.${remote}.insteadOf`, 'https://artifacts.invalid/repository');
+    redirectArtifacts(remote);
     let revision = 0, publications = 0, credentials = 0;
     const journal: { pending: PendingGitSnapshot | null; committed: GitIntermediateCheckpoint | null } = { pending: null, committed: null };
     const gitRemote = new ArtifactsGitRemote({ credentials: async () => {

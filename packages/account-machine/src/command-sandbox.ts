@@ -1,7 +1,7 @@
 // This machine's command sandbox (#173): what the computer can apply, measured once when the machine starts, and the
 // setting its Owners and Admins gave it (`commandSandbox` on its definition). `@gitspace/supervisor` applies it.
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MACHINE_FEATURES, commandSandboxFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
 import { CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, type CommandSandboxOptions } from '@gitspace/supervisor';
@@ -18,15 +18,19 @@ const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-
 
 /** Measures the computer and applies the sandbox to every command from here on. */
 export async function startCommandSandbox(options: Omit<CommandSandboxOptions, 'measured' | 'setting'>): Promise<void> {
+  // What git operations of an earlier machine process left.
+  await rm(join(options.environmentRoot, 'scratch'), { recursive: true, force: true });
   const measured = await measureCommandSandbox(join(options.environmentRoot, 'sandbox'));
   // Seatbelt's rules differ between macOS releases, and rules one doesn't take would refuse every command. So this Mac
-  // tries the whole boundary first, and says "Not sandboxed" when it doesn't hold or programs don't run in it.
+  // tries the whole boundary first. It says "Full" only when all of it held, "Partial" when no more than names or
+  // terminals showed, and "Not sandboxed" when anything else got out or programs don't run in it.
   if (measured.seatbelt) {
     const check = await checkCommandSandbox({ programs: options.shared });
     const failed = check.results.filter(result => !result.held && !result.network);
     if (failed.length || !check.results.length) {
-      console.error(JSON.stringify({ event: 'command_sandbox_unusable', failed: failed.map(({ name, detail }) => ({ name, detail })) }));
-      measured.seatbelt = false;
+      console.error(JSON.stringify({ event: 'command_sandbox_unusable', failed: failed.map(({ name, detail, gap }) => ({ name, detail, gap })) }));
+      if (check.results.length && failed.every(result => result.gap)) measured.gaps = true;
+      else measured.seatbelt = false;
     }
   }
   const setting = commandSandboxSettingSchema.catch('on').parse(await readFile(settingFile(options.environmentRoot), 'utf8').catch(() => 'on'));

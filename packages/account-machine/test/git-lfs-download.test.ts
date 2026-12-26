@@ -90,7 +90,7 @@ it('cancels a stalled body on abort and removes the in-progress temporary file',
   try {
     await stalled.promise;
     expect(existsSync(f.path)).toBe(false);
-    expect(existsSync(dirname(f.path)) && readdirSync(dirname(f.path)).some(name => name.startsWith(`${object.oid}.tmp-`))).toBe(true);
+    expect(existsSync(dirname(f.path)) && readdirSync(dirname(f.path)).some(name => name.startsWith('.gitspace-'))).toBe(true);
     abort.abort(new Error('cancel download'));
     expect(await restoring).toBeInstanceOf(Error);
     expect(cancelled).toBe(true);
@@ -112,7 +112,7 @@ it('publishes only the complete verified object with an atomic cache rename', as
     restoring = f.restore();
     await stalled.promise;
     expect(existsSync(f.path)).toBe(false);
-    expect(existsSync(dirname(f.path)) && readdirSync(dirname(f.path)).some(name => name.startsWith(`${object.oid}.tmp-`))).toBe(true);
+    expect(existsSync(dirname(f.path)) && readdirSync(dirname(f.path)).some(name => name.startsWith('.gitspace-'))).toBe(true);
     release.resolve();
     expect(await restoring).toEqual([]);
     expect(readFileSync(f.path)).toEqual(Buffer.from(payload));

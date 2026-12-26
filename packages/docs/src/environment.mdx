@@ -99,6 +99,8 @@ A machine profile describes what a machine needs for a kind of work, such as web
 
 Checks and setup get no secrets. Teardown scripts are stored but don't run yet.
 
+Checks run in the workspace's checkout, in its [command sandbox](/security/remote-access#command-sandbox). Setup changes the machine, so it runs outside the sandbox as the machine's user, and takes nothing from the workspace that started it. It starts in an empty folder that is removed afterwards, not in the checkout. It doesn't see the repository's files, `.gitspace/bundle.json` values, resource bindings, service URLs or the workspace's own tools. Put everything a setup needs in the script itself, and install tools where the machine's user has them on `PATH`.
+
 A project's Environment names the profiles its work needs (**Edit profiles**, or **Propose profiles**). For each profile it shows the version, whether it is approved for team machines, and each machine's readiness. A machine is **ready** for a profile only where the current version is approved and its checks passed. A new version clears readiness until its checks run again.
 
 **Run setup** and **Run checks** appear for a machine where the version is approved, the machine is online, and it isn't ready yet. GitSpace places a workspace's work only on machines where the profile isn't declined or undecided, and prefers machines ready for more of the project's profiles.

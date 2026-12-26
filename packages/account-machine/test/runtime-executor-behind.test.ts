@@ -11,9 +11,10 @@ import { CloudRuntimeClient } from '../src/cloud-runtime-client.js';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { createMachineExecutor, type MachineExecutorRuntime } from '../src/runtime-executor.js';
 import { ManualWorktreeClock } from './git-worktree-clock.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 
 const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => { restoreGitConfiguration(); for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function git(cwd: string, ...args: string[]) {
   const child = Bun.spawn(['git', '-c', 'user.name=Mina', '-c', 'user.email=mina@example.invalid', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -53,6 +54,7 @@ async function twoMachines() {
   await mkdir(checkout, { recursive: true });
   await git(checkout, 'init', '-q', '-b', 'main');
   await git(checkout, 'config', `url.${cloud}.insteadOf`, REMOTE);
+  redirectArtifacts(cloud, REMOTE);
   await git(checkout, 'fetch', '-q', cloud, `${current.checkpointRef}:${current.checkpointRef}`);
   await restoreGitIntermediateCheckpoint({ repositoryPath: checkout, checkpoint: current, branch: 'main' });
 
@@ -329,6 +331,7 @@ test('a version whose download fails is retried with the version, not forgotten 
   await machines.version();
   const cloud = join(machines.checkout, '..', '..', '..', 'cloud.git');
   await git(machines.checkout, 'config', '--rename-section', `url.${cloud}`, 'url./nowhere');
+  redirectArtifacts('/nowhere', REMOTE);
   await machines.refresh();
   const { at, since } = machines.failure() ?? {};
   expect(since).toBeString();
@@ -337,6 +340,7 @@ test('a version whose download fails is retried with the version, not forgotten 
   await machines.bash();
   expect(machines.failure()).toMatchObject({ operation: 'sync', since });
   await git(machines.checkout, 'config', '--rename-section', 'url./nowhere', `url.${cloud}`);
+  redirectArtifacts(cloud, REMOTE);
   await machines.pass(120, () => machines.failure() === null);
   expect(await machines.read('menu.txt')).toBe('bread and buns\n');
 }, 60_000);

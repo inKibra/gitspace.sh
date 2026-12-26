@@ -1,57 +1,41 @@
-import { constants } from 'node:fs';
-import { open, realpath, stat, type FileHandle } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+// From a path an agent or person names to a file of their workspace.
+import { realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { ContainedFiles, commandSandbox } from '@gitspace/supervisor';
 
-/** `path` resolved inside `root`, including through symlinks of the part that exists; `area` names `root` in errors. */
-export async function containedPath(root: string, path: string, area: string): Promise<string> {
-  const canonicalRoot = await realpath(root);
-  const candidate = resolve(canonicalRoot, path);
-  const rel = relative(canonicalRoot, candidate);
-  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) throw new Error(`Path leaves authorized ${area}`);
-  let parent = candidate;
-  for (;;) {
-    try {
-      const resolved = await realpath(parent);
-      const fromRoot = relative(canonicalRoot, resolved);
-      if (fromRoot === '..' || fromRoot.startsWith('../') || isAbsolute(fromRoot)) throw new Error(`Symlink leaves authorized ${area}`);
-      return candidate;
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      const next = dirname(parent);
-      if (next === parent) throw error;
-      parent = next;
-    }
+/** The machine's scratch space, open to file tools as it is to bash: agents keep work there that is not the checkout's. */
+export const MACHINE_TMP = '/tmp';
+
+/** `path` of the checkout at `root`, as it was named, for a program that runs inside the workspace's boundary; refuses
+ * one that leads out of the checkout. The workspace may change what the name leads to: GitSpace itself opens files
+ * through `machineFile`. */
+export async function checkoutPath(root: string, path: string): Promise<string> {
+  await new ContainedFiles(root).resolve(path);
+  return resolve(root, path);
+}
+
+/** The temporary folder of the workspace whose checkout is `root`, which its commands write. Where commands run
+ * unconfined they share the machine's, `shared`. */
+export async function temporaryFiles(root: string, shared = tmpdir()): Promise<ContainedFiles> {
+  const sandbox = commandSandbox();
+  const workspace = sandbox?.applies ? sandbox.workspace(root) : null;
+  return new ContainedFiles(await realpath(sandbox && workspace ? await sandbox.scratchRoot(workspace.workspaceId) : shared));
+}
+
+/** A file of a workspace: `path`, absolute and without links, in the area `files`, which alone opens it. */
+export interface MachineFile { readonly files: ContainedFiles; readonly path: string }
+
+/** The file a file tool's path names: relative to the checkout at `root`, or absolute inside the machine's /tmp. Where
+ * commands are confined, /tmp is the workspace's own temporary folder, as it is to its commands, and no other
+ * workspace's. Links that stay inside are followed; a path that leaves is refused. */
+export async function machineFile(root: string, path: string): Promise<MachineFile> {
+  if (!isAbsolute(path)) {
+    const files = new ContainedFiles(root);
+    return { files, path: join(root, await files.resolve(path)) };
   }
-}
-
-export function checkoutPath(root: string, path: string): Promise<string> {
-  return containedPath(root, path, 'checkout');
-}
-
-/** A path a file tool resolved, and the folder it must stay in. */
-export interface ContainedFile { readonly path: string; readonly area: string }
-
-/** Opens `file` and proves what was opened lies in its area: a command running meanwhile could have put a link on the
- * way after the path was checked. */
-export async function openContained(file: ContainedFile, flags: number): Promise<FileHandle> {
-  const handle = await open(file.path, flags, 0o666);
-  try {
-    const [area, named] = await Promise.all([realpath(file.area), realpath(file.path)]);
-    const from = relative(area, named);
-    const [opened, there] = await Promise.all([handle.stat(), stat(named)]);
-    if (from === '..' || from.startsWith('../') || isAbsolute(from) || opened.ino !== there.ino || opened.dev !== there.dev) throw new Error(`${file.path} leads outside this workspace`);
-    return handle;
-  } catch (error) { await handle.close(); throw error; }
-}
-
-export async function readContained(file: ContainedFile): Promise<Uint8Array> {
-  const handle = await openContained(file, constants.O_RDONLY);
-  try { return await handle.readFile(); } finally { await handle.close(); }
-}
-
-/** Replaces the file's content, or makes the file. */
-export async function writeContained(file: ContainedFile, content: string): Promise<void> {
-  // Emptied only once it is known to be the workspace's.
-  const handle = await openContained(file, constants.O_WRONLY | constants.O_CREAT);
-  try { await handle.truncate(0); await handle.writeFile(content); } finally { await handle.close(); }
+  const files = await temporaryFiles(root, MACHINE_TMP);
+  const within = [files.root, MACHINE_TMP].map(folder => relative(folder, resolve(path))).find(from => from !== '..' && !from.startsWith('../') && !isAbsolute(from));
+  if (within === undefined) throw new Error(`Absolute paths must be inside ${MACHINE_TMP}${commandSandbox()?.applies ? ', which is this workspace’s own' : ''}; other paths are relative to the checkout`);
+  return { files, path: join(files.root, await files.resolve(within)) };
 }

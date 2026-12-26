@@ -442,8 +442,6 @@
       "name": "@gitspace/runtime-machine",
       "version": "0.0.0",
       "dependencies": {
-        "@earendil-works/chord": "1.5.2",
-        "@earendil-works/pi-durable": "1.5.2",
         "@gitspace/protocol": "workspace:*",
         "@gitspace/protocol-environment": "workspace:*",
         "@gitspace/protocol-runtime": "workspace:*",

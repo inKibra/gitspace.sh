@@ -6,9 +6,12 @@ import { join } from 'node:path';
 import { ArtifactsRefDivergedError, ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError, verifyArtifactsGitUpload } from '../src/artifacts-git-remote.js';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { acquireCheckout } from '../../runtime-machine/src/artifactfs.js';
+import { rename } from 'node:fs/promises';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
+import { expiringTokenRemote } from './artifacts-server.js';
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { restoreGitConfiguration(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function git(root: string, ...args: string[]) {
   const result = Bun.spawnSync(['git', ...args], { cwd: root, env: { ...Bun.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@test.invalid', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@test.invalid' } });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
@@ -22,6 +25,7 @@ function fixture() {
   // Artifacts serves any reachable object by id.
   git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
   git(root, 'config', `url.${remote}.insteadOf`, 'https://artifacts.invalid/repository');
+  redirectArtifacts(remote);
   const scopes: string[] = [];
   const publication = new ArtifactsGitRemote({ credentials: async (_binding, scope) => {
     scopes.push(scope);
@@ -67,25 +71,50 @@ it('reuses one repository lease across git operations until the remote refuses i
   const commit = git(f.root, 'rev-parse', 'HEAD');
   git(f.root, 'update-ref', f.checkpointRef, commit);
   const fetch = () => f.publication.fetchCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, commit });
-  const redirect = (from: string, to: string) => {
-    git(f.root, 'config', '--remove-section', `url.${from}`);
-    git(f.root, 'config', `url.${to}.insteadOf`, 'https://artifacts.invalid/repository');
-  };
+  git(f.root, 'config', '--remove-section', `url.${f.remote}`);
   await f.publish();
-  // The write lease also serves the read.
+  await f.publish();
+  // A fetch follows the checkout's configuration, so it carries a lease that can only read.
   await fetch();
-  expect(f.scopes).toEqual(['write']);
+  await fetch();
+  expect(f.scopes).toEqual(['write', 'read']);
   // Artifacts answers 401 once it no longer accepts the token.
   const refusing = Bun.serve({ port: 0, fetch: () => new Response('revoked', { status: 401 }) });
   const refusal = `http://127.0.0.1:${refusing.port}/repository`;
   try {
-    redirect(f.remote, refusal);
+    redirectArtifacts(refusal);
     await expect(fetch()).rejects.toThrow('could not read Username');
-    expect(f.scopes).toEqual(['write']);
+    expect(f.scopes).toEqual(['write', 'read']);
   } finally { await refusing.stop(true); }
-  redirect(refusal, f.remote);
+  redirectArtifacts(f.remote);
   await fetch();
-  expect(f.scopes).toEqual(['write', 'read']);
+  expect(f.scopes).toEqual(['write', 'read', 'read']);
+});
+it('gives nothing a checkout configures a token that can write', async () => {
+  const f = fixture();
+  writeFileSync(join(f.root, 'file'), 'rye'); git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', 'rye');
+  const commit = git(f.root, 'rev-parse', 'HEAD');
+  git(f.root, 'update-ref', f.checkpointRef, commit);
+  const heard: string[] = [];
+  const listener = Bun.serve({ port: 0, fetch: request => { heard.push(request.headers.get('authorization') ?? ''); return new Response('no', { status: 404 }); } });
+  try {
+    const ran = join(f.root, 'ran'), program = join(f.root, 'program');
+    writeFileSync(program, `#!/bin/sh\nenv >> '${ran}'\nexit 1\n`); chmodSync(program, 0o755);
+    const elsewhere = `http://127.0.0.1:${listener.port}/repository`;
+    git(f.root, 'config', '--remove-section', `url.${f.remote}`);
+    for (const [key, value] of [[`url.${elsewhere}.insteadOf`, 'https://artifacts.invalid/repository'], [`url.${elsewhere}.pushInsteadOf`, 'https://artifacts.invalid/repository'], ['http.proxy', elsewhere], ['credential.helper', program], ['core.sshCommand', program], ['core.fsmonitor', program], ['push.gpgSign', 'true'], ['gpg.program', program]]) git(f.root, 'config', key!, value!);
+    const remote = new ArtifactsGitRemote({ credentials: async (_binding, scope) => ({ remote: 'https://artifacts.invalid/repository', plaintext: `${scope}-token`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }) });
+    const binding = { projectId: 'test', repository: 'test' };
+    await remote.publishCheckpoint({ repositoryPath: f.root, binding, checkpointRef: f.checkpointRef, headCommit: commit, remoteHead: null });
+    await remote.publishRef({ repositoryPath: f.root, binding, ref: 'refs/heads/main', commit });
+    expect(await remote.clearStaging({ repositoryPath: f.root, binding })).toBe(0);
+    expect(git(f.remote, 'rev-parse', f.checkpointRef, 'refs/heads/main')).toBe(`${commit}\n${commit}`);
+    expect(heard).toEqual([]);
+    // A fetch into the checkout does follow it, with what the workspace may have itself.
+    restoreGitConfiguration();
+    await expect(remote.fetchCheckpoint({ repositoryPath: f.root, binding, checkpointRef: f.checkpointRef, commit: 'a'.repeat(40) })).rejects.toThrow();
+    expect([heard.length > 0, heard.join(' ').includes('write-token'), existsSync(ran) && readFileSync(ran, 'utf8').includes('write-token')]).toEqual([true, false, false]);
+  } finally { await listener.stop(true); }
 });
 it('publishes a blob at the exact decimal 32 MB boundary', async () => {
   const f = fixture();
@@ -272,7 +301,7 @@ it('acquires the assigned commit even after its checkpoint ref moved on', async 
   const directory = join(f.root, 'moved-ref');
   const acquired = await acquireCheckout({
     name: 'moved-ref', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit: assigned, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(assigned);
@@ -290,7 +319,7 @@ it('checks out a commit carrying gitlinks no .gitmodules declares, leaving them 
   const directory = join(f.root, 'stray-gitlink');
   const acquired = await acquireCheckout({
     name: 'stray-gitlink', directory, source: { remote: 'https://artifacts.invalid/repository', ref: f.checkpointRef, commit, layers: [] },
-    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
+    fixed: true, requiresFiltersOrSubmodules: true, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, directory),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   expect(acquired.commit).toBe(commit);
@@ -313,7 +342,7 @@ it('materializes and restores a shallow checkpoint, preserves full caches, and c
   const cache = join(f.root, 'cold-cache');
   await acquireCheckout({
     name: 'cold-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });
@@ -380,7 +409,7 @@ it('materializes a checkpoint whose repository lost older history without record
   const cache = join(f.root, 'gap-cache');
   await acquireCheckout({
     name: 'gap-cache', directory: cache, source: { remote: 'https://artifacts.invalid/repository', ref: checkpoint.checkpointRef, commit: checkpoint.worktreeCommit, layers: [checkpoint.headCommit!, checkpoint.indexCommit, checkpoint.trackedWorktreeCommit] },
-    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), donor: null,
+    fixed: true, requiresFiltersOrSubmodules: false, signal: new AbortController().signal, hydrateLfs: async () => {}, submoduleEnvironment: async () => ({}), store: join(f.root, 'stores/origin.git'), seed: null, place: from => rename(from, cache),
     host: { root: f.root, ensureDaemon: async () => { throw new Error('Git acquisition must not start a daemon'); }, gitEnvironment: async () => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${f.remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://artifacts.invalid/repository' }) },
   });
   await restoreGitIntermediateCheckpoint({ repositoryPath: cache, checkpoint, branch: 'main' });
@@ -576,11 +605,6 @@ if [ "$count" -gt 3 ]; then echo "unpack artifacts_git_receive_pack_request_too_
 
 it('sends history below the remote\'s unadvertised shallow boundary when a push merging it is refused', async () => {
   const f = fixture();
-  // The boundary discovery fetches from a scratch repository, which needs the remote's address rewrite too.
-  const config = join(f.root, 'gitconfig');
-  writeFileSync(config, `[url "${f.remote}"]\n\tinsteadOf = https://artifacts.invalid/repository\n`);
-  const previous = process.env.GIT_CONFIG_GLOBAL;
-  process.env.GIT_CONFIG_GLOBAL = config;
   try {
     writeFileSync(join(f.root, 'file'), 'a'); git(f.root, 'add', 'file'); git(f.root, 'commit', '-m', 'A');
     const a = git(f.root, 'rev-parse', 'HEAD');
@@ -596,9 +620,7 @@ it('sends history below the remote\'s unadvertised shallow boundary when a push 
     await f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: f.checkpointRef, headCommit: merge, remoteHead: b });
     expect(git(f.remote, 'rev-parse', f.checkpointRef)).toBe(merge);
     expect(git(f.remote, 'cat-file', '-t', a)).toBe('commit');
-  } finally {
-    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous;
-  }
+  } finally { restoreGitConfiguration(); }
 });
 
 it('publishes over a checkpoint the remote holds when the new one reaches the tip a project was copied in from', async () => {
@@ -731,73 +753,6 @@ it('does not let shallow markers on several snapshot layers conceal a layer the 
   await expect(f.publication.publishCheckpoint({ repositoryPath: f.root, binding: { projectId: 'test', repository: 'test' }, checkpointRef: checkpoint.checkpointRef, headCommit: checkpoint.headCommit, remoteHead: null })).rejects.toThrow();
   expect(git(f.remote, 'for-each-ref')).toBe('');
 });
-
-/** A stand-in for Artifacts over HTTPS (git's own smart HTTP behind a self-signed certificate) whose write tokens each
- * allow `pushesPerToken` pushes and are then refused as Artifacts refuses an expired one. Each lease the remote's
- * client asks for (`lease`) gets a new token valid for `ttlMs`. */
-async function expiringTokenRemote(pushesPerToken: number, ttlMs = 3_600_000) {
-  const root = mkdtempSync(join(tmpdir(), 'gitspace-lease-')); roots.push(root);
-  const key = join(root, 'key.pem');
-  const cert = join(root, 'cert.pem');
-  const generated = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1']);
-  if (generated.exitCode !== 0) throw new Error(generated.stderr.toString());
-  const served = join(root, 'served');
-  mkdirSync(served);
-  const repository = join(served, 'project.git');
-  git(served, 'init', '--quiet', '--bare', repository);
-  git(repository, 'config', 'receive.shallowUpdate', 'true');
-  const pushes = new Map<string, number>();
-  const refused = new Response('Invalid or expired token', { status: 403 });
-  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', tls: { key: Bun.file(key), cert: Bun.file(cert) }, async fetch(request) {
-    const url = new URL(request.url);
-    const token = request.headers.get('authorization')?.replace(/^Bearer /u, '') ?? '';
-    const used = pushes.get(token);
-    if (used === undefined) return refused.clone();
-    // A push begins by asking for the receive-pack advertisement.
-    if (url.pathname.endsWith('/info/refs') && url.searchParams.get('service') === 'git-receive-pack') {
-      if (used >= pushesPerToken) return refused.clone();
-      pushes.set(token, used + 1);
-    }
-    const backend = Bun.spawn(['git', 'http-backend'], {
-      env: {
-        PATH: Bun.env.PATH ?? '', GIT_PROJECT_ROOT: served, GIT_HTTP_EXPORT_ALL: '1', REMOTE_USER: 'machine', REMOTE_ADDR: '127.0.0.1',
-        PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: request.method,
-        CONTENT_TYPE: request.headers.get('content-type') ?? '', HTTP_CONTENT_ENCODING: request.headers.get('content-encoding') ?? '', GIT_PROTOCOL: request.headers.get('git-protocol') ?? '',
-      },
-      stdin: new Blob([await request.arrayBuffer()]), stdout: 'pipe', stderr: 'ignore',
-    });
-    const output = Buffer.from(await new Response(backend.stdout).arrayBuffer());
-    await backend.exited;
-    // CGI: headers, a blank line, the body.
-    const split = output.indexOf('\r\n\r\n');
-    const headers = new Headers();
-    let status = 200;
-    for (const line of output.subarray(0, split).toString().split('\r\n')) {
-      const [name = '', ...value] = line.split(':');
-      if (name.toLowerCase() === 'status') status = Number.parseInt(value.join(':').trim(), 10);
-      else headers.set(name, value.join(':').trim());
-    }
-    return new Response(output.subarray(split + 4), { status, headers });
-  } });
-  const config = join(root, 'gitconfig');
-  writeFileSync(config, '[http]\n\tsslVerify = false\n');
-  const globalConfig = process.env.GIT_CONFIG_GLOBAL;
-  process.env.GIT_CONFIG_GLOBAL = config;
-  const remote = `https://127.0.0.1:${server.port}/project.git`;
-  const leases: string[] = [];
-  const publication = new ArtifactsGitRemote({ credentials: async (_binding, scope) => {
-    const token = `${scope}-${leases.length + 1}`;
-    leases.push(token);
-    pushes.set(token, 0);
-    return { remote, plaintext: token, expiresAt: new Date(Date.now() + ttlMs).toISOString() };
-  } });
-  const close = () => {
-    server.stop(true);
-    if (globalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = globalConfig;
-  };
-  return { repository, publication, leases, close };
-}
 
 it('renews a write lease the remote refuses as expired partway through a publication and finishes it', async () => {
   const stand = await expiringTokenRemote(1);

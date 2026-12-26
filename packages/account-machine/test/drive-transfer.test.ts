@@ -109,7 +109,7 @@ test('paths outside the checkout and /tmp are refused both ways', async () => {
   const { run, storeAsAccount, scopeId } = await fixture();
   const blobHash = storeAsAccount(zip);
   await expect(run({ direction: 'toMachine', path: '/etc/gitspace-planted.zip', scopeId, blobHash, size: zip.byteLength })).rejects.toThrow('Absolute paths must be inside /tmp');
-  await expect(run({ direction: 'toMachine', path: '../escape.zip', scopeId, blobHash, size: zip.byteLength })).rejects.toThrow('Path leaves authorized checkout');
+  await expect(run({ direction: 'toMachine', path: '../escape.zip', scopeId, blobHash, size: zip.byteLength })).rejects.toThrow('leads outside');
   await expect(run({ direction: 'fromMachine', path: '/etc/hostname', scopeId })).rejects.toThrow('Absolute paths must be inside /tmp');
 });
 

@@ -239,6 +239,10 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
 /** Disconnect callers only: process lifetime is not coupled to agent/client lifetime. */
 export async function closeDaemonClients(): Promise<void> { clients.clear(); }
 
+/** Whether a broker of the workspace whose checkout is `projectDirectory` still answers, one of an earlier machine
+ * process included. */
+export async function hasLiveBroker(projectDirectory: string): Promise<boolean> { return (await earlierBrokers(resolve(projectDirectory), '')).length > 0; }
+
 /** Ends every broker of the workspace whose checkout is `projectDirectory`, with everything it started: the checkout is
  * about to be removed. */
 export async function stopProjectBrokers(projectDirectory: string): Promise<void> {

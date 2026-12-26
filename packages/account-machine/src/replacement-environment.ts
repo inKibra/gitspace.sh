@@ -21,6 +21,7 @@ import { z } from 'zod';
 import { machineLiveNoticeSchema, type MachineLiveNotice } from '@gitspace/protocol';
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, parseExecutableArtifactManifest, validateExecutableArtifact } from '@gitspace/deployment/manifest';
+import { machineSecretEnvironment } from './machine-secrets.js';
 import { atomicJson, readJson, requestMachineUpdate } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 import { pruneEnvironment, type EnvironmentPruneInput } from './environment-prune.js';
@@ -501,7 +502,7 @@ class MachineHost implements MachineReplacementHost {
     const process = Bun.spawn([globalThis.process.execPath, join(pointer.artifactPath, 'machine.js')], {
       cwd: this.options.repositoryRoot,
       env: processEnvironment({
-        ...this.options.environment,
+        ...this.options.environment, ...machineSecretEnvironment(),
         // Machine children use this generation's bundled Git LFS and explicit verified ripgrep path.
         ...machineToolEnvironment({ ...globalThis.process.env, ...this.options.environment }, native),
         GITSPACE_ENVIRONMENT_ID: this.options.id,

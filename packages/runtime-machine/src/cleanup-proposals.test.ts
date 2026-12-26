@@ -39,7 +39,7 @@ test('AST reject never changes files and forged or symlink proposals cannot muta
     await writeFile(join(f.directory, 'outside'), 'private');
     await symlink(join(f.directory, 'outside'), join(f.root, 'link'));
     const id = stageProposal(f.journal, f.local, 'attempt', [{ path: 'link', before: 'private', after: 'bad' }]);
-    await expect(resolveProposal(f.journal, f.local, id, 'apply', f.signal)).rejects.toThrow('symlink');
+    await expect(resolveProposal(f.journal, f.local, id, 'apply', f.signal)).rejects.toThrow('link is a link');
     expect(await resolveProposal(f.journal, f.local, id, 'reject', f.signal)).toBe('rejected');
     expect(await resolveProposal(f.journal, f.local, id, 'reject', f.signal)).toBe('rejected');
     await expect(resolveProposal(f.journal, f.local, 'f'.repeat(64), 'apply', f.signal)).rejects.toThrow('Unknown');

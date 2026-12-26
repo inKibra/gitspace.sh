@@ -21,12 +21,13 @@ const STARTS: Readonly<Record<string, string>> = {
   'account-machine/src/replacement-environment.ts': 'starts GitSpace’s machine',
   'account-machine/src/runtime-executor.ts': 'gitSpaceClientFor for the file system GitSpace mounts a checkout with',
   'account-machine/src/runtime-operations.ts': 'checkoutGitCommand',
-  'account-machine/src/shared-git-identity.ts': 'reads and writes a checkout’s git configuration, which runs nothing, and makes keys',
+  'account-machine/src/shared-git-identity.ts': 'checkoutGitCommand; the rest makes keys',
   'account-machine/src/space-ssh-agent.ts': 'an SSH agent no machine starts',
   'account-machine/src/ssh-relay.ts': 'the machine’s own SSH, for one of the asking workspace’s repositories',
   'account-machine/src/workspace-hub.ts': 'text of a runner a process broker starts; gitSpaceClientFor for approved machine setup',
   'runtime-machine/src/artifactfs.ts': 'clones a checkout before anything of its workspace ran there',
   'runtime-machine/src/browser.ts': 'confinedCommand',
+  'runtime-machine/src/object-store.ts': 'git in the object store, which GitSpace alone writes',
   'runtime-machine/src/search-snapshot.ts': 'checkoutGitCommand',
   'supervisor/src/broker.ts': 'the process broker itself, inside its workspace’s boundary',
   'supervisor/src/client.ts': 'starts the process brokers, in their workspaces’ boundaries',
@@ -49,4 +50,22 @@ test('a file that starts a program is known, with how it stays in its workspace�
     }
   }
   expect(found.sort()).toEqual(Object.keys(STARTS).sort());
+});
+
+test('a program GitSpace starts is told its environment', async () => {
+  const packages = join(import.meta.dir, '../..');
+  const silent: string[] = [];
+  for (const name of ['account-machine', 'runtime-machine', 'supervisor']) {
+    for await (const path of new Bun.Glob('src/**/*.ts').scan(join(packages, name))) {
+      if (/\.test\.ts$/u.test(path)) continue;
+      const source = await Bun.file(join(packages, name, path)).text();
+      for (const start of source.matchAll(/\bBun\.spawn(?:Sync)?\(/gu)) {
+        let end = start.index + start[0].length;
+        for (let depth = 1; depth > 0 && end < source.length; end++) depth += source[end] === '(' ? 1 : source[end] === ')' ? -1 : 0;
+        // Without one, Bun hands on what this process was started with, its secrets included.
+        if (!/\benv\b/u.test(source.slice(start.index, end))) silent.push(`${name}/${path}:${source.slice(0, start.index).split('\n').length}`);
+      }
+    }
+  }
+  expect(silent).toEqual([]);
 });

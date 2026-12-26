@@ -78,8 +78,9 @@ Every command a machine runs for a workspace runs in that workspace's sandbox: a
 | Read and run the system and the machine's shared tools | Change the system, or use `sudo` |
 | Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others) |
 | Fetch and push their own repositories with the credentials GitSpace gives them | Use Docker: its socket opens every file on the computer |
+| Run programs the machine's user installed | Read that user's package caches, or keys the kernel keeps for them |
 
-`.git/config` and `.git/hooks` are read-only for commands. Pass a Git setting for one command with `git -c name=value`.
+A workspace's Git configuration and hooks are its own to change. GitSpace's Git runs with the workspace's rights when it works in its checkout, so nothing set there reaches further. Workspaces of one project share the Git objects GitSpace fetched for them, which their commands can read and not change.
 
 A refused command's result names the path and says the workspace may not reach it.
 
@@ -89,8 +90,8 @@ A refused command's result names the path and says the workspace may not reach i
 
 | Label | Meaning |
 | --- | --- |
-| Full | The whole sandbox. |
-| Partial | The computer blocks private file views (Ubuntu 24.04 does until its administrator allows them). Files, logins, keys and sockets are kept apart. Commands can still see other programs' names and command lines, open the same user's other terminals and shared memory, and change their own `.git/config` and hooks. On kernels before 6.12 they can also stop the same user's programs. |
+| Full | The whole sandbox. A Mac tries all of it when its machine starts, and says Full only if every part held. |
+| Partial | Files, logins, keys and sockets are kept apart. On Linux the computer blocks private file views (Ubuntu 24.04 does until its administrator allows them): commands can still see other programs' names and command lines, and open the same user's other terminals and shared memory. On kernels before 6.12 they can also stop the same user's programs. On a Mac, its own check found another terminal, shared memory, an app's preferences or other files' names in reach. |
 | Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
 | Off | An Owner or Admin turned it off, with the same effect. |
 | Commands refused | The computer can apply no sandbox, and an Owner or Admin set the machine to require one. |
@@ -102,8 +103,7 @@ On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on m
 ### What it does not cover
 
 - Ports on the computer are shared: a command can connect to a server another workspace runs on `127.0.0.1`.
-- Workspaces of one project that were cloned from each other can share Git object files on disk.
-- A machine profile's setup runs as the machine's user, because it sets up the machine.
+- A machine profile's setup runs as the machine's user, because it sets up the machine. Nothing a workspace or its repository chose reaches it.
 - The machine host itself is trusted. In a managed cloud machine it runs as `root`; its commands are `root` without any privilege, in the same sandbox where the container allows one.
 
 <Warning>

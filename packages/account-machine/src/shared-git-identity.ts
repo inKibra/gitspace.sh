@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitIdentityDocument, UserSettings } from '@gitspace/protocol';
@@ -10,7 +9,8 @@ import { CloudSpaceAuthorityError } from './cloud-space-authority.js';
 import { CloudControlError } from './cloud-runtime-client.js';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 import type { GitHubCheckoutAccess } from './github-credential-helper.js';
-import { commandSandbox } from '@gitspace/supervisor';
+import { checkoutGitCommand } from '@gitspace/supervisor';
+import { hardenedGitEnvironment } from './git-hardening.js';
 import { forEachConcurrent } from './release-objects.js';
 
 const SSH_REWRITE = 'url.git@github.com:.insteadOf';
@@ -52,7 +52,7 @@ async function generateIdentity(): Promise<{ privateKey: string; publicKey: stri
   const directory = await mkdtemp(join(tmpdir(), 'gitspace-ssh-'));
   const path = join(directory, 'id_ed25519');
   try {
-    const child = Bun.spawn(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'gitspace', '-f', path], { stdout: 'ignore', stderr: 'pipe' });
+    const child = Bun.spawn(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'gitspace', '-f', path], { env: process.env, stdout: 'ignore', stderr: 'pipe' });
     if (await child.exited !== 0) throw new Error((await new Response(child.stderr).text()).trim() || 'ssh-keygen failed');
     const privateKey = await readFile(path, 'utf8');
     const publicKey = (await readFile(`${path}.pub`, 'utf8')).trim();
@@ -70,56 +70,27 @@ async function validIdentity(identity: GitIdentityDocument): Promise<boolean> {
   const path = join(directory, 'id_ed25519');
   try {
     await writeFile(path, identity.privateKey, { mode: 0o600 });
-    const child = Bun.spawn(['ssh-keygen', '-y', '-f', path], { stdout: 'pipe', stderr: 'ignore' });
+    const child = Bun.spawn(['ssh-keygen', '-y', '-f', path], { env: process.env, stdout: 'pipe', stderr: 'ignore' });
     const [code, derived] = await Promise.all([child.exited, new Response(child.stdout).text()]);
     return code === 0 && derived.trim().split(/\s+/u)[1] === identity.publicKey.split(/\s+/u)[1];
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 }
-async function git(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn(['git', ...args], { stdout: 'pipe', stderr: 'pipe' });
+/** Runs git in a checkout, inside its workspace's boundary: the configuration it reads and replaces is the workspace's
+ * own to write. */
+async function git(repository: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const command = await checkoutGitCommand(repository, args, hardenedGitEnvironment(Bun.env));
+  const child = Bun.spawn(command.argv, { cwd: repository, env: command.env, stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { code, stdout: stdout.trim(), stderr: stderr.trim() };
-}
-
-/** `git config args` on the checkout's own configuration, written into the file that is there. Git replaces the file,
- * and a workspace's boundary keeps the file, not its name, from being written: a new one would lose that. */
-async function editConfig(repository: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const directory = join(repository, '.git');
-  if (!(await lstat(directory)).isDirectory()) throw new Error(`${directory} is not a folder`);
-  const lock = join(directory, 'config.lock');
-  // Git's own lock, so a git writing meanwhile waits for this one as for another git.
-  const held = await open(lock, 'wx', 0o600).catch((error: unknown) => {
-    if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return null;
-    throw error;
-  });
-  if (!held) return { code: 255, stdout: '', stderr: `could not lock config file ${join(directory, 'config')}: File exists` };
-  const scratch = await mkdtemp(join(tmpdir(), 'gitspace-config-'));
-  try {
-    const file = await open(join(directory, 'config'), constants.O_RDWR | constants.O_NOFOLLOW);
-    try {
-      const edited = join(scratch, 'config');
-      await writeFile(edited, await file.readFile(), { mode: 0o600 });
-      const result = await git(['config', '--file', edited, ...args]);
-      if (result.code !== 0) return result;
-      const bytes = await readFile(edited);
-      await file.write(bytes, 0, bytes.length, 0);
-      await file.truncate(bytes.length);
-      return result;
-    } finally { await file.close(); }
-  } finally {
-    await held.close();
-    await rm(lock, { force: true });
-    await rm(scratch, { recursive: true, force: true });
-  }
 }
 
 /** Runs one `git config` write, retrying the `.git/config.lock` collision git raises when another writer (a workspace
  *  agent, the machine's own concurrent apply, a stale lock) is mid-write. */
 export async function writeCheckoutConfig(repository: string, args: string[]): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
-    const result = commandSandbox()?.applies ? await editConfig(repository, args) : await git(['-C', repository, 'config', ...args]);
+    const result = await git(repository, ['config', ...args]);
     // 5: `--unset-all` found nothing to remove.
     if (result.code === 0 || (result.code === 5 && args[0] === '--unset-all')) return;
     const locked = /could not lock config file/u.test(result.stderr);
@@ -130,21 +101,21 @@ export async function writeCheckoutConfig(repository: string, args: string[]): P
 
 /** Writes one config key, skipping when the value already matches. */
 async function setConfig(repository: string, key: string, value: string): Promise<void> {
-  const current = await git(['-C', repository, 'config', '--get', key]);
+  const current = await git(repository, ['config', '--get', key]);
   if (current.code === 0 && current.stdout === value) return;
   await writeCheckoutConfig(repository, [key, value]);
 }
 
 /** Writes every value of a multi-valued key in the checkout's own config in order, skipping when they already match. */
 async function setConfigValues(repository: string, key: string, values: readonly string[]): Promise<void> {
-  const current = await git(['-C', repository, 'config', '--local', '--null', '--get-all', key]);
+  const current = await git(repository, ['config', '--local', '--null', '--get-all', key]);
   if (current.code === 0 && current.stdout.split('\0').slice(0, -1).join('\0') === values.join('\0')) return;
   await unsetConfig(repository, key);
   for (const value of values) await writeCheckoutConfig(repository, ['--add', key, value]);
 }
 
 async function unsetConfig(repository: string, key: string): Promise<void> {
-  if ((await git(['-C', repository, 'config', '--local', '--get-all', key])).code !== 0) return;
+  if ((await git(repository, ['config', '--local', '--get-all', key])).code !== 0) return;
   await writeCheckoutConfig(repository, ['--unset-all', key]);
 }
 
@@ -157,7 +128,7 @@ const APPLIED_AUTHOR = { 'user.name': 'gitspace.appliedAuthorName', 'user.email'
  * (what the earlier release wrote: the machine's settings) counts as GitSpace's. */
 async function applyAuthor(repository: string, key: 'user.name' | 'user.email', value: string, previous: string): Promise<void> {
   const read = async (name: string) => {
-    const result = await git(['-C', repository, 'config', '--local', '--get', name]);
+    const result = await git(repository, ['config', '--local', '--get', name]);
     return result.code === 0 ? result.stdout : null;
   };
   const [current, applied] = await Promise.all([read(key), read(APPLIED_AUTHOR[key])]);
@@ -249,7 +220,7 @@ export class SharedGitIdentityCoordinator {
     const repoId = extraRepoId(checkout, target);
     const access = await this.github.access(checkout.attachment, repoId);
     if (access.kind === 'ssh') {
-      const origin = await git(['-C', target.root, 'remote', 'get-url', 'origin']);
+      const origin = await git(target.root, ['remote', 'get-url', 'origin']);
       if (origin.code !== 0) throw new Error(`The checkout's origin is unavailable: ${origin.stderr}`);
       const environment = this.gitEnvironment(origin.stdout, access.holderPush !== undefined);
       return submodules ? environment : { ...environment, GIT_SSH_COMMAND: await this.workspaceSsh(checkout.attachment.workspaceId) };
@@ -318,7 +289,7 @@ export class SharedGitIdentityCoordinator {
       await unsetConfig(repository, 'core.sshCommand');
       await unsetConfig(repository, SSH_REWRITE);
       await unsetConfig(repository, PUSH_REWRITE);
-      const origin = await git(['-C', repository, 'config', '--local', '--get', 'remote.origin.url']);
+      const origin = await git(repository, ['config', '--local', '--get', 'remote.origin.url']);
       const url = `https://github.com/${access.repository}.git`;
       if (origin.code === 0 && origin.stdout !== url) await writeCheckoutConfig(repository, ['remote.origin.url', url]);
       await setConfigValues(repository, GITHUB_HELPER, ['', await this.github.helper(checkout.attachment, repoId)]);

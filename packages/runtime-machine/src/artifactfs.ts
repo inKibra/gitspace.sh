@@ -1,6 +1,7 @@
-import { access, copyFile, link, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fillObjectStore, shallowBoundaries } from './object-store.js';
 
 /** `layers`: other commits the checkout needs objects for (a checkpoint's head, index and tracked-worktree commits). */
 export type CheckoutSource = { remote: string; ref: string; commit: string; layers?: readonly string[] };
@@ -23,37 +24,21 @@ async function execute(binary: string, args: string[], env: Record<string, strin
   return stdout.trim();
 }
 
-/** Refs a borrowing checkout holds at its donor's tips until its fetch ends. */
-const DONOR_REFS = 'refs/gitspace/donor/';
+/** Folders beside a project's stores that checkouts are put together in. */
+const ACQUIRING = 'acquiring-';
 
-/**
- * Gives a new checkout's `.git` (`gitDirectory`) the objects of another repository on this machine (`donor`, a git
- * directory) as hardlinks, its shallow boundaries, and refs under `DONOR_REFS` at its tips. The fetch that follows
- * offers those tips as held, so the source sends only what the donor lacks. Returns the refs to delete after it.
- * A hardlink, unlike an alternate, outlives the donor's removal and repacking. `git clone --local` links the same way,
- * but ignores `--local` for a shallow donor, and every Git-mode checkout is shallow.
- * Refuses a donor that borrows objects itself (alternates) or lacks some (a partial clone, as an ArtifactFS mount is),
- * and fails on another filesystem (`EXDEV`).
- */
-async function borrowObjects(donor: string, gitDirectory: string, git: (args: string[], stdin?: string) => Promise<string>): Promise<string[]> {
-  if (existsSync(join(donor, 'objects', 'info', 'alternates'))) throw new Error('The donor borrows its objects');
-  if (await git(['--git-dir', donor, 'config', '--get', 'extensions.partialClone']).then(() => true, () => false)) throw new Error('The donor is a partial clone');
-  const head = await git(['--git-dir', donor, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => '');
-  const tips = [...new Set([head, ...(await git(['--git-dir', donor, 'for-each-ref', '--format=%(objectname)'])).split('\n')].filter(Boolean))];
-  if (!tips.length) throw new Error('The donor holds no commits');
-  const pack = join(donor, 'objects', 'pack');
-  const packs = (await readdir(pack)).filter(name => !name.startsWith('tmp_') && !name.endsWith('.keep'));
-  if (packs.some(name => name.endsWith('.promisor'))) throw new Error('The donor is a partial clone');
-  for (const name of packs) await link(join(pack, name), join(gitDirectory, 'objects', 'pack', name));
-  for (const fanout of (await readdir(join(donor, 'objects'))).filter(name => /^[0-9a-f]{2}$/u.test(name))) {
-    await mkdir(join(gitDirectory, 'objects', fanout), { recursive: true });
-    for (const name of await readdir(join(donor, 'objects', fanout))) if (!name.startsWith('tmp_')) await link(join(donor, 'objects', fanout, name), join(gitDirectory, 'objects', fanout, name));
-  }
-  if (await lstat(join(donor, 'shallow')).then(() => true, () => false)) await copyFile(join(donor, 'shallow'), join(gitDirectory, 'shallow'));
-  const refs = tips.map((_, index) => `${DONOR_REFS}${index}`);
-  // `update-ref` refuses a tip whose object did not arrive (the donor repacked while it was read).
-  await git(['update-ref', '--stdin'], tips.map((tip, index) => `create ${refs[index]} ${tip}\n`).join(''));
-  return refs;
+/** Initializes the submodules `.gitmodules` declares. A gitlink it doesn't declare has no URL to fetch, and
+ * `git submodule update` fails the whole checkout on it ("No url found for submodule path"): a branch carrying stray
+ * `.worktrees/*` gitlinks could not be checked out at all (2026-11-28). Those stay empty directories. */
+async function initializeSubmodules(directory: string, env: Record<string, string>, submoduleEnvironment: () => Promise<Record<string, string>>, command: (binary: string, args: string[], env: Record<string, string>, cwd?: string) => Promise<string>): Promise<void> {
+  const declared = existsSync(join(directory, '.gitmodules'))
+    ? (await command('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], env, directory).catch(() => '')).split('\n').filter(Boolean).map(line => line.slice(line.indexOf(' ') + 1))
+    : [];
+  const gitlinks = (await command('git', ['ls-files', '--stage', '-z'], env, directory)).split('\0').filter(entry => entry.startsWith('160000 ')).map(entry => entry.slice(entry.indexOf('\t') + 1));
+  const stray = gitlinks.filter(path => !declared.includes(path));
+  if (stray.length) console.warn(JSON.stringify({ event: 'checkout_stray_gitlinks', directory, paths: stray }));
+  const initialized = gitlinks.filter(path => declared.includes(path));
+  if (initialized.length) await command('git', ['submodule', 'update', '--init', '--recursive', '--', ...initialized], await submoduleEnvironment(), directory);
 }
 
 export async function artifactFsAvailable(binary: string): Promise<boolean> {
@@ -75,11 +60,17 @@ export async function acquireCheckout(input: {
   host: ArtifactFsHost;
   signal: AbortSignal;
   hydrateLfs(directory: string): Promise<void>;
+  /** The checkout's origin where it isn't `source.remote`. Set before its submodules, whose addresses may be relative. */
+  origin?: string | null;
   /** Submodules come from their own remotes (often GitHub over SSH), not Artifacts: they need the machine's origin
    * access, which the Artifacts credential environment does not carry. */
   submoduleEnvironment(directory: string): Promise<Record<string, string>>;
-  /** A git directory on this machine whose objects a Git-mode acquisition borrows (`borrowObjects`); null: none. */
-  donor: string | null;
+  /** The project's store of this repository's objects (`objectStorePath`), which a Git-mode checkout borrows from. */
+  store: string;
+  /** A repository of GitSpace's own on this machine whose objects a new store starts with; null: none. */
+  seed: string | null;
+  /** Moves a Git-mode checkout, complete but for its LFS files, from where it was put together to `directory`. */
+  place(from: string): Promise<void>;
 }): Promise<{ mode: 'artifactfs' | 'git'; directory: string; commit: string }> {
   const command = (binary: string, args: string[], env: Record<string, string>, cwd?: string, stdin?: string) => execute(binary, args, env, cwd, input.signal, stdin);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(input.name)) throw new Error('Invalid checkout identity');
@@ -90,54 +81,34 @@ export async function acquireCheckout(input: {
   input.signal.throwIfAborted();
   const env = await input.host.gitEnvironment();
   if (!input.host.binary || /^[0-9a-f]{40}$/u.test(input.source.ref) || input.requiresFiltersOrSubmodules || !await artifactFsAvailable(input.host.binary)) {
-    const initialize = async () => {
-      await mkdir(input.directory, { recursive: true });
-      await command('git', ['init', input.directory], env);
-      await writeFile(join(input.directory, '.git', CHECKOUT_ACQUIRING_MARKER), '');
-    };
-    await initialize();
-    let borrowed: string[] = [];
-    if (input.donor) {
-      const started = Date.now();
-      try {
-        borrowed = await borrowObjects(input.donor, join(input.directory, '.git'), (args, stdin) => command('git', args, env, input.directory, stdin));
-        console.log(JSON.stringify({ event: 'checkout_objects_shared', directory: input.directory, donor: input.donor, ms: Date.now() - started }));
-      } catch (error) {
-        input.signal.throwIfAborted();
-        // The checkout starts again empty and fetches everything, as without a donor.
-        console.warn(JSON.stringify({ event: 'checkout_objects_not_shared', directory: input.directory, donor: input.donor, error: error instanceof Error ? error.message : String(error) }));
-        await rm(input.directory, { recursive: true, force: true });
-        await initialize();
-      }
-    }
-    await command('git', ['config', 'remote.origin.url', input.source.remote], env, input.directory);
-    await command('git', ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], env, input.directory);
-    // Artifacts holds recent history only, and a boundary it never recorded makes a full fetch ask for objects it was
-    // never sent (HTTP 500, 2026-10-20). Fetch exactly what the checkout uses, each commit without its history. The
-    // assigned commit is fetched by id, not through its ref: the workspace may checkpoint again between the assignment
-    // and this fetch, moving the ref past it, and the newer state arrives through sync once the checkout is up.
-    await command('git', ['fetch', '--depth', '1', '--update-shallow', '--no-tags', input.source.remote, input.source.commit, ...input.source.layers ?? []], { ...env, GIT_LFS_SKIP_SMUDGE: '1' }, input.directory);
-    const acquired = await command('git', ['rev-parse', 'FETCH_HEAD^{commit}'], env, input.directory);
-    if (acquired !== input.source.commit) throw new Error('Acquired source differs from assigned commit');
-    if (borrowed.length) await command('git', ['update-ref', '--stdin'], env, input.directory, borrowed.map(ref => `delete ${ref}\n`).join(''));
-    const branch = input.source.ref.startsWith('refs/heads/') ? input.source.ref.slice('refs/heads/'.length) : input.source.ref;
-    await command('git', input.fixed || /^[0-9a-f]{40}$/u.test(input.source.ref) ? ['checkout', '--detach', input.source.commit] : ['checkout', '-b', branch, input.source.commit], { ...env, GIT_LFS_SKIP_SMUDGE: '1' }, input.directory);
+    // Put together where only GitSpace works, then moved into place: a workspace that holds other repositories may be
+    // running commands meanwhile.
+    const project = dirname(input.store);
+    await mkdir(project, { recursive: true, mode: 0o700 });
+    const directory = join(await mkdtemp(join(project, ACQUIRING)), 'checkout');
+    try {
+      const commits = [input.source.commit, ...input.source.layers ?? []];
+      await fillObjectStore({ store: input.store, seed: input.seed, remote: input.source.remote, commits, git: (args, stdin) => command('git', args, env, input.store, stdin), signal: input.signal });
+      await command('git', ['init', directory], env);
+      const own = join(directory, '.git');
+      await writeFile(join(own, CHECKOUT_ACQUIRING_MARKER), '');
+      await writeFile(join(own, 'objects', 'info', 'alternates'), `${join(input.store, 'objects')}\n`);
+      const boundaries = await shallowBoundaries(input.store);
+      const shallow = commits.filter(commit => boundaries.has(commit));
+      if (shallow.length) await writeFile(join(own, 'shallow'), shallow.map(commit => `${commit}\n`).join(''));
+      await command('git', ['config', 'remote.origin.url', input.origin ?? input.source.remote], env, directory);
+      await command('git', ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], env, directory);
+      const acquired = await command('git', ['rev-parse', '--verify', `${input.source.commit}^{commit}`], env, directory);
+      if (acquired !== input.source.commit) throw new Error('Acquired source differs from assigned commit');
+      const branch = input.source.ref.startsWith('refs/heads/') ? input.source.ref.slice('refs/heads/'.length) : input.source.ref;
+      await command('git', input.fixed || /^[0-9a-f]{40}$/u.test(input.source.ref) ? ['checkout', '--detach', input.source.commit] : ['checkout', '-b', branch, input.source.commit], { ...env, GIT_LFS_SKIP_SMUDGE: '1' }, directory);
+      if (input.requiresFiltersOrSubmodules) await initializeSubmodules(directory, env, () => input.submoduleEnvironment(directory), command);
+      input.signal.throwIfAborted();
+      await input.place(directory);
+    } finally { await rm(dirname(directory), { recursive: true, force: true }); }
     await input.hydrateLfs(input.directory);
-    if (input.requiresFiltersOrSubmodules) {
-      // Only submodules `.gitmodules` declares are initialized. A gitlink it doesn't declare has no URL to fetch, and
-      // `git submodule update` fails the whole checkout on it ("No url found for submodule path"): a branch carrying
-      // stray `.worktrees/*` gitlinks could not be checked out at all (2026-11-28). Those stay empty directories.
-      const declared = existsSync(join(input.directory, '.gitmodules'))
-        ? (await command('git', ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], env, input.directory).catch(() => '')).split('\n').filter(Boolean).map(line => line.slice(line.indexOf(' ') + 1))
-        : [];
-      const gitlinks = (await command('git', ['ls-files', '--stage', '-z'], env, input.directory)).split('\0').filter(entry => entry.startsWith('160000 ')).map(entry => entry.slice(entry.indexOf('\t') + 1));
-      const stray = gitlinks.filter(path => !declared.includes(path));
-      if (stray.length) console.warn(JSON.stringify({ event: 'checkout_stray_gitlinks', directory: input.directory, paths: stray }));
-      const initialized = gitlinks.filter(path => declared.includes(path));
-      if (initialized.length) await command('git', ['submodule', 'update', '--init', '--recursive', '--', ...initialized], await input.submoduleEnvironment(input.directory), input.directory);
-    }
     input.signal.throwIfAborted();
-    return { mode: 'git', directory: input.directory, commit: acquired };
+    return { mode: 'git', directory: input.directory, commit: input.source.commit };
   }
   const directory = join(input.host.root, input.name);
   if (directory !== input.directory) throw new Error('ArtifactFS checkout must use its registered mount path');

@@ -11,9 +11,10 @@ import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
 import { createGitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { createMachineExecutor } from '../src/runtime-executor.js';
 import { ManualWorktreeClock } from './git-worktree-clock.js';
+import { redirectArtifacts, restoreGitConfiguration } from './artifacts-redirect.js';
 
 const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => { restoreGitConfiguration(); for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function git(cwd: string, ...args: string[]) {
   const child = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -50,6 +51,7 @@ async function attachExisting(change: (checkout: string) => Promise<void>) {
   await mkdir(checkout, { recursive: true });
   await git(checkout, 'init', '-b', 'main');
   await git(checkout, 'config', `url.file://${repository}.insteadOf`, REMOTE);
+  redirectArtifacts(`file://${repository}`, REMOTE);
   await git(checkout, 'fetch', '--depth', '1', REMOTE, older);
   await git(checkout, 'checkout', '-B', 'main', older);
   await change(checkout);

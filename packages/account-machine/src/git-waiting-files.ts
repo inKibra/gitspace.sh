@@ -4,10 +4,11 @@
 // capture leaves it out. Two things end the wait: someone adds it to Git by name (`git add -f`), which sends it, or the
 // ignore rules ignore it again (specs/checkout-sync.qnt, FIX_IGNORE). No other change of the rules here does. A folder
 // ignored whole waits whole, its path ending in `/`; what a version has in it is still sent.
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ContainedFiles, gitScratchRoot } from '@gitspace/supervisor';
 import { z } from 'zod';
+import { GIT_RECORD_LIMIT, gitFolder, gitFolderFile, removeScratch, whenMissing } from './checkout-files.js';
 import { runGit } from './git-command.js';
 
 /** `versionFiles`: what the versions written since have inside the folders that wait. */
@@ -19,40 +20,27 @@ const END = '# GitSpace: end of the waiting files.';
 
 /** An ignore pattern matching `path` alone. */
 const patternOf = (path: string) => `/${path.replace(/[\\*?[\]]/gu, '\\$&').replace(/ $/u, '\\ ')}`;
-/** A file of the checkout's Git folder. Only a linked worktree, whose `.git` is a file, needs Git to say where it is. */
-const gitPath = async (repositoryPath: string, name: string) => (await lstat(join(repositoryPath, '.git')).catch(absent))?.isFile()
-  ? resolve(repositoryPath, (await runGit(repositoryPath, ['rev-parse', '--git-path', name])).stdout)
-  : join(repositoryPath, '.git', name);
-const absent = (error: unknown) => {
-  if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
-  throw error;
-};
 
+/** A list that is no file here (a link) is refused, not taken for none: what it names would be sent. */
 async function readWaiting(repositoryPath: string): Promise<Waiting | null> {
-  const stored = await readFile(await gitPath(repositoryPath, 'gitspace-waiting-files.json'), 'utf8').catch(absent);
+  const { files, path } = await gitFolderFile(repositoryPath, 'gitspace-waiting-files.json');
+  const stored = await files.readText(path, GIT_RECORD_LIMIT).catch(whenMissing);
   return stored === null ? null : WaitingSchema.parse(JSON.parse(stored));
 }
 
 /** Records what waits, or nothing, and has Git ignore it here, so a `git add` of everything leaves it unless a rule of the
  * repository names it (`!name`). */
 async function saveWaiting(repositoryPath: string, waiting: Waiting | null): Promise<void> {
-  const path = await gitPath(repositoryPath, 'gitspace-waiting-files.json');
-  if (waiting) {
-    await writeFile(`${path}.new`, JSON.stringify(waiting));
-    await rename(`${path}.new`, path);
-  }
-  const exclude = await gitPath(repositoryPath, 'info/exclude');
-  const before = await readFile(exclude, 'utf8').catch(absent) ?? '';
+  const list = await gitFolderFile(repositoryPath, 'gitspace-waiting-files.json');
+  if (waiting) await list.files.write(list.path, JSON.stringify(waiting));
+  const exclude = await gitFolderFile(repositoryPath, 'info/exclude');
+  const before = await exclude.files.readText(exclude.path, GIT_RECORD_LIMIT).catch(whenMissing) ?? '';
   const start = before.indexOf(START), end = before.indexOf(END);
   const rest = start === -1 || end === -1 ? before : before.slice(0, start) + before.slice(end + END.length + 1);
   const named = waiting?.files.filter(file => !file.includes('\n')) ?? [];
   const after = named.length ? `${rest}${rest === '' || rest.endsWith('\n') ? '' : '\n'}${[START, ...named.map(patternOf), END].join('\n')}\n` : rest;
-  if (after !== before) {
-    await mkdir(dirname(exclude), { recursive: true });
-    await writeFile(`${exclude}.new`, after);
-    await rename(`${exclude}.new`, exclude);
-  }
-  if (!waiting) await rm(path, { force: true });
+  if (after !== before) await exclude.files.write(exclude.path, after);
+  if (!waiting) await list.files.remove(list.path);
 }
 
 /** The `.gitignore` files of a commit, by path. */
@@ -70,8 +58,8 @@ const rulesOf = (files: ReadonlyMap<string, string>) => [...files].map(([path, o
 async function rulesOnDisk(repositoryPath: string, signal?: AbortSignal): Promise<string> {
   const listed = (await runGit(repositoryPath, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.gitignore'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
   const files = new Map<string, string>();
-  for (const path of new Set(listed)) {
-    if (!(await lstat(join(repositoryPath, path)).catch(() => null))?.isFile()) continue;
+  for (const [path, entry] of await new ContainedFiles(repositoryPath).lstatAll(listed)) {
+    if (!entry?.isFile()) continue;
     files.set(path, (await runGit(repositoryPath, ['hash-object', '--', path], { signal })).stdout);
   }
   return rulesOf(files);
@@ -98,18 +86,18 @@ async function exposedBy(repositoryPath: string, commit: string, waiting: readon
   const whole = new Set(folders.length ? (await runGit(repositoryPath, ['check-ignore', '-z', '--stdin'], { input: folders.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true, signal })).stdout.split('\0') : []);
   const paths = [...new Set([...waiting, ...ignored.filter(path => !path.endsWith('/') || whole.has(path))])];
   if (!paths.length) return [];
-  const gitDirectory = (await runGit(repositoryPath, ['rev-parse', '--absolute-git-dir'], { signal })).stdout;
-  // A folder holding only that commit's ignore files, for Git to judge the paths in.
-  const scratch = await mkdtemp(join(tmpdir(), 'gitspace-ignore-'));
+  const gitDirectory = await gitFolder(repositoryPath);
+  // A folder holding only that commit's ignore files, for Git to judge the paths in. The names come from the repository.
+  const scratch = await mkdtemp(join(gitScratchRoot(), 'gitspace-ignore-'));
   try {
+    const files = new ContainedFiles(scratch);
     for (const [path, oid] of await ignoreFilesOf(repositoryPath, commit, signal)) {
-      await mkdir(dirname(join(scratch, path)), { recursive: true });
-      await writeFile(join(scratch, path), (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
+      await files.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
     }
-    for (const path of paths) if (path.endsWith('/')) await mkdir(join(scratch, path), { recursive: true });
+    for (const path of paths) if (path.endsWith('/')) await files.makeFolder(path);
     const verdicts = await judge(scratch, paths, waiting, { env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, signal });
     return paths.filter(path => verdicts.get(path) !== 'ignored');
-  } finally { await rm(scratch, { recursive: true, force: true }); }
+  } finally { await removeScratch(scratch); }
 }
 
 async function filesOf(repositoryPath: string, commit: string, signal?: AbortSignal): Promise<string[]> {
@@ -123,12 +111,8 @@ function inFolders(names: readonly string[], waiting: Iterable<string>): string[
 
 /** The `paths` that are there, none of them behind a symbolic link: Git refuses to judge one that is. */
 async function present(repositoryPath: string, paths: readonly string[]): Promise<string[]> {
-  const found = await Promise.all(paths.map(async path => {
-    const above = path.split('/').slice(0, -1);
-    for (let depth = 1; depth <= above.length; depth++) if (!(await lstat(join(repositoryPath, ...above.slice(0, depth))).catch(() => null))?.isDirectory()) return false;
-    return lstat(join(repositoryPath, path)).then(() => true, () => false);
-  }));
-  return paths.filter((_, index) => found[index]);
+  const found = await new ContainedFiles(repositoryPath).lstatAll(paths);
+  return paths.filter(path => found.get(path));
 }
 
 /** Ends the wait of each file that needs none: one ignored again, one added to Git here, and one the version last written

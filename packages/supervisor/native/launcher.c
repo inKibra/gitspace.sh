@@ -1,6 +1,8 @@
 // Starts one program inside a workspace's boundary on Linux, then waits for it and exits as it did.
 //
 //   launcher [--listen SOCKET] [--lock FILE] POLICY PROGRAM ARG...
+//   launcher --serve SOCKET POLICY
+//   launcher --join SOCKET [--extra LINE]... -- PROGRAM ARG...
 //   launcher --probe
 //
 // POLICY is a text file, one directive a line, a tab between the word and its value:
@@ -12,12 +14,13 @@
 //   write PATH       readable, runnable and writable; `write?` may be absent
 //   temp PATH        PATH, a folder already writable, also appears as /tmp and /var/tmp (namespaces only)
 //   pin PATH         PATH cannot be renamed or replaced (namespaces only)
-//   keep PATH        PATH, inside a writable folder, stays read-only (namespaces only)
+//   scratch PATH     with `--serve`: empty but for the folders a request adds in it, and gone with that request
 // Paths are canonical: a symlink anywhere in one is refused, so what a workspace plants cannot redirect a grant.
 //
 // Any failure before PROGRAM runs exits 125 with a line on stderr: a boundary that cannot be applied starts nothing.
 // `--listen` hands PROGRAM a listening Unix socket as descriptor 3, bound outside the boundary. `--lock` holds an
-// exclusive lock on FILE while this process lives and exits 75 when another holds it.
+// exclusive lock on FILE while this process lives and exits 75 when another holds it. `--serve` keeps a boundary ready
+// for many programs and prints `ready`; `--join` runs one there, with the policy lines it adds (`--extra`).
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -44,6 +47,7 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 // System calls Linux added after 5.0 have one number on every architecture.
@@ -81,12 +85,12 @@ struct landlock_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __a
 #define LL_READ (LL_EXECUTE | LL_READ_FILE | LL_READ_DIR)
 #define LL_ON_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE | LL_IOCTL_DEV)
 
-enum kind { READ, WRITE, TEMP, PIN, KEEP };
+enum kind { READ, WRITE, TEMP, PIN };
 struct entry { enum kind kind; int optional; char *path; };
 static struct entry *entries;
 static size_t entry_count;
 static int use_namespaces, use_landlock, use_sockets;
-static char *temp_path;
+static char *temp_path, *scratch_path;
 
 static void die(const char *format, ...) {
   int error = errno;
@@ -100,6 +104,30 @@ static void die(const char *format, ...) {
   _exit(125);
 }
 
+/** Takes one line of a policy: a word, a tab and its value. */
+static void add_entry(char *line) {
+  char *value = strchr(line, '\t');
+  if (!value) { errno = 0; die("policy line %s", line); }
+  *value++ = 0;
+  if (!strcmp(line, "namespaces")) { use_namespaces = *value == '1'; return; }
+  if (!strcmp(line, "landlock")) { use_landlock = *value == '1'; return; }
+  if (!strcmp(line, "sockets")) { use_sockets = *value == '1'; return; }
+  if (!strcmp(line, "scratch")) { scratch_path = strdup(value); return; }
+  struct entry entry = { .optional = 0, .path = strdup(value) };
+  size_t word = strlen(line);
+  if (word && line[word - 1] == '?') { entry.optional = 1; line[word - 1] = 0; }
+  if (!strcmp(line, "read")) entry.kind = READ;
+  else if (!strcmp(line, "write")) entry.kind = WRITE;
+  else if (!strcmp(line, "temp")) entry.kind = TEMP;
+  else if (!strcmp(line, "pin")) entry.kind = PIN;
+  else { errno = 0; die("policy word %s", line); }
+  if (value[0] != '/') { errno = 0; die("policy path %s", value); }
+  if (entry.kind == TEMP) temp_path = entry.path;
+  entries = realloc(entries, (entry_count + 1) * sizeof *entries);
+  if (!entries) die("memory");
+  entries[entry_count++] = entry;
+}
+
 static void parse_policy(const char *file) {
   FILE *stream = fopen(file, "re");
   if (!stream) die("policy %s", file);
@@ -109,26 +137,7 @@ static void parse_policy(const char *file) {
   while ((length = getline(&line, &capacity, stream)) > 0) {
     if (line[length - 1] != '\n') { errno = 0; die("the policy is cut short"); }
     line[length - 1] = 0;
-    char *value = strchr(line, '\t');
-    if (!value) { errno = 0; die("policy line %s", line); }
-    *value++ = 0;
-    if (!strcmp(line, "namespaces")) { use_namespaces = *value == '1'; continue; }
-    if (!strcmp(line, "landlock")) { use_landlock = *value == '1'; continue; }
-    if (!strcmp(line, "sockets")) { use_sockets = *value == '1'; continue; }
-    struct entry entry = { .optional = 0, .path = strdup(value) };
-    size_t word = strlen(line);
-    if (word && line[word - 1] == '?') { entry.optional = 1; line[word - 1] = 0; }
-    if (!strcmp(line, "read")) entry.kind = READ;
-    else if (!strcmp(line, "write")) entry.kind = WRITE;
-    else if (!strcmp(line, "temp")) entry.kind = TEMP;
-    else if (!strcmp(line, "pin")) entry.kind = PIN;
-    else if (!strcmp(line, "keep")) entry.kind = KEEP;
-    else { errno = 0; die("policy word %s", line); }
-    if (value[0] != '/') { errno = 0; die("policy path %s", value); }
-    if (entry.kind == TEMP) temp_path = entry.path;
-    entries = realloc(entries, (entry_count + 1) * sizeof *entries);
-    if (!entries) die("memory");
-    entries[entry_count++] = entry;
+    add_entry(line);
   }
   if (ferror(stream)) die("policy %s", file);
   free(line);
@@ -193,7 +202,7 @@ static void attach(int source, const char *target, int readonly) {
 static void attach_entry(const struct entry *entry) {
   const char *path = entry->path;
   int source;
-  if (entry->kind == PIN || entry->kind == KEEP) {
+  if (entry->kind == PIN) {
     // From the new view, where the folder around it is already attached. What is absent or a link there needs no
     // protection from its own workspace.
     source = open_beneath(new_root, path, 0);
@@ -217,20 +226,28 @@ static void attach_entry(const struct entry *entry) {
     }
     if (source < 0) { if (entry->optional && errno == ENOENT) return; die("%s", path); }
   }
-  attach(source, path, entry->kind == READ || entry->kind == KEEP);
+  attach(source, path, entry->kind == READ);
   close(source);
 }
 
 static void at_new_root(char *buffer, size_t size, const char *path) { snprintf(buffer, size, "/view%s", path); }
 
 static void mount_new(const char *type, const char *path, unsigned long flags, const char *data) {
-  char target[256];
+  char target[4200];
   make_target(path, 1);
   at_new_root(target, sizeof target, path);
   if (mount(type, target, type, flags, data)) die("mounting %s", path);
 }
 
-static void build_view(void) {
+/** The machine's files and the view beside them, as this process's file view holds them. */
+static void open_roots(void) {
+  old_root = open("/old", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  new_root = open("/view", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (old_root < 0 || new_root < 0) die("view");
+}
+
+/** Builds the view under /view, with the machine's files still at /old. */
+static void build_view_beside(void) {
   // This process's own: the one that waits keeps the machine's /proc, to look after this one.
   if (unshare(CLONE_NEWNS)) die("private mounts");
   if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL)) die("private mounts");
@@ -240,9 +257,7 @@ static void build_view(void) {
   if (syscall(SYS_pivot_root, "/tmp", "/tmp/old")) die("moving the root aside");
   if (chdir("/")) die("root");
   if (mount("tmpfs", "/view", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755")) die("view filesystem");
-  old_root = open("/old", O_PATH | O_DIRECTORY | O_CLOEXEC);
-  new_root = open("/view", O_PATH | O_DIRECTORY | O_CLOEXEC);
-  if (old_root < 0 || new_root < 0) die("view");
+  open_roots();
 
   // Mounted while the machine's /proc is still visible, which the kernel requires.
   mount_new("proc", "/proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
@@ -276,10 +291,20 @@ static void build_view(void) {
     close(source);
   }
   for (size_t index = 0; index < entry_count; index++) if (entries[index].kind != TEMP) attach_entry(&entries[index]);
+}
 
+/** Moves this process into the view and lets go of the machine's files. */
+static void enter_view(void) {
   if (chdir("/view") || syscall(SYS_pivot_root, ".", ".") || umount2(".", MNT_DETACH) || chdir("/")) die("entering the view");
+  // Its own folders only hold what is attached in them, and later requests are attached in the same ones.
+  if (mount(NULL, "/", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL)) die("the view's root");
   close(old_root);
   close(new_root);
+}
+
+static void build_view(void) {
+  build_view_beside();
+  enter_view();
 }
 
 static void write_file(const char *path, const char *text) {
@@ -368,9 +393,59 @@ static void apply_landlock(void) {
 #define LOAD(field) BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, field))
 #define ANSWER(value) BPF_STMT(BPF_RET | BPF_K, value)
 
+static struct sock_filter rules[96];
+static unsigned short rule_count;
+static void rule(struct sock_filter filter) { if (rule_count < sizeof rules / sizeof *rules) rules[rule_count++] = filter; }
+#define RULE(...) rule((struct sock_filter)__VA_ARGS__)
+
+/** Rules for one kind of program: `refused` calls answer that they don't exist, and a socket is of a family that stays
+ * on this computer's network or in files. */
+static void rules_for(uint32_t arch, uint32_t socket_call, const uint32_t *refused, size_t count) {
+  RULE(LOAD(arch));
+  unsigned short skip = rule_count;
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, arch, 0, 0));
+  RULE(LOAD(nr));
+  if (arch == AUDIT_ARCH_X86_64) {
+    RULE(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1));
+    RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+  }
+  for (size_t index = 0; index < count; index++) {
+    RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, refused[index], 0, 1));
+    RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+  }
+  RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, socket_call, 1, 0));
+  RULE(ANSWER(SECCOMP_RET_ALLOW));
+  RULE(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+  const uint32_t families[] = { AF_UNIX, AF_INET, AF_INET6, AF_NETLINK };
+  for (size_t index = 0; index < sizeof families / sizeof *families; index++) {
+    RULE(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, families[index], 0, 1));
+    RULE(ANSWER(SECCOMP_RET_ALLOW));
+  }
+  RULE(ANSWER(SECCOMP_RET_ERRNO | EAFNOSUPPORT));
+  rules[skip].jf = (unsigned char)(rule_count - skip - 1);
+}
+
+/** What no program of a boundary may do, whatever else holds it. A virtual socket reaches a virtual machine's host (on
+ * WSL, Windows). The kernel's keys are kept per user, not per boundary. io_uring makes sockets and connections without
+ * a system call these rules see. */
+static int install_rules(void) {
+  // add_key, request_key, keyctl, io_uring_setup; for 32-bit x86 also socketcall, whose arguments no filter can read.
+#if defined(__x86_64__)
+  const uint32_t native[] = { 248, 249, 250, 425 }, compatible[] = { 286, 287, 288, 425, 102 };
+  rules_for(AUDIT_ARCH_X86_64, SYS_socket, native, 4);
+  rules_for(AUDIT_ARCH_I386, 359, compatible, 5);
+#elif defined(__aarch64__)
+  const uint32_t native[] = { 217, 218, 219, 425 }, compatible[] = { 309, 310, 311, 425 };
+  rules_for(AUDIT_ARCH_AARCH64, SYS_socket, native, 4);
+  rules_for(AUDIT_ARCH_ARM, 281, compatible, 4);
+#endif
+  RULE(ANSWER(SECCOMP_RET_ERRNO | ENOSYS));
+  struct sock_fprog filter = { .len = rule_count, .filter = rules };
+  return (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &filter);
+}
+
 /** Installs the filter and returns its notification descriptor. `connect` waits for this program's parent. A datagram
- * Unix socket names its destination on each message, which no filter can read, and io_uring connects without a system
- * call: neither can be made. */
+ * Unix socket names its destination on each message, which no filter can read: none can be made. */
 static int install_filter(void) {
   struct sock_filter program[] = {
     LOAD(arch),
@@ -441,7 +516,8 @@ static int socket_allowed(int place) {
   return 0;
 }
 
-struct connection { int socket; struct sockaddr_storage address; socklen_t size; };
+/** `place`: the socket file it goes to, held open; -1 for another kind. */
+struct connection { int socket, place; struct sockaddr_storage address; socklen_t size; };
 
 /** Prepares the connection `request` asks for from an address and a socket copied once, so nothing the program changes
  * meanwhile matters. Returns 0 or a negative error. Only this process, the program's ancestor, may read its memory. */
@@ -495,6 +571,7 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   if (place < 0) return -error;
   if (!socket_allowed(place)) { close(place); return -EACCES; }
   // The file just checked, whatever its name leads to now. It stays open for the connection.
+  connection->place = place;
   struct sockaddr_un direct = { .sun_family = AF_UNIX };
   snprintf(direct.sun_path, sizeof direct.sun_path, "/proc/self/fd/%d", place);
   memset(address, 0, sizeof *address);
@@ -509,8 +586,7 @@ static void answer(int listener) {
   struct seccomp_notif request = { 0 };
   if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &request)) return;
   struct seccomp_notif_resp response = { .id = request.id };
-  int lowest = dup(listener);
-  struct connection connection = { .socket = -1 };
+  struct connection connection = { .socket = -1, .place = -1 };
   response.error = prepare(listener, &request, &connection);
   pid_t worker = response.error ? -1 : fork();
   if (!worker) {
@@ -522,8 +598,8 @@ static void answer(int listener) {
     if (!response.error) response.error = -EAGAIN;
     ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &response);
   }
-  // Everything opened since `lowest`.
-  if (lowest >= 0) syscall(436 /* close_range */, lowest, ~0U, 0);
+  if (connection.socket >= 0) close(connection.socket);
+  if (connection.place >= 0) close(connection.place);
 }
 
 // ---- Waiting ----
@@ -541,11 +617,12 @@ static int exit_code(int status) { return WIFSIGNALED(status) ? 128 + WTERMSIG(s
 
 static void on_child(int signal) { (void)signal; }
 
-/** Waits for `child`, reaping whatever else ends, answering connections on `listener` (-1: none), and returns how it
- * ended. */
-static int wait_for(pid_t child, int listener) {
+/** Waits for `child`, reaping whatever else ends, answering connections on `listener` and passing on the signals
+ * `client` sends (-1: none), and returns how it ended. A client that goes away ends the child. */
+static int wait_for(pid_t child, int listener, int client) {
   sigset_t blocked, open;
-  if (listener >= 0) {
+  int polling = listener >= 0 || client >= 0;
+  if (polling) {
     struct sigaction action = { .sa_handler = on_child };
     sigaction(SIGCHLD, &action, NULL);
     sigemptyset(&blocked);
@@ -554,15 +631,21 @@ static int wait_for(pid_t child, int listener) {
   }
   for (;;) {
     int status;
-    pid_t ended = waitpid(-1, &status, listener >= 0 ? WNOHANG : 0);
+    pid_t ended = waitpid(-1, &status, polling ? WNOHANG : 0);
     if (ended == child) return status;
     if (ended > 0) continue;
     if (ended < 0 && errno == ECHILD) return 125 << 8;
-    if (listener < 0) continue;
-    struct pollfd waiting = { .fd = listener, .events = POLLIN };
-    if (ppoll(&waiting, 1, NULL, &open) > 0) {
-      if (waiting.revents & POLLIN) answer(listener);
-      else if (waiting.revents & (POLLHUP | POLLERR)) listener = -1, sigprocmask(SIG_SETMASK, &open, NULL);
+    if (!polling) continue;
+    struct pollfd waiting[] = { { .fd = listener, .events = POLLIN }, { .fd = client, .events = POLLIN } };
+    if (ppoll(waiting, 2, NULL, &open) > 0) {
+      if (waiting[0].revents & POLLIN) answer(listener);
+      else if (waiting[0].revents & (POLLHUP | POLLERR)) listener = -1;
+      if (waiting[1].revents) {
+        char byte;
+        if (recv(client, &byte, 1, MSG_DONTWAIT) == 1) kill(child, byte);
+        else { kill(child, SIGKILL); client = -1; }
+      }
+      if (listener < 0 && client < 0) { polling = 0; sigprocmask(SIG_SETMASK, &open, NULL); }
     }
   }
 }
@@ -610,48 +693,23 @@ static int probe(void) {
   waitpid(child, &status, 0);
   int namespaces = status == 0;
   child = fork();
-  if (!child) { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); _exit(install_filter() < 0); }
+  if (!child) { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); _exit(install_rules() ? 1 : install_filter() < 0 ? 2 : 0); }
   waitpid(child, &status, 0);
-  printf("{\"namespaces\":%s,\"landlock\":%d,\"sockets\":%s}\n", namespaces ? "true" : "false", abi, status == 0 ? "true" : "false");
+  // Without system call rules there is no boundary at all.
+  int rules = WIFEXITED(status) && WEXITSTATUS(status) != 1;
+  printf("{\"namespaces\":%s,\"landlock\":%d,\"sockets\":%s}\n", namespaces && rules ? "true" : "false", rules ? abi : 0, status == 0 ? "true" : "false");
   return 0;
 }
 
-int main(int argc, char **argv) {
-  const char *listen_path = NULL, *lock_path = NULL;
-  int index = 1;
-  if (argc == 2 && !strcmp(argv[1], "--probe")) return probe();
-  for (; index + 1 < argc && !strncmp(argv[index], "--", 2); index += 2) {
-    if (!strcmp(argv[index], "--listen")) listen_path = argv[index + 1];
-    else if (!strcmp(argv[index], "--lock")) lock_path = argv[index + 1];
-    else break;
-  }
-  errno = 0;
-  if (argc - index < 2) die("usage: launcher [--listen SOCKET] [--lock FILE] POLICY PROGRAM ARG...");
-  if (lock_path) {
-    int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (lock < 0) die("%s", lock_path);
-    if (flock(lock, LOCK_EX | LOCK_NB)) _exit(75);
-  }
-  parse_policy(argv[index]);
-  errno = 0;
-  if (!use_namespaces && !use_landlock) die("the policy names no boundary");
-  if (listen_path) {
-    struct sockaddr_un address = { .sun_family = AF_UNIX };
-    if (strlen(listen_path) >= sizeof address.sun_path) die("socket path %s is too long", listen_path);
-    strcpy(address.sun_path, listen_path);
-    unlink(listen_path);
-    int server = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (server < 0 || bind(server, (struct sockaddr *)&address, sizeof address) || chmod(listen_path, 0600) || listen(server, 511)) die("%s", listen_path);
-    if (server != 3) { if (dup2(server, 3) < 0) die("socket"); close(server); }
-  }
-  char cwd[4096];
-  if (!getcwd(cwd, sizeof cwd)) die("working directory");
-  signal(SIGPIPE, SIG_DFL);
+/** What a boundary runs, and where. `stdio`: descriptors for its standard ones, -1 to keep this process's. `client`:
+ * the connection it was asked for on, or -1. */
+struct program { char **argv, **env; const char *cwd; int stdio[3]; int client; };
 
+/** Runs `program` inside the boundary and returns its exit code. `enter` builds the view its first process moves into;
+ * without one this process stands in the view already. */
+static int run_program(const struct program *program, void (*enter)(void)) {
   int channel[2] = { -1, -1 };
   if (use_sockets && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel)) die("channel");
-  prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
-  if (use_namespaces && enter_namespaces()) die("private file view");
   pid_t parent = getpid();
   pid_t child = fork();
   if (child < 0) die("process");
@@ -660,31 +718,36 @@ int main(int argc, char **argv) {
     prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
     if (!use_namespaces && getppid() != parent) _exit(125);
     if (use_namespaces) {
-      build_view();
-      pid_t program = fork();
-      if (program < 0) die("process");
-      if (program) {
+      if (enter) enter();
+      pid_t inner = fork();
+      if (inner < 0) die("process");
+      if (inner) {
         // The first process of the boundary's process list reaps its orphans; its end is the end of all of them.
         close_handed(-1);
         close(2);
-        main_child = program;
+        for (int index = 0; index < 3; index++) if (program->stdio[index] >= 0) close(program->stdio[index]);
+        main_child = inner;
         forward_signals();
-        _exit(exit_code(wait_for(program, -1)));
+        _exit(exit_code(wait_for(inner, -1, -1)));
       }
     }
-    if (chdir(cwd)) die("%s is outside this workspace's sandbox", cwd);
+    for (int index = 0; index < 3; index++) if (program->stdio[index] >= 0 && dup2(program->stdio[index], index) < 0) die("standard streams");
+    if (chdir(program->cwd)) die("%s is outside this workspace's sandbox", program->cwd);
     drop_privileges();
     if (use_landlock) apply_landlock();
+    if (install_rules()) die("system call rules");
     if (use_sockets) {
       int listener = install_filter();
       if (listener < 0 || send_descriptor(channel[1], listener)) die("connection filter");
       close(listener);
     }
-    execvp(argv[index + 1], &argv[index + 1]);
-    fprintf(stderr, "%s: %s\n", argv[index + 1], strerror(errno));
+    environ = program->env;
+    execvp(program->argv[0], program->argv);
+    fprintf(stderr, "%s: %s\n", program->argv[0], strerror(errno));
     _exit(errno == ENOENT ? 127 : 126);
   }
   close_handed(channel[0]);
+  for (int index = 0; index < 3; index++) if (program->stdio[index] >= 0) close(program->stdio[index]);
   int listener = -1;
   if (use_sockets) {
     close(channel[1]);
@@ -694,7 +757,266 @@ int main(int argc, char **argv) {
   close(2);
   main_child = child;
   forward_signals();
-  int status = wait_for(child, listener);
+  int status = wait_for(child, listener, program->client);
   end_children();
   return exit_code(status);
+}
+
+// ---- One boundary for many programs ----
+//
+// `--serve SOCKET POLICY` builds the view once and runs each program `--join` asks for in it: with a process list and
+// rules of its own, ended with everything it started, and with the folders that request names besides. Whoever can open
+// the socket is trusted, so it lies outside every boundary.
+
+static int unix_socket(const char *path, struct sockaddr_un *address) {
+  *address = (struct sockaddr_un){ .sun_family = AF_UNIX };
+  if (strlen(path) >= sizeof address->sun_path) { errno = 0; die("socket path %s is too long", path); }
+  strcpy(address->sun_path, path);
+  int made = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (made < 0) die("socket");
+  return made;
+}
+
+static int listen_at(const char *path) {
+  struct sockaddr_un address;
+  int server = unix_socket(path, &address);
+  unlink(path);
+  if (bind(server, (struct sockaddr *)&address, sizeof address) || chmod(path, 0600) || listen(server, 511)) die("%s", path);
+  return server;
+}
+
+static int transfer(int channel, char *data, size_t size, int sending) {
+  while (size) {
+    ssize_t moved = sending ? send(channel, data, size, MSG_NOSIGNAL) : recv(channel, data, size, 0);
+    if (moved < 0 && errno == EINTR) continue;
+    if (moved <= 0) return -1;
+    data += moved;
+    size -= (size_t)moved;
+  }
+  return 0;
+}
+
+struct request_head { uint32_t size, arguments, variables, extras; };
+
+static int joined = -1;
+static void pass_signal(int signal) { char byte = (char)signal; send(joined, &byte, 1, MSG_NOSIGNAL); }
+
+/** `--join SOCKET [--extra LINE]... -- PROGRAM ARG...`: has the boundary at `SOCKET` run the program with this process's
+ * streams, folder and environment, and ends as it does. */
+static int join_boundary(int argc, char **argv) {
+  int index = 3, extras = 0;
+  for (; index + 1 < argc && !strcmp(argv[index], "--extra"); index += 2) extras++;
+  errno = 0;
+  if (index + 1 >= argc || strcmp(argv[index], "--")) die("usage: launcher --join SOCKET [--extra LINE]... -- PROGRAM ARG...");
+  char **program = &argv[index + 1];
+  char cwd[4096];
+  if (!getcwd(cwd, sizeof cwd)) die("working directory");
+  struct request_head head = { .extras = (uint32_t)extras };
+  char *payload = NULL;
+  size_t size = 0;
+  FILE *stream = open_memstream(&payload, &size);
+  if (!stream) die("memory");
+  fwrite(cwd, 1, strlen(cwd) + 1, stream);
+  for (; *program; program++, head.arguments++) fwrite(*program, 1, strlen(*program) + 1, stream);
+  for (char **variable = environ; *variable; variable++, head.variables++) fwrite(*variable, 1, strlen(*variable) + 1, stream);
+  for (int extra = 0; extra < extras; extra++) { const char *line = argv[4 + 2 * extra]; fwrite(line, 1, strlen(line) + 1, stream); }
+  if (fclose(stream)) die("memory");
+  if (size > UINT32_MAX) { errno = E2BIG; die("arguments"); }
+  head.size = (uint32_t)size;
+
+  struct sockaddr_un address;
+  joined = unix_socket(argv[2], &address);
+  if (connect(joined, (struct sockaddr *)&address, sizeof address)) die("reaching the boundary at %s", argv[2]);
+  int streams[3] = { 0, 1, 2 };
+  char control[CMSG_SPACE(sizeof streams)] = { 0 };
+  struct iovec data = { &head, sizeof head };
+  struct msghdr message = { .msg_iov = &data, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+  struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+  header->cmsg_level = SOL_SOCKET; header->cmsg_type = SCM_RIGHTS; header->cmsg_len = CMSG_LEN(sizeof streams);
+  memcpy(CMSG_DATA(header), streams, sizeof streams);
+  if (sendmsg(joined, &message, MSG_NOSIGNAL) != (ssize_t)sizeof head || transfer(joined, payload, size, 1)) die("asking the boundary");
+  struct sigaction action = { .sa_handler = pass_signal, .sa_flags = SA_RESTART };
+  const int signals[] = { SIGTERM, SIGINT, SIGHUP, SIGQUIT };
+  for (size_t each = 0; each < sizeof signals / sizeof *signals; each++) sigaction(signals[each], &action, NULL);
+  // Readers of the program's output see its end, not this process's.
+  close(0); close(1); close(2);
+  unsigned char code;
+  return transfer(joined, (char *)&code, 1, 0) ? 125 : code;
+}
+
+static int view_namespace = -1;
+
+/** Keeps the view built once, before this process moves into it, and a second one already moved into. */
+static void build_shared_view(void) {
+  build_view_beside();
+  int ready[2];
+  if (pipe2(ready, O_CLOEXEC)) die("channel");
+  pid_t holder = fork();
+  if (holder < 0) die("process");
+  if (!holder) {
+    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    if (unshare(CLONE_NEWNS)) die("private mounts");
+    enter_view();
+    if (write(ready[1], "", 1) != 1) _exit(125);
+    for (;;) pause();
+  }
+  close(ready[1]);
+  char byte, path[64];
+  errno = 0;
+  if (read(ready[0], &byte, 1) != 1) die("the shared view");
+  close(ready[0]);
+  snprintf(path, sizeof path, "/view/proc/%d/ns/mnt", holder);
+  view_namespace = open(path, O_RDONLY | O_CLOEXEC);
+  if (view_namespace < 0) die("the shared view");
+  kill(holder, SIGKILL);
+  waitpid(holder, NULL, 0);
+  close(old_root);
+  close(new_root);
+}
+
+/** Runs the program asked for on `client` and answers with its exit code. */
+static void serve_request(int client) {
+  prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+  prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+  signal(SIGTERM, SIG_DFL);
+  struct request_head head;
+  int streams[3];
+  char control[CMSG_SPACE(sizeof streams)] = { 0 };
+  struct iovec data = { &head, sizeof head };
+  struct msghdr message = { .msg_iov = &data, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control };
+  if (recvmsg(client, &message, MSG_CMSG_CLOEXEC | MSG_WAITALL) != (ssize_t)sizeof head) _exit(125);
+  struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+  if (!header || header->cmsg_type != SCM_RIGHTS || header->cmsg_len != CMSG_LEN(sizeof streams)) _exit(125);
+  memcpy(streams, CMSG_DATA(header), sizeof streams);
+  // What goes wrong from here is told to whoever asked.
+  dup2(streams[2], 2);
+  char *payload = malloc((size_t)head.size + 1);
+  size_t words = (size_t)head.arguments + head.variables + 2;
+  char **list = calloc(words, sizeof *list);
+  if (!payload || !list) die("memory");
+  if (transfer(client, payload, head.size, 0)) _exit(125);
+  payload[head.size] = 0;
+  char *at = payload, *end = payload + head.size;
+  struct program program = { .argv = list, .env = list + head.arguments + 1, .cwd = at, .stdio = { streams[0], streams[1], streams[2] }, .client = client };
+  at += strlen(at) + 1;
+  for (uint32_t index = 0; index < head.arguments + head.variables; index++, at += strlen(at) + 1) {
+    if (at >= end) { errno = 0; die("the request is cut short"); }
+    list[index < head.arguments ? index : index + 1] = at;
+  }
+  if (use_namespaces) {
+    if (head.extras) {
+      if (unshare(CLONE_NEWNS)) die("private mounts");
+      open_roots();
+      // Where its folders are attached is made in memory of its own: the view stays as it was for the others.
+      if (scratch_path) mount_new("tmpfs", scratch_path, MS_NOSUID | MS_NODEV, "mode=0700,size=1m");
+    } else if (setns(view_namespace, CLONE_NEWNS)) die("entering the view");
+  }
+  for (uint32_t index = 0; index < head.extras; index++) {
+    if (at >= end) { errno = 0; die("the request is cut short"); }
+    char *next = at + strlen(at) + 1;
+    add_entry(at);
+    if (use_namespaces) attach_entry(&entries[entry_count - 1]);
+    at = next;
+  }
+  if (use_namespaces) {
+    if (head.extras) enter_view();
+    if (unshare(CLONE_NEWPID)) die("process list");
+  }
+  char code = (char)run_program(&program, NULL);
+  transfer(client, &code, 1, 1);
+  _exit(0);
+}
+
+static volatile sig_atomic_t stopping;
+static void stop(int signal) { (void)signal; stopping = 1; }
+
+/** An unused boundary ends after this long. `GIT_HOST_MS` in `src/command-sandbox.ts` is shorter. */
+#define IDLE_SECONDS 900
+
+static int serve_requests(int server) {
+  struct sigaction action = { .sa_handler = stop };
+  sigaction(SIGTERM, &action, NULL);
+  time_t used = time(NULL);
+  while (!stopping) {
+    struct pollfd waiting = { .fd = server, .events = POLLIN };
+    int ready = poll(&waiting, 1, 5000);
+    pid_t ended;
+    while ((ended = waitpid(-1, NULL, WNOHANG)) > 0) { }
+    if (ready <= 0) {
+      if (ended == 0) used = time(NULL);
+      else if (time(NULL) - used >= IDLE_SECONDS) break;
+      continue;
+    }
+    used = time(NULL);
+    int client = accept4(server, NULL, NULL, SOCK_CLOEXEC);
+    if (client < 0) continue;
+    pid_t request = fork();
+    if (!request) { close(server); serve_request(client); }
+    close(client);
+  }
+  close(server);
+  // Requests under way end on their own.
+  while (waitpid(-1, NULL, 0) > 0 || errno == EINTR) { }
+  return 0;
+}
+
+static int serve(const char *path) {
+  pid_t starter = getppid();
+  int server = listen_at(path);
+  if (use_namespaces && enter_namespaces()) die("private file view");
+  // The boundary ends with the machine's process that started it. Set after the namespaces, which clear it.
+  prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+  if (getppid() != starter) return 125;
+  if (use_namespaces) {
+    pid_t child = fork();
+    if (child < 0) die("process");
+    if (child) {
+      close(server);
+      close_handed(-1);
+      main_child = child;
+      forward_signals();
+      return exit_code(wait_for(child, -1, -1));
+    }
+    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    build_shared_view();
+  }
+  if (write(1, "ready\n", 6) != 6 || dup2(0, 1) < 0) die("telling it is ready");
+  return serve_requests(server);
+}
+
+int main(int argc, char **argv) {
+  const char *listen_path = NULL, *lock_path = NULL, *serve_path = NULL;
+  int index = 1;
+  if (argc == 2 && !strcmp(argv[1], "--probe")) return probe();
+  if (argc > 2 && !strcmp(argv[1], "--join")) return join_boundary(argc, argv);
+  for (; index + 1 < argc && !strncmp(argv[index], "--", 2); index += 2) {
+    if (!strcmp(argv[index], "--listen")) listen_path = argv[index + 1];
+    else if (!strcmp(argv[index], "--lock")) lock_path = argv[index + 1];
+    else if (!strcmp(argv[index], "--serve")) serve_path = argv[index + 1];
+    else break;
+  }
+  errno = 0;
+  if (argc - index < (serve_path ? 1 : 2)) die("usage: launcher [--listen SOCKET] [--lock FILE] POLICY PROGRAM ARG... | --serve SOCKET POLICY");
+  if (lock_path) {
+    int lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock < 0) die("%s", lock_path);
+    if (flock(lock, LOCK_EX | LOCK_NB)) _exit(75);
+  }
+  parse_policy(argv[index]);
+  errno = 0;
+  if (!use_namespaces && !use_landlock) die("the policy names no boundary");
+  signal(SIGPIPE, SIG_DFL);
+  if (serve_path) return serve(serve_path);
+  if (listen_path) {
+    int server = listen_at(listen_path);
+    // Descriptor 3, left open for the program.
+    if (server == 3 ? fcntl(3, F_SETFD, 0) : dup2(server, 3) < 0) die("socket");
+    if (server != 3) close(server);
+  }
+  char cwd[4096];
+  if (!getcwd(cwd, sizeof cwd)) die("working directory");
+  prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+  if (use_namespaces && enter_namespaces()) die("private file view");
+  struct program program = { .argv = &argv[index + 1], .env = environ, .cwd = cwd, .stdio = { -1, -1, -1 }, .client = -1 };
+  return run_program(&program, build_view);
 }

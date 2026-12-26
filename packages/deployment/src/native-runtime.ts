@@ -76,7 +76,7 @@ export async function readMachineNativeRuntime(path: string): Promise<MachineNat
 }
 
 async function startNative(argv: string[], started: (stdout: string) => boolean, label: string): Promise<void> {
-  const child = Bun.spawn(argv, { stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn(argv, { env: process.env, stdout: 'pipe', stderr: 'pipe' });
   const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
   try {
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -133,7 +133,7 @@ export function machineRipgrepPath(environment: Record<string, string | undefine
 export async function requireBunVersion(bun: string, version: string): Promise<void> {
   let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
   try {
-    child = Bun.spawn([bun, '--version'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    child = Bun.spawn([bun, '--version'], { env: process.env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   } catch (error) {
     throw new Error(`Bun ${version} at ${bun} cannot start on this machine: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }

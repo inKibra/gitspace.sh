@@ -133,6 +133,8 @@ Repository scripts run in the workspace's [command sandbox](/security/remote-acc
 
 When a machine attaches to a workspace, it runs the approved `machine/prepare`, `checks`, and `workspace/materialize` scripts in that order, each step within 30 minutes. A step whose content isn't approved waits for approval. A failure is recorded and leaves the workspace accessible; inspect the step results.
 
+GitSpace reads `.gitspace/bundle.json`, `.gitspace/services.json` and lifecycle scripts as plain files in plain folders. One that is a symbolic link, or lies in a linked folder, is refused with an error that names it.
+
 An explicit `cloud/provision` request runs approved `machine/prepare`, `checks`, `cloud/provision`, and `workspace/materialize` in that order, including for a local-only repository with no provisioning script. A failure stops later phases. An empty provisioning phase still records successful local-only setup. Creating or selecting a workspace runs nothing.
 
 Cloud claims prevent concurrent effects. A failed or abandoned cloud attempt requires explicit recovery or rerun authorization. Do not turn an uncertain result into a retry loop. The recovery control only abandons a claim when the recorded machine has been confirmed destroyed. Offline or asleep is not proof that its process stopped. Recovery does not execute a new run.
@@ -193,7 +195,7 @@ The runner supplies these identity variables as strings:
 | `GITSPACE_WORKSPACE_ID` | Durable workspace ID; use this for resource identity rather than a machine path |
 | `GITSPACE_MACHINE_ID` | Authorized runner machine ID |
 | `GITSPACE_WORKSPACE_GENERATION` | Current checkout generation |
-| `GITSPACE_ENVIRONMENT_PROFILE` | Selected profile name |
+| `GITSPACE_ENVIRONMENT_PROFILE` | Selected profile name; empty in a machine profile's setup |
 | `GITSPACE_MACHINE_TOOLS` | The directory for tools a script installs; its `bin` takes precedence over tools on the inherited `PATH` in lifecycle scripts only. In the command sandbox it is the workspace's own, and the machine's shared one follows it on `PATH`, read-only. Agent commands, processes, services and terminals get neither the variable nor its `bin` |
 | `GITSPACE_PLATFORM` | The machine's operating system: `linux` or `darwin` |
 | `GITSPACE_ARCH` | The machine's architecture: `x64` or `arm64` |
@@ -233,7 +235,9 @@ Recovery removes legacy environment values from supervisor metadata. It does not
 
 Each run keeps its logs and output in a separate temporary directory. Cleanup removes that directory, not the user's home. Use checks to verify existing tool versions and `machine/prepare` to install missing tools. Inheritance uses the daemon's environment; it does not search for tools outside its `PATH` or source login dotfiles. A cloud machine uses its own home, not a copy of your personal machine.
 
-Lifecycle `.sh` files execute their approved bytes with `/bin/bash`, without login startup files. Command checks use `/bin/sh`. The working directory is the checkout root; `$0` is the script's path in that checkout. Use `$0`, not `BASH_SOURCE`, when locating helpers beside an entry script.
+A machine profile's setup takes nothing from the workspace that started it. It gets no declared values, secrets, service URLs or recorded bindings (`GITSPACE_LIFECYCLE_BINDINGS` is `{}`), and starts in an empty folder that is removed afterwards. It still gets the project, workspace and machine IDs, the platform variables, `GITSPACE_MACHINE_TOOLS` and `GITSPACE_LIFECYCLE_OUTPUT`.
+
+Lifecycle `.sh` files execute their approved bytes with `/bin/bash`, without login startup files. Command checks use `/bin/sh`. Except in a machine profile's setup, the working directory is the checkout root; `$0` is the script's path in that checkout. Use `$0`, not `BASH_SOURCE`, when locating helpers beside an entry script.
 
 A cloud provisioning success remains separate from individual run attempts. A failed explicit rerun retains the last successful provision and any partial bindings. Closing or evicting the local checkout does not remove those records.
 

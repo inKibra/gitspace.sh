@@ -6,6 +6,7 @@ import { SERVICE_ASSERTION_HEADER, stripGitSpaceCredentials, verifyServiceAssert
 import type { WorkspaceCheckouts, WorkspaceTerminalView } from './workspace-hub.js';
 import { workspaceCommandEnvironment, type CheckoutRoots } from '@gitspace/runtime-machine';
 import { resolveServiceIngress, signedCallerServices, type ServiceIngressGroup } from '@gitspace/protocol-environment';
+import { readRootFile } from './root-files.js';
 
 const MIN_SERVICE_PORT = 17_000;
 const MAX_SERVICE_PORT = 47_000;
@@ -187,7 +188,7 @@ function parseService(value: unknown): WorkspaceServiceDefinition {
 /** A checkout's `.gitspace/services.json`, or null when it has none. `rootFiles` is where root files are read
  * (`WorkspaceCheckouts.rootFiles`): the first repository's root. */
 export async function readServicesJson(rootFiles: string): Promise<string | null> {
-  return readFile(join(rootFiles, '.gitspace', 'services.json'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  return readRootFile(rootFiles, '.gitspace/services.json');
 }
 /** Groups declared services into dependency waves: every service in a wave has all of its `dependsOn` in earlier waves,
  * so services within one wave can start in parallel. When `targetName` is given, only `targetName` and its transitive

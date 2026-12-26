@@ -287,7 +287,7 @@ export class DeploymentLauncher {
       buildRoot = join(this.options.buildRoot, sha);
       progress('install', `bun install --frozen-lockfile in ${root}`);
       const install = Bun.spawn([process.execPath, 'install', '--frozen-lockfile'], {
-        cwd: root,
+        cwd: root, env: process.env,
         stdout: 'inherit',
         stderr: 'pipe',
         timeout: this.options.installTimeoutMs ?? 10 * 60_000,

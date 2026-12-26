@@ -3,10 +3,12 @@
 //   2. `moveToTrash`: atomic rename() into a trash folder of GitSpace's own (<1 ms, zero unlink IOPS on hot path).
 //   3. `trickleRemoveTree` / `createTrashReaper`: bottom-up batched unlink with pause + loadavg gate so
 //      deleting a 150k-file `node_modules` never starves active workspace turns.
-import { lstat, mkdir, readdir, readFile, readlink, rename, rm, rmdir, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, readlink, rename, statfs } from 'node:fs/promises';
 import { cpus, loadavg } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isOwnFolder } from '@gitspace/runtime-machine';
+import { ContainedFiles } from '@gitspace/supervisor';
+import { whenMissing, whenNoFile } from './checkout-files.js';
 
 /** The names `moveToTrash` gives: only these are ever deleted from a trash folder. */
 const TRASHED = /^\d{13}-[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}$/u;
@@ -153,7 +155,8 @@ export interface TrickleOptions {
 
 /**
  * Remove a directory tree bottom-up in small batches so unlinking huge `node_modules` trees
- * does not spike disk IOPS or stall active workspace commands.
+ * does not spike disk IOPS or stall active workspace commands. A process of the workspace may have outlived it
+ * and still change what is in the tree: no link that takes a folder's place is followed.
  */
 export async function trickleRemoveTree(target: string, options: TrickleOptions = {}): Promise<number> {
   const batchSize = Math.max(1, options.batchSize ?? 100);
@@ -189,31 +192,24 @@ export async function trickleRemoveTree(target: string, options: TrickleOptions 
     }
   };
 
-  // Iterative post-order traversal (avoids deep recursion and holds only directory names in memory).
-  const stack: Array<{ path: string; expanded: boolean }> = [{ path: target, expanded: false }];
+  // Iterative post-order traversal (avoids deep recursion and holds only names in memory).
+  const files = new ContainedFiles(dirname(target));
+  const top = await files.lstat(target).catch(whenMissing);
+  if (!top) return 0;
+  const stack: Array<{ path: string; step: 'file' | 'folder' | 'emptied' }> = [{ path: target, step: top.isDirectory() ? 'folder' : 'file' }];
   while (stack.length > 0 && !signal?.aborted) {
     const frame = stack.pop()!;
-    if (!frame.expanded) {
-      let info;
-      try { info = await lstat(frame.path); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; throw e; }
-      if (!info.isDirectory()) {
-        await unlink(frame.path).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'ENOENT') throw e; });
-        removed += 1;
-        await pace();
-        continue;
-      }
-      const entries = await readdir(frame.path).catch(() => []);
-      stack.push({ path: frame.path, expanded: true });
-      for (const name of entries) stack.push({ path: join(frame.path, name), expanded: false });
-    } else {
-      await rmdir(frame.path).catch(async (e: NodeJS.ErrnoException) => {
-        if (e.code === 'ENOENT') return;
-        // Fallback if a directory was non-empty due to concurrent race; retry plain rm on that leaf.
-        if (e.code === 'ENOTEMPTY' || e.code === 'EEXIST') await rm(frame.path, { recursive: true, force: true }).catch(() => undefined);
-      });
-      removed += 1;
-      await pace();
+    if (frame.step === 'folder') {
+      const entries = await files.list(frame.path).catch(() => []);
+      stack.push({ path: frame.path, step: 'emptied' });
+      for (const entry of entries) stack.push({ path: join(frame.path, entry.name), step: entry.isDirectory() ? 'folder' : 'file' });
+      continue;
     }
+    if (frame.step === 'file') await files.remove(frame.path).catch(whenNoFile);
+    // Something is left where the folder could not be listed or changed meanwhile: it goes in one piece.
+    else await files.removeFolder(frame.path).catch(() => files.remove(frame.path)).catch(() => undefined);
+    removed += 1;
+    await pace();
   }
   return removed;
 }
