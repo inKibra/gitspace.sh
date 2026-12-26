@@ -66,6 +66,7 @@ import { handleCloudProcedures } from './account-handle-rpc.js';
 import { needsYouCloudProcedures } from './account-needs-you-rpc.js';
 import { notesCloudProcedures } from './account-notes-rpc.js';
 import { namedTargets, openBatchAudit, type AuditConfirmation } from './audit-batch.js';
+import { openMachineTasks } from './machine-tasks.js';
 import { WorkspacePhaseSchema } from '@gitspace/protocol-workspace';
 import { appendAuditBestEffort, phaseRefusal } from './turn-starters.js';
 import { scopedDeviceRefusal, scopedProcedure } from './scoped-device.js';
@@ -1102,7 +1103,11 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
         }
       }
     }
-    return answer(machine);
+    if (machine.owner !== undefined) return answer(machine);
+    // A team machine may have no checkout in the project: its key works there for what it is asked here, while that runs.
+    const tasks = await openMachineTasks(env, machine.id, items);
+    const route = await answer(machine);
+    return route.kind === 'machine' ? { ...route, settle: async (response) => { await Promise.all([route.settle(response), tasks.settle(response)]); } } : route;
   }
   // A browser decides as the person; any other device only when granted `operator.decide`.
   if (items.some(item => requiresOperatorDecision(item.path, item.input)) && !deviceHasCapability(caller.device, 'operator.decide')) {

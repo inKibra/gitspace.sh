@@ -1,4 +1,4 @@
-import { computer, listComputers } from './machines.js';
+import { computer, giveWork, listComputers, sendRun } from './machines.js';
 import { actAs } from './principals.js';
 import { persistPortableCheckpoint } from './portable-checkpoint-fixture.js';
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
@@ -102,6 +102,7 @@ it('keeps signed machine lifecycle mutations scoped and unable to self-approve e
   const spaceIdentity = { projectId, workspaceId: spaceId };
   await authority.bootstrap({ id: projectId, name: 'Lifecycle', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' });
   await authority.putWorkspace({ id: spaceId, projectId, kind: 'worktree', name: 'Lifecycle', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  await giveWork('machine', projectId, spaceId);
   const request = (operation: ControlOperation, payload: Record<string, unknown>) => SELF.fetch('https://auth.test/v1/control', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed(operation, payload)),
   });
@@ -132,6 +133,7 @@ it('tells a machine the current saved Environment revision\'s command environmen
   const projectId = 'terminal-project';
   const authority = env.PROJECT_AUTHORITY.getByName(`${fixture.userId}:${projectId}`);
   await authority.bootstrap({ id: projectId, name: 'Meadowlark', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' });
+  await giveWork('machine', projectId);
   const current = async () => (await SELF.fetch('https://auth.test/v1/control', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed('project.environment.revision', { projectId })),
   })).json();
@@ -149,6 +151,7 @@ it('tells a machine the current saved Environment revision\'s Signed callers, no
   const projectId = 'signed-callers-project';
   const authority = env.PROJECT_AUTHORITY.getByName(`${fixture.userId}:${projectId}`);
   await authority.bootstrap({ id: projectId, name: 'Meadowlark', repositoryReference: null, baseBranch: 'main', createdBy: 'machine' });
+  await giveWork('machine', projectId);
   const current = async () => (await SELF.fetch('https://auth.test/v1/control', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fixture.signed('project.environment.signedCallers', { projectId })),
   })).json();
@@ -422,6 +425,11 @@ describe('account lifecycle authorization', () => {
     const materialize = async (use: Record<string, unknown>) => (await SELF.fetch('https://auth.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.signed('secrets.materialize', { projectId, workspaceId: null, names: ['TOKEN'], ...use })),
     })).json();
+    // Its own setup run names no one; a run someone asked for names them, as the cloud sent it.
+    const place = { projectId, workspaceId: projectId };
+    await giveWork('machine', projectId);
+    for (const principalId of [a.userId, 'p-stranger']) await sendRun('machine', place, principalId);
+    await env.SPACE_AUTHORITY.getByName(`${a.userId}:${projectId}`).mutateLifecycleState(place, { op: 'claim', runId: 'setup', phase: 'machine/prepare', profile: 'base', executionHashes: [], generation: null, rerun: false }, { machineId: 'machine', actorId: 'machine', kind: 'machine', lifecycleControl: false });
     // A team machine that names no one: the account's own run, as before rules.
     expect(await materialize({})).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
     expect(await materialize({ principalId: a.userId, channel: 'script', purpose: 'workspace/materialize' })).toEqual({ status: 'ok', value: { TOKEN: 'machine-secret-value' } });
@@ -471,6 +479,7 @@ describe('account lifecycle authorization', () => {
 
     await catalog.putMachine(computer('machine'));
     await catalog.setMachineOwner('machine', 'p-mina');
+    for (const principalId of [a.userId, 'p-theo']) await sendRun('machine', { projectId, workspaceId }, principalId);
     // Naming no one, the Owner, a Lead, or a connection of the Owner's gets nothing Mina may not use herself.
     for (const use of [{}, { principalId: a.userId }, { principalId: 'p-theo' }, { principalId: a.userId, channel: 'connection', team: true }]) {
       expect(await ask('LEADS_ONLY', use)).not.toContain('leads-value');
@@ -482,9 +491,14 @@ describe('account lifecycle authorization', () => {
     for (const use of [{}, { principalId: 'p-mina' }, { principalId: 'p-theo' }]) expect(await ask('SHARED', use)).toContain('shared-value');
     expect(await ask('OWN_LOGIN', { principalId: 'p-mina' })).toContain('mina-login');
 
-    // A team machine runs as whom it names.
+    // A team machine runs as whom GitSpace sent it a run for, where it has work.
     await catalog.setMachineOwner('machine', null);
+    expect(await ask('LEADS_ONLY', { principalId: 'p-theo' })).not.toContain('leads-value');
+    await giveWork('machine', projectId, workspaceId);
     expect(await ask('LEADS_ONLY', { principalId: 'p-theo' })).toContain('leads-value');
+    expect(await ask('SHARED', { principalId: 'p-mina' })).not.toContain('shared-value');
+    await sendRun('machine', { projectId, workspaceId }, 'p-mina');
+    expect(await ask('SHARED', { principalId: 'p-mina' })).toContain('shared-value');
     expect(await ask('LEADS_ONLY', { principalId: 'p-mina' })).not.toContain('leads-value');
   });
 

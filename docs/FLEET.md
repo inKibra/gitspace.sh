@@ -660,6 +660,8 @@ before execution; there is no silent legacy alias.
   `gitspace machine recover --source <ready-GitSpace-cache> --workspace <id>`.
   From this source checkout the same CLI is
   `bun packages/cli/src/index.ts machine recover --source <checkout> --workspace <id>`.
+  Run it on an Owner's own computer: a team machine's key launches only what
+  someone asked it to launch from GitSpace.
   Run machine replacement outside a managed agent/terminal that the old machine
   will drain. Use a linked native CLI or a provider console supplied with the
   machine environment; managed workspace terminals do not inherit those credentials.

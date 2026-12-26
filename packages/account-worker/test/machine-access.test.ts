@@ -157,7 +157,9 @@ describe('a computer the team doesn’t know, or whose person left', () => {
     for (const machine of ['unlisted', 'theo-laptop'] as const) expect((await data(machine, 'GET', 'data.get', 'releases/none/file')).status).toBe(403);
   });
 
-  it('works again once an Owner gives the computer to the team', async () => {
+  it('works again, where it has work, once an Owner gives the computer to the team', async () => {
+    await attach('theo-laptop', OVEN, TIMERS);
+    expect(await control('theo-laptop', 'project.get', { projectId: OVEN })).toMatchObject({ http: 403 });
     await catalog().setMachineOwner('theo-laptop', null);
     expect(await control('theo-laptop', 'project.get', { projectId: OVEN })).toMatchObject({ http: 200, value: { id: OVEN } });
   });
@@ -202,7 +204,7 @@ describe('a computer the team doesn’t know, or whose person left', () => {
 });
 
 describe('releases and storage migration', () => {
-  it('are for whoever manages releases: an Engineer’s laptop stages, uploads and launches nothing, an Owner’s does', async () => {
+  it('are for whoever manages releases: an Engineer’s laptop stages, uploads and launches nothing, an Owner’s does, and a team machine a launch asked of it', async () => {
     const file = new TextEncoder().encode('console.log("oven")');
     const progress = { id: 'launch-1', sha: null, label: 'Ovens', step: 'build', state: 'running', startedAt: '2026-12-24T10:00:00.000Z', updatedAt: '2026-12-24T10:00:00.000Z', error: null };
     for (const machine of ['mina-laptop', 'sam-laptop'] as const) {
@@ -212,14 +214,15 @@ describe('releases and storage migration', () => {
       for (const key of ['releases/abc/worker.js', `objects/sha256/${sha256(file).slice(7)}`]) expect((await put(machine, key, file)).status).toBe(403);
     }
     expect(await env.DATA.head(`users/${env.ACCOUNT_ID}/releases/abc/worker.js`)).toBeNull();
+    await catalog().beginMachineTask('team-mac', { kind: 'launch', projectId: null, ref: 'launch-1' });
     for (const machine of ['maya-laptop', 'team-mac'] as const) {
       const key = `releases/${machine}/worker.js`;
       expect((await put(machine, key, file)).status).toBe(201);
       // Every machine reads releases, to follow them.
       expect((await data('mina-laptop', 'GET', 'data.get', key)).status).toBe(200);
       expect(await control(machine, 'deploy.launch', { sha: 'f'.repeat(40), targets: ['machine'] })).toMatchObject({ code: 'RELEASE_NOT_FOUND' });
-      expect(await control(machine, 'storage.migration.status', {})).toMatchObject({ http: 200 });
     }
+    expect(await control('maya-laptop', 'storage.migration.status', {})).toMatchObject({ http: 200 });
     // Following a release and reporting on its own launches is each machine's.
     expect(await control('sam-laptop', 'deploy.status')).toMatchObject({ http: 200 });
     expect(await control('sam-laptop', 'deploy.launcherStarted', { runningSha: null, startedAt: '2026-12-24T10:00:00.000Z' })).toMatchObject({ http: 200 });
@@ -239,6 +242,9 @@ describe('workspaces', () => {
     await index().releaseHandle({ workspaceId: TIMERS, principalId: 'p-mina' });
     expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 200 });
     expect(await join('mina-laptop', OVEN, LABELS)).toMatchObject({ http: 403 });
+    // A team machine asks again for an attachment it has; a person or an agent makes the first.
+    expect(await join('team-mac', STOREFRONT, TILL)).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
+    await space(TILL).runtimeCacheAttachmentRequest({ projectId: STOREFRONT, workspaceId: TILL, machineId: 'team-mac' }, { principalId: env.ACCOUNT_ID, via: null, deviceId: null });
     expect(await join('team-mac', STOREFRONT, TILL)).toMatchObject({ http: 200 });
   });
 
@@ -360,13 +366,12 @@ describe('workspaces', () => {
     expect(await control('mina-laptop', 'runtime.detach', foreign)).toMatchObject({ http: 200 });
   });
 
-  it('no one’s own laptop prompts, answers or steers an agent, an Owner’s included', async () => {
+  it('no machine prompts, answers or steers an agent, an Owner’s laptop and the team’s included', async () => {
     await attach('maya-laptop', OVEN, TIMERS);
     await attach('mina-laptop', OVEN, TIMERS);
     await attach('team-mac', OVEN, TIMERS);
     for (const operation of ['runtime.submit', 'runtime.cancel', 'runtime.answer', 'runtime.session'] satisfies ControlOperation[]) {
-      for (const machine of ['maya-laptop', 'mina-laptop'] as const) expect(await control(machine, operation, { projectId: OVEN, workspaceId: TIMERS }), operation).toMatchObject({ http: 403, message: expect.stringContaining('come from a signed-in person') });
-      expect((await control('team-mac', operation, { projectId: OVEN, workspaceId: TIMERS })).http, operation).not.toBe(403);
+      for (const machine of ['maya-laptop', 'mina-laptop', 'team-mac'] as const) expect(await control(machine, operation, { projectId: OVEN, workspaceId: TIMERS }), operation).toMatchObject({ http: 403, message: expect.stringContaining('come from a signed-in person') });
     }
   });
 
@@ -413,6 +418,11 @@ describe('the environment', () => {
     await role('p-mina', 'engineer');
     expect(await mutate('mina-laptop', { op: 'cancel', runId: 'team-run' })).toMatchObject({ http: 200 });
     expect(await mutate('mina-laptop', claim('mina-destroy', 'cloud/destroy'))).toMatchObject({ http: 200, value: { claim: { status: 'claimed' } } });
+    // A team machine stops another machine's run only where it has work.
+    await catalog().detachMachineWorkspace('team-mac', TIMERS, true);
+    expect(await mutate('team-mac', { op: 'cancel', runId: 'mina-destroy' })).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
+    await catalog().attachMachineWorkspace('team-mac', { projectId: OVEN, workspaceId: TIMERS });
+    expect(await mutate('team-mac', { op: 'cancel', runId: 'mina-destroy' })).toMatchObject({ http: 200 });
   });
 
   it('records a script only under the hash of its content, from any machine', async () => {
@@ -518,13 +528,15 @@ describe('services', () => {
       const path = `/api/spaces/${workspaceId}/oidc/token`;
       return answered(await worker.fetch(new Request(`https://auth.test${path}`, { method: 'POST', headers: { 'x-gitspace-machine': machine, authorization: createRelayAuthorization(keyOf(machine), `POST\n${path}`) } }), env));
     };
-    for (const workspaceId of [TIMERS, TILL]) {
+    for (const [projectId, workspaceId] of [[OVEN, TIMERS], [STOREFRONT, TILL]] as const) {
       expect(await minaBrowser.post(`/api/spaces/${workspaceId}/oidc/token`, {})).toMatchObject({ http: 403 });
       expect(await mint('mina-laptop', workspaceId)).toMatchObject({ http: 403 });
       expect(await mint('theo-laptop', workspaceId)).toMatchObject({ http: 403 });
       expect(await mint('unlisted', workspaceId)).toMatchObject({ http: 403 });
       expect(await mayaBrowser.post(`/api/spaces/${workspaceId}/oidc/token`, {})).toMatchObject({ http: 200 });
       expect(await mint('maya-laptop', workspaceId)).toMatchObject({ http: 200 });
+      expect(await mint('team-mac', workspaceId)).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
+      await attach('team-mac', projectId, workspaceId);
       expect(await mint('team-mac', workspaceId)).toMatchObject({ http: 200 });
     }
     await role('p-mina', 'lead');
@@ -602,9 +614,11 @@ describe('what a laptop reads of the team', () => {
 
   it('not the issues filed from every project, which are for whoever manages the source', async () => {
     await env.ACCOUNT_STATE.getByName('account').fileIssue({ id: 'till-stuck', projectId: STOREFRONT, workspaceId: TILL, title: 'Till stuck', excerpt: 'it stuck', tool: null, model: 'unattributed', historyRef: `history://${TILL}`, createdAt: '2026-12-24T10:00:00.000Z', filedAt: '2026-12-24T10:00:00.000Z', filedBy: 'maya-browser' });
-    expect(await control('mina-laptop', 'account.issues.list')).toMatchObject({ http: 403 });
-    expect(await control('mina-laptop', 'account.issues.resolve', { id: 'till-stuck' })).toMatchObject({ http: 403 });
-    for (const machine of ['maya-laptop', 'team-mac'] as const) expect(await control(machine, 'account.issues.list')).toMatchObject({ http: 200, value: [{ id: 'till-stuck' }] });
+    for (const machine of ['mina-laptop', 'team-mac'] as const) {
+      expect(await control(machine, 'account.issues.list')).toMatchObject({ http: 403 });
+      expect(await control(machine, 'account.issues.resolve', { id: 'till-stuck' })).toMatchObject({ http: 403 });
+    }
+    expect(await control('maya-laptop', 'account.issues.list')).toMatchObject({ http: 200, value: [{ id: 'till-stuck' }] });
   });
 
   it('the team’s plugin connections, not the Owner’s own, and reports only on one that may run on it', async () => {
@@ -620,6 +634,7 @@ describe('what a laptop reads of the team', () => {
     expect(await read('mina-laptop', 'pinned')).toMatchObject({ http: 200, value: { id: 'pinned' } });
     expect(await read('mina-laptop', 'maya-notes')).toMatchObject({ http: 403 });
     expect(await read('maya-laptop', 'maya-notes')).toMatchObject({ http: 200, value: { id: 'maya-notes' } });
+    await attach('team-mac', OVEN, TIMERS);
     for (const write of [report, audit]) {
       expect(await write('mina-laptop', 'pinned')).toMatchObject({ http: 403 });
       expect(await write('mina-laptop', 'maya-notes')).toMatchObject({ http: 403 });

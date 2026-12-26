@@ -28,7 +28,7 @@ import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
-import { claimMcpHostCall, savedToolDispatch } from './runtime-services.js';
+import { claimMcpHostCall, savedToolDispatch, sentLifecycleFor } from './runtime-services.js';
 import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
@@ -1701,6 +1701,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       throw new Error('This command was not sent as an approved script run');
     }
     return { runId: args.data.runId, principalId: dispatch.principal?.principalId ?? null };
+  }
+
+  /** Whether this workspace sent the machine a lifecycle run asked for by `principalId` (`runtimeEnvironmentRun`, an
+   * agent's lifecycle tool), whose dispatch it still keeps: the only person a run's scripts there use secrets as. */
+  async runtimeRunsFor(raw: unknown): Promise<boolean> {
+    const input = RuntimeIdentitySchema.extend({ machineId: z.string().min(1), principalId: z.string().min(1) }).parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return false;
+    // Opening the runtime opens the kept dispatches.
+    await this.getRuntime(input);
+    return sentLifecycleFor(this.ctx.storage, input.machineId, input.principalId);
   }
 
   /** A call this workspace sent the machine hosting an MCP server (`runtime.mcp.call`), claimed once, with the

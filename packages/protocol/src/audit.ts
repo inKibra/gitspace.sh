@@ -44,7 +44,7 @@ const DIRECT_ACTIONS = {
   'browser-invite.create': 'team',
   /** A paired Chrome unpaired: `subject` its owner (null for a team Chrome), `name` and `pairingId` the Chrome's. */
   'chrome.unpair': 'team',
-  /** A refused passkey step-up: the only refused attempt the log keeps (TEAMS-DESIGN step 4, Q-A7). */
+  /** A refused passkey step-up. With `machine.refused`, the only refused attempts the log keeps (TEAMS-DESIGN step 4, Q-A7). */
   'step-up.failed': 'team',
   'prompt.submit': 'prompt',
   'prompt.steer': 'prompt',
@@ -129,6 +129,9 @@ const DIRECT_ACTIONS = {
    * the use in words (`sponsorUseLine`), `requestId`; a denial's `reason`. Never the value. */
   'secret.sponsor.approve': 'bot',
   'secret.sponsor.deny': 'bot',
+  /** A request a machine made with its own key and was refused, at most once a day for each `operation` and project:
+   * `machine` its name, `machineId`, `why` in the words the machine was answered. */
+  'machine.refused': 'resource',
   /** A person linked a Slack user to themselves, or unlinked one: `slackUserId`, its `name` and the Slack `team`. */
   'slack.link': 'resource',
   'slack.unlink': 'resource',
@@ -751,6 +754,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'browser-invite.create': said = 'Created a browser invitation'; break;
     case 'chrome.unpair': said = entry.subject === null ? `Unpaired the team Chrome ${text(detail, 'name')}` : entry.subject === entry.actor ? `Unpaired their Chrome ${text(detail, 'name')}` : `Unpaired ${possessive(subject)} Chrome ${text(detail, 'name')}`; break;
     case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
+    case 'machine.refused': said = `Refused ${text(detail, 'machine')} (${text(detail, 'operation')})${inProject}: ${text(detail, 'why')}`; namesProject = true; break;
     case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.cancel': said = `Stopped the turn in ${text(detail, 'workspace') || 'a workspace'}`; break;

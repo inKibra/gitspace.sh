@@ -11,7 +11,7 @@ import worker from '../src/index.js';
 import { launchPublishedRelease, readTenantDeployment } from '../src/application.js';
 import { publishedFrontendTreeHash } from '../src/channel.js';
 import { network } from './network.js';
-import { listComputers } from './machines.js';
+import { askLaunch, listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
 
@@ -244,6 +244,7 @@ it('answers its machines and the platform with a published release\'s files from
   expect((await worker.fetch(new Request(`https://auth.test/v1/data/${portable}`, { headers: { 'x-gitspace-control': signed('data.get', portable) } }), runtime)).status).toBe(400);
   const missing = `channel/defaults/releases/${release.commit}/missing`;
   expect((await machineRead(missing, cliHash)).status).toBe(404);
+  await askLaunch('machine-a');
   const write = await worker.fetch(new Request(`https://auth.test/v1/data/${portable}`, { method: 'PUT', headers: { 'content-length': '1', 'x-gitspace-control': signed('data.put', portable) }, body: 'x' }), runtime);
   expect(write.status).toBe(400);
 

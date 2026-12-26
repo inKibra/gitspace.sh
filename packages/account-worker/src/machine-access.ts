@@ -1,29 +1,35 @@
 // What a computer may ask of the account with its own key. Anyone on the team may pair their own computer, whose key is
 // then on their disk, so a request from a person's own computer may do only what that person may do in the web app. A
-// team machine is no one's own: Owners and Admins pair it, and it acts for whoever works on it.
+// team machine is no one's own: it reaches the projects it has work from (`team-machine-access.ts`). Every refusal is a
+// row of the audit log.
+import { waitUntil } from 'cloudflare:workers';
 import { deviceGrantDependency, type ControlOperation, type DeviceGrantRecord, type SignedControlRequest } from '@gitspace/protocol';
+import { SYSTEM_ACTOR, auditEntry } from '@gitspace/protocol/audit';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
 import { HANDLE_ENFORCED_PEOPLE, PROCEDURE_POLICY, ownComputerText, whyAccount, type AccountAction, type ProcedurePolicy, type ProjectAction } from '@gitspace/protocol/teams';
 import { LifecycleMutationSchema } from '@gitspace/protocol-environment';
 import { accountObject } from './account-objects.js';
 import type { CredentialVaultResult } from './application.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, deviceAuthority, snapshotRegistry, withDeviceAuthority, type DeviceVerdict } from './device-authority.js';
+import type { MachineAdmission } from './fleet-catalog.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { projectRefusal } from './runtime-access.js';
+import { teamMachineRefusal } from './team-machine-access.js';
 import { tenantNamespace } from './tenant-store.js';
 
 /** The person or bot whose own computer a machine is, with their role on the team. */
 export interface MachineOwner extends ProjectViewer { readonly name: string }
-/** An enrolled machine the fleet catalog holds; `owner` is null for a team machine. */
-export interface AdmittedMachine { readonly id: string; readonly label: string; readonly owner: MachineOwner | null }
+/** An enrolled machine the fleet catalog holds; `owner` is null for a team machine. `workspaces` and `tasks`: as
+ * `MachineAdmission` has them. */
+export interface AdmittedMachine extends Pick<MachineAdmission, 'label' | 'workspaces' | 'tasks'> { readonly id: string; readonly owner: MachineOwner | null }
 
 export const MACHINE_ACCESS_DENIED = 'MACHINE_ACCESS_DENIED';
 const NOT_ENROLLED = 'This computer is not one of the team’s machines. Pair it again from Settings › Machines.';
 
 type Payload = Readonly<Record<string, unknown>>;
 /**
- * What an operation needs from a person's own computer. A team machine meets none of these.
+ * What an operation needs from a person's own computer. A team machine meets `TEAM_MACHINE_RULES` instead.
  *
  * - `own`: nothing more. The handler reads and writes the signing machine's own records.
  * - `filtered`: nothing more here. The handler answers with only what the owner may see or use.
@@ -193,12 +199,13 @@ export function machineOwner(view: Pick<DeviceVerifier, 'registry'>, principalId
 /** The machine as the fleet catalog and the team know it now: refused when the catalog holds no such machine, or its
  * owner is not an active principal. Its credential was checked by the caller. One object call. */
 export async function machineStanding(env: Env, machineId: string): Promise<CredentialVaultResult<AdmittedMachine>> {
-  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineEntry(machineId));
+  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineAdmission(machineId));
   if (entry === null) return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: NOT_ENROLLED } };
-  const { label, owner } = entry;
-  if (owner === null) return { status: 'ok', value: { id: machineId, label, owner: null } };
+  const { label, owner, workspaces, tasks } = entry;
+  const machine = { id: machineId, label, workspaces, tasks };
+  if (owner === null) return { status: 'ok', value: { ...machine, owner: null } };
   const known = await withDeviceAuthority(env, (view) => machineOwner(view, owner, label));
-  return known.status === 'ok' ? { status: 'ok', value: { id: machineId, label, owner: known.value } } : known;
+  return known.status === 'ok' ? { status: 'ok', value: { ...machine, owner: known.value } } : known;
 }
 
 /** Why `owner` may not do `action` in project `projectId`, or null. An Owner leads every project and is not looked up. */
@@ -235,27 +242,33 @@ async function holds(env: Env, owner: MachineOwner, projectId: string, workspace
     && await ownerProjectRefusal(env, owner, projectId, 'project.settings') === null;
 }
 
+/** Why the computer of `owner` may not join a workspace or start work in it, or null: its owner is in the project and
+ * holds the workspace. `asker`: the person asking, null for none. */
+async function joinRefusal(env: Env, label: string, owner: MachineOwner, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
+  const why = await ownerProjectRefusal(env, owner, place.projectId, 'visible');
+  if (why !== null || await holds(env, owner, place.projectId, place.workspaceId, asker)) return why;
+  return ownComputerText(label, owner.name);
+}
+
 /**
- * Why a machine may not join a workspace or start work in it, or null. A team machine always may. Someone's own computer
- * (`owner`: their principal) may only where its owner holds the workspace, whoever asks and however: the web app, an MCP
- * client, an agent, an automation, a service start or the computer itself. `asker`: the person asking, null for none. The
- * workspace asks this before it attaches a machine or starts anything on one; syncing, reading, stopping and detaching
- * never need it, so work already on a computer reaches the cloud after its owner lets go.
+ * Why a machine may not join a workspace or start work in it, or null. A team machine always may, when someone attaches
+ * it: its own key only asks again for an attachment it has (`TEAM_MACHINE_RULES`). Someone's own computer (`owner`: their
+ * principal) may only where its owner holds the workspace, whoever asks and however: the web app, an MCP client, an
+ * agent, an automation, a service start or the computer itself (`joinRefusal`). The workspace asks this before it
+ * attaches a machine or starts anything on one; syncing, reading, stopping and detaching never need it, so work already
+ * on a computer reaches the cloud after its owner lets go.
  */
 export async function ownComputerRefusal(env: Env, machine: { label: string; owner?: string | null }, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
   const { label, owner = null } = machine;
   if (owner === null) return null;
   const known = await withDeviceAuthority(env, (view) => machineOwner(view, owner, label));
-  if (known.status === 'error') return known.error.message;
-  const why = await ownerProjectRefusal(env, known.value, place.projectId, 'visible');
-  if (why !== null || await holds(env, known.value, place.projectId, place.workspaceId, asker)) return why;
-  return ownComputerText(label, known.value.name);
+  return known.status === 'error' ? known.error.message : joinRefusal(env, label, known.value, place, asker);
 }
 
 /** `ownComputerRefusal` for a machine known by its id. One the catalog lacks is no one's computer: it has no attachment
  * and gets none (`attachMachineWorkspace`). */
 export async function machineWorkRefusal(env: Env, machineId: string, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
-  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineEntry(machineId));
+  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineAdmission(machineId));
   return entry === null ? null : ownComputerRefusal(env, entry, place, asker);
 }
 
@@ -273,23 +286,55 @@ async function ruleRefusal(env: Env, machine: AdmittedMachine, owner: MachineOwn
     }
     case 'join': {
       const { projectId, workspaceId } = rule;
-      const why = await ownerProjectRefusal(env, owner, projectId, 'visible');
-      if (why !== null) return why;
       if (typeof projectId !== 'string' || typeof workspaceId !== 'string') return `${machine.label} named no workspace to join.`;
-      if (await attachedTo(env, machine.id, projectId, workspaceId)) return null;
-      return ownComputerRefusal(env, { label: machine.label, owner: owner.principalId }, { projectId, workspaceId }, owner.principalId);
+      return await attachedTo(env, machine.id, projectId, workspaceId) ? ownerProjectRefusal(env, owner, projectId, 'visible')
+        : joinRefusal(env, machine.label, owner, { projectId, workspaceId }, owner.principalId);
     }
   }
 }
 
+/** Refusals this isolate recorded, by their row's `uid`: a machine that asks again each minute appends once. */
+const recorded = new Set<string>();
+const RECORDED_MAX = 2_000;
+
+/** Records why a machine was refused in the audit log, where an Owner or Admin finds it: one row a day for each machine,
+ * operation and project. `machine`: its name, or its id when the fleet lacks it. In the background, best effort. */
+export function recordMachineRefusal(env: Env, machine: { readonly id: string; readonly label: string }, operation: string, projectId: unknown, why: string): void {
+  const project = typeof projectId === 'string' && projectId !== '' ? projectId.slice(0, 256) : null;
+  const now = Date.now();
+  const uid = `machine.refused:${new Date(now).toISOString().slice(0, 10)}:${machine.id}:${operation}:${project ?? ''}`;
+  if (recorded.has(uid)) return;
+  if (recorded.size >= RECORDED_MAX) recorded.clear();
+  recorded.add(uid);
+  const entry = auditEntry(uid, now, { actor: SYSTEM_ACTOR, action: 'machine.refused', subject: null, projectId: project, detail: { machine: machine.label, machineId: machine.id, operation, why } });
+  waitUntil(accountObject(env.AUDIT_LOG, env.ACCOUNT_ID).append([entry]).catch((error: unknown) => {
+    recorded.delete(uid);
+    console.error(JSON.stringify({ event: 'machine_refusal_unrecorded', machineId: machine.id, operation, message: error instanceof Error ? error.message : String(error) }));
+  }));
+}
+
 /** Admits a signed request whose signature, capability and clock `authorizeControl` accepted: the machine is in the
- * fleet catalog, and on a person's own computer its owner is an active principal who passes the operation's rule
- * (`MACHINE_RULES`). A team machine costs one object call. */
+ * fleet catalog, and passes the operation's rule: a team machine's (`TEAM_MACHINE_RULES`), or on a person's own computer,
+ * whose owner is an active principal, its owner's (`MACHINE_RULES`). A team machine costs one object call, and one more
+ * to read a workspace it was detached from. */
 export async function admitMachine(env: Env, request: SignedControlRequest): Promise<CredentialVaultResult<AdmittedMachine>> {
   const standing = await machineStanding(env, request.machineId);
-  if (standing.status === 'error' || standing.value.owner === null) return standing;
-  const why = await ruleRefusal(env, standing.value, standing.value.owner, MACHINE_RULES[request.operation](request.payload));
-  return why === null ? standing : { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: why } };
+  if (standing.status === 'error') {
+    if (standing.error.code === MACHINE_ACCESS_DENIED) recordMachineRefusal(env, { id: request.machineId, label: request.machineId }, request.operation, request.payload.projectId, standing.error.message);
+    return standing;
+  }
+  const machine = standing.value;
+  const why = machine.owner === null ? await teamMachineRefusal(env, machine, request)
+    : await ruleRefusal(env, machine, machine.owner, MACHINE_RULES[request.operation](request.payload));
+  if (why === null) return standing;
+  recordMachineRefusal(env, machine, request.operation, request.payload.projectId, why);
+  return { status: 'error', error: { code: MACHINE_ACCESS_DENIED, message: why } };
+}
+
+/** Refuses a request its handler judged, and records why (`machineRefusalResponse`). */
+export function refuseMachine(env: Env, machine: AdmittedMachine, request: Pick<SignedControlRequest, 'operation' | 'payload'>, why: string): Response {
+  recordMachineRefusal(env, machine, request.operation, request.payload.projectId, why);
+  return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: why }, request.operation);
 }
 
 /** The answer to a machine the gate refused, in the code its release takes as final. A lifecycle run ends on an
@@ -309,12 +354,9 @@ export function machineRefusalResponse(error: { code: string; message: string },
  * terminals there; with every issuer their chains need. */
 export async function machineCallers(env: Env, machine: AdmittedMachine, owner: MachineOwner): Promise<DeviceGrantRecord[]> {
   const index = accountObject(env.USER_PROJECTS, env.ACCOUNT_ID);
-  const [snapshot, workspaces] = await Promise.all([
-    accountObject(env.CREDENTIALS, env.ACCOUNT_ID).deviceRegistrySnapshot(),
-    accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineWorkspaces(machine.id),
-  ]);
+  const snapshot = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).deviceRegistrySnapshot();
   if (snapshot === null) return [];
-  const members = await Promise.all([...new Set(workspaces.map((workspace) => workspace.projectId))].map((projectId) => index.projectMembers(projectId)));
+  const members = await Promise.all([...new Set(machine.workspaces.map((workspace) => workspace.projectId))].map((projectId) => index.projectMembers(projectId)));
   const callers = new Set([owner.principalId, ...members.flat().map((member) => member.principalId)]);
   for (const principal of snapshot.principals ?? []) {
     if ((principal.status ?? 'active') === 'active' && whyAccount(principal.accountRole ?? 'owner', 'account.resources') === null) callers.add(principal.principalId);

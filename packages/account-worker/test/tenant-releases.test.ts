@@ -28,6 +28,7 @@ import {
 import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
 import { backToDefault } from '../src/application.js';
 import { network } from './network.js';
+import { askLaunch } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
 
@@ -194,6 +195,8 @@ async function tenant() {
     kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null,
   });
   const control = async (operation: ControlOperation, payload: Record<string, unknown>, overrides: Partial<Env> = {}): Promise<unknown> => {
+    // Someone asked the machine for each release it stages, launches or reports building.
+    if (operation === 'deploy.stage' || operation === 'deploy.launch' || operation === 'deploy.launchProgress') await askLaunch('machine-a', typeof payload.sha === 'string' ? payload.sha : null);
     const request = new Request('https://tenant.test/v1/control', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

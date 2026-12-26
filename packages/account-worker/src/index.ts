@@ -3,7 +3,8 @@ import { acrossRelease } from './release-worker.js';
 import { accountUrl, DOMAINS_PATH, domainsFromSettings } from '@gitspace/protocol-environment/domains';
 import { accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { MACHINE_ACCESS_DENIED, machineOwner, machineRefusalResponse, machineStanding, ownerProjectRefusal } from './machine-access.js';
+import { MACHINE_ACCESS_DENIED, machineOwner, machineRefusalResponse, machineStanding, ownerProjectRefusal, recordMachineRefusal } from './machine-access.js';
+import { hasWork, noWork } from './team-machine-access.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
 import { runtimeFailureReporter } from './runtime-failures.js';
@@ -53,7 +54,7 @@ import { buildOpenIdConfiguration } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
-import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, NO_SUCH_SERVICE, visibleService } from './service-access.js';
+import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
@@ -1290,15 +1291,20 @@ export default {
       const machineId = request.headers.get('x-gitspace-machine');
       let subjectPrefix: string;
       // Minting a workspace's token takes the project role `spaceApi.mintOidcToken` takes, the machine's owner's on a
-      // person's own computer. A team machine mints for the workspaces it works on.
+      // person's own computer. A team machine mints for the workspaces it has work from.
       let refusal: (projectId: string) => Promise<string | null> = async () => null;
       if (machineId) {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), `POST\n${url.pathname}${url.search}`, machineId, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
         const standing = await machineStanding(env, machineId);
         if (standing.status === 'error') return machineRefusalResponse(standing.error);
-        const { owner } = standing.value;
-        if (owner !== null) refusal = (projectId) => ownerProjectRefusal(env, owner, projectId, 'automations.enable');
+        const machine = standing.value;
+        refusal = async (projectId) => {
+          const why = machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'automations.enable')
+            : hasWork(machine, projectId, workspaceId) ? null : noWork(machine, 'workspace');
+          if (why !== null) recordMachineRefusal(env, machine, 'spaceApi.mintOidcToken', projectId, why);
+          return why;
+        };
         subjectPrefix = `machine:${machineId}`;
       } else {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.write'], browserOnly: false, accountScope: true }, now));
@@ -1667,10 +1673,15 @@ export default {
       if (url.pathname.endsWith('/trust')) return Response.json(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust());
       const targetUrl = url.searchParams.get('url');
       if (!targetUrl) return jsonError(400, 'SERVICE_URL_REQUIRED', 'Service URL required');
-      const { owner } = standing.value;
-      // A person's own computer reaches the services of the projects they are in.
-      const service = owner === null ? undefined : URL.canParse(targetUrl) ? await visibleService(env, owner, new URL(targetUrl).hostname) : null;
-      if (service === null) return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
+      const machine = standing.value;
+      // A person's own computer reaches the services of the projects they are in, a team machine those of the projects it
+      // has work from.
+      const hostname = URL.canParse(targetUrl) ? new URL(targetUrl).hostname : '';
+      const service = machine.owner === null ? await machineService(env, machine, hostname) : await visibleService(env, machine.owner, hostname);
+      if (service === null) {
+        recordMachineRefusal(env, machine, 'services.fetch', null, NO_SUCH_SERVICE);
+        return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
+      }
       const headers = new Headers(request.headers);
       const applicationAuthorization = headers.get('x-gitspace-service-authorization');
       headers.delete('x-gitspace-service-authorization');

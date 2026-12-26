@@ -1,6 +1,8 @@
 import { env } from 'cloudflare:workers';
 import { runInDurableObject } from 'cloudflare:test';
-import { claimMcpHostCall } from '../src/runtime-services.js';
+import { claimMcpHostCall, mcpHostFor } from '../src/runtime-services.js';
+import { UserRelayDO } from '../src/index.js';
+import { listComputers } from './machines.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createMcpHandler, Server } from '@modelcontextprotocol/server';
 import { credentialProtocolBase64, type McpHeaderBinding } from '@gitspace/protocol';
@@ -237,4 +239,26 @@ test('a hosted call is claimed once, and only by the machine it was sent to', as
     return [claimMcpHostCall(state.storage, 'call-1', 'ledger-old'), claimMcpHostCall(state.storage, 'call-1', 'ledger-cloud-2'), claimMcpHostCall(state.storage, 'call-1', 'ledger-cloud-2')];
   });
   expect(claims).toEqual([null, call, null]);
+});
+
+test('the fleet holds that a machine was asked to host a call for as long as the call runs, however it ends', async () => {
+  await listComputers(['oven-pi']);
+  const identity = { projectId: RuntimeProjectIdSchema.parse('oven-ops'), workspaceId: RuntimeWorkspaceIdSchema.parse('oven-ops-timers') };
+  const call: Omit<RuntimeMcpHostCall, 'holders'> = { operation: 'invoke', owner: env.ACCOUNT_ID, workspaceId: identity.workspaceId, args: { connectionId: 'ledger', name: 'pick', arguments: {} } };
+  // The relay to the machine: it answers with each of these, after noting what the fleet holds.
+  const answers = [{ value: 'picked' }, { error: 'The server stopped' }];
+  const during: unknown[] = [];
+  vi.spyOn(UserRelayDO.prototype, 'fetch').mockImplementation(async () => {
+    during.push((await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).machineAdmission('oven-pi'))?.tasks);
+    return Response.json(answers.shift());
+  });
+  const outcomes = await runInDurableObject(env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:hosts-${crypto.randomUUID()}`), async (_instance, state) => {
+    state.storage.sql.exec('CREATE TABLE IF NOT EXISTS runtime_mcp_host_calls (call_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, call TEXT NOT NULL)');
+    const host = mcpHostFor(state.storage, env, identity);
+    return [await host('oven-pi', call), await host('oven-pi', call).catch((error: unknown) => String(error))];
+  });
+  expect(outcomes).toEqual(['picked', 'Error: The server stopped']);
+  expect(during).toEqual([[{ kind: 'mcp', projectId: 'oven-ops', ref: expect.any(String) }], [{ kind: 'mcp', projectId: 'oven-ops', ref: expect.any(String) }]]);
+  expect(answers).toEqual([]);
+  expect((await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).machineAdmission('oven-pi'))?.tasks).toEqual([]);
 });

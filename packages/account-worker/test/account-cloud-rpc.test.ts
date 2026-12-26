@@ -1203,6 +1203,51 @@ describe('account routing of machine work', () => {
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-b']);
   });
 
+  it('records what a person asks a team machine to do before the machine hears of it, until it is done; an own computer needs no record', async () => {
+    const { fixture, catalog, held } = await fleet();
+    // A stub per read: the machine's handler runs in the request that reached it.
+    const tasks = async (id: string) => (await env.FLEET_CATALOG.getByName(fixture.userId).machineAdmission(id))?.tasks;
+    const seen: unknown[] = [];
+    let reply: Record<string, unknown> = {};
+    // As a machine answers: the RPC's own wire format, which the cloud reads and passes on.
+    network.use(...['machine-b', 'machine-c'].map((id) => http.post(`https://${id}.test/rpc`, async () => {
+      seen.push(await tasks(id));
+      return new HttpResponse(stringify(reply), { headers: { 'content-type': 'application/result-rpc+devalue; sv=1' } });
+    })));
+    const answers = (value: unknown) => { reply = { v: 1, contractVersion: 'fixture', status: 'ok', value }; };
+    const ask = async (path: string, input: Record<string, unknown>, machineId = 'machine-b') => { await (await SELF.fetch(fixture.request(single(path, { machineId, ...input })))).text(); return seen.pop(); };
+    const { projectId, spaceId } = held;
+    const launch = { source: { kind: 'workspace', workspaceId: spaceId }, targets: ['worker'] };
+
+    answers({ launchId: 'launch-1' });
+    expect(await ask('deployment.launch', launch)).toMatchObject([{ kind: 'launch', projectId: null }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([{ kind: 'launch', projectId: null, ref: 'launch-1' }]));
+    await catalog.endMachineTask('machine-b', { kind: 'launch', projectId: null, ref: 'launch-1' });
+
+    const copy = { kind: 'copy', projectId, ref: 'copy-1' };
+    answers({ operationId: 'copy-1', projectId, state: 'running' });
+    expect(await ask('project.seed', { projectId })).toMatchObject([{ kind: 'copy', projectId }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([copy]));
+    // Read while it runs, it stands; read when it is over, it ends.
+    expect(await ask('project.seedOperation', { projectId, operationId: 'copy-1' })).toEqual([copy]);
+    answers({ operationId: 'copy-1', projectId, state: 'succeeded' });
+    expect(await ask('project.seedOperation', { projectId, operationId: 'copy-1' })).toEqual([copy]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+
+    // Reading an origin is over with its answer, and a request the machine refused never starts.
+    answers({ branches: [] });
+    expect(await ask('project.remote.branches', { projectId })).toMatchObject([{ kind: 'origin', projectId }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+    reply = { v: 1, contractVersion: 'fixture', status: 'error', error: { code: 'LAUNCH_BUSY', message: 'Another launch is running' } };
+    expect(await ask('deployment.launch', launch)).toHaveLength(1);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+
+    await catalog.setMachineOwner('machine-c', fixture.userId);
+    answers({ launchId: 'launch-2' });
+    expect(await ask('deployment.launch', launch, 'machine-c')).toEqual([]);
+    expect(await tasks('machine-c')).toEqual([]);
+  });
+
   it('rejects mixed cloud and explicit machine work before either authority acts', async () => {
     const { fixture, held, reached } = await fleet();
     const response = await SELF.fetch(fixture.request({ v: 1, batch: [

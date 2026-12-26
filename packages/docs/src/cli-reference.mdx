@@ -21,7 +21,7 @@ Cloud-only use does not require this client.
 | `gitspace machine stop` | Ask the local runtime to stop. It does not force-kill a process that takes too long. |
 | `gitspace machine status` | Show the machine name, the local process, the running and desired machine releases (and a failed update's reason), separate relay-service and machine-tunnel probes, the team's URL, and log path. |
 | `gitspace machine remove` | Stop and revoke this computer, retaining its local workspace files and runtime installation. |
-| `gitspace machine recover --source <path> --workspace <id> [--targets worker,machine,frontend]` | Build and activate the selected releases from a ready GitSpace source checkout held by this machine. For recovering a host that can't take a release the normal way. |
+| `gitspace machine recover --source <path> --workspace <id> [--targets worker,machine,frontend]` | Build and activate the selected releases from a ready GitSpace source checkout held by this machine. For recovering a host that can't take a release the normal way. Run it on an Owner's own computer; a team machine launches only what someone asked it to launch from GitSpace. |
 
 Generate the pairing token in **Settings › Machines › Add a computer**. It expires after ten minutes. Confirm the machine name and signing key in that browser before approving it.
 

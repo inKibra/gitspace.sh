@@ -248,15 +248,18 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   /** Keeps the account's latest launch as its building machine reports it; an older report of the same launch never
-   * overwrites a newer one. */
-  recordLaunchProgress(machineId: string, value: LaunchProgress): void {
+   * overwrites a newer one. False, recording nothing, for a launch nobody asked the machine for (`asked`) that is not the
+   * latest one it reported already. */
+  recordLaunchProgress(machineId: string, value: LaunchProgress, asked: boolean): boolean {
     const progress = launchProgressSchema.parse(value);
     const stored = this.latestLaunch();
-    if (stored?.launchId === progress.launchId && stored.updatedAt > progress.updatedAt) return;
+    if (!asked && (stored?.launchId !== progress.launchId || this.ctx.storage.sql.exec('SELECT 1 FROM latest_launch WHERE machine_id=?', machineId).toArray().length === 0)) return false;
+    if (stored?.launchId === progress.launchId && stored.updatedAt > progress.updatedAt) return true;
     this.ctx.storage.sql.exec(
       'INSERT INTO latest_launch(id, machine_id, record_json) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET machine_id = excluded.machine_id, record_json = excluded.record_json',
       machineId, JSON.stringify(progress),
     );
+    return true;
   }
 
   /** The launch's outcome, recorded where its release is applied: a machine that builds and launches its own release is
@@ -447,7 +450,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (!this.findRelease(sha)) throw new ReleaseNotFoundError(sha);
     const now = new Date().toISOString();
     const progress = launchProgressSchema.parse({ launchId: crypto.randomUUID(), source: { kind: 'release', sha }, targets, sha, phase: 'launch', message: `launching into ${targets.join(', ')}`, status: 'running', error: null, startedAt: now, updatedAt: now });
-    this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress);
+    this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress, true);
     const launched = await this.launch({ sha, targets });
     if (!launched) throw new ReleaseNotFoundError(sha);
     if (!targets.includes('worker')) { this.finishLaunch(launched.record, targets); return this.latestLaunch() ?? progress; }

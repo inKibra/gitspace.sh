@@ -7,7 +7,7 @@ import { RELAY_PROTOCOL_VERSION, createRelayAuthorization, createSignedControlRe
 import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { executionHash, serviceIngressContent, ServiceTokenGrantSchema, type LifecycleActor, type LifecycleMutation } from '@gitspace/protocol-environment';
-import { computer } from './machines.js';
+import { computer, giveWork } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { revokeServiceToken, rotateServiceTokenKey, serviceTokensView } from '../src/service-tokens.js';
 
@@ -85,6 +85,7 @@ async function registered() {
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${PROJECT}`);
   await authority.bootstrap({ id: PROJECT, name: 'Tokens', repositoryReference: null, baseBranch: 'main', createdBy: 'lab' });
   await authority.putWorkspace({ id: WORKSPACE, projectId: PROJECT, kind: 'worktree', name: WORKSPACE, branch: WORKSPACE, phase: null, sourceKind: 'branch', sourceRef: WORKSPACE, sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  await giveWork('lab', PROJECT, WORKSPACE);
   const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${WORKSPACE}`);
   const machineActor: LifecycleActor = { machineId: 'lab', actorId: 'lab', kind: 'machine', lifecycleControl: false };
   const mutate = async (input: LifecycleMutation, actor: LifecycleActor) => {

@@ -37,16 +37,18 @@ export function namedTargets(input: unknown): { projects: string[]; workspaces: 
   };
 }
 
-const Answer = z.object({ status: z.string() });
+const Answer = z.object({ status: z.string(), value: z.unknown().optional() });
+/** One call's answer: `ok` with its `value`, or `error`. */
+export type BatchAnswer = z.infer<typeof Answer>;
 /** A single call's answer, or a batch's answers in call order. */
 const Answers = z.union([
-  Answer.transform((answer) => [answer.status]),
-  z.object({ batch: z.array(z.object({ response: Answer })) }).transform((body) => body.batch.map((item) => item.response.status)),
+  Answer.transform((answer) => [answer]),
+  z.object({ batch: z.array(z.object({ response: Answer })) }).transform((body) => body.batch.map((item) => item.response)),
 ]);
 
-/** Each call's answer status (`ok` or `error`) in call order; none when the body is no RPC answer (a transport
- * refusal). Reads a copy, leaving `response` to be sent. */
-async function answerStatuses(response: Response): Promise<readonly string[]> {
+/** Each call's answer in call order; none when the body is no RPC answer (a transport refusal). Reads a copy, leaving
+ * `response` to be sent. */
+export async function batchAnswers(response: Response): Promise<readonly BatchAnswer[]> {
   try {
     return Answers.parse(parse(new TextDecoder().decode(await response.clone().arrayBuffer())));
   } catch {
@@ -119,10 +121,10 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
   }
   return {
     async settle(response) {
-      const answers = await answerStatuses(response);
-      const done = rows.filter((row) => answers[row.position] === 'ok');
+      const answers = await batchAnswers(response);
+      const done = rows.filter((row) => answers[row.position]?.status === 'ok');
       try {
-        if (pending) await log.confirm({ done: done.map((row) => row.entry.uid), failed: rows.filter((row) => answers[row.position] !== 'ok').map((row) => row.entry.uid) });
+        if (pending) await log.confirm({ done: done.map((row) => row.entry.uid), failed: rows.filter((row) => answers[row.position]?.status !== 'ok').map((row) => row.entry.uid) });
         else if (done.length > 0) await log.append(done.map((row) => row.entry));
       } catch (error) {
         // Unconfirmed rows stay pending and read as `unknown`.

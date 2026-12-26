@@ -163,12 +163,43 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
+/** Whether a kept dispatch sent `machineId` a lifecycle run asked for by `principalId`. */
+export function sentLifecycleFor(storage: DurableObjectStorage, machineId: string, principalId: string): boolean {
+  return storage.sql.exec(
+    "SELECT 1 FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=? LIMIT 1", Date.now(), machineId, principalId,
+  ).toArray().length > 0;
+}
+
 /** A call this workspace sent a machine hosting an MCP server (`runtime_mcp_host_calls`), claimed by that machine once
  * (`runtime.mcp.call`): the row is deleted as it is read, and when the call ends. Null when it is not this machine's,
  * already claimed, or over. */
 export function claimMcpHostCall(storage: DurableObjectStorage, callId: string, machineId: string): Omit<RuntimeMcpHostCall, 'holders'> | null {
   const row = storage.sql.exec<{ call: string }>('DELETE FROM runtime_mcp_host_calls WHERE call_id=? AND machine_id=? RETURNING call', callId, machineId).toArray()[0];
   return row ? RuntimeMcpHostCallSchema.omit({ holders: true }).parse(JSON.parse(row.call)) : null;
+}
+
+/** Sends a workspace's call to the machine hosting its MCP server: the relay carries only the call's id, which that
+ * machine claims (`claimMcpHostCall`) while this waits. The machine may have no checkout in this project, so the fleet
+ * holds that it was asked (`machine_tasks`) for as long as the call runs. */
+export function mcpHostFor(storage: DurableObjectStorage, env: Env, identity: ServicesOptions['identity']): McpHost {
+  return async (machineId, call, signal) => {
+    const callId = crypto.randomUUID();
+    const task = { kind: 'mcp', projectId: identity.projectId, ref: callId } as const;
+    await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task));
+    storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
+    try {
+      // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.
+      const response = await dispatchRuntimeMcp(env, { machineId, body: JSON.stringify({ projectId: identity.projectId, workspaceId: identity.workspaceId, callId }), signal: signal ?? AbortSignal.timeout(30 * 60_000) });
+      const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
+      if (!result.success) throw new Error(`The machine hosting this MCP server answered ${response.status} ${response.statusText}`);
+      if ('error' in result.data) throw new Error(result.data.error);
+      return result.data.value;
+    } finally {
+      storage.sql.exec('DELETE FROM runtime_mcp_host_calls WHERE call_id=?', callId);
+      // One left standing ends at its own time.
+      await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).endMachineTask(machineId, task).catch((error: unknown) => console.error(JSON.stringify({ event: 'machine_task_end_failed', machineId, kind: task.kind, message: message(error) })));
+    }
+  };
 }
 
 /** The "Workspace layout" instruction of a workspace whose repositories sit in subfolders (the project agent's: the
@@ -216,22 +247,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * tool result is redacted for all of them (`redactKnown`) before the runtime records it, so the transcript keeps the
    * redacted result. Values a machine delivers (shell, lifecycle) are redacted on that machine. */
   const delivered = new Set<string>();
-  /** Sends a call to the machine hosting its server: the relay carries only the call's id, which that machine claims
-   * (`claimMcpHostCall`) while this waits. */
-  const mcpHost: McpHost = async (machineId, call, signal) => {
-    const callId = crypto.randomUUID();
-    ctx.storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
-    try {
-      // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.
-      const response = await dispatchRuntimeMcp(env, { machineId, body: JSON.stringify({ projectId: identity.projectId, workspaceId: identity.workspaceId, callId }), signal: signal ?? AbortSignal.timeout(30 * 60_000) });
-      const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
-      if (!result.success) throw new Error(`The machine hosting this MCP server answered ${response.status} ${response.statusText}`);
-      if ('error' in result.data) throw new Error(result.data.error);
-      return result.data.value;
-    } finally {
-      ctx.storage.sql.exec('DELETE FROM runtime_mcp_host_calls WHERE call_id=?', callId);
-    }
-  };
+  const mcpHost = mcpHostFor(ctx.storage, env, identity);
   function redactResult(result: RuntimeToolResult): RuntimeToolResult {
     if (delivered.size === 0) return result;
     const content = result.content.map(item => item.type === 'text' ? { ...item, text: redactKnown(item.text, delivered) } : item);

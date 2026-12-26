@@ -156,7 +156,9 @@ import { refreshProjectRemote } from './project-remote.js';
 import { forwardTunnelRequest, tunnelTarget } from './relay-request.js';
 import { accountAccessResponse, accountStatus, activeAccount, authorizeControl } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DeviceVerifier, invalidateDeviceAuthority, withDeviceAuthority, type DeviceRegistrySnapshot, type MachineCredential, type PrincipalRecord } from './device-authority.js';
-import { MACHINE_ACCESS_DENIED, admitMachine, machineCallers, machineRefusalResponse, machineStanding, ownerAccountRefusal, ownerProjectRefusal } from './machine-access.js';
+import { MACHINE_ACCESS_DENIED, admitMachine, machineCallers, machineRefusalResponse, machineStanding, ownerAccountRefusal, ownerProjectRefusal, refuseMachine, type AdmittedMachine } from './machine-access.js';
+import { hasWork, noWork } from './team-machine-access.js';
+import { machineSecretRefusal } from './machine-secret-use.js';
 import { assertExecutionHashes } from './lifecycle-approvals.js';
 import { hostnameServesWorkspace } from './service-access.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
@@ -5170,6 +5172,13 @@ export async function checkCanonicalHead(env: Env, userId: string): Promise<Depl
   return readTenantDeployment(env, userId);
 }
 
+/** Refuses a team machine a stage or launch of `sha` unless it is the release of a launch someone asked it for
+ * (`FleetCatalogDO.claimMachineLaunch`); null when it may go on. */
+async function launchRefusal(env: Env, machine: AdmittedMachine, request: SignedControlRequest, sha: string): Promise<Response | null> {
+  if (machine.owner !== null || await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).claimMachineLaunch(machine.id, sha))) return null;
+  return refuseMachine(env, machine, request, `${machine.label} was asked to launch another release than ${sha.slice(0, 12)}, and may launch only that one.`);
+}
+
 /** A Worker target must reach its account-owned platform script; an unavailable platform is a failed release. A direct
  * install refuses a Worker or frontend target (`InstallManagedReleases`) and launches to machines only. */
 async function launchRelease(env: Env, userId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
@@ -6442,7 +6451,7 @@ const worker = {
         const registered = await vault.registerDevice(deviceGrant);
         if (registered.status === 'error' && registered.error.code !== 'STALE_DEVICE_GRANT') return Response.json(registered, { status: 400 });
         const catalog = accountObject(env.FLEET_CATALOG, body.userId), { machineId } = deviceGrant.grant;
-        if (await catalog.machineEntry(machineId) === null) await catalog.putMachine({
+        if (await catalog.getMachine(machineId) === null) await catalog.putMachine({
           id: machineId, label: machineId, state: 'offline', rpcEndpoint: `${env.RELAY_URL}/tunnel/${encodeURIComponent(machineId)}/rpc`,
           kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: deviceGrant.grant.generation, operationId: null, error: null,
         });
@@ -6714,33 +6723,45 @@ const worker = {
               break;
             case 'deploy.stage': {
               const input = stageReleaseInputSchema.parse(body.payload);
+              const refused = await launchRefusal(env, machine, body, input.sha);
+              if (refused) return refused;
               if (input.artifacts.portable) await admitPortableRelease(env, body.userId, input.sha, input.artifacts.portable);
               value = await releases.stage(input, body.machineId);
               break;
             }
-            case 'deploy.launch':
+            case 'deploy.launch': {
+              const refused = await launchRefusal(env, machine, body, launchReleaseInputSchema.parse(body.payload).sha);
+              if (refused) return refused;
               value = await launchRelease(env, body.userId, body.payload);
               break;
+            }
             case 'deploy.status':
               await ensureDefaultRelease(env, body.userId);
               // A machine reads no `machineExecution`, and one on an older release parses it in names status no
               // longer sends (`state`/`releaseSha`), so machines get none.
               value = machineDeploymentStatusSchema.parse(await releases.status(body.userId, await runningWorkerVersion(accountHost(env), body.userId), body.machineId));
               break;
-            case 'deploy.launchProgress':
-              await releases.recordLaunchProgress(body.machineId, launchProgressSchema.parse(body.payload));
+            case 'deploy.launchProgress': {
+              const progress = launchProgressSchema.parse(body.payload);
+              const asked = machine.owner !== null || machine.tasks.some(task => task.kind === 'launch');
+              if (await releases.recordLaunchProgress(body.machineId, progress, asked) === false) return refuseMachine(env, machine, body, `Nobody asked ${machine.label} for this launch, so its progress is not recorded.`);
+              if (machine.owner === null && progress.status !== 'running') await accountObject(env.FLEET_CATALOG, body.userId).endMachineTask(machine.id, { kind: 'launch', projectId: null, ref: progress.launchId });
               value = null;
               break;
+            }
             case 'deploy.machineApplied': {
               const input = machineAppliedInputSchema.parse(body.payload);
               value = await releases.machineApplied(body.machineId, input);
               if (value === null) throw new ReleaseNotFoundError(input.sha);
               break;
             }
-            case 'deploy.launcherStarted':
-              await releases.launcherStarted(body.machineId, launcherStartedInputSchema.parse(body.payload));
+            case 'deploy.launcherStarted': {
+              const started = launcherStartedInputSchema.parse(body.payload);
+              await releases.launcherStarted(body.machineId, started);
+              if (machine.owner === null) await acrossRelease(() => accountObject(env.FLEET_CATALOG, body.userId).endMachineLaunchesBefore(machine.id, Date.parse(started.startedAt)));
               value = null;
               break;
+            }
             case 'deploy.machineChannelApplied':
               await releases.machineChannelApplied(body.machineId, machineChannelAppliedInputSchema.parse(body.payload));
               value = null;
@@ -6787,7 +6808,7 @@ const worker = {
             const pinnedTo = connection?.target.kind === 'machine' ? connection.target.machineId : null;
             const reports = body.operation === 'mcp.audit.append' || body.payload.status !== undefined;
             const refused = pinnedTo !== machine.id && (reports && pinnedTo !== null || connection?.scope === 'personal' && machine.owner.principalId !== owner);
-            if (refused) return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: `This plugin connection does not run on ${machine.label}. Whoever manages the connection can pin it to this computer under Plugins.` }, body.operation);
+            if (refused) return refuseMachine(env, machine, body, `This plugin connection does not run on ${machine.label}. Whoever manages the connection can pin it to this computer under Plugins.`);
           }
           let value: unknown;
           switch (body.operation) {
@@ -6826,14 +6847,20 @@ const worker = {
         }
         if (body.operation.startsWith('secrets.')) {
           // `principalId`: the person a run or a connection's binding uses the secrets as. A machine that names no one
-          // uses them as its owner when it is someone's own computer, else as the account, the Owner. The name is the
-          // machine's word, so its owner's rules bind the delivery too (`machineOwner`). `purpose`: the lifecycle phase
-          // or the connection. `team`: the connection is the team's; a machine from before it was sent counts one bound
-          // as the account (or as no one) as the team's.
+          // uses them as its owner when it is someone's own computer, else as the account, the Owner. The cloud's own
+          // record of the run or the connection must bear the name out (`machineSecretRefusal`), and on someone's own
+          // computer its owner's rules bind the delivery too (`machineOwner`). `purpose`: the lifecycle phase or the
+          // connection. `team`: the connection is the team's; a machine from before it was sent counts one bound as the
+          // account (or as no one) as the team's.
           const use = z.object({ principalId: z.string().min(1).optional(), channel: z.enum(['script', 'connection']).default('script'), team: z.boolean().optional(), purpose: z.string().max(256).default('') }).parse(body.payload);
           const projectId = String(body.payload.projectId ?? '');
           const workspaceId = await requireSecretContext(env, body.userId, projectId, body.payload.workspaceId);
           const machineOwner = machine.owner?.principalId ?? null;
+          const names = Array.isArray(body.payload.names) ? body.payload.names.map(String) : [];
+          const why = body.operation === 'secrets.materialize'
+            ? await machineSecretRefusal(env, machine, { projectId, workspaceId, names, channel: use.channel, principalId: use.principalId, team: use.team })
+            : machine.owner !== null || hasWork(machine, projectId, workspaceId ?? projectId) ? null : noWork(machine, 'workspace');
+          if (why !== null) return refuseMachine(env, machine, body, why);
           let value: unknown;
           switch (body.operation) {
             case 'secrets.effective.list':
@@ -6843,7 +6870,7 @@ const worker = {
             case 'secrets.materialize':
               value = await deliverSecrets(env, body.userId, {
                 principalId: use.principalId ?? machineOwner ?? body.userId, actor: { principalId: use.principalId ?? SYSTEM_ACTOR, via: null, deviceId: body.machineId }, machineOwner,
-                projectId, workspaceId, names: Array.isArray(body.payload.names) ? body.payload.names.map(String) : [], purpose: use.purpose,
+                projectId, workspaceId, names, purpose: use.purpose,
                 ...(use.channel === 'connection' ? { channel: 'connection', team: use.team ?? (use.principalId === undefined || use.principalId === body.userId) } : { channel: 'script' }),
               });
               break;
@@ -6866,7 +6893,11 @@ const worker = {
               value = await identitySettings.getGitIdentity();
               break;
             case 'settings.git.update': {
-              const result = await identitySettings.updateGitIdentity(body.machineId, gitIdentityUpdateSchema.parse(body.payload));
+              const update = gitIdentityUpdateSchema.parse(body.payload);
+              // A team machine stores the team's key only while there is none: the conflict has it read the one there is.
+              const stored = owner === undefined ? await identitySettings.getGitIdentity() : null;
+              if (stored) throw new SettingsRevisionConflict('user-settings', update.expectedGeneration, stored.generation);
+              const result = await identitySettings.updateGitIdentity(body.machineId, update);
               if (result.status === 'conflict') throw new SettingsRevisionConflict(result.resource, result.expected, result.actual);
               value = result.value;
               break;
@@ -6905,11 +6936,14 @@ const worker = {
                 const input = LifecycleMutationSchema.parse(body.payload.input);
                 // A script's or check's hash is what a person approves, so it is computed here from the content sent.
                 if (input.op === 'configure') await assertExecutionHashes(input.executions ?? []);
-                if (input.op === 'cancel' && machine.owner !== null) {
-                  // Its own run stops with the role that started it; another machine's, with the role the web app asks for.
+                if (input.op === 'cancel') {
+                  // Its own run stops with the role that started it; another machine's, with the role the web app asks for,
+                  // or where a team machine is attached.
                   const run = (await space.getLifecycleState(identity)).runs.find(item => item.id === input.runId);
-                  const why = run === undefined || run.machineId === machine.id ? null : await ownerProjectRefusal(env, machine.owner, projectId, 'environment.approve');
-                  if (why !== null) return machineRefusalResponse({ code: MACHINE_ACCESS_DENIED, message: why }, body.operation);
+                  const why = run === undefined || run.machineId === machine.id ? null
+                    : machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'environment.approve')
+                    : hasWork(machine, projectId, spaceId) ? null : noWork(machine, 'workspace');
+                  if (why !== null) return refuseMachine(env, machine, body, why);
                 }
                 const online = input.op === 'claim'
                   ? await accountObject(env.FLEET_CATALOG, body.userId).getMachine(body.machineId)

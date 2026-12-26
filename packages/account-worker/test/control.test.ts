@@ -7,7 +7,7 @@ import {
   credentialProtocolBase64,
   signCredentialAuthorityGrant,
 } from '@gitspace/protocol';
-import { listComputers } from './machines.js';
+import { askLaunch, listComputers } from './machines.js';
 
 const rootPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machineSigningPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 33);
@@ -43,6 +43,7 @@ describe('signed control transport', () => {
       generation: 1,
     }, rootPrivateKey));
     await listComputers(['machine-a']);
+    await askLaunch('machine-a');
     const bytes = new TextEncoder().encode('portable-agent-state');
     const hash = await sha256(bytes);
     const key = 'releases/release-a/frontend/index.html';
@@ -112,6 +113,7 @@ describe('signed control transport', () => {
       generation: 1,
     }, rootPrivateKey));
     await listComputers(['machine-a']);
+    await askLaunch('machine-a');
     const key = 'releases/release-a/machine.bin';
     const bytes = new Uint8Array([1]);
     const hash = await sha256(bytes);
@@ -259,6 +261,7 @@ describe('signed request windows', () => {
       generation: 1,
     }, rootPrivateKey));
     await listComputers(['machine-a']);
+    await askLaunch('machine-a');
     return { userId, vault };
   }
   async function signedUpload(userId: string, key: string, signedAgoMs: number) {
