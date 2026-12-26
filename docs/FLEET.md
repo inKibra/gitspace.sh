@@ -642,9 +642,11 @@ before execution; there is no silent legacy alias.
   `host-waiting.json`, and neither it nor the updater counts it as a failed
   start; `gitspace machine status` shows it, and `gitspace machine stop` ends it.
 - The updater goes back when the candidate waited for 15 minutes. That says
-  nothing about the release, so the machine tries it again and reports it as
-  failed the third time in a row. The way back is repeated, up to a minute apart,
-  until the predecessor runs.
+  nothing about the release, nor does an update that was cut short or that the
+  running machine did not acknowledge. The machine tries it again and reports it
+  as failed the third time in a row; then it waits until the release is launched
+  again. The way back is repeated, up to a minute apart, until the predecessor
+  runs.
 - Up to rc.130 an update ran in the updater of the release it went to; now it
   runs in that of the release that runs, so going back never depends on a former
   release's updater. The cost: what a release changes in its updater applies from
