@@ -441,7 +441,7 @@ test('debug and storage on your Chrome need their power, refused before signing 
   const debug = (attemptId: string) => call({ action: 'debug', source: 'relay', targetId: 'target', kind: 'profile' }, attemptId);
   const storage = (site: string, attemptId: string) => call({ action: 'storage', source: 'relay', targetId: 'target', op: 'get', kind: 'cookies', site }, attemptId);
   const signed = () => f.dispatches.flatMap(dispatch => 'body' in dispatch && dispatch.body.command.type === 'execute' ? [dispatch.body.command.grant.body] : []);
-  await expect(f.authority.prepare(debug('no-power'))).rejects.toThrow('Debugging is not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Debug (profiles, traces, heap snapshots)" for that Chrome in Plugins → Browsers → Manage Chrome');
+  await expect(f.authority.prepare(debug('no-power'))).rejects.toThrow('Debugging is not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Debug (profiles, traces, heap snapshots)" for that Chrome in Settings › Browsers');
   await expect(f.authority.prepare(storage('example.com', 'no-storage'))).rejects.toThrow('Cookies and storage are not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Cookies and storage for approved sites"');
   f.state.powers = ['debug', 'storage'];
   await f.authority.prepare(debug('profile')); await f.authority.execute(debug('profile'));
@@ -621,9 +621,9 @@ async function connectChrome(relay: DurableObjectStub<UserRelayDO>) {
 test('a relay call through the relay object explains itself when no Chrome is paired, none is approved, or the approved one is offline', async () => {
   const stub = env.RELAY.getByName(crypto.randomUUID());
   const f = await fixture('physical', false, { browserRelayPlacement: (projectId, pairingId, use) => stub.browserRelayPlacement(projectId, pairingId, use), browserRelayProjectSettings: (projectId, use) => stub.browserRelayProjectSettings(projectId, use), browserRelayExecute: authorization => stub.browserRelayExecute(authorization), browserRelayPowers: (projectId, workspaceId) => stub.browserRelayPowers(projectId, workspaceId), browserRelayEverything: (projectId, workspaceId, pairingId, on) => stub.browserRelayEverything(projectId, workspaceId, pairingId, on) });
-  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.');
+  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Settings › Browsers.');
   const chrome = await connectChrome(stub), named = `"Chrome ${chrome.pairingId.slice(0, 8)}" (${chrome.pairingId}`;
-  await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.`);
+  await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.`);
   await answered(stub.browserRelaySetProjectSettings('project', 0, { defaultPairingId: null, approvals: [{ pairingId: chrome.pairingId }] }, OWNER_VIEWER, true));
   chrome.socket.close();
   await expect.poll(async () => (await stub.browserRelayProjectSettings('project', OWNER_USE)).browsers[0]?.connected).toBe(false);

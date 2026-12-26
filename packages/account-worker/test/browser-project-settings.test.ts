@@ -407,7 +407,7 @@ test('a forgotten default Chrome is no default: approving its replacement makes 
   const replacement = await chrome('New');
   const settings = await relay.projectSettings('project');
   expect(settings.defaultPairingId).toBeNull();
-  // What Plugins → Browsers sends when you approve the replacement: the project's default, else the replacement.
+  // What Settings › Browsers sends when you approve the replacement: the project's default, else the replacement.
   await relay.setProjectSettings('project', settings.revision, { defaultPairingId: settings.defaultPairingId ?? replacement.pairingId, approvals: [{ pairingId: replacement.pairingId }] });
   expect((await relay.projectSettings('project')).defaultPairingId).toBe(replacement.pairingId);
   expect(await relay.placement('project')).toMatchObject({ pairingId: replacement.pairingId });
@@ -415,15 +415,15 @@ test('a forgotten default Chrome is no default: approving its replacement makes 
 
 test('a relay call that cannot run says why and what to do, naming the Chromes it could use', () => fixture(async (relay, chrome) => {
   const unhelpful = /browser_control|project Settings/;
-  await expect(relay.placement('project')).rejects.toThrow(/^No Chrome is paired with this team\. Ask the user to pair one in Plugins → Browsers\.$/);
+  await expect(relay.placement('project')).rejects.toThrow(/^No Chrome is paired with this team\. Ask the user to pair one in Settings › Browsers\.$/);
   const a = await chrome('A'), b = await chrome('B');
   await relay.setChrome(a.pairingId, { name: 'Work' }); await relay.setChrome(b.pairingId, { name: 'Home' });
   const work = `"Work" (${a.pairingId}, online)`, home = `"Home" (${b.pairingId}, online)`;
-  await expect(relay.placement('project')).rejects.toThrow(`No Chrome is approved for this project. Paired: ${work}, ${home}. Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.`);
+  await expect(relay.placement('project')).rejects.toThrow(`No Chrome is approved for this project. Paired: ${work}, ${home}. Ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.`);
   await relay.setProjectSettings('project', 0, { defaultPairingId: null, approvals: [{ pairingId: a.pairingId }] });
-  await expect(relay.placement('project', b.pairingId)).rejects.toThrow(`Chrome ${b.pairingId} is not approved for this project. Approved: ${work}. Pass one of their pairingIds, or ask the user to approve that Chrome in Plugins → Browsers or in this workspace’s Browser tab.`);
+  await expect(relay.placement('project', b.pairingId)).rejects.toThrow(`Chrome ${b.pairingId} is not approved for this project. Approved: ${work}. Pass one of their pairingIds, or ask the user to approve that Chrome in Settings › Browsers or in this workspace’s Browser tab.`);
   await relay.setProjectSettings('project', 1, { defaultPairingId: null, approvals: [{ pairingId: a.pairingId }, { pairingId: b.pairingId }] });
-  await expect(relay.placement('project')).rejects.toThrow(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${work}, ${home}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
+  await expect(relay.placement('project')).rejects.toThrow(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${work}, ${home}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings › You › Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
   const refusals: string[] = [];
   for (const pairingId of [undefined, crypto.randomUUID()]) refusals.push(await relay.placement('project', pairingId).then(() => '', (error: unknown) => String(error)));
   refusals.push(await relay.placement('other').then(() => '', (error: unknown) => String(error)));

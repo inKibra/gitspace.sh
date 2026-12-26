@@ -146,10 +146,10 @@ const CAPTURE_STOP_MS = 120_000;
 /** A script's release waits this long for the extension to finish uploading its downloads. */
 const RELEASE_MS = 90_000;
 const PreviewReply = z.object({ image: z.string().max(600_000).nullable(), reason: z.string().max(256).nullable() });
-const NO_CHROME = 'No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.';
-const UNCONFIRMED = 'A Chrome is paired with this team but its fingerprint is not confirmed yet. Ask the user to confirm it in Plugins → Browsers.';
-const APPROVE_HINT = 'Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.';
-const USE_HINT = 'Ask that Chrome’s owner to hold this workspace, or a Lead, Owner or Admin to approve a team Chrome for this project in Plugins → Browsers.';
+const NO_CHROME = 'No Chrome is paired with this team. Ask the user to pair one in Settings › Browsers.';
+const UNCONFIRMED = 'A Chrome is paired with this team but its fingerprint is not confirmed yet. Ask the user to confirm it in Settings › Browsers.';
+const APPROVE_HINT = 'Ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.';
+const USE_HINT = 'Ask that Chrome’s owner to hold this workspace, or a Lead, Owner or Admin to approve a team Chrome for this project in Settings › Browsers.';
 /** Where a script's CDP connection reaches the relay object, from the browser session's sandbox binding only. */
 export const BROWSER_SCRIPT_PATH = '/browser-relay/script/';
 /** Every Chrome extension socket. Its attachment holds the socket's whole pairing state, so the relay hibernates between frames. */
@@ -474,7 +474,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     const seen = confirmed.filter(pairing => pairing.ownerPrincipal === null || pairing.ownerPrincipal === use.actor || use.holders.includes(pairing.ownerPrincipal) || preferences.approvals.some(item => item.pairingId === pairing.pairingId && item.generation === pairing.generation));
     return this.settings(projectId, preferences, seen, await this.personDefault(use.actor, seen), pairing => ({ owner: owners.owner(pairing), yours: false, canApprove: false, unavailable: browserUseRefusal(owners.chrome(pairing), use, bot) }));
   }
-  /** A project's Chromes as `viewer` sees them in Plugins → Browsers (`browserVisible`), each with whether they change
+  /** A project's Chromes as `viewer` sees them in Settings › Browsers (`browserVisible`), each with whether they change
    * its approval and powers here, and `viewer`'s own default Chrome; `projectManager`: they are one of the project's
    * Leads, an Owner or an Admin. */
   async projectSettingsFor(projectId: string, viewer: BrowserViewer, projectManager: boolean) {
@@ -667,7 +667,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
         await tx.put('browser.relay.code-tries', tries.slice(-1024));
         await tx.put('browser.relay.pairings', registry);
       });
-      return { ok: false, status: 404, code: 'PAIRING_CODE_REJECTED', message: 'That code is wrong, used or expired. Get a new one in GitSpace: Plugins → Browsers → Pair a Chrome.' };
+      return { ok: false, status: 404, code: 'PAIRING_CODE_REJECTED', message: 'That code is wrong, used or expired. Get a new one in GitSpace: Settings › Browsers › Pair a Chrome.' };
     });
   }
   /** A workspace's cloud browser session (`BrowserSessionDO`, by its object name) opened or is still in use (`open`),
@@ -679,7 +679,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
       await this.ctx.storage.put('browser.relay.cloud', sessions);
     });
   }
-  /** The pairings `viewer` sees as Plugins → Browsers shows them (`browserVisible`), each with whose it is, what they
+  /** The pairings `viewer` sees as Settings › Browsers shows them (`browserVisible`), each with whose it is, what they
    * may do with it and whether it is their default Chrome, and how many workspaces have their cloud browser open. */
   async status(viewer: BrowserViewer) {
     const registry = await this.registry(), now = Date.now();
@@ -754,9 +754,9 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (!usable.length) throw new Error(`No Chrome approved for this project can be used here: ${approved.map(item => refusal(item)).join('; ')}. ${USE_HINT}`);
     // A default whose Chrome was forgotten, re-paired or reset, or that this use may not use, is no default.
     const selected = pairingId ?? defaultChrome(usable.map(item => item.pairingId), await this.personDefault(use.actor, confirmed), preferences.defaultPairingId)?.pairingId;
-    if (!selected) throw new Error(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${list(usable)}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
+    if (!selected) throw new Error(`Several Chromes are approved for this project and none is the default of the person this turn acts for or of the project: ${list(usable)}. Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings › You › Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.`);
     const pairing = usable.find(item => item.pairingId === selected);
-    if (!pairing) throw new Error(`${pairingId ? `Chrome ${pairingId}` : 'The project default Chrome'} is not approved for this project. Approved: ${list(usable)}. Pass one of their pairingIds, or ask the user to approve that Chrome in Plugins → Browsers or in this workspace’s Browser tab.`);
+    if (!pairing) throw new Error(`${pairingId ? `Chrome ${pairingId}` : 'The project default Chrome'} is not approved for this project. Approved: ${list(usable)}. Pass one of their pairingIds, or ask the user to approve that Chrome in Settings › Browsers or in this workspace’s Browser tab.`);
     if (!this.connection(pairing.pairingId)) throw this.offline(pairing, usable);
     const approval = await this.approved(projectId, pairing.pairingId, pairing.generation);
     return { kind: 'account-relay' as const, accountId: this.env.ACCOUNT_ID, pairingId: pairing.pairingId, generation: pairing.generation, approvalId: approval.approvalId };
@@ -1496,10 +1496,10 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (!reachable.has(workspace.projectId)) {
       const name = owner?.name.slice(0, 128) || 'Someone';
       return { ok: false, status: 403, code: 'WORKSPACE_CHROME_REFUSED', message: pairing.ownerPrincipal === null
-        ? 'This team Chrome is used only in the projects that approved it, and that workspace’s project has not: its Leads, an Owner or an Admin approve it in GitSpace, Plugins → Browsers → Manage Chrome'
+        ? 'This team Chrome is used only in the projects that approved it, and that workspace’s project has not: its Leads, an Owner or an Admin approve it in GitSpace, Settings › Browsers'
         : `This Chrome is ${name}’s, used only in the projects ${name} is in, and that workspace’s project is not one of them` };
     }
-    if (!approved.has(workspace.projectId)) return { ok: false, status: 403, code: 'WORKSPACE_CHROME_UNAPPROVED', message: `This Chrome isn't approved in ${projects.get(workspace.projectId)}: approve it in GitSpace, Plugins → Browsers → Manage Chrome` };
+    if (!approved.has(workspace.projectId)) return { ok: false, status: 403, code: 'WORKSPACE_CHROME_UNAPPROVED', message: `This Chrome isn't approved in ${projects.get(workspace.projectId)}: approve it in GitSpace, Settings › Browsers` };
     try {
       const groupId = await this.env.SPACE_AUTHORITY.getByName(`${this.env.ACCOUNT_ID}:${workspace.id}`).browserTabGroup({ projectId: workspace.projectId, workspaceId: workspace.id }, pairingId);
       await this.request(pairingId, { operation: 'adoptTab', groupId, targetId: input.targetId });

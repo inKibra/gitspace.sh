@@ -39,7 +39,7 @@ type Fixture = {
   relay: AccountBrowserRelay; state: DurableObjectState; notices: number[]; written: RuntimeBrowserCommentAuthor[];
   /** A Chrome paired for `owner` (null: the team's), connected, and confirmed by `confirmer`. */
   chrome(owner: string | null, confirmer: BrowserViewer): Promise<Paired>;
-  /** `viewer` approves `pairingIds` in project `projectId`, as Plugins → Browsers does. */
+  /** `viewer` approves `pairingIds` in project `projectId`, as Settings › Browsers does. */
   approve(projectId: string, viewer: BrowserViewer, projectManager: boolean, pairingIds: string[]): Promise<BrowserRelayAnswer<RuntimeProjectBrowserSettings>>;
 };
 /** A relay over a fresh relay object's storage, with `team` (by default the people above, `notices` recording each
@@ -314,7 +314,7 @@ test('a project’s default is a team Chrome: making a person’s Chrome the pro
   expect(await approve('project', ada, true, [team.pairingId])).toMatchObject({ ok: true });
   const settings = await relay.projectSettingsFor('project', brad, true);
   const approvals = settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers }));
-  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: own.pairingId, approvals }, brad, true)).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('Brad makes it their own default in Settings → You → Browsers') });
+  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: own.pairingId, approvals }, brad, true)).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('Brad makes it their own default in Settings › You › Browsers') });
   expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: team.pairingId, approvals }, ada, true)).toMatchObject({ ok: true, value: { defaultPairingId: team.pairingId } });
 }));
 
@@ -324,7 +324,7 @@ test('a call naming no Chrome uses the default of the person its turn acts for w
   expect(await approve('project', ada, true, [first.pairingId, second.pairingId])).toMatchObject({ ok: true });
   const bradsTurn: BrowserUse = { actor: 'brad', holders: [] };
   // No default: the agent is told how to name one or have one made.
-  await expect(relay.placement('project', undefined, bradsTurn)).rejects.toThrow('Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.');
+  await expect(relay.placement('project', undefined, bradsTurn)).rejects.toThrow('Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings › You › Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.');
   const settings = await relay.projectSettingsFor('project', ada, true);
   expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: first.pairingId, approvals: settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers })) }, ada, true)).toMatchObject({ ok: true });
   expect(await relay.placement('project', undefined, bradsTurn)).toMatchObject({ pairingId: first.pairingId });

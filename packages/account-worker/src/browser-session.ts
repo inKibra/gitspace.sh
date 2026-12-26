@@ -223,7 +223,7 @@ export class BrowserSessionDO extends BudgetedDurableObject {
     await this.ctx.storage.setAlarm(Date.now() + IDLE_CLOSE_MS);
   }
 
-  /** Tells the account whether this workspace's cloud browser is open, for Plugins → Browsers. A failed notice is only
+  /** Tells the account whether this workspace's cloud browser is open, for Settings › Browsers. A failed notice is only
    * logged: the account forgets an open browser it stops hearing about. */
   private tellAccount(open: boolean): void {
     const session = this.ctx.id.name;

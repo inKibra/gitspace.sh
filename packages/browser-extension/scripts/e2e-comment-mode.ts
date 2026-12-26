@@ -1,5 +1,5 @@
 // End-to-end check of the in-page comment tool in a real Chrome, with the extension built from this checkout and a
-// profile already paired with an account (Plugins → Browsers) and approved in a project that has an active workspace.
+// profile already paired with an account (Settings › Browsers) and approved in a project that has an active workspace.
 // Chrome names an unpacked extension by its folder, so the build is written to the folder that profile paired
 // (`--extension`), replacing what is there.
 // It drives the page as you do (real keys and clicks, elements found by their visible labels) through three ways a

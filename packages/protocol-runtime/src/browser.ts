@@ -173,7 +173,7 @@ export function browserPairingCode(text: string): string | null {
   const code = text.toUpperCase().replace(/[\s-]/g, '');
   return BROWSER_PAIRING_CODE.test(code) ? code : null;
 }
-/** A pairing GitSpace started (Plugins → Browsers → Pair a Chrome): its short single-use code to type into the
+/** A pairing GitSpace started (Settings › Browsers › Pair a Chrome): its short single-use code to type into the
  * extension's popup, until `expiresAt`. */
 export const RuntimeAccountBrowserPairingCodeSchema = z.strictObject({ pairingId: z.string().uuid(), code: z.string().regex(BROWSER_PAIRING_CODE), expiresAt: z.iso.datetime() });
 export type RuntimeAccountBrowserPairingCode = z.infer<typeof RuntimeAccountBrowserPairingCodeSchema>;
@@ -242,7 +242,7 @@ export const RuntimeAccountBrowserIdentitySchema = z.discriminatedUnion('state',
   z.strictObject({ ...browserPairingStatus, state: z.literal('pending-confirmation'), pairedKeyFingerprint: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.null() }),
   z.strictObject({ ...browserPairingStatus, state: z.literal('confirmed'), pairedKeyFingerprint: z.string().regex(/^[a-f0-9]{64}$/), expiresAt: z.null() }),
 ]);
-/** The Chromes the reader sees for Plugins → Browsers (their own and the team's; every one for Owners and Admins), and
+/** The Chromes the reader sees for Settings › Browsers (their own and the team's; every one for Owners and Admins), and
  * `cloudWorkspaces`: how many of the account's workspaces have their cloud browser open now. `teamManager`: the reader
  * pairs and manages team Chromes (an Owner or Admin). */
 export const RuntimeAccountBrowserRelayStatusSchema = z.strictObject({ pairings: z.array(RuntimeAccountBrowserIdentitySchema), cloudWorkspaces: z.number().int().nonnegative(), teamManager: z.boolean() });

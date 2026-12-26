@@ -347,7 +347,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (!conversation.root) return reply('The user’s Chrome (source:"relay") is main-agent-only; subagents use the headless browser.');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
     const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(input.conversationId));
-    if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
+    if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Settings › Browsers.');
     const approved = settings.browsers.filter(browser => browser.approved), usable = approved.filter(browser => browser.unavailable === null);
     const powers = approved.length ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     const uses = unnamedChrome(settings), used = settings.browsers.find(browser => browser.pairingId === uses?.pairingId);
@@ -357,7 +357,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const granted = chrome ? [...chrome.powers, ...(chrome.everything ? [`Everything until ${chrome.everything.expiresAt}`] : [])] : [];
       return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.owner ? `${browser.owner.name}’s` : 'the team’s'}, ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${marks.map(mark => `, ${mark}`).join('')}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.unavailable ? `. Not available here: ${browser.unavailable}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
     });
-    const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.'
+    const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.'
       : !usable.length ? 'None of the approved Chromes is available here: a person’s own Chrome is used only while they hold this workspace, and automations and bots’ turns use team Chromes only.'
       : !uses || !used ? 'No available Chrome is the default of the person this turn acts for or of the project: pass the pairingId of an available approved Chrome with source:"relay".'
       : `source:"relay" uses "${used.name}", ${uses.why === 'person' ? 'the default Chrome of the person this turn acts for' : uses.why === 'project' ? 'the project default' : 'the one available approved Chrome'}, unless you pass another available pairingId.`;

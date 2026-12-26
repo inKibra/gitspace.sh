@@ -113,7 +113,7 @@ function Strip({ state }: { state: PopupState }) {
     const approved = state.projects === null ? '' : state.projects.length ? ` · approved in ${listed(state.projects)}` : ' · no project has approved this Chrome yet';
     return <div className="flex items-center gap-2 bg-[#22c55e]/10 px-4 py-2 text-caption" role="status"><StatusDot color="green" />Connected{approved}</div>;
   }
-  const what = state.connection === 'connecting' ? `Connecting to ${state.account}…` : state.connection === 'update' ? 'Update required' : 'Not paired: pair this Chrome from GitSpace, Plugins → Browsers';
+  const what = state.connection === 'connecting' ? `Connecting to ${state.account}…` : state.connection === 'update' ? 'Update required' : 'Not paired: pair this Chrome from GitSpace, Settings › Browsers';
   return <div className="flex flex-col gap-0.5 bg-[#f97316]/10 px-4 py-2 text-caption" role="status">
     <span className="flex items-center gap-2"><StatusDot color="orange" pulse={state.connection === 'connecting'} />{what}</span>
     {state.connection === 'update' && state.compatibility ? <span className="text-[11px] text-muted-foreground">{state.compatibility}</span> : null}
@@ -366,7 +366,7 @@ function Identity({ state, onBack, onPair, onReset }: { state: PopupState; onBac
     </section>
     <section className="flex flex-col gap-2 border-t border-border px-4 py-3">
       <Heading>Pair</Heading>
-      <p className="text-[11px] text-muted-foreground">Type the code GitSpace shows in Plugins → Browsers → Pair a Chrome. It works once, for 10 minutes.</p>
+      <p className="text-[11px] text-muted-foreground">Type the code GitSpace shows in Settings › Browsers › Pair a Chrome. It works once, for 10 minutes.</p>
       <form className="flex gap-2" onSubmit={submit}>
         <input value={code} onChange={event => setCode(event.target.value)} autoComplete="off" spellCheck={false} required placeholder="K7P-2QX" aria-label="Pairing code" className="h-7 min-w-0 flex-1 rounded-lg border border-border bg-transparent px-2.5 font-mono text-caption tracking-wider outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]" />
         <Button size="compact" type="submit">Pair</Button>
@@ -374,7 +374,7 @@ function Identity({ state, onBack, onPair, onReset }: { state: PopupState; onBac
     </section>
     <section className="flex flex-col gap-2 border-t border-border px-4 py-3">
       <Heading>Reset identity</Heading>
-      <p className="text-[11px] text-muted-foreground">Makes a new key for this Chrome. Forget it in GitSpace afterwards (Plugins → Browsers → Manage Chrome) and pair it again.</p>
+      <p className="text-[11px] text-muted-foreground">Makes a new key for this Chrome. Unpair it in GitSpace afterwards (Settings › Browsers) and pair it again.</p>
       <span><Button variant="secondary" size="compact" className="text-destructive" onClick={onReset}>Reset identity</Button></span>
     </section>
     <section className="flex flex-col gap-1 border-t border-border px-4 py-3">
@@ -425,7 +425,7 @@ function Popup() {
       <Switch checked={state.enabled} label={state.enabled ? 'On' : 'Off'} onToggle={() => { void act({ setEnabled: { enabled: !state.enabled } }, ''); }} />
     </header>
     {!state.enabled ? <Off state={state} act={act} />
-      : panel === 'identity' ? <Identity state={state} onBack={() => setPanel('main')} onPair={pair} onReset={() => { void identity({ resetIdentity: true }, 'Identity reset. Forget this Chrome in GitSpace (Plugins → Browsers → Manage Chrome), then pair it again.'); }} />
+      : panel === 'identity' ? <Identity state={state} onBack={() => setPanel('main')} onPair={pair} onReset={() => { void identity({ resetIdentity: true }, 'Identity reset. Unpair this Chrome in GitSpace (Settings › Browsers), then pair it again.'); }} />
       : <Main state={state} act={act} />}
     {message ? <p className="border-t border-border px-4 py-2 text-caption text-muted-foreground" role="status">{message}</p> : null}
     {state.enabled && panel === 'main' ? <footer className="flex items-center gap-2 border-t border-border px-4 py-2 text-caption">

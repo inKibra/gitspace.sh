@@ -499,7 +499,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     machine.send(JSON.stringify({ version: RELAY_PROTOCOL_VERSION, type: 'tunnel.websocket.close', requestId: service.requestId, code: 1000, reason: '' } satisfies TunnelRequestMessage));
   }
   /** Paired Chromes (`browser-relay.ts`), each a person's or the team's (`browser-owners.ts`): pairing one for `owner`
-   * (null: the team's), and what a person (`viewer`) sees and does in Plugins → Browsers. */
+   * (null: the team's), and what a person (`viewer`) sees and does in Settings › Browsers. */
   browserRelayPair(trust: RuntimeBrowserTrust, owner: string | null, machineId?: string) { return this.browserRelay.pair(trust, owner, machineId); }
   /** A short pairing code your Chrome's extension redeems (public `/api/browser-relay/pairing-code`), limited per address and code. */
   browserRelayRedeemPairingCode(code: string, ip: string, endpoint: string) { return this.browserRelay.redeemPairingCode(code, ip, endpoint); }
