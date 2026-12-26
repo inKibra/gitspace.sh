@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
+import type { SettingsNeed } from '@gitspace/protocol/needs-you';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
 import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
 import { UNDO_MS } from './held.js';
@@ -31,7 +32,9 @@ const hash = (letter: string) => `sha256:${letter.repeat(64)}`;
 function row(projectId: string, workspaceId: string, items: WaitingItem[]): WorkspaceStatusRow {
   return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, since: null };
 }
-function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}): InboxSources {
+/** A row of Settings about nothing in particular; a test names what it is about. */
+const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null };
+function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources, 'needsYou'>> & { needsYou?: Partial<InboxSources['needsYou']> } = {}): InboxSources {
   const stamp = '2026-11-01T00:00:00.000Z';
   return {
     rows,
@@ -41,7 +44,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, secretAsks: [], scriptAsks: { asks: [], stuck: [], blocked: [] }, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), providerConnected: true, scriptAsks: { asks: [], stuck: [], blocked: [] }, ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -325,18 +328,18 @@ it('shows a bot’s request to use its own secret once, naming the workspace and
   expect(document.body.textContent).toContain('Release bot’s next try of this use fails with your reason.');
 });
 
-it('shows the viewer who has none of a secret they asked for, counted, and Answer opens that ask in Settings', () => {
-  const told = { projectId: 'crumb', name: 'NPM_TOKEN', description: 'Your npm token', person: { principalId: 'p-mina', name: 'Mina' }, note: 'I have no npm account', at: minutesAgo(12) };
-  const value = sources([], { viewer: 'p-theo', secretAsks: [told] });
+it('shows what waits for the viewer in Settings, counted, in its project’s scope, and its button opens it there; what waits for others is not listed', () => {
+  const told: SettingsNeed = { ...NEED, id: 'none:crumb:NPM_TOKEN:p-mina', page: 'secrets', item: 'ask:crumb:NPM_TOKEN', projectIds: ['crumb'], title: 'Mina has no NPM_TOKEN', note: '“I have no npm account”', action: { label: 'Answer…', does: 'answer:p-mina' } };
+  const value = sources([], { viewer: 'p-theo', needsYou: { settings: [told, { ...NEED, id: 'mine:crumb:OVEN_TOKEN', title: 'Your OVEN_TOKEN', waitsFor: 'Maya' }] } });
   render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
-  const card = container.querySelector('[data-account-row="secret-ask"]')?.textContent;
-  expect(card).toContain('Mina has no NPM_TOKEN');
-  expect(card).toContain('Crumb · secrets · “I have no npm account”');
+  const cards = [...container.querySelectorAll('[data-account-row="settings"]')].map((card) => card.textContent);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toContain('Mina has no NPM_TOKENCrumb · Secrets & values“I have no npm account”');
   expect(inboxCount(value, null, () => false, NOW)).toBe(1);
-  act(() => button('Answer').click());
-  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&for=crumb&item=ask%3Acrumb%3ANPM_TOKEN');
+  act(() => button('Answer…').click());
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&item=ask%3Acrumb%3ANPM_TOKEN&do=answer%3Ap-mina');
   render(value, <AccountRows scope={new Set(['other'])} onOpen={() => {}} />);
-  expect(container.querySelector('[data-account-row="secret-ask"]')).toBeNull();
+  expect(container.querySelector('[data-account-row="settings"]')).toBeNull();
 });
 
 it('shows the legacy API clients revoked soon in every project’s scope, each with who it acts as, and opens them in Settings', () => {
@@ -353,16 +356,16 @@ it('shows the legacy API clients revoked soon in every project’s scope, each w
   expect(new URLSearchParams(window.location.search).get('page')).toBe('passkeys');
 });
 
-it('shows the Slack app update an Owner or Admin is sent in every project’s scope, and opens Slack settings', () => {
+it('lists a kind that Settings settles only as its Settings row, and not twice', () => {
   const row = { id: 'row-6', kind: 'slack-update' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, slackUpdate: { scopes: ['channels:history', 'im:history'] } };
-  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], notices: [] } });
+  const need: SettingsNeed = { ...NEED, id: 'row-6', page: 'team-slack', title: 'Reinstall the Slack app', action: { label: 'Reinstall…', does: 'update' } };
+  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], settings: [need] } });
   render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-6"]')?.textContent;
-  expect(card).toContain('Update GitSpace’s Slack app');
-  expect(card).toContain('Team · Slack · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks channels:history, im:history');
+  expect(container.querySelectorAll('[data-account-row="settings"]')).toHaveLength(1);
+  expect(container.querySelector('[data-needs-you]')).toBeNull();
   expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-  act(() => button('Open Slack settings').click());
-  expect(new URLSearchParams(window.location.search).get('page')).toBe('team-slack');
+  act(() => button('Reinstall…').click());
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=team-slack&do=update');
 });
 
 it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Connections', () => {

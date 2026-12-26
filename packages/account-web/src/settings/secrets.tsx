@@ -1,12 +1,13 @@
 // Settings › Secrets & values. Team › Secrets & values, for Owners and Admins, lists the team's secrets and plain values,
 // and those of the projects they are in, with what each project asks its people for. You › Secrets & values holds what the
-// viewer's projects ask them for, and, for a Member, the same list of their projects' names under it. A panel says where a
-// secret is on, who can use it and what uses it (`secret-flows.tsx` changes it). No page ever shows a secret's value.
-import type { PersonalSecret, PersonalSecretAsked, SecretAskTold, SecretUseView } from '@gitspace/protocol/rpc-contract';
+// viewer saved of their own and, for a Member, the same list of their projects' names under it; what is asked of them is a
+// row of Needs you, over the page. A panel says where a secret is on, who can use it and what uses it (`secret-flows.tsx`
+// changes it). No page ever shows a secret's value.
+import type { PersonalSecret, PersonalSecretAsked, SecretUseView } from '@gitspace/protocol/rpc-contract';
 import { ruleAdmits, SecretRuleSchema } from '@gitspace/protocol/secret-rules';
 import { Badge, Button, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem } from '@gitspace/ui';
 import { ChevronDown, DotsHorizontal, Plus } from '@untitledui/icons';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
@@ -14,19 +15,16 @@ import { navigateProductUrl, projectSettingsUrl, SETTINGS_ITEM_PARAM, settingsFo
 import type { SettingsPageProps } from './props.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListGroup } from './list.js';
+import { useNeedAction } from './needs.js';
 import { OnIn, onInText } from './on-in.js';
 import { ScopeBadge } from './scope.js';
 import { useSecretFlows, wordsOf, type SecretFlow, type SecretFlows } from './secret-flows.js';
 import { andList, givenText, RuleFacts, whoCanUse, type NamedRole } from './secret-rules.js';
 import { itemId, useSecretAccess, useSecrets, type AskItem, type Item, type NamedProject, type SecretAccess, type SecretItem } from './secrets-data.js';
-import { Callout, FlowError, Hint, Note, refusalOf, Row, RowField, Rows, Section } from './team-kit.js';
+import { Callout, FlowError, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 
 type Scope = 'all' | 'team' | 'project';
 const SCOPE_LABEL: Readonly<Record<Scope, string>> = { all: 'All', team: 'Team', project: 'Projects' };
-
-/** What the viewer is asked for that they can still act on, and what waits for somebody else. */
-interface Asked { entry: PersonalSecret; asked: PersonalSecretAsked }
-const answerer = ({ askedBy }: PersonalSecretAsked): string => askedBy?.name ?? 'your Leads';
 
 /** `whose`: You › Secrets & values (`yours`) or Team › Secrets & values (`team`). */
 export function SecretsPage({ whose, heading, projects }: Pick<SettingsPageProps, 'projects'> & { whose: 'yours' | 'team'; heading: SettingsHeading }) {
@@ -38,7 +36,7 @@ export function SecretsPage({ whose, heading, projects }: Pick<SettingsPageProps
 function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'; heading: SettingsHeading; projects: readonly NamedProject[]; access: SecretAccess }) {
   // Whoever manages the team's secrets finds the projects' on the team's page, and only their own here.
   const own = whose === 'yours', shared = whose === 'team' || !access.team;
-  const { project, pick, picker } = useSettingsProject(projects);
+  const { project, picker } = useSettingsProject(projects);
   const { item: openId, open, close } = useOpenItem();
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const data = useSecrets(projects, access, { shared, own });
@@ -79,15 +77,21 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
     { id: 'who', label: 'Who can use it', width: 190, cell: whoOf, by: whoOf },
   ];
 
-  const asks = !own ? [] : data.mine.flatMap((entry): Asked[] => {
-    const asked = data.asked.find((candidate) => candidate.projectId === entry.projectId && candidate.name === entry.name);
-    return asked === undefined ? [] : [{ entry, asked }];
-  });
   const here = (entry: { projectId: string }) => project === null || entry.projectId === project;
-  const missing = asks.filter(({ entry, asked }) => entry.value === null && asked.wanted);
-  const toAdd = missing.filter(({ asked }) => asked.told === null || asked.told.answer !== null), waiting = missing.filter(({ entry, asked }) => asked.told !== null && asked.told.answer === null && here(entry));
-  const told = shared ? data.told : [];
-  const needs = toAdd.filter(({ entry }) => here(entry)).length + told.filter(here).length, elsewhere = toAdd.length + told.length - needs;
+  const wanted = (entry: PersonalSecret): PersonalSecretAsked | undefined => data.asked.find((candidate) => candidate.projectId === entry.projectId && candidate.name === entry.name && candidate.wanted);
+  const missing = data.mine.some((entry) => entry.value === null && wanted(entry) !== undefined);
+  // A row of Needs you names the project's ask, and the person who has none.
+  useNeedAction((does, item) => {
+    if (does === 'mine' || does === 'none') {
+      const entry = data.mine.find((candidate) => item === `mine:${candidate.projectId}:${candidate.name}`), asked = entry === undefined ? undefined : wanted(entry);
+      if (entry !== undefined && asked !== undefined) flows.open(does === 'mine' ? { kind: 'mine', entry } : { kind: 'none', entry, to: asked.askedBy?.name ?? 'your Leads' });
+      return true;
+    }
+    if (!does.startsWith('answer:')) return false;
+    const told = data.told.find((entry) => item === itemId('ask', entry.projectId, entry.name) && does === `answer:${entry.person.principalId}`);
+    if (told !== undefined) flows.open({ kind: 'answer', told });
+    return true;
+  }, !data.loading);
   const mine = data.mine.filter((entry) => entry.value !== null && here(entry) && [entry.name, entry.description, nameOf(entry.projectId)].join(' ').toLowerCase().includes(words));
 
   const actions = <AddButton access={access} projects={projects} team={whose === 'team'} onOpen={flows.open} />;
@@ -100,16 +104,6 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
     description={own && !access.team ? 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.' : heading.description}
     panel={at && shared ? <ItemPanel key={at.id} item={at} items={data.items} access={access} projects={projects} picked={project} roles={data.roles} flows={flows} line={line} onClose={close} /> : null}>
     {data.failures.length ? <div className="mb-4 flex flex-col items-start gap-2">{data.failures.map((failure) => <FlowError key={failure}>{failure}</FlowError>)}<Button variant="tertiary" size="compact" onClick={() => void data.refresh()}>Try again</Button></div> : null}
-    {needs + elsewhere > 0 ? <section aria-label="Needs you" className="mb-6 flex flex-col gap-4 rounded-xl bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] px-4 py-3.5 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]">
-      {needs ? <h2 className="text-body font-semibold text-foreground">Needs you · {needs}</h2> : null}
-      {toAdd.filter(({ entry }) => here(entry)).map(({ entry, asked }) => <AddMine key={`${entry.projectId}:${entry.name}`} entry={entry} asked={asked} project={nameOf(entry.projectId)} viewerId={access.viewerId} flows={flows} />)}
-      {told.filter(here).map((entry) => <Told key={`${entry.projectId}:${entry.name}:${entry.person.principalId}`} told={entry} project={nameOf(entry.projectId)} onAnswer={() => flows.open({ kind: 'answer', told: entry })} />)}
-      {elsewhere ? <p className="text-caption text-muted-foreground">{needs ? `${elsewhere} more` : `${elsewhere} ${elsewhere === 1 ? 'needs' : 'need'} you`} in other projects. <button type="button" className="underline underline-offset-2" onClick={() => pick(null)}>Show</button></p> : null}
-    </section> : null}
-    {waiting.length ? <div className="mb-6"><Section title={`Waiting for others · ${waiting.length}`}><Rows label="Waiting for others">{waiting.map(({ entry, asked }, index) => <Row key={`${entry.projectId}:${entry.name}`} index={index}
-      title={<>Your <span className="font-mono">{entry.name}</span></>} description={`${nameOf(entry.projectId)} · You told ${answerer(asked)} you have none · ${asked.told ? formatRelativeTime(new Date(asked.told.at)) : ''}`}>
-      <Button variant="tertiary" size="compact" aria-label={`Add your ${entry.name}`} onClick={() => flows.open({ kind: 'mine', entry })}>Add it…</Button>
-    </Row>)}</Rows></Section></div> : null}
     <ListBar>
       {whose === 'team' && items.length ? <ListTabs<Scope> label="Belongs to" tabs={(['all', 'team', 'project'] as const).map((id) => ({ id, label: SCOPE_LABEL[id], count: within(id).length }))} current={scope} onPick={setScope} /> : null}
       <ListFilter rows={count} value={filter} onChange={setFilter} label="Filter secrets and values" />
@@ -118,7 +112,7 @@ function Secrets({ whose, heading, projects, access }: { whose: 'yours' | 'team'
       {!own ? null : mine.length || shared ? <Section title={`Your secrets · ${mine.length}`} description={<>Used instead of a shared secret with the same name, only while you’re <Term of="driving">driving</Term>. Nobody else can use them.</>}>
         {mine.length ? <Rows label="Your secrets">{mine.map((entry, index) => <Mine key={`${entry.projectId}:${entry.name}`} index={index} entry={entry} project={nameOf(entry.projectId)} roles={data.roles} flows={flows} />)}</Rows>
           : <Note>{words ? 'None match.' : project === null ? 'You haven’t saved one.' : `You haven’t saved one for ${nameOf(project)}.`}</Note>}
-      </Section> : toAdd.length || waiting.length ? null : <EmptyState title="Nothing is waiting on you." description="When a project needs a secret from you, it appears here." />}
+      </Section> : missing ? null : <EmptyState title="Nothing is waiting on you." description="When a project needs a secret from you, it appears here." />}
       {!shared ? null : own ? items.length === 0 ? null : <Section title={`From your projects · ${shown.length}`} description={rightsText(access, projects)}>{list ?? nothing}</Section> : list ?? nothing}
       {off.length && project !== null ? <div><Button variant="ghost" size="compact" aria-expanded={showOff} onClick={() => setShowOff((now) => !now)}>{showOff ? 'Hide' : 'Show'} {off.length} not given to {nameOf(project)}</Button></div> : null}
     </div>}
@@ -169,42 +163,6 @@ function AddButton({ access, projects, team, onOpen }: { access: SecretAccess; p
     <DropdownTrigger render={<Button variant="primary" leadingIcon={glyph(Plus)} trailingIcon={glyph(ChevronDown)}>Add</Button>} />
     <DropdownContent className="w-[260px]" align="end" sideOffset={4}>{choices.map(({ label, flow }, index) => <MenuItem key={label} index={index} label={label} onSelect={() => onOpen(flow)} />)}</DropdownContent>
   </DropdownMenu>;
-}
-
-/** A value the viewer hasn't added: the field is right there. */
-function AddMine({ entry, asked, project, viewerId, flows }: Asked & { project: string; viewerId: string; flows: SecretFlows }) {
-  const [value, setValue] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const by = asked.askedBy?.principalId === viewerId ? 'you' : asked.askedBy?.name ?? 'a Lead';
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!value) { setError('Paste it here first.'); return; }
-    setSaving(true);
-    setError(await flows.addMine(entry, value));
-    setSaving(false);
-  };
-  return <form className="flex flex-col gap-1 text-caption text-foreground [overflow-wrap:anywhere]" aria-label={`Add your ${entry.name}`} onSubmit={(event) => void save(event)}>
-    <span className="text-body font-medium">Add your <span className="font-mono">{entry.name}</span></span>
-    <span className="text-muted-foreground">{project}</span>
-    {asked.told?.answer ? <span>{asked.told.answer.by} answered: “{asked.told.answer.text}”</span> : null}
-    <span>{entry.description}</span>
-    <span>Asked by {by} for {project}. Until you add it, your work there uses a shared {entry.name}, if there is one.</span>
-    <div className="flex flex-wrap items-start gap-2 py-1">
-      <RowField className="min-w-52 flex-1" type="password" label={`Your ${entry.name}`} placeholder="Paste it here" value={value} onChange={(next) => { setValue(next); setError(null); }} error={error} />
-      <Button variant="tertiary" type="submit" loading={saving} disabled={saving}>Save</Button>
-      {by === 'you' ? null : <Button variant="ghost" type="button" disabled={saving} onClick={() => flows.open({ kind: 'none', entry, to: answerer(asked) })}>I don’t have one: ask {answerer(asked)}…</Button>}
-    </div>
-    <span className="text-muted-foreground">Nobody can view it after you save it, including you. It is used only in <Term of="workspace">workspaces</Term> you’re <Term of="driving">driving</Term>.</span>
-  </form>;
-}
-/** Someone who told the viewer they have none. */
-function Told({ told, project, onAnswer }: { told: SecretAskTold; project: string; onAnswer(): void }) {
-  return <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-caption text-foreground [overflow-wrap:anywhere]">
-    <span className="flex min-w-52 flex-1 flex-col gap-1"><span className="text-body font-medium">{told.person.name} has no <span className="font-mono">{told.name}</span></span><span className="text-muted-foreground">{project}</span>
-      <span>{told.note ? `“${told.note}”` : 'They left no note.'} They wait to hear where to get one, or that they don’t need it.</span></span>
-    <Button variant="tertiary" aria-label={`Answer ${told.person.name} about ${told.name}…`} onClick={onAnswer}>Answer…</Button>
-  </div>;
 }
 
 /** One of the viewer's own, with the rule it follows. */

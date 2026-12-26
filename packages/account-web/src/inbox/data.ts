@@ -25,8 +25,14 @@ const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('st
 const NO_SCRIPT_ASKS: ScriptAsks = { asks: [], stuck: [], blocked: [] };
 const scriptAsksSource = liveState('inbox:script-asks', [accountLiveKey('needs-you')], signal => rpcClient.scripts.asks({}, { signal }));
 const noScriptAsksSource = liveState('inbox:no-script-asks', [], async () => ({ status: 'ok', value: NO_SCRIPT_ASKS }));
-const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
-const secretAsksSource = liveState('inbox:secret-asks', [accountLiveKey('needs-you')], signal => rpcClient.secrets.asks.waiting({}, { signal }));
+const NEEDS_YOU = 'inbox:needs-you';
+const needsYouSource = liveState(NEEDS_YOU, [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
+const NOTHING_WAITS: InboxSources['needsYou'] = { items: [], notices: [], settings: [], unread: [] };
+/** Reads again what needs the viewer, after they dealt with some of it here. */
+export function useRefreshNeedsYou(): () => Promise<void> {
+  const owner = useSynchronizationOwner();
+  return () => owner.channel(NEEDS_YOU, needsYouSource).refresh();
+}
 /** Whether the team's default inference profile or the viewer's own accounts have a provider signed in. A provider change
  * sends no live notice: the Settings pages that change one refresh this (`useRefreshProviderConnected`). */
 const PROVIDER_CONNECTED = 'inbox:provider-connected';
@@ -76,8 +82,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const rows = useMemo(() => workspaceStatuses.all(), [revision]);
   const directory = useAccountDirectorySnapshot().value ?? null;
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
-  const needsYou = useSynchronizedResource('inbox:needs-you', needsYouSource).value;
-  const secretAsks = useSynchronizedResource('inbox:secret-asks', secretAsksSource).value;
+  const needsYou = useSynchronizedResource(NEEDS_YOU, needsYouSource).value;
   // Read only while a script waits for the viewer.
   const scripts = needsYou?.items.some(item => item.kind === 'script') === true;
   const scriptAsks = useSynchronizedResource(scripts ? 'inbox:script-asks' : 'inbox:no-script-asks', scripts ? scriptAsksSource : noScriptAsksSource).value;
@@ -99,9 +104,9 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const managesStorage = viewer !== null && whyAccount(viewer.accountRole, 'account.resources') === null;
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
-    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
-    providerConnected: providerConnected ?? null, secretAsks: secretAsks ?? [], scriptAsks: scriptAsks ?? NO_SCRIPT_ASKS,
-  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected, secretAsks, scriptAsks]);
+    rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? NOTHING_WAITS, sponsors,
+    providerConnected: providerConnected ?? null, scriptAsks: scriptAsks ?? NO_SCRIPT_ASKS,
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected, scriptAsks]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

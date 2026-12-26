@@ -12,6 +12,7 @@ import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { rpcClient } from '../rpc-client.js';
 import { useViewer } from '../SynchronizationProvider.js';
+import { useNeedAction } from './needs.js';
 import { SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { ProfileMachines, profileOnMachine, type DecisionMachine } from './machine-profile-decisions.js';
@@ -60,6 +61,12 @@ export function MachineProfilesPage({ heading }: { heading: SettingsHeading }) {
     { id: 'ready', label: 'Ready on', width: 120, cell: (item) => item.ready === 1 ? '1 machine' : `${item.ready} machines`, by: (item) => -item.ready },
   ];
   const proposals = view ? [...view.proposals.filter(({ status }) => status === 'open'), ...view.proposals.filter(({ status }) => status !== 'open')] : [];
+  useNeedAction((does, item) => {
+    if (does !== 'proposal') return false;
+    const proposal = proposals.find(({ id, status }) => id === item && status === 'open');
+    if (proposal !== undefined) setFlow({ kind: 'proposal', proposal, current: view?.profiles.find(({ id }) => id === proposal.input.profileId) ?? null });
+    return true;
+  }, view !== null);
   const at = items.find(({ id }) => id === openId);
   const create = <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'edit', profile: null })}>New profile…</Button>;
   return <SettingsCanvas {...heading} line={line} actions={items.length ? create : undefined}

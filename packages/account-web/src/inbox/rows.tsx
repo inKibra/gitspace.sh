@@ -4,12 +4,12 @@
 // high with Undo for six seconds; its call goes when that ends (held.ts).
 import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { AskUserQuestions, Badge, badgeColors, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, InputField, InputGroup, Tooltip, type AskUserAnswer } from '@gitspace/ui';
-import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Hourglass03, Key01, MessageQuestionCircle, PauseCircle, Server01, TerminalSquare, Zap } from '@untitledui/icons';
+import { AlertCircle, ArrowUpRight, Bell01, Check, ClipboardCheck, Clock, Code02, Fingerprint01, Flag01, GitBranch01, Hourglass03, Key01, MessageQuestionCircle, PauseCircle, Server01, Settings02, TerminalSquare, Zap } from '@untitledui/icons';
 import { SPONSOR_DENY_REASON_MAX, sponsorUseLine } from '@gitspace/protocol/bots';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { glyph } from '../glyph.js';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import { itemId } from '../settings/secrets-data.js';
+import { NeedRow, needWhere } from '../settings/needs.js';
 import { useConfirmedChange } from '../settings/team-flows.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Summary, refusalOf } from '../settings/team-kit.js';
 import type { ScriptAsk } from '@gitspace/protocol/approved-scripts';
@@ -18,8 +18,7 @@ import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { GitSpaceMarkdown } from '../GitSpaceMarkdown.js';
 import { noticeTitle } from '../PeoplePage.js';
-import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, SETTINGS_ITEM_PARAM, SETTINGS_PART_PARAM, settingsOfProjectUrl, settingsUrl } from '../routes.js';
-import { profileDecisionUrl } from '../settings/machine-profile-decisions.js';
+import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, SETTINGS_PART_PARAM, settingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
@@ -257,8 +256,8 @@ function ScriptRow({ item, held, now, onOpen }: { item: Extract<AccountItem, { k
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
  * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
  * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), a bot's request to use its own
- * secret once (Deny, Approve with passkey), somebody who has none of a secret the viewer asked for (Answer: its panel in
- * Secrets & values), an object the storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
+ * secret once (Deny, Approve with passkey), what waits for the viewer in Settings (`NeedRow`, as its page shows it), an
+ * object the storage watchdog paused or flagged (Inspect, Pause, Resume, Dismiss). */
 function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
   const sources = useInboxSources();
   const name = names(sources);
@@ -279,6 +278,13 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
         <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Running again', about: automation.name, run: () => retryAutomationRun(item.projectId, automation.runId) })}>Run again</Button>
       </div>
     </Held></ColumnCard>;
+  }
+  if (item.kind === 'settings') {
+    const { need } = item;
+    return <ColumnCard tone={badgeColors.amber}><div className="flex min-w-0 items-start gap-2.5" data-account-row="settings">
+      <KindMark icon={Settings02} tone={badgeColors.amber} />
+      <NeedRow need={need} where={needWhere(need, sources.directory?.projects ?? [], true)} main="primary" />
+    </div></ColumnCard>;
   }
   if (item.kind === 'bot') {
     const { bot, since } = item.item;
@@ -315,37 +321,6 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
-  if (item.kind === 'machine-profile') {
-    const { proposal, since } = item.item;
-    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Server01} tone={badgeColors.blue} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{proposal.profileId === null ? `New machine profile ${proposal.name}` : `New version of ${proposal.name}`}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · machine profile proposal</span> · {proposal.by.name} proposed it{proposal.base === null ? '' : ` against version ${proposal.base}`}{proposal.note ? ` · ${proposal.note}` : ''}</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('machine-profiles'))}>Review</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
-  if (item.kind === 'profile-machine') {
-    const { profileMachine: ask, since } = item.item;
-    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Server01} tone={badgeColors.blue} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Approve {ask.name} on {ask.machine}?</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · your machine</span> · a workspace needs version {ask.n} of the {ask.name} profile on {ask.machine}; its checks and setup run there only once you approve this version</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="ghost" size="compact" onClick={() => navigateProductUrl(profileDecisionUrl(ask.machineId, ask.profileId, 'declined'))}>Decline</Button>
-        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(profileDecisionUrl(ask.machineId, ask.profileId, 'approved'))}>Approve on {ask.machine}</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
   if (item.kind === 'environment') {
     const { environment, since } = item.item;
     return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
@@ -363,23 +338,6 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
   }
   if (item.kind === 'script') return <ScriptRow item={item} held={held} now={now} onOpen={onOpen} />;
   if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
-  if (item.kind === 'secret-ask') {
-    const { person, name: secret, note, at } = item.told;
-    const answer = settingsOfProjectUrl('secrets', item.projectId);
-    answer.searchParams.set(SETTINGS_ITEM_PARAM, itemId('ask', item.projectId, secret));
-    return <ColumnCard tone={badgeColors.blue}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-account-row="secret-ask">
-        <KindMark icon={Key01} tone={badgeColors.blue} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{person.name} has no <span className="font-mono">{secret}</span></span><Waited since={at} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · secrets</span> · {note ? `“${note}” · ` : ''}waits to hear where to get one, or that they don’t need it</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(answer)}>Answer</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
   if (item.kind === 'script-prompt') {
     const { scriptPrompt: prompt, since } = item.item;
     const asks = prompt.kind === 'code' ? 'a code' : prompt.kind === 'password' ? 'a password' : prompt.kind === 'choice' ? 'a choice' : 'a finished sign-in';
@@ -394,21 +352,6 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
         <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, prompt.workspaceId)}>Open workspace</Button>
         <Button variant="primary" size="compact" onClick={() => window.location.assign(prompt.url)}>Answer</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
-  if (item.kind === 'slack-update') {
-    const { slackUpdate, since } = item.item;
-    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={AlertCircle} tone={badgeColors.amber} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Update GitSpace’s Slack app</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · Slack</span> · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks {slackUpdate.scopes.join(', ')}</span>
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => navigateProductUrl(settingsUrl('team-slack'))}>Open Slack settings</Button>
       </div>
     </Held></ColumnCard>;
   }

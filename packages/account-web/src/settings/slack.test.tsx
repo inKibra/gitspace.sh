@@ -158,14 +158,14 @@ it('marks a channel GitSpace reads, lists only the picked project’s, and asks 
   expect(channels()).toEqual(['#ledger-dev']);
 });
 
-it('shows an install from an older manifest what it lacks, copies the new manifest and reinstalls', async () => {
+it('shows an install from an older manifest what it lacks, copies the new manifest and reinstalls, from its row in Needs you', async () => {
   rpc.install.mockResolvedValue(ok({ url: 'https://slack.com/oauth/v2/authorize?state=s2' }));
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  window.history.replaceState(null, '', '/settings?page=team-slack&do=update');
   await open({ ...installed, app: { ...app, installation: { ...installation, update: { scopes: ['channels:history', 'im:history'], events: ['message.im', 'message.mpim'] } } } });
-  expect(document.body.querySelector('[data-slack-update]')?.textContent).toContain('answers only mentions, in fixed sentences, and no direct messages');
+  expect(window.location.search).toBe('?page=team-slack');
   expect(document.body.textContent).toContain('Update it to use everything below');
-  await click(button('Reinstall…'));
   expect(document.body.querySelector('[data-flow="slack-update"]')?.textContent).toContain('Adds channels:history, im:history');
   await click(button('Copy manifest'));
   expect(writeText).toHaveBeenCalledWith(empty.manifest);
@@ -173,9 +173,10 @@ it('shows an install from an older manifest what it lacks, copies the new manife
   expect(rpc.assign).toHaveBeenCalledWith('https://slack.com/oauth/v2/authorize?state=s2');
 });
 
-it('asks for no update of an install that has every permission', async () => {
+it('asks for no update of an install that has every permission, even when its address does', async () => {
+  window.history.replaceState(null, '', '/settings?page=team-slack&do=update');
   await open(installed);
-  expect(document.body.querySelector('[data-slack-update]')).toBeNull();
+  expect(document.body.querySelector('[data-flow]')).toBeNull();
   expect(document.body.textContent).toContain('installed by Maya Park');
 });
 
@@ -185,8 +186,8 @@ it('turns Slack’s assistant panel on, says it needs the update, and undoes it'
   await open(installed);
   await click(document.body.querySelector('[role="switch"]'));
   expect(rpc.setAssistantView).toHaveBeenCalledWith({ enabled: true });
-  expect(document.body.querySelector('[data-slack-update]')?.textContent).toContain('Slack’s assistant panel is off until you do.');
+  expect(document.body.textContent).toContain('Update it to use everything below');
   await click(button('Undo'));
   expect(rpc.setAssistantView).toHaveBeenLastCalledWith({ enabled: false });
-  expect(document.body.querySelector('[data-slack-update]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Update it to use everything below');
 });

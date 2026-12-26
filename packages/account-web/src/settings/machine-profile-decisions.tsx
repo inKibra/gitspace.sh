@@ -11,9 +11,9 @@ import {
   type MachineProfile, type MachineProfileDecision, type MachineProfileReadiness, type MachineProfilesView, type ProfileApprovalState, type ProfileDecider, type ProfileMachine,
 } from '@gitspace/protocol-environment';
 import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
-import { SETTINGS_ITEM_PARAM, settingsUrl } from '../routes.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { PanelSection } from './list.js';
+import { useNeedAction } from './needs.js';
 import { PasskeyDialog } from './passkey-dialog.js';
 import { VersionContent } from './profile-flows.js';
 import { ActionDialog, Field, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
@@ -28,15 +28,6 @@ export function readinessText(readiness: MachineProfileReadiness | undefined): s
   if (readiness.state === 'ready') return 'Ready';
   if (readiness.state === 'running') return 'Checking…';
   return `Missing ${readiness.missing.join(', ')}`;
-}
-
-/** The panel of the viewer's own `machineId` on You › Machines, opening their decision on `profileId` there (a
- * `profile-machine` Needs-you row's link). */
-export function profileDecisionUrl(machineId: string, profileId: string, decision: Decision): URL {
-  const url = settingsUrl('my-machines');
-  url.searchParams.set(SETTINGS_ITEM_PARAM, machineId);
-  url.hash = new URLSearchParams({ machine: machineId, profile: profileId, decision }).toString();
-  return url;
 }
 
 /** Where `profile`'s current version stands on `machine` (`profileStateOn`), and the machine's latest decision on it. */
@@ -70,13 +61,14 @@ function DecisionButtons({ view, machine, profile, viewer, onDecide }: { view: M
   </>;
 }
 
-/** One profile on one machine: its state, why, and the viewer's decisions. `opens`: the decision to open at once, from a
- * Needs-you row's link. */
+/** One profile on one machine: its state, why, and the viewer's decisions. `opens`: the decision to open, each time
+ * another one is given: a Needs-you row asked for it. */
 export function ProfileOnMachine({ view, machine, profile, viewer, nameOf, onSaved, opens = null }: {
-  view: MachineProfilesView; machine: DecisionMachine; profile: MachineProfile; viewer: ProfileDecider | null; nameOf(principalId: string): string; onSaved(view: MachineProfilesView): void; opens?: Decision | null;
+  view: MachineProfilesView; machine: DecisionMachine; profile: MachineProfile; viewer: ProfileDecider | null; nameOf(principalId: string): string; onSaved(view: MachineProfilesView): void; opens?: { decision: Decision } | null;
 }) {
   const { state, decision } = profileOnMachine(view, machine, profile);
-  const [flow, setFlow] = useState<Decision | null>(opens);
+  const [flow, setFlow] = useState<Decision | null>(null);
+  useEffect(() => { if (opens !== null) setFlow(opens.decision); }, [opens]);
   return <span data-profile-state={`${machine.id}:${profile.id}`} data-state={state} className="inline-flex flex-wrap items-center gap-2 text-caption">
     <Pill tone={TONE[state]}>{LABEL[state]}</Pill>
     <span className="text-muted-foreground">{profileStateText(state, decision, machine, nameOf)}</span>
@@ -136,13 +128,6 @@ function ProfileDecisionDialog({ machine, profile, decision, onSaved, onClose }:
     }}><VersionContent version={version} /></PasskeyDialog>;
 }
 
-/** The decision a Needs-you row's link opens: `#machine=…&profile=…&decision=…` on You › Machines. */
-function linkedDecision(): { machine: string; profile: string; decision: Decision } | null {
-  const params = new URLSearchParams(window.location.hash.slice(1));
-  const [machine, profile, decision] = [params.get('machine'), params.get('profile'), params.get('decision')];
-  return machine && profile && (decision === 'approved' || decision === 'declined') ? { machine, profile, decision } : null;
-}
-
 /** The library's profiles with every machine's decisions, and the names of the people in them; `view` null until read. */
 function useProfiles(): { view: MachineProfilesView | null; setView(view: MachineProfilesView): void; nameOf(principalId: string): string; error: string | null } {
   const viewer = useViewer();
@@ -165,14 +150,20 @@ function useProfiles(): { view: MachineProfilesView | null; setView(view: Machin
 export function ProfilesOnMachine({ machine }: { machine: DecisionMachine }) {
   const viewer = useViewer();
   const { view, setView, nameOf, error } = useProfiles();
-  const [linked] = useState(linkedDecision);
+  const [asked, setAsked] = useState<{ profileId: string; decision: Decision } | null>(null);
+  useNeedAction((does, item) => {
+    const [decision, profileId] = does.startsWith('approve:') ? ['approved' as const, does.slice('approve:'.length)] : does.startsWith('decline:') ? ['declined' as const, does.slice('decline:'.length)] : [null, ''];
+    if (decision === null || item !== machine.id) return false;
+    setAsked({ profileId, decision });
+    return true;
+  }, view !== null);
   if (error) return <PanelSection title="Machine profiles"><FlowError>{error}</FlowError></PanelSection>;
   if (view === null || view.profiles.length === 0) return null;
   const approver = machine.owner === null ? null : nameOf(machine.owner);
   return <PanelSection title="Machine profiles">
     <ul className="flex flex-col gap-2.5">{view.profiles.map((profile) => <li key={profile.id} className="flex flex-col items-start gap-1">
       <span className="flex flex-wrap items-baseline gap-2">{profile.name}<span className="text-caption text-muted-foreground">{readinessText(view.readiness.find((entry) => entry.machineId === machine.id && entry.profileId === profile.id && entry.versionHash === profile.versions[0]?.hash))}</span></span>
-      <ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={setView} opens={linked?.machine === machine.id && linked.profile === profile.id ? linked.decision : null} />
+      <ProfileOnMachine view={view} machine={machine} profile={profile} viewer={viewer} nameOf={nameOf} onSaved={setView} opens={asked?.profileId === profile.id ? asked : null} />
     </li>)}</ul>
     <Hint>What a machine needs for a kind of work. {approver === null ? 'A team machine runs the version approved for the team.' : approver === 'you' ? 'You approve each version before it runs here.' : `${approver} approves each version before it runs here.`}</Hint>
   </PanelSection>;

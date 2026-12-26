@@ -1,16 +1,17 @@
 // Team › Slack: the team's Slack app, for Owners and Admins. Its channels come first, each with the projects and kinds of
-// updates it gets, and then the app itself. An app made from an older manifest is brought up to date here. Slack's
-// install comes back to this page with `?slack=installed`, or `error` and a `message`. The model that answers people is
-// chosen on Team › Inference.
+// updates it gets, and then the app itself. An app made from an older manifest is brought up to date from its row in
+// Needs you, which heads the page. Slack's install comes back to this page with `?slack=installed`, or `error` and a
+// `message`. The model that answers people is chosen on Team › Inference.
 import { Button, Switch } from '@gitspace/ui';
 import { Plus } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
-import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_POST_LABEL, type SlackState } from '@gitspace/protocol/slack';
+import { SLACK_ASSISTANT_VIEW_SCOPES, SLACK_POST_LABEL, type SlackState } from '@gitspace/protocol/slack';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { navigateProductUrl, SETTINGS_PART_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
+import { useNeedAction } from './needs.js';
 import { dateText, Fold, makeChange, valueOf } from './page-parts.js';
 import type { SettingsPageProps } from './props.js';
 import { CopyManifest, READING_KINDS, SlackDialog, type SlackFlow } from './slack-flows.js';
@@ -67,6 +68,7 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
   const app = state?.app ?? null;
   const installation = app?.installation ?? null;
   const dialog = flow && state ? <SlackDialog key={flow.kind} flow={flow} state={state} projects={projects} line={{ said, failed }} onState={setState} onClose={() => setFlow(null)} /> : null;
+  useNeedAction((does) => { if (does !== 'update') return false; setFlow({ kind: 'update' }); return true; }, installation?.update != null);
   if (state === null || app === null || installation === null) return <SettingsCanvas {...heading} line={line}>
     {problem ? <FlowError>{problem}</FlowError> : state === null ? <EmptyState title="Loading Slack…" />
       : app === null ? <EmptyState title="Slack isn’t set up yet." description="Create the app in Slack from GitSpace’s manifest, paste back its credentials, then install it." action={<Button variant="primary" onClick={() => setFlow({ kind: 'setup', step: 0 })}>Set up…</Button>} />
@@ -77,8 +79,6 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
   const projectName = (id: string) => projects.find((entry) => entry.id === id)?.name ?? 'a project you can’t see';
   const listed = project === null ? state.channels : state.channels.filter((channel) => channel.projectIds.includes(project));
   const shown = all || listed.length <= CHANNELS_SHOWN ? listed : listed.slice(0, CHANNELS_SHOWN);
-  // An app from before the assistant answers only mentions; one that lacks its panel's permission only lacks the panel.
-  const lacksAnswers = update !== null && SLACK_ASSISTANT_SCOPES.some((scope) => update.scopes.includes(scope));
   const lacksPanel = update !== null && SLACK_ASSISTANT_VIEW_SCOPES.some((scope) => update.scopes.includes(scope));
   const setPanel = async (enabled: boolean) => { setState(await valueOf(rpcClient.slack.assistantView.set({ enabled }))); };
   const togglePanel = async () => {
@@ -90,9 +90,6 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
   const add = <Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => setFlow({ kind: 'channel', channel: null })}>Add channel…</Button>;
   return <SettingsCanvas {...heading} picker={picker} line={line} actions={add}>
     <div className="flex flex-col gap-8">
-      {update ? <div data-slack-update=""><Callout warn title="Reinstall the Slack app." actions={<Button variant="primary" size="compact" onClick={() => setFlow({ kind: 'update' })}>Reinstall…</Button>}>
-        <span>{lacksAnswers ? 'It was made from an older manifest. Until you do, it answers only mentions, in fixed sentences, and no direct messages.' : 'Slack’s assistant panel is off until you do. Everything else works.'}</span>
-      </Callout></div> : null}
       <Section title={`Channels · ${listed.length}`} description="Each channel gets the updates you pick. In channels marked “reads”, GitSpace also reads messages.">
         {listed.length ? <Rows label="Channels">{shown.map((channel, index) => <Row key={channel.channelId} index={index}
           title={<span data-slack-channel={channel.name} className="font-mono">#{channel.name}</span>}

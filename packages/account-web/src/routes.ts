@@ -38,11 +38,12 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   settings: '/settings',
 };
 
-/** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
- * also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
+/** Settings' pages, in the order its nav lists them: what waits for the viewer, the viewer's own (`my-*` the personal
+ * half of a resource the team also has), then the team's. `/settings?page=<id>` opens one. */
+export const SETTINGS_PAGE_IDS = ['needs', 'profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
+  needs: 'Needs you',
   profile: 'Profile',
   agent: 'Agent preferences',
   'my-inference': 'Inference',
@@ -85,18 +86,20 @@ export const SETTINGS_PART_PARAM = 'part';
 export const SETTINGS_ITEM_PARAM = 'item';
 /** The tab a page with tabs shows. */
 export const SETTINGS_TAB_PARAM = 'tab';
+/** What the page opens for its item: the word of a Needs you row's button. It never changes anything by itself. */
+export const SETTINGS_DO_PARAM = 'do';
 /** People & roles opens Create bot with this name (`newBotUrl`). */
 export const NEW_BOT_PARAM = 'new-bot';
 /** `?whose=yours` named the Yours side of a team page's old Team | Yours toggle; it opens that page's You page, and
  * `?whose=team` the team page. */
 const LEGACY_SCOPE_PARAM = 'whose';
 const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { people: 'my-people', inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
-/** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. People & roles:
- * `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`. Slack:
- * `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its callbacks' outcome. Profile:
+/** What a Settings page reads from its own URL; each leaves with its page. Any page: `part`, `item` and `do`. People &
+ * roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`, `resume`, `manage` and `setup`.
+ * Slack: `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its callbacks' outcome. Profile:
  * `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. Project Environment: `revision`, whose diff
  * it opens with. An old `whose`, and Inference's old `profile` and `tab`. */
-const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', SETTINGS_TAB_PARAM, NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
+const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_DO_PARAM, 'profile', SETTINGS_TAB_PARAM, NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** The tabs a profile had on Inference before it was one page, each with the part it became. */

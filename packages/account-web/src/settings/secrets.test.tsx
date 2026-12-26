@@ -160,55 +160,43 @@ it('names who still owes a value to a Lead, and never to an Engineer', async () 
   expect(rpc.people).not.toHaveBeenCalled();
 });
 
-it('sends “I don’t have one” to who asked, with the note, and moves it to Waiting for others', async () => {
+it('sends “I don’t have one” to who asked, with the note', async () => {
   cloud.mine = [{ projectId: 'riverbend', name: 'NPM_TOKEN', description: 'Your npm token', value: null, bound: askRule, narrowed: null }];
   cloud.asked = [{ projectId: 'riverbend', name: 'NPM_TOKEN', askedBy: { principalId: 'theo', name: 'Theo' }, wanted: true, told: null }];
-  rpc.decline.mockImplementation(async ({ note }: { note: string }) => { cloud.asked = cloud.asked.map((entry) => ({ ...entry, told: { at: stamp, note, answer: null } })); return ok({}); });
-  await show(mina, 'yours');
-  expect(region('Needs you')?.textContent).toContain('Asked by Theo for Riverbend Bakery');
-  await click('I don’t have one: ask Theo…');
+  rpc.decline.mockResolvedValue(ok({}));
+  await show(mina, 'yours', '&item=mine:riverbend:NPM_TOKEN&do=none');
+  expect(rpc.decline).not.toHaveBeenCalled();
   await type('I have no npm account.');
   await click('Tell Theo');
   expect(rpc.decline).toHaveBeenCalledWith({ projectId: 'riverbend', name: 'NPM_TOKEN', note: 'I have no npm account.' });
-  expect(region('Needs you')).toBeNull();
-  expect(region('Waiting for others')?.textContent).toContain('You told Theo you have none');
-
-  // The answer brings it back, with what was said and the field.
-  cloud.asked = cloud.asked.map((entry) => ({ ...entry, told: { at: stamp, note: '', answer: { text: 'Ask Sam to add you to the npm team', by: 'Theo', at: stamp } } }));
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await show(mina, 'yours');
-  expect(region('Needs you')?.textContent).toContain('Theo answered: “Ask Sam to add you to the npm team”');
 });
 
-it('saves the viewer’s own value from the page, and never shows it again', async () => {
+it('adds the viewer’s own value from its row in Needs you, and never shows it again', async () => {
   cloud.mine = [{ projectId: 'riverbend', name: 'NPM_TOKEN', description: 'Your npm token', value: null, bound: askRule, narrowed: null }];
   cloud.asked = [{ projectId: 'riverbend', name: 'NPM_TOKEN', askedBy: null, wanted: true, told: null }];
   rpc.setMine.mockImplementation(async () => { cloud.mine = cloud.mine.map((entry) => ({ ...entry, value: { revision: 1, updatedAt: stamp } })); return ok({}); });
-  await show(mina, 'yours');
-  expect(region('Needs you')?.querySelector('input')?.type).toBe('password');
-  await press(button('Save', region('Needs you') ?? undefined));
-  expect(region('Needs you')?.textContent).toContain('Paste it here first.');
-  await type('made-up-npm-value', region('Needs you'));
-  await press(button('Save', region('Needs you') ?? undefined));
+  await show(mina, 'yours', '&item=mine:riverbend:NPM_TOKEN&do=mine');
+  expect(dialog()?.querySelector('input')?.type).toBe('password');
+  await type('made-up-npm-value');
+  await click('Save');
   expect(rpc.setMine).toHaveBeenCalledWith({ projectId: 'riverbend', name: 'NPM_TOKEN', value: 'made-up-npm-value' });
-  expect(region('Needs you')).toBeNull();
   expect(region('Your secrets')?.textContent).toContain('NPM_TOKEN');
   expect(document.body.innerHTML).not.toContain('made-up-npm-value');
 });
 
 it('lets whoever asked say where to get one, or that the person needs none', async () => {
   cloud.told = [{ projectId: 'riverbend', name: 'NPM_TOKEN', description: 'Your npm token', person: { principalId: 'mina', name: 'Mina' }, note: 'I have no npm account', at: stamp }];
-  await show(theo, 'yours');
-  expect(region('Needs you')?.textContent).toContain('Mina has no NPM_TOKEN');
-  await click('Answer Mina about NPM_TOKEN…');
+  const asked = '&item=ask:riverbend:NPM_TOKEN&do=answer:mina';
+  await show(theo, 'yours', asked);
   await click('Answer Mina');
   expect(dialog()?.textContent).toContain('Say where to get one.');
   expect(rpc.answer).not.toHaveBeenCalled();
   await type('Ask Sam to add you to the npm team');
   await click('Answer Mina');
   expect(rpc.answer).toHaveBeenLastCalledWith({ projectId: 'riverbend', name: 'NPM_TOKEN', principalId: 'mina', answer: { kind: 'where', text: 'Ask Sam to add you to the npm team' } });
-  await click('Answer Mina about NPM_TOKEN…');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  await show(theo, 'yours', asked);
   await press([...document.body.querySelectorAll<HTMLElement>('[data-choice="excused"]')][0]);
   await click('Answer Mina');
   expect(rpc.answer).toHaveBeenLastCalledWith({ projectId: 'riverbend', name: 'NPM_TOKEN', principalId: 'mina', answer: { kind: 'excused' } });

@@ -25,6 +25,7 @@ import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsH
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { machineKind, shortImage, useMachineFlows, type MachineCalls, type MachineFlows, type NamedRun } from './machine-flows.js';
 import { ProfilesOnMachine } from './machine-profile-decisions.js';
+import { useNeedAction } from './needs.js';
 import { ScopeBadge } from './scope.js';
 import { Callout, FlowError, Hint, Note, refusalOf, Row, Rows, Summary } from './team-kit.js';
 
@@ -126,6 +127,11 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
     url.searchParams.set(SETTINGS_ITEM_PARAM, machineId);
     navigateProductUrl(url);
   } });
+  useNeedAction((does, item) => {
+    if (item === null || (does !== 'continue' && does !== 'back' && does !== 'other')) return false;
+    flows.open({ kind: does, machineId: item });
+    return true;
+  }, machines.length > 0 && cloudImages.length > 0);
 
   const items = machines.filter((machine) => whose === 'team' || (machine.owner === undefined ? !manager : machine.owner === viewerId)).map((machine): MachineItem => {
     const update = machineUpdate(deployment, machine.id);

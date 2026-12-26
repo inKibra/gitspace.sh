@@ -198,8 +198,6 @@ function LimitDialog({ entry, project, act, onClose }: { entry: PersonalSecret; 
 
 export interface SecretFlows {
   open(flow: SecretFlow): void;
-  /** Saves the viewer's own value from the page itself; answers its refusal. */
-  addMine(entry: PersonalSecret, value: string): Promise<string | null>;
   /** Puts the viewer's own secret back under the project's rule. */
   unlimit(entry: PersonalSecret): void;
   setPlace(item: SecretItem, projectId: string, place: Place): void;
@@ -382,7 +380,7 @@ export function useSecretFlows({ items, roles, access, projects, picked, said, f
   const limit = (entry: PersonalSecret, rule: PersonalSecret['narrowed']) => valueOf(rpcClient.secrets.personal.rule.set({ projectId: entry.projectId, name: entry.name, rule: rule === null ? null : SecretRuleSchema.parse(rule) }));
   const saveMine = (entry: PersonalSecret, value: string) => run(keyOf(entry), `Save your ${entry.name}`, () => valueOf(rpcClient.secrets.personal.set({ projectId: entry.projectId, name: entry.name, value })), `Your ${entry.name} is ${entry.value === null ? 'saved' : 'replaced'}.`);
   return {
-    open: setFlow, addMine: saveMine, busy: (id) => pending.has(id), dialogs: dialog(),
+    open: setFlow, busy: (id) => pending.has(id), dialogs: dialog(),
     unlimit: (entry) => void run(keyOf(entry), `Use ${nameOf(entry.projectId)}’s rule`, () => limit(entry, null), `Your ${entry.name} follows ${nameOf(entry.projectId)}’s rule.`, () => limit(entry, entry.narrowed)),
     setPlace: (item, projectId, place) => void run(item.id, `Set where ${item.name} is on`, () => grant(item.name, projectId, place), placeSaid(item.name, nameOf(projectId), place), () => grant(item.name, projectId, item.on.get(projectId) ?? 'off')),
     turnOff: (item) => {
