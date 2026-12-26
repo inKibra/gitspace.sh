@@ -39,6 +39,8 @@ export type MachineReport = { platform: string | null; features: string[] };
 /** The builder name of a launch the account runs itself (Back to default, a published release): no machine builds it. */
 export const ACCOUNT_LAUNCHER = 'account';
 const ALL_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
+/** How long a machine's read of the status waits for the platform to say that the version answering it runs. */
+const OWN_LAUNCH_WAIT_MS = 10_000;
 
 export const launchReleaseInputSchema = z.object({
   sha: z.string().min(1).max(160),
@@ -121,6 +123,9 @@ function migrateReleaseSources(storage: DurableObjectStorage): void {
 }
 
 export class TenantReleasesDO extends BudgetedDurableObject {
+  /** Ends once the launch of this very version, if one waits, is recorded (`certifyOwnLaunch`). */
+  private readonly ownLaunch: Promise<void>;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`
@@ -178,7 +183,8 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       }
     }
     migrateReleaseSources(ctx.storage);
-    ctx.waitUntil(this.certifyOwnLaunch(WORKER_VERSION ?? null).catch((error: unknown) => console.error(JSON.stringify({ event: 'own_launch_unconfirmed', message: error instanceof Error ? error.message : String(error) }))));
+    this.ownLaunch = this.certifyOwnLaunch(WORKER_VERSION ?? null).catch((error: unknown) => console.error(JSON.stringify({ event: 'own_launch_unconfirmed', message: error instanceof Error ? error.message : String(error) })));
+    ctx.waitUntil(this.ownLaunch);
     this.announceVersion(WORKER_VERSION ?? null);
   }
 
@@ -655,6 +661,8 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     for (const machine of fleet) {
       if (machine.desiredState !== 'removed') currentIds.add(machine.id);
     }
+    // A machine whose launch call this version's start cut off reads the outcome here, once (`launchRelease`).
+    if (requestingMachineId !== undefined && this.workerLaunch()?.sha === (WORKER_VERSION ?? null)) await Promise.race([this.ownLaunch, scheduler.wait(OWN_LAUNCH_WAIT_MS)]);
     // The platform records a Worker as active once it answered with its version. A swap that replaced this object, or
     // whose answer was lost, is known only from there.
     if (platformWorker.sha !== null) this.workerRuns(platformWorker.sha, cutover);

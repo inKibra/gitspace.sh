@@ -629,6 +629,25 @@ describe('tenant releases', () => {
     expect(live.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
   });
 
+  it('a machine that reads the status as the version it launched starts is answered once the platform says that version runs', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    await releases.stage(stageInput(RUNNING), 'machine-a');
+    await releases.launch({ sha: RUNNING, targets: ['worker', 'machine'] });
+    // The platform's probe has not ended when the version starts; it has by the second time it is asked.
+    let asked = 0;
+    network.use(http.get(`${env.PLATFORM_URL}/__platform/tenants/${env.TENANT_ID}/state`, () => HttpResponse.json({ control: { status: 'active' }, deployment: { active: ++asked > 1 ? RUNNING : 'former' } })));
+    // The wait between two questions passes at once; the bound on the machine's wait never does.
+    const waits = vi.spyOn(scheduler, 'wait').mockImplementation(delay => delay === 10_000 ? new Promise(() => {}) : Promise.resolve());
+    onTestFinished(() => { waits.mockRestore(); });
+    await runInDurableObject(releases, async (_instance, state) => {
+      const started = new TenantReleasesDO(state, env);
+      const read = await started.status(userId, { sha: 'former', version: null, startupTimeMs: null }, 'machine-a');
+      expect(read).toMatchObject({ desired: { worker: RUNNING, machine: RUNNING } });
+      expect(read.releases[0]).toMatchObject({ status: { worker: 'applied' }, error: null });
+    });
+  });
+
   it('a refused relaunch of the Worker that already runs leaves the computers, though the platform keeps running it', async () => {
     const { userId } = await tenant();
     const releases = env.TENANT_RELEASES.getByName(userId);
