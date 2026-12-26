@@ -84,7 +84,7 @@ export async function handleInboundEmail(
   const rawBytes = new Uint8Array(await new Response(message.raw).arrayBuffer());
   const parsed = parseMimeEmail(rawBytes, { from: message.from, to: message.to });
   const authHeader = parsed.authenticationResults;
-  const auth = parseAuthenticationResults(authHeader, parsed.fromEmail || message.from, message.from);
+  const auth = parseAuthenticationResults(authHeader, parsed.fromEmail || message.from);
 
   const registry = accountObject(env.MAILBOX_REGISTRY, env.ACCOUNT_ID);
   const resolution = await acrossRelease(async () => await registry.resolveInbound({
