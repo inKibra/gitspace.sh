@@ -146,7 +146,8 @@ export const mcpConnectionDraftSchema = z.object({
     } else if (!absoluteCommandSchema.safeParse(command).success) {
       context.addIssue({ code: 'custom', path: ['transport', 'command'], message: 'stdio command must be bunx, npx, or an absolute executable path' });
     }
-  } else {
+  } else if (URL.canParse(draft.transport.url)) {
+    // One that isn't an address at all is the transport's own issue.
     const url = new URL(draft.transport.url);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       context.addIssue({ code: 'custom', path: ['transport', 'url'], message: 'HTTP and SSE MCP URLs must use http or https' });

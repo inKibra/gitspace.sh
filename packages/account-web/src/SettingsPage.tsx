@@ -1,6 +1,6 @@
 import { installDomains } from './install-domains.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type ComposioSetupRpcView, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
+import { INSTALL_UPGRADES_SENTENCE, type AvailableModel, type DeploymentStatusView, type DeviceCapability, type DeviceView, type RuntimeSettingValue, type UserSettings } from '@gitspace/protocol';
 import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, MIN_CONTEXT_LIMIT, MODEL_ROLE_LABELS, SEARCH_MODEL_PROVIDERS, SERVICE_OFF, contextLimitsSchema, defaultServiceSelector, inferenceSettingSection, parseModelRoleSelector, unofferedServiceReason, type AiServices } from '@gitspace/protocol/inference';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import type { CloudImageChoice, CloudImageSelection, CloudImageState } from '@gitspace/protocol/cloud-image';
@@ -130,9 +130,6 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onRevokeDevice: (deviceId: string) => Promise<void>;
   /** Revoke this browser's own device and return to the enrollment screen. */
   onSignOut: () => Promise<void>;
-  composioSetup: ComposioSetupRpcView | null;
-  onPutComposioSetup: (apiKey: string) => Promise<void>;
-  onDeleteComposioSetup: () => Promise<void>;
   /** Projects this account can scope an MCP client to. */
   projects: ReadonlyArray<{ id: string; name: string }>;
   onComplete: (settings: UserSettings) => Promise<void>;
@@ -489,48 +486,6 @@ export function ClientPermissions({ projects, projectId, setProjectId, capabilit
       <Select value={ttl} onValueChange={(value) => { if (value) setTtl(value); }}><SelectTrigger aria-label="Expires" id={`${id}-ttl`} />{selectOptions(ttls)}</Select>
     </SettingRow>
   </SettingRows>;
-}
-
-function ComposioSetupDialog({ open, onOpenChange, setup, onPut, onDelete }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  setup: ComposioSetupRpcView | null;
-  onPut: (apiKey: string) => Promise<void>;
-  onDelete: () => Promise<void>;
-}) {
-  const [apiKey, setApiKey] = useState('');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setPending(true);
-    setError(null);
-    try {
-      await onPut(apiKey);
-      setApiKey('');
-      onOpenChange(false);
-    } catch (failure) {
-      setError(rpcErrorMessage(failure, 'Save integration API key'));
-    } finally {
-      setPending(false);
-    }
-  };
-  return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle>{setup?.source === 'account' ? 'Replace Composio API key' : 'Set up Composio'}</DialogTitle>
-        <DialogDescription>Paste an API key from your Composio dashboard. GitSpace validates it, encrypts it in the team’s vault, and never shows it again.</DialogDescription>
-      </DialogHeader>
-      <form id="composio-setup-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <InputGroup className="w-full"><InputField index={0} label="Composio API key" type="password" autoComplete="off" value={apiKey} onChange={setApiKey} placeholder="Enter API key" autoFocus required /></InputGroup>
-        {error ? <p role="alert" className="pt-2 text-caption text-destructive">{error}</p> : null}
-      </form>
-      <DialogFooter>
-        {setup?.source === 'account' ? <Button variant="ghost" type="button" disabled={pending} onClick={() => { if (window.confirm('Remove your Composio API key? Connected plugins will stop working unless a platform key is available.')) settle(onDelete().then(() => onOpenChange(false))); }}>Remove</Button> : null}
-        <Button variant="secondary" type="button" onClick={() => onOpenChange(false)}>Cancel</Button>
-        <Button variant="primary" type="submit" form="composio-setup-form" loading={pending} disabled={apiKey.trim().length < 16}>Save API key</Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
 }
 
 /** A device's scope as Settings names it: `user` is the whole team; a project or workspace scope shows as stored. */
@@ -910,20 +865,6 @@ export function PasskeySettings({ devices }: Pick<SettingsPageProps, 'devices'>)
     {supported ? null : <p className="text-caption text-muted-foreground">This browser cannot create passkeys. Open GitSpace in a browser with passkey support to enroll one.</p>}
     {enrolling ? <EnrollPasskeyDialog activeCount={active} onClose={() => setEnrolling(false)} onEnrolled={refresh} /> : null}
     {revoking ? <RevokePasskeyDialog passkey={revoking} onClose={() => setRevoking(null)} onRevoked={refresh} /> : null}
-  </Group>;
-}
-
-/** Composio, the plugin provider: its account API key, set up from Plugins; `?setup=composio` opens its dialog. */
-export function ComposioSettings({ composioSetup, machineViewer, onPutComposioSetup, onDeleteComposioSetup }: Pick<SettingsPageProps, 'composioSetup' | 'machineViewer' | 'onPutComposioSetup' | 'onDeleteComposioSetup'>) {
-  const [composioOpen, setComposioOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('setup') === 'composio');
-  return <Group title="Plugin providers">
-    <SettingRows>
-      <SettingRow title="Composio" description={composioSetup?.source === 'account' ? <>Encrypted team credential · updated {composioSetup.updatedAt?.toLocaleString() ?? 'recently'}</> : composioSetup?.source === 'platform' ? 'Provided by this GitSpace deployment' : 'Connect hosted apps without copying OAuth credentials into workspaces.'}>
-        <Badge color={composioSetup?.configured ? 'green' : 'gray'}>{composioSetup?.configured ? 'Configured' : 'Not configured'}</Badge>
-        {machineViewer === null || whyAccount(machineViewer.accountRole, 'account.connections') === null ? <Button variant="secondary" size="compact" onClick={() => setComposioOpen(true)}>{composioSetup?.source === 'account' ? 'Replace key' : 'Set up'}</Button> : null}
-      </SettingRow>
-    </SettingRows>
-    <ComposioSetupDialog open={composioOpen} onOpenChange={setComposioOpen} setup={composioSetup} onPut={onPutComposioSetup} onDelete={onDeleteComposioSetup} />
   </Group>;
 }
 

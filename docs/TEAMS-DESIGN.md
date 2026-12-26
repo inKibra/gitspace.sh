@@ -227,7 +227,8 @@ Voice, the Advanced runtime settings and New work leave the wizard; they stay se
     access while every repository of the project is public. Whoever made a share may also end it. Someone who loses the
     permission, by a change of project role, team role or what the role allows, loses the shares that take it.
     GitHub access needs the team's GitHub App, through which visitors sign in.
-  - **Secrets and connections:** see; edit project secrets; edit project connections. Each is its own permission.
+  - **Secrets and connections:** see; edit project secrets; turn the team's plugins and skills on and off
+    (`connections.edit`). Each is its own permission.
   - **Automations:** propose; enable and pause.
   - **Chatter:** post; pin and rename topics; close topics.
   - **Manage members:** add and remove people in the project and set their project roles.
@@ -350,10 +351,17 @@ resources a turn uses.
 - **Connections:** any MCP sign-in method works at either level: OAuth with automatic client registration, an OAuth
   client metadata document, a client id and secret registered in advance (Slack's MCP server needs this), or static
   headers and API tokens. When both levels connect the same service, the person's connection wins while they hold.
-- **Skills:** the team's list (Settings › Skills, Team) is read by anyone and changed by Owners and Admins; it is on in
-  every workspace where a project turns a skill on, automations' turns included. A person's own list (Yours) starts
-  with every skill off; a skill they turn on is on in turns they start and in workspaces they hold, even where the
-  team's is off. A bot's turn uses the bot's own list as a person's does.
+  Turning a team connection on in a project takes `connections.edit` there; a person turns their own on in any project
+  they are in (`own_mcp_grants`), which reaches only their turns and the workspaces they hold and is told to nobody
+  else. Until they set it, their own follows the project's grant of the same id, as before they could. An app connects
+  with the kinds of tools chosen; Destructive starts off.
+- **Skills:** the team's list (Team › Skills) is read by anyone; Owners and Admins write, change and delete its skills
+  (`written_skills`) and set each one's default, and `connections.edit` turns one on or off in a project. A person's own
+  list (You › Skills) starts with every built-in skill off, and holds the ones they write; a skill on there is on in
+  turns they start and in workspaces they hold, even where the team's is off, and wins over the team's of the same name.
+  A bot's turn uses the bot's own list as a person's does. Agents are told a skill's name and description and read it at
+  `skill://<name>`. A skill's `offered` decides whether MCP clients are given it; a client limited to some projects gets
+  the offered ones that are on there.
 - **Browsers (paired Chrome):** a Chrome is the person's who paired it; an Owner or Admin may pair one as the team's
   (Plugins › Browsers, Mine / The team's, as Add machine asks). A person sees their own and the team's; Owners and
   Admins see every one, with its owner's name. Its owner alone confirms, names and notes it, approves it for projects

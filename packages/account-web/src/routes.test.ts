@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsAtMenu, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, ownPageUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsAtMenu, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -101,6 +101,14 @@ describe('Settings addresses', () => {
     expect(canonical('/plugins/?project=project-a&workspace=space-a')).toBe('/settings?page=plugins');
     expect(canonical('/skills')).toBe('/settings?page=skills');
     expect(canonical('/secrets')).toBe('/settings?page=secrets');
+  });
+
+  it('opens a project’s former Plugins page on Plugins with the project picked, its Browsers tab on Browsers, a Member’s on their own', () => {
+    expect(projectSettingsFromLocation(new URL('https://gitspace.test/settings?project=riverbend&page=plugins'))).toBeNull();
+    expect(canonical('/settings?project=riverbend&page=plugins')).toBe('/settings?page=plugins&for=riverbend');
+    expect(canonical('/settings?project=riverbend&page=plugins&tab=browsers')).toBe('/settings?page=browsers&for=riverbend');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=plugins&for=riverbend'))?.search).toBe('?page=my-plugins&for=riverbend');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=skills&item=recipe-style'))?.search).toBe('?page=my-skills&item=recipe-style');
   });
 
   it('opens the page an old Settings tab named, with GitHub’s callback outcome', () => {
@@ -219,7 +227,7 @@ describe('Project settings', () => {
     navigateProductUrl(projectSettingsUrl('project-b', 'secrets'));
     leaveProjectSettings('project-b');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-b');
-    window.history.replaceState(null, '', '/settings?project=project-c&page=plugins');
+    window.history.replaceState(null, '', '/settings?project=project-c&page=secrets');
     leaveProjectSettings('project-c');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-c');
   });

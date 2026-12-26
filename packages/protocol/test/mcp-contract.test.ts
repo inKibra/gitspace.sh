@@ -45,6 +45,11 @@ describe('MCP protocol records', () => {
     }).success).toBe(true);
   });
 
+  it('refuses what is no address at all as a wrong url', () => {
+    const parsed = mcpConnectionDraftSchema.safeParse({ id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://', headers: [] }, timeoutMs: 5_000 });
+    expect(parsed.error?.issues.map(({ path }) => path.join('.'))).toEqual(['transport.url']);
+  });
+
   it('accepts Composio only as an authority-created canonical connection', () => {
     const composio = {
       principalId: 'principal-a',

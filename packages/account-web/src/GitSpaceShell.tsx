@@ -47,7 +47,7 @@ import { InspectorLayout } from './inspector/inspector-shared.js';
 import { useInference } from './InferenceContext.js';
 import { AccountDirectoryContext } from './useAccountDirectory.js';
 import type { AppView } from './routes.js';
-import type { SkillView } from '@gitspace/protocol/skills-contract';
+import type { LibrarySkill } from '@gitspace/protocol/skills-contract';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { AskBlockView } from './chat/AskCards.js';
 import { OutsideJournalOpenContext } from './chat/EventCards.js';
@@ -245,7 +245,7 @@ export interface GitSpaceShellProps {
   /** Opens Settings on `page` (the Source pill opens `source`, repository access opens `github`). */
   onOpenSettings?: (page?: SettingsPageId) => void;
   onNavigateView?: (view: AppView) => void;
-  skills?: readonly SkillView[];
+  skills?: readonly LibrarySkill[];
   /** Opens the Inspector docked beside the conversation on first render. */
   defaultInspectorOpen?: boolean;
   /** `guideSection`: open the Review Guide at the section of this guide entity (`section:<id>`, `exhibit:<section id>:<path>`; a new `serial` opens it again). `driveFocus`: open the drive file a comment is on, scrolled to its anchor (a new `serial` opens it again). */
@@ -444,7 +444,7 @@ function AgentCanvas({ workspace, mainAgent, sessionControls, controlsError, onR
   pending: boolean;
   error?: string;
   providers?: readonly ProviderAuthView[];
-  skills?: readonly SkillView[];
+  skills?: readonly LibrarySkill[];
   access?: { card: ReactNode; notice: string };
   notes?: ReactNode;
   noteBar?: ReactNode;

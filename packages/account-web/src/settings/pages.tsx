@@ -6,10 +6,10 @@
 // own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import { Button, type IconComponent } from '@gitspace/ui';
 import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Key01, LayersThree01, Lock01, Mail01, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
-import type { ComponentType, ReactNode } from 'react';
+import { useEffect, type ComponentType, type ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
-import { SETTINGS_BOT_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, yourSettingsPage, type SettingsPageId } from '../routes.js';
+import { navigateProductUrl, ownPageUrl, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, SETTINGS_PROJECT_PARAM, yourSettingsPage, type SettingsPageId } from '../routes.js';
 import {
   DomainsSettings, GitHubSettings, McpAccessSettings, PasskeysAndDevicesSettings, RunSetupAgain, RuntimeSettingsEditor,
   RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
@@ -22,19 +22,21 @@ import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { MachinesSettings } from './machines.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
-import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, type SettingsHeading } from './frame.js';
+import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, useAddressParam, type SettingsHeading } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
 import { MySecretsSettings } from './my-secrets.js';
 import { useRefreshProviderConnected } from '../inbox/data.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { ProfilePage } from './profile.js';
+import { PluginsSettings } from './plugins.js';
 import { AccountMailPage } from './mail-contacts.js';
 import { useTeamTitle, useYouTitle } from './scope.js';
+import { SkillsSettings } from './skills.js';
 import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
 
 /** The pages the app renders with their own data, canvas and header (their group's title as its kicker). */
-export type SettingsSurfaceId = 'my-plugins' | 'my-browsers' | 'my-skills' | 'inference' | 'plugins' | 'browsers' | 'skills' | 'secrets';
+export type SettingsSurfaceId = 'my-browsers' | 'inference' | 'browsers' | 'secrets';
 
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
@@ -89,9 +91,9 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Page: () => <MyAgentPreferences />, Actions: NoActions },
   'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: <>Your own connections to AI providers. They pay only for work you start or are {DRIVING}, where the project’s profile allows them.</>, learnMore: '/teams#team-and-personal-resources', Page: () => <OwnInference />, Actions: NoActions },
-  'my-plugins': { group: 'you', icon: glyph(PuzzlePiece01), surface: 'my-plugins' },
+  'my-plugins': { group: 'you', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps your agents can use. If you and the team connect the same one, yours is used.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="yours" /> },
   'my-browsers': { group: 'you', icon: glyph(Monitor01), surface: 'my-browsers' },
-  'my-skills': { group: 'you', icon: glyph(BookOpen01), surface: 'my-skills' },
+  'my-skills': { group: 'you', noun: 'skills', icon: glyph(BookOpen01), description: <>Instructions your agents follow. Your own apply only to work you start or are {DRIVING}.</>, learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="yours" /> },
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Page: ({ projects }) => <MySecretsSettings projects={projects} />, Actions: NoActions },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
@@ -99,9 +101,9 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', Page: McpAccessSettings, Actions: SaveState },
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   inference: { group: 'team', icon: glyph(Stars01), surface: 'inference' },
-  plugins: { group: 'team', icon: glyph(PuzzlePiece01), surface: 'plugins' },
+  plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
-  skills: { group: 'team', icon: glyph(BookOpen01), surface: 'skills' },
+  skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },
   secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
   mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
   'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
@@ -122,6 +124,14 @@ export function SettingsPage({ page, bot: botId, atMenu, surfaces, onOpenPage, o
   const team = useTeamTitle();
   const entry = SETTINGS_PAGES[page];
   const viewer = useViewer();
+  // An address of a team page that names a project or a row, such as one from a project's former settings page or one
+  // somebody shared, opens a Member's own page of it.
+  const picked = useAddressParam(SETTINGS_PROJECT_PARAM), row = useAddressParam(SETTINGS_ITEM_PARAM);
+  const away = botId === null && viewer?.accountRole === 'member' && entry.group === 'team';
+  useEffect(() => {
+    const own = away ? ownPageUrl(new URL(window.location.href)) : null;
+    if (own !== null) navigateProductUrl(own, 'replace');
+  }, [away, page, picked, row]);
   const managed = useManagedBots(viewer?.accountRole ?? null);
   const bot = botId === null ? null : managed.bots?.find((candidate) => candidate.principalId === botId) ?? null;
   const botPage = botPageOf(page);

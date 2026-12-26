@@ -2,7 +2,7 @@
 // project picker at the top of its own nav, then the project's pages. Every page is one entry of PROJECT_SETTINGS_PAGES,
 // addressed as `/settings?project=<id>&page=<id>`; the picker keeps the page and changes the project.
 import { Select, SelectContent, SelectItem, SelectTrigger, type IconComponent } from '@gitspace/ui';
-import { GitBranch01, Lock01, Mail01, PuzzlePiece01, Stars01, Terminal, Users01, Zap } from '@untitledui/icons';
+import { GitBranch01, Lock01, Mail01, Stars01, Terminal, Users01, Zap } from '@untitledui/icons';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
 import type { CloudProjectOperation } from '@gitspace/protocol';
 import type { ReactNode } from 'react';
@@ -24,7 +24,6 @@ const PROJECT_SETTINGS_PAGES: Readonly<Record<ProjectSettingsPageId, { icon: Ico
   members: { icon: glyph(Users01), description: null },
   repositories: { icon: glyph(GitBranch01), description: 'The project\'s repositories: their addresses, base branch and origin, and how GitSpace reaches them.' },
   inference: { icon: glyph(Stars01), description: 'The inference profile every workspace in this project uses. Models, agents and credentials are under Settings › Inference.' },
-  plugins: { icon: glyph(PuzzlePiece01), description: null },
   secrets: { icon: glyph(Lock01), description: null },
   contacts: { icon: glyph(Mail01), description: null },
   environment: { icon: glyph(Terminal), description: null },

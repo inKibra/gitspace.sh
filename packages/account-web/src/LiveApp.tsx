@@ -1,11 +1,10 @@
 import { RuntimeIdentitySchema, type RuntimeAccountBrowserRelayStatus } from '@gitspace/protocol-runtime';
 import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from './LfsTransition.js';
-import { BrowsersSettings, useBrowserPlugins, type BrowserPluginsState } from './BrowserPlugins.js';
+import { BrowsersSettings, useBrowserPlugins } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import { DEFAULT_INFERENCE_PROFILE_ID, inferenceSettingMetadata } from '@gitspace/protocol/inference';
-import type { McpConnectionScope, ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
-import type { SkillListScope } from '@gitspace/protocol/skills-contract';
+import type { ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
 import type { CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import { rpcErrors, type PersonConnections, type PersonPresence, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
@@ -22,7 +21,7 @@ import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
 import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
-import { ComposioSettings, OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
+import { OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
 import { SettingsPage } from './settings/pages.js';
 import { useTeamTitle, useYouTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
@@ -57,9 +56,6 @@ import { ConfirmPage } from './ConfirmPage.js';
 import { CONFIRM_PAGE } from '@gitspace/protocol/confirmations';
 import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
-import { SkillsPage } from './SkillsPage.js';
-import { PluginsPage } from './PluginsPage.js';
-import { SlackAppSettings } from './settings/slack.js';
 import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove, type ProjectAction } from '@gitspace/protocol/teams';
 import { ProjectPermissionContext } from './project-permission.js';
 import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
@@ -871,10 +867,6 @@ function GitSpaceProduct() {
   const settingsDeploymentValue = useRetainedQueryValue(settingsDeploymentQuery, 'deployment');
   const settingsLaunch = useRuntimeLaunch(settingsDeploymentValue, settingsDeploymentQuery.refetch);
   const checkCanonicalSource = useResultMutation(rpcClient.deployment.checkCanonical);
-  const composioSetupQuery = useResultQuery(rpcClient.mcp.composio.setup.get, {});
-  const composioSetupValue = useRetainedQueryValue(composioSetupQuery, 'composio-setup');
-  const putComposioSetup = useResultMutation(rpcClient.mcp.composio.setup.put);
-  const deleteComposioSetup = useResultMutation(rpcClient.mcp.composio.setup.delete);
   // Settings → GitHub; the worker announces every App, installation and delivery change on this key.
   const githubQuery = useResultQuery(rpcClient.github.state, {}, { enabled: route === 'settings' });
   const githubValue = useRetainedQueryValue(githubQuery, 'github');
@@ -882,16 +874,6 @@ function GitSpaceProduct() {
   const startGitHubApp = useResultMutation(rpcClient.github.app.start);
   const startGitHubInstall = useResultMutation(rpcClient.github.install.start);
   const rotateGitHubKey = useResultMutation(rpcClient.github.app.rotateKey);
-  const saveComposioSetup = async (apiKey: string): Promise<void> => {
-    const result = await putComposioSetup.mutateAsync({ apiKey });
-    if (result.status === 'error') throw result.error;
-    await composioSetupQuery.refetch();
-  };
-  const removeComposioSetup = async (): Promise<void> => {
-    const result = await deleteComposioSetup.mutateAsync({});
-    if (result.status === 'error') throw result.error;
-    await composioSetupQuery.refetch();
-  };
   const revokeDeviceAndRefresh = async (deviceId: string): Promise<void> => {
     const result = await revokeDevice.mutateAsync({ deviceId });
     if (result.status === 'error') throw result.error;
@@ -1282,7 +1264,7 @@ function GitSpaceProduct() {
   const settingsOpen = !workspaceOpen && !!settingsValue && !!draft;
   const reads = [
     ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Team SSH key', gitIdentityQuery], ['Machines', machinesQuery],
-    ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery], ['Composio setup', composioSetupQuery], ['GitHub', githubQuery],
+    ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery], ['GitHub', githubQuery],
     ['Projects', productProjectsQuery], ['Models', modelsQuery],
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
@@ -1356,9 +1338,6 @@ function GitSpaceProduct() {
     onBrowserInvitationStatus: browserInvitationStatus,
     onCancelBrowserInvitation: cancelBrowserInvitation,
     onBrowserConnected: async () => { await devicesQuery.refetch(); },
-    composioSetup: composioSetupValue ?? null,
-    onPutComposioSetup: saveComposioSetup,
-    onDeleteComposioSetup: removeComposioSetup,
     projects: (productProjectsValue ?? []).map((project) => ({ id: project.id, name: project.name })),
     onComplete: completeOnboarding,
     saving: ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending' || removePairedMachine.state === 'pending',
@@ -1366,13 +1345,9 @@ function GitSpaceProduct() {
   };
   if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
   const surfaces = {
-    'my-plugins': <AccountConfiguration view="plugins" whose="yours" />,
     'my-browsers': <AccountConfiguration view="browsers" whose="yours" />,
-    'my-skills': <AccountConfiguration view="skills" whose="yours" />,
     inference: inferencePage(),
-    plugins: <AccountConfiguration view="plugins" whose="team" providers={<ComposioSettings {...props} />} />,
     browsers: <AccountConfiguration view="browsers" whose="team" />,
-    skills: <AccountConfiguration view="skills" whose="team" />,
     secrets: <AccountConfiguration view="secrets" whose="team" />,
   };
   return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
@@ -1515,7 +1490,7 @@ function DeviceGate({ children }: { children: ReactNode }) {
   return <AccountConnectPage error={state.error} onRecover={(handle, key) => { void recover(handle, key); }} onEnroll={value => { void redeem(value); }} onPasskeySignIn={device => { void signedIn(device); }} />;
 }
 
-type ConfigurationView = 'skills' | 'plugins' | 'browsers' | 'secrets';
+type ConfigurationView = 'browsers' | 'secrets';
 type ConfigurationProject = { id: string; name: string; lifecycle: string };
 
 async function configurationResult<T>(request: Promise<{ status: 'ok'; value: T } | { status: 'error'; error: Error }>): Promise<T> {
@@ -1716,7 +1691,6 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
   const canEditContacts = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin' || viewerRole?.allowed.includes('project.settings') === true;
   const surfaces = {
-    plugins: <ProjectPlugins projects={scoped} kicker={`${name} · Project settings`} />,
     secrets: <ProjectSecretsPage {...accountSecretsApi} kicker={`${name} · Project settings`} access={secretAccess} projects={scoped} />,
     contacts: <ProjectContactsPage projectId={projectId} projectName={name} canEdit={canEditContacts} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
@@ -1735,9 +1709,8 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 
-/** Plugins, Browsers, Skills or Secrets in Settings: the viewer's own (`yours`, under You) or the team's (`team`, under
- * Team); `providers` is Team › Plugins' provider setup. */
-function AccountConfiguration({ view, whose, providers }: { view: ConfigurationView; whose: 'team' | 'yours'; providers?: ReactNode }) {
+/** Browsers or Secrets in Settings: the viewer's own (`yours`, under You) or the team's (`team`, under Team). */
+function AccountConfiguration({ view, whose }: { view: ConfigurationView; whose: 'team' | 'yours' }) {
   const projects = useAccountProjects();
   const read = useRetainedRead(projects, 'projects');
   const values = read.value ?? [];
@@ -1751,10 +1724,8 @@ function AccountConfiguration({ view, whose, providers }: { view: ConfigurationV
     readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,
   ]);
   return <>
-    {view === 'skills' ? <AccountSkills projects={values} kicker={kicker} whose={whose === 'yours' ? 'personal' : 'team'} />
-      : view === 'plugins' ? <AccountPlugins projects={values} providers={providers} kicker={kicker} scope={whose === 'yours' ? 'personal' : 'team'} />
-      : view === 'browsers' ? <SettingsBrowsers projects={values} kicker={kicker} whose={whose} />
-        : <ProjectSecretsPage {...accountSecretsApi} kicker={kicker} access={secretAccess} projects={values} />}
+    {view === 'browsers' ? <SettingsBrowsers projects={values} kicker={kicker} whose={whose} />
+      : <ProjectSecretsPage {...accountSecretsApi} kicker={kicker} access={secretAccess} projects={values} />}
   </>;
 }
 
@@ -1762,98 +1733,6 @@ function AccountConfiguration({ view, whose, providers }: { view: ConfigurationV
 function SettingsBrowsers({ projects, kicker, whose }: { projects: readonly ConfigurationProject[]; kicker: string; whose: 'team' | 'yours' }) {
   const browsers = useBrowserPlugins(projects);
   return <BrowsersSettings whose={whose} kicker={kicker} projects={projects} browsers={browsers} />;
-}
-
-/** A project's Plugins: the team's plugins it turns on, with its Browsers tab: the Chromes the viewer sees and that
- * project's approvals of them. */
-function ProjectPlugins({ projects, kicker }: { projects: readonly ConfigurationProject[]; kicker: string }) {
-  const browsers = useBrowserPlugins(projects);
-  return <AccountPlugins projects={projects} providers={null} kicker={kicker} scope="team" browsers={browsers} />;
-}
-
-function AccountSkills({ projects, kicker, whose }: { projects: readonly ConfigurationProject[]; kicker: string; whose: SkillListScope }) {
-  const list = useResultQuery(rpcClient.skills.list, { scope: whose });
-  const listRead = useRetainedRead(list, `${whose}-skills`);
-  const skills = useMemo(() => listRead.value ?? [], [listRead.value]);
-  const refreshing = listRead.initialLoading || listRead.refreshing;
-  return <><div className="flex justify-end px-8 pt-4"><Button variant="ghost" onClick={() => void list.refetch()} disabled={refreshing}>Refresh skills</Button></div><SkillsPage
-    kicker={kicker} whose={whose} projects={projects} skills={skills}
-    loading={listRead.initialLoading} error={listRead.error ? rpcErrorMessage(listRead.error, 'skills.list') : null}
-    update={(scope, skill, changes) => configurationResult(rpcClient.skills.update({ scope, update: { id: skill.id, expectedRevision: skill.revision, ...changes } }))} /></>;
-}
-
-function AccountPlugins({ projects, providers, kicker, scope, browsers }: { projects: readonly ConfigurationProject[]; providers: ReactNode; kicker: string; scope: McpConnectionScope; browsers?: BrowserPluginsState }) {
-  const connections = useResultQuery(rpcClient.mcp.connections.list, {});
-  const catalog = useResultQuery(rpcClient.mcp.composio.catalog, {});
-  const machines = useAccountMachines();
-  const viewer = useViewer();
-  const connectionRead = useRetainedRead(connections, 'connections');
-  const catalogRead = useRetainedRead(catalog, 'composio-catalog');
-  const machineValues = useRetainedQueryValue(machines, 'machines');
-  // Which machines' releases keep values on the machine (`mcp-machine-env`), for the Add-server wizard.
-  const machineFeatures = useRetainedQueryValue(useResultQuery(rpcClient.deployment.status, {}), 'deployment')?.machineFeatures ?? {};
-  const [grants, setGrants] = useState<ProjectMcpGrantRpcView[]>([]);
-  const [grantError, setGrantError] = useState<string | null>(null);
-  const [grantsLoading, setGrantsLoading] = useState(true);
-  const [refreshToken, setRefreshToken] = useState(0);
-  const projectKey = projects.map((project) => project.id).join('|');
-  useEffect(() => {
-    let cancelled = false;
-    setGrantError(null);
-    setGrantsLoading(true);
-    void Promise.all(projects.map(async (project) => configurationResult(rpcClient.mcp.grants.list({ projectId: project.id })))).then((result) => {
-      if (!cancelled) setGrants(result.flat());
-    }).catch((error: unknown) => { if (!cancelled) { if (invalidatesRead(error)) setGrants([]); setGrantError(rpcErrorMessage(error, 'mcp.grants.list')); } }).finally(() => { if (!cancelled) setGrantsLoading(false); });
-    return () => { cancelled = true; };
-  }, [projectKey, refreshToken]);
-  const refresh = async (): Promise<void> => {
-    await Promise.all([connections.refetch(), catalog.refetch()]);
-    setRefreshToken((current) => current + 1);
-  };
-  const errors = [connections.state === 'failure' ? rpcErrorMessage(connections.error, 'mcp.connections.list') : null, catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : null, grantError, machines.state === 'failure' ? `Machine directory: ${rpcErrorMessage(machines.error, 'machine.list')}` : null].filter(Boolean).join(' · ');
-  return <PluginsPage
-    providers={scope === 'team' && providers !== null ? <>{providers}<SlackAppSettings projects={projects} /></> : null}
-    kicker={kicker}
-    scope={scope}
-    projects={projects}
-    browsers={browsers}
-    connections={connectionRead.value ?? []}
-    teamRefusal={viewer === null ? null : whyAccount(viewer.accountRole, 'account.connections')}
-    grants={grants.filter((grant) => projects.some((project) => project.id === grant.projectId))}
-    machines={(machineValues ?? []).map((machine) => ({ id: machine.id, label: machine.label, state: machine.desiredState === 'online' && machine.rpcEndpoint ? machine.state : 'offline', owner: machine.owner ?? null, features: machineFeatures[machine.id] ?? [] }))}
-    viewerId={viewer?.principalId ?? null}
-    onTest={async (scope, connection) => (await configurationResult(rpcClient.mcp.connections.test({ scope, connection }))).tools}
-    composioCatalog={catalogRead.value ?? { configured: false, toolkits: [] }}
-    loading={connectionRead.initialLoading}
-    catalogLoading={catalogRead.initialLoading}
-    catalogError={catalog.state === 'failure' ? rpcErrorMessage(catalog.error, 'mcp.composio.catalog') : undefined}
-    assignmentsLoading={grantsLoading || grantError !== null}
-    error={errors || undefined}
-    onCreate={async (scope, connection, clientSecret) => { await configurationResult(rpcClient.mcp.connections.create({ scope, connection, ...(clientSecret === undefined ? {} : { clientSecret }) })); await refresh(); }}
-    onUpdate={async (scope, connectionId, expectedRevision, connection) => { await configurationResult(rpcClient.mcp.connections.update({ scope, connectionId, expectedRevision, connection })); await refresh(); }}
-    onDelete={async (scope, connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.connections.delete({ scope, connectionId, expectedRevision })); await refresh(); }}
-    onSignIn={async (scope, connectionId) => (await configurationResult(rpcClient.mcp.connections.signIn({ scope, connectionId }))).authorizationUrl}
-    onSetGrant={async (projectId, connectionId, projectSpaceEnabled, workspacesEnabled, expectedRevision, confirmOffline) => {
-      const updated = await configurationResult(rpcClient.mcp.grants.put({ projectId, connectionId, projectSpaceEnabled, workspacesEnabled, enabled: projectSpaceEnabled || workspacesEnabled, expectedRevision, ...(confirmOffline ? { confirmOffline } : {}) }));
-      setGrants((current) => [...current.filter((grant) => grant.projectId !== projectId || grant.connectionId !== connectionId), updated]);
-    }}
-    onRevokeGrant={async (projectId, connectionId, expectedRevision) => {
-      await configurationResult(rpcClient.mcp.grants.delete({ projectId, connectionId, expectedRevision }));
-      setGrants((current) => current.filter((grant) => grant.projectId !== projectId || grant.connectionId !== connectionId));
-    }}
-    onAuthorizeComposio={async (scope, toolkit, label) => {
-      const result = await configurationResult(rpcClient.mcp.composio.authorize({ scope, toolkit, label }));
-      await connections.refetch();
-      return result.redirectUrl;
-    }}
-    onReconnectComposio={async (scope, connectionId) => (await configurationResult(rpcClient.mcp.composio.reconnect({ scope, connectionId }))).redirectUrl}
-    onRefreshComposio={async (scope, connectionId) => { await configurationResult(rpcClient.mcp.composio.refresh({ scope, connectionId })); await refresh(); }}
-    onLoadComposioTools={(scope, connectionId) => configurationResult(rpcClient.mcp.composio.tools({ scope, connectionId }))}
-    onUpdateComposioTools={async (scope, connectionId, expectedRevision, toolPolicy) => { await configurationResult(rpcClient.mcp.composio.updateTools({ scope, connectionId, expectedRevision, toolPolicy })); await refresh(); }}
-    onDisconnectComposio={async (scope, connectionId, expectedRevision) => { await configurationResult(rpcClient.mcp.composio.disconnect({ scope, connectionId, expectedRevision })); await refresh(); }}
-    onRefresh={refresh}
-    onDiscover={(projectId) => configurationResult(rpcClient.mcp.discover({ projectId, requestId: crypto.randomUUID() }))}
-  />;
 }
 
 function AccountAutomations() {

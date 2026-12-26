@@ -1,5 +1,4 @@
-import type { SkillView } from '@gitspace/protocol';
-import { skillsOnIn } from '@gitspace/protocol/skills-contract';
+import { skillsOnIn, type LibrarySkill } from '@gitspace/protocol/skills-contract';
 import { SERVICE_OFF, parseServiceSelector } from '@gitspace/protocol/inference';
 import { automationEventCount, parseAutomationMessage, type AutomationMessage } from '@gitspace/protocol/automations-contract';
 import { captureMention, captureMentionIds, parseBrowserShareLink, withoutCaptureSummaries, type RuntimeBrowserCaptureView, type RuntimeBrowserConnectedTab, type RuntimeBrowserSharePreview } from '@gitspace/protocol-runtime';
@@ -128,7 +127,7 @@ export interface ComposerProps {
   workspace: Pick<AgentScopeView, 'id' | 'projectId' | 'kind' | 'phase'>;
   controls?: SessionControlsProps;
   providers?: readonly ProviderAuthView[];
-  skills?: readonly SkillView[];
+  skills?: readonly LibrarySkill[];
   running: boolean;
   onSend?: GitSpaceShellProps['onSend'];
   draft?: WorkspaceDraftBinding;
@@ -400,9 +399,9 @@ export function Composer({ workspace, controls, providers, skills = [], running,
   const availableSkills = skillsOnIn(skills, workspace.projectId, workspace.kind === 'project');
   const commands: SlashCommand[] = message.startsWith('/skill:')
     ? availableSkills.map((skill) => ({
-        name: `/skill:${skill.name}`,
+        name: `/skill:${skill.id}`,
         hint: skill.description,
-        run: () => setMessage(`/skill:${skill.name} `),
+        run: () => setMessage(`/skill:${skill.id} `),
       }))
     : availableSkills.length
       ? [{ name: '/skill:', hint: 'Run an available skill', run: () => setMessage('/skill:') }]

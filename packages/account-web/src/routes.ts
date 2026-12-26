@@ -102,18 +102,20 @@ const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'p
 const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'plugins', 'secrets', 'contacts', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'secrets', 'contacts', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
   members: 'Members',
   repositories: 'Repositories',
   inference: 'Inference',
-  plugins: 'Plugins',
   secrets: 'Secrets',
   contacts: 'Contacts',
   environment: 'Environment',
   automations: 'Automations',
 };
+/** The pages a project's settings had that Settings shows for every project now, by the id their addresses still name.
+ * They open that page with the project picked. */
+const FORMER_PROJECT_PAGES: Readonly<Record<string, SettingsPageId>> = { plugins: 'plugins' };
 
 /** The project chosen on the Automations page; absent, it shows every project. */
 export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
@@ -236,11 +238,32 @@ export function newBotUrl(name: string, url: URL = new URL(window.location.href)
   return next;
 }
 
+/** The team page or your own page `page` with `projectId` picked at its top, from the address `url` shows. */
+export function settingsOfProjectUrl(page: SettingsPageId, projectId: string, url: URL = new URL(window.location.href)): URL {
+  const next = settingsForUrl(page, null, url);
+  next.searchParams.set(SETTINGS_PROJECT_PARAM, projectId);
+  return next;
+}
+
+/** For someone who never sees the team's pages: their own page of the resource a team page's address shows a project or a
+ * row of, with the same picked; null for any other address. */
+export function ownPageUrl(url: URL): URL | null {
+  const yours = yourSettingsPage(settingsPageFromLocation(url));
+  if (yours === null || ![SETTINGS_PROJECT_PARAM, SETTINGS_ITEM_PARAM].some((name) => url.searchParams.has(name))) return null;
+  const next = new URL(url);
+  next.searchParams.set(SETTINGS_PAGE_PARAM, yours);
+  return next;
+}
+
 /** The `/settings?page=` address of a Settings address in an older form (`/inference`, `?section=`, `?view=settings`,
- * `?whose=`, Plugins on its Browsers tab, a page Profile took in, a Slack link that doesn't name its part); null when
- * `url` is not Settings, is its menu, or already has that form. */
+ * `?whose=`, Plugins on its Browsers tab, a page Profile took in, a Slack link that doesn't name its part, a page a
+ * project's settings had); null when `url` is not Settings, is its menu, or already has that form. */
 export function canonicalSettingsUrl(url: URL): URL | null {
   if (productRouteFromLocation(url) !== 'settings' || projectSettingsFromLocation(url) || settingsAtMenu(url)) return null;
+  const projectId = url.searchParams.get('project');
+  const moved = FORMER_PROJECT_PAGES[url.searchParams.get(SETTINGS_PAGE_PARAM) ?? ''];
+  // A project's Plugins had a Browsers tab, with that project's approvals of each Chrome.
+  if (projectId && moved !== undefined) return settingsOfProjectUrl(moved === 'plugins' && url.searchParams.get('tab') === 'browsers' ? 'browsers' : moved, projectId, new URL(url));
   const page = url.searchParams.get(SETTINGS_PAGE_PARAM);
   const opens = settingsPageFromLocation(url);
   const part = settingsPartFromLocation(url);
@@ -253,13 +276,14 @@ export function canonicalSettingsUrl(url: URL): URL | null {
 }
 
 /** The project and page a project settings address (`/settings?project=<id>&page=<id>`) opens, Repositories for an
- * unknown page; null for any other address. */
+ * unknown page; null for any other address, one of a page Settings shows for every project now included. */
 export function projectSettingsFromLocation(location: Pick<Location, 'pathname' | 'search'>): { projectId: string; page: ProjectSettingsPageId } | null {
   if (trimmedPath(location.pathname) !== PATH_BY_ROUTE.settings) return null;
   const params = new URLSearchParams(location.search);
   const projectId = params.get('project');
   if (!projectId) return null;
   const page = params.get(SETTINGS_PAGE_PARAM);
+  if (page !== null && Object.hasOwn(FORMER_PROJECT_PAGES, page)) return null;
   return { projectId, page: PROJECT_SETTINGS_PAGE_IDS.find((id) => id === page) ?? 'repositories' };
 }
 
