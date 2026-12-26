@@ -5,7 +5,7 @@
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
+import { clearNeedsYouNoticesContract, listNeedsYouContract, type NeedsYouItem, type PersonView, type PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { BLOCKED_SIGNIN_TTL_MS } from '@gitspace/protocol/bots';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
@@ -21,8 +21,8 @@ import { NEEDS_SOURCES } from './needs-you/sources.js';
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 /** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`), their
- * notices not yet cleared, and everybody's name. */
-export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; names: ReadonlyMap<string, string> }> {
+ * notices not yet cleared, and everybody on the team, its bots and those who left. */
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; people: readonly PersonView[] }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   /** Whether the viewer leads a project (Owners lead every project), read once per project. */
@@ -98,7 +98,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });
-  return { items, notices, names };
+  return { items, notices, people };
 }
 
 export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
@@ -106,8 +106,8 @@ export function needsYouCloudProcedures(env: Env, userId: string, viewer: Projec
   const vault = accountObject(env.CREDENTIALS, userId);
   const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
     try {
-      const { items, notices, names } = await needsYouFor(env, userId, viewer);
-      return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, names), [...NEEDS_SOURCES, approvalNeeds(items)]) });
+      const { items, notices, people } = await needsYouFor(env, userId, viewer);
+      return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, people), [...NEEDS_SOURCES, approvalNeeds(items)]) });
     }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
   });

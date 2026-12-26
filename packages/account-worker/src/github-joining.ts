@@ -313,6 +313,7 @@ export class GitHubJoining {
       const written = await settings.update('github-join', { expectedRevision: current.revision, onboardingComplete: true, profile: { ...current.profile, displayName: name }, git: current.git, defaults: current.defaults });
       if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
     }
+    await settings.beginFirstSteps();
     this.host.savePersonLogin(principalId, identity.login);
     await this.vault.githubJoinApplied(principalId, (await this.index.principalProjects(principalId)).map((project) => ({ projectId: project.projectId, roleId: project.roleId })));
     const joiner = (await this.vault.githubJoiners()).find((candidate) => candidate.principalId === principalId);
@@ -524,6 +525,16 @@ export class GitHubJoining {
         return { organizationId: id, login, installationId: null, state: 'uninstalled', appAsks, kept: rule?.kept ?? false, on: rule?.on ?? false, writers: rule?.writers ?? false, joined: joined(id) };
       })],
     };
+  }
+
+  /** The organizations people joined from that GitSpace can't see any more, since its App is gone from there, with how
+   * many stay; not those somebody left as they are. */
+  async unseen(): Promise<{ organizationId: number; login: string; people: string[] }[]> {
+    const [rules, joiners] = await Promise.all([this.vault.githubJoinRules(), this.vault.githubJoiners()]);
+    if (joiners.length === 0) return [];
+    const installed = this.host.app() === null ? [] : await this.host.organizations();
+    const gone = joiners.filter(({ organizationId }) => !installed.some(({ id }) => id === organizationId) && !rules.some((rule) => rule.organizationId === organizationId && rule.kept));
+    return [...new Map(gone.map((joiner) => [joiner.organizationId, joiner.organization]))].map(([organizationId, login]) => ({ organizationId, login, people: gone.filter((joiner) => joiner.organizationId === organizationId).map(({ principalId }) => principalId) }));
   }
 
   /** Whether any project has a repository in `organization`. */

@@ -1463,6 +1463,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   joinerSigningIn(principalId: string): Promise<boolean> { return this.joining.signingIn(principalId); }
   joinProjectsChanged(): Promise<void> { return this.joining.projectsChanged(); }
   joinState(): Promise<JoinState> { return this.joining.state(); }
+  unseenOrganizations(): Promise<{ organizationId: number; login: string; people: string[] }[]> { return this.joining.unseen(); }
   previewJoin(input: { organizationId: number; writers: boolean }): Promise<JoinPreview> { return this.joining.preview(input); }
   setJoin(input: { organizationId: number; on: boolean; writers: boolean; key: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
   keepJoiners(organizationId: number, by: string): Promise<JoinState> { return this.joining.keep(organizationId, by); }

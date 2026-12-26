@@ -8,6 +8,7 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { accountObject, principalObject } from './account-objects.js';
 import { secretAskReads } from './account-secrets-rpc.js';
+import { joined } from './needs-you/reader.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 import { personalSkills } from './user-skills.js';
@@ -20,7 +21,6 @@ async function fact<T>(about: string, value: Promise<T>): Promise<T | null> {
     return null;
   }
 }
-const list = new Intl.ListFormat('en', { type: 'conjunction' });
 
 /** The list of `viewer` as it stands, or null when they have none. The team's first Owner is the one whose id is the
  * account's (`userId`). */
@@ -55,10 +55,10 @@ export async function firstSteps(env: Env, userId: string, viewer: ProjectViewer
     ] : []),
     yours('git', record.kept.includes('git') || (settings !== null && settings.git.authorEmail !== '')),
     yours('passkey', (people?.find((person) => person.principalId === principalId)?.passkeys ?? 0) > 0),
-    ...(asked.length ? [yours('secrets', asked.every(({ done }) => done), { about: `${list.format(asked.map(({ name }) => name))}, for ${list.format([...new Set(asked.map(({ projectId }) => nameOf(projectId)))])}` })] : []),
+    ...(asked.length ? [yours('secrets', asked.every(({ done }) => done), { about: `${joined(asked.map(({ name }) => name))}, for ${joined([...new Set(asked.map(({ projectId }) => nameOf(projectId)))])}` })] : []),
     yours('skill', skills?.some(({ source }) => source === 'user') === true), yours('plugin', plugins !== null && plugins.length > 0),
     yours('chrome', browsers?.pairings.some(({ owner }) => owner?.principalId === principalId) === true, { optional: true }),
-    ...(facts?.ownPaysIn.length ? [yours('account', facts.ownSignedIn, { optional: true, about: `For your work in ${list.format(facts.ownPaysIn.map(nameOf))}` })] : []),
+    ...(facts?.ownPaysIn.length ? [yours('account', facts.ownSignedIn, { optional: true, about: `For your work in ${joined(facts.ownPaysIn.map(nameOf))}` })] : []),
   ];
   return steps.every(({ done }) => done) ? null : { steps, code: first || (projects ?? []).some(({ allowed }) => allowed.includes('secrets.edit')), machine: teamMachine?.label ?? null };
 }

@@ -134,6 +134,9 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
  * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
  * name, is told they are not in it. */
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+/** An automation that waits for a decision since `by`, who turned it on, left (`principalId`). */
+const PausedForLeaverSchema = z.object({ automationId: z.string(), name: z.string(), principalId: z.string(), by: z.string() });
+export type PausedForLeaver = z.infer<typeof PausedForLeaverSchema>;
 /** A project someone is in, with their role there and what it allows. */
 export interface ViewerProject { id: string; name: string; roleId: string; allowed: ProjectAction[] }
 /** One membership row of a project, with its role's name. `source`: whether GitHub gives the role and changes it, and who
@@ -636,6 +639,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS left_handles(principal_id TEXT NOT NULL,scope TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,settled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,scope,workspace_id))");
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS left_projects(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,PRIMARY KEY(principal_id,project_id))');
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_members)').toArray().some((column) => column.name === 'follows_github')) this.ctx.storage.sql.exec('ALTER TABLE project_members ADD COLUMN follows_github INTEGER NOT NULL DEFAULT 0');
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(automation_summaries)').toArray().some((column) => column.name === 'paused_json')) this.ctx.storage.sql.exec("ALTER TABLE automation_summaries ADD COLUMN paused_json TEXT NOT NULL DEFAULT '[]'");
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
         const legacy = LegacyWaitingOnSchema.safeParse(JSON.parse(row.waiting_json));
@@ -1491,15 +1495,19 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return shown === null ? rows : rows.filter((row) => shown.has(row.projectId));
   }
 
-  /** A project's automation counts and newest runs, pushed by its automations object on every change; `day` is the UTC
-   * day `failedToday` counts. */
-  setAutomationSummary(input: { summary: AutomationProjectSummary; day: number; runs: AutomationRunRecord[] }): void {
+  /** A project's automation counts, newest runs and what is paused for somebody who left, pushed by its automations
+   * object on every change; `day` is the UTC day `failedToday` counts. */
+  setAutomationSummary(input: { summary: AutomationProjectSummary; day: number; runs: AutomationRunRecord[]; paused: PausedForLeaver[] }): void {
     const { summary, day } = input;
-    if (!this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', summary.projectId).toArray().length) return;
+    const { sql } = this.ctx.storage;
+    if (!sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', summary.projectId).toArray().length) return;
     const runs = JSON.stringify(z.array(AutomationRunRecordSchema).parse(input.runs));
-    this.ctx.storage.sql.exec(`INSERT INTO automation_summaries(project_id,total,on_count,proposed,working,queued,failed_today,failed_day,runs_json) VALUES(?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(project_id) DO UPDATE SET total=excluded.total,on_count=excluded.on_count,proposed=excluded.proposed,working=excluded.working,queued=excluded.queued,failed_today=excluded.failed_today,failed_day=excluded.failed_day,runs_json=excluded.runs_json`,
-    summary.projectId, summary.total, summary.on, summary.proposed, summary.working, summary.queued, summary.failedToday, day, runs);
+    const before = sql.exec<{ paused_json: string }>('SELECT paused_json FROM automation_summaries WHERE project_id=?', summary.projectId).toArray()[0]?.paused_json ?? '[]';
+    const paused = JSON.stringify(z.array(PausedForLeaverSchema).parse(input.paused));
+    sql.exec(`INSERT INTO automation_summaries(project_id,total,on_count,proposed,working,queued,failed_today,failed_day,runs_json,paused_json) VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(project_id) DO UPDATE SET total=excluded.total,on_count=excluded.on_count,proposed=excluded.proposed,working=excluded.working,queued=excluded.queued,failed_today=excluded.failed_today,failed_day=excluded.failed_day,runs_json=excluded.runs_json,paused_json=excluded.paused_json`,
+    summary.projectId, summary.total, summary.on, summary.proposed, summary.working, summary.queued, summary.failedToday, day, runs, paused);
+    if (paused !== before) this.liveNotices([{ ...accountLiveKey('needs-you'), version: Date.now() }]);
   }
 
   /** The automation counts of every project `viewer` sees, and the newest runs across them, from the pushed rows alone:
@@ -1513,6 +1521,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       projects: rows.map(row => ({ projectId: row.project_id, total: row.total, on: row.on_count, proposed: row.proposed, working: row.working, queued: row.queued, failedToday: row.failed_day === today ? row.failed_today : 0 })),
       runs: rows.flatMap(row => z.array(AutomationRunRecordSchema).parse(JSON.parse(row.runs_json))).sort((left, right) => right.scheduledFor - left.scheduledFor).slice(0, limit).map(automationRunView),
     };
+  }
+
+  /** The automations of `projectIds` that wait for somebody to decide them since who turned them on left, from the pushed
+   * rows alone. */
+  pausedAutomationsIn(projectIds: readonly string[]): (PausedForLeaver & { projectId: string })[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; paused_json: string }>("SELECT project_id,paused_json FROM automation_summaries WHERE paused_json<>'[]' AND project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id", JSON.stringify(projectIds)).toArray()
+      .flatMap((row) => z.array(PausedForLeaverSchema).parse(JSON.parse(row.paused_json)).map((automation) => ({ ...automation, projectId: row.project_id })));
   }
 
   /** The live object: forwards each notice to the tabs watching its key (sockets admitted as user-scoped devices with

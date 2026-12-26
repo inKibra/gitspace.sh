@@ -242,8 +242,29 @@ describe('Needs you in Settings', () => {
     expect(seen).toEqual([['github: Is the GitHub install on riverbend-bakery yours?'], [], []]);
   });
 
+  it('tells the Owners and Admins what waits about people, and each project’s own what paused when somebody left it', async () => {
+    const projectId = await project();
+    const [owner, admin, lead, engineer] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Theo', accountRole: 'member' }), browser({ name: 'Mina', accountRole: 'member' })]);
+    await Promise.all([join(projectId, lead, 'lead'), join(projectId, engineer, 'viewer')]);
+    const summary = { projectId, total: 1, on: 0, proposed: 0, working: 0, queued: 0, failedToday: 0 };
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID), automationId = `a-${crypto.randomUUID()}`;
+    await index.setAutomationSummary({ summary, day: 0, runs: [], paused: [{ automationId, name: 'Morning list', principalId: 'p-nora', by: 'Nora Bell' }] });
+    expect(await inSettings(lead, automationId)).toEqual(['my-people: Morning list is paused']);
+    expect(await inSettings(owner, automationId)).toEqual(['people: Morning list is paused']);
+    // An Admin who isn't in the project, and somebody who can't turn automations on there, have nothing to decide.
+    expect([await inSettings(admin, automationId), await inSettings(engineer, automationId)]).toEqual([[], []]);
+    await index.setAutomationSummary({ summary, day: 0, runs: [], paused: [] });
+    expect(await inSettings(lead, automationId)).toEqual([]);
+
+    const bot = `bot-${crypto.randomUUID()}`, sponsor = await browser({ name: 'Rina', accountRole: 'admin' });
+    await env.CREDENTIALS.getByName(env.ACCOUNT_ID).createBot({ principalId: bot, name: 'Release bot', handle: `r${crypto.randomUUID().slice(0, 8)}-bot`, description: '', sponsorId: sponsor.principalId, projects: [], actor: owner.principalId, confirmation: null });
+    expect(await inSettings(owner, bot)).toEqual([]);
+    await call(owner, 'people.remove', { principalId: sponsor.principalId });
+    expect([await inSettings(owner, bot), await inSettings(admin, bot), await inSettings(lead, bot)]).toEqual([['people: Release bot is blocked'], ['people: Release bot is blocked'], []]);
+  });
+
   it('leaves out the rows of a part that fails or takes too long, names it, and lists the others', async () => {
-    const reader = new NeedsReader(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }, new Map());
+    const reader = new NeedsReader(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }, []);
     const row = { id: 'one', page: 'secrets', title: 'Add yours', text: 'It waits.', action: { label: 'Save', does: 'mine' } } as const;
     const read = await settingsNeeds(reader, [
       { part: 'machines', read: async () => { throw new Error('The object is resetting'); } },

@@ -5,7 +5,7 @@ import { accountObject, principalObject } from '../account-objects.js';
 import { waitsForSignIn } from '../local-mcp.js';
 import { connectionGrant } from '../project-authority.js';
 import { acrossRelease } from '../release-worker.js';
-import type { NeedRow, NeedsReader, NeedsSource } from './reader.js';
+import { joined, type NeedRow, type NeedsReader, type NeedsSource } from './reader.js';
 
 export const pluginNeeds: NeedsSource = {
   part: 'plugins',
@@ -25,7 +25,7 @@ export const pluginNeeds: NeedsSource = {
       return [{
         id: `sign-in:${key}`, page: mine ? 'my-plugins' : 'plugins', item: key, projectIds: on.map(({ id }) => id), since: connection.statusCheckedAt,
         title: connection.status === 'expired' ? `The sign-in to ${connection.label} ran out` : `Sign in to ${connection.label}`,
-        text: `Agents in ${on.length > 2 ? `${on.length} projects` : on.map(({ name }) => name).join(' and ')} can’t use it until you do.`,
+        text: `Agents in ${on.length > 2 ? `${on.length} projects` : joined(on.map(({ name }) => name))} can’t use it until you do.`,
         action: { label: 'Sign in…', does: 'read' },
       }];
     });

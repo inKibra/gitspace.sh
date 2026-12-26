@@ -40,6 +40,16 @@ export const LeftBehindCodec = wire.object({
   stored: wire.object({ scripts: wire.array(wire.string), skills: wire.array(wire.string), secrets: wire.array(wire.string) }),
 });
 export type LeftBehind = InputOf<typeof LeftBehindCodec>;
+const words = new Intl.ListFormat('en-GB', { type: 'conjunction' });
+/** How many things somebody left to sort out: their workspaces are one. */
+export function leftCount(left: LeftBehind): number {
+  return left.machines.length + left.automations.length + (left.workspaces.length ? 1 : 0);
+}
+/** Those things in words: "2 computers and 1 paused automation". */
+export function leftWords({ machines, automations, workspaces }: LeftBehind): string {
+  const counted = ([[machines.length, 'computer', ''], [automations.length, 'paused automation', ''], [workspaces.length, 'workspace', ' nobody is driving']] as const).filter(([count]) => count > 0);
+  return words.format(counted.map(([count, one, more]) => `${count} ${one}${count === 1 ? '' : 's'}${more}`));
+}
 
 /** What a lost device held, cut off in one step: signed-in browsers, passkeys, MCP clients, the person's computers and
  * their Chromes, by id. */

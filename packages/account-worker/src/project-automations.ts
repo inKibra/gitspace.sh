@@ -64,6 +64,7 @@ import { describeBoardCondition, type BoardRow } from '@gitspace/protocol/board-
 import { AutomationEventSchema, automationEventName, automationMessageEvent, describeAutomationEvent, foldsIntoComments, globMatches, triggerMatches, watchedEvent, type AutomationEvent } from './automation-events.js';
 import { workspaceUrl } from './board-rows.js';
 import type { BoardAutomation, BoardFiring } from './board-watches.js';
+import type { PausedForLeaver } from './project-authority.js';
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -2272,7 +2273,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       failedToday: this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE state='failed' AND finished_at >= ?", day),
     };
     const runs = this.rows<RunRow>('SELECT * FROM automation_runs ORDER BY created_at DESC, rowid DESC LIMIT ?', INDEXED_RUNS).map(row => runRecord(projectId, row));
-    try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs }); }
+    const paused = this.rows<{ id: string; name: string; paused_for: string; paused_for_name: string | null }>('SELECT id, name, paused_for, paused_for_name FROM automations WHERE paused_for IS NOT NULL ORDER BY name, id')
+      .map((row): PausedForLeaver => ({ automationId: row.id, name: row.name, principalId: row.paused_for, by: row.paused_for_name ?? row.paused_for }));
+    try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs, paused }); }
     catch (error) { console.error(JSON.stringify({ event: 'automation_summary_unsent', projectId, error: errorMessage(error) })); }
     await notifyBrowsers(this.env, [{ ...accountLiveKey('automations'), version: now }]);
   }

@@ -1828,6 +1828,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   async settleLeaving(leaving: LeavingKey & { leftAt: number }): Promise<void> {
     this.leavings.settle(leaving, Date.now());
     await this.scheduleAlarm(this.leavings.nextAt());
+    this.needsYouChanged();
   }
   dropLeaving(leaving: LeavingKey & { leftAt: number }): void { this.leavings.drop(leaving); }
   /** Everyone who left the team, the latest first, with what ended. */
@@ -2556,7 +2557,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next }, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: null };
     });
-    return result.status === 'error' ? result : this.teamInvite(next);
+    if (result.status === 'error') return result;
+    this.needsYouChanged();
+    return this.teamInvite(next);
   }
 
   /** Revokes a pending or expired invitation (`closeTeamInvites`). */
@@ -2570,6 +2573,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
     if (result.status === 'error') return result;
     this.deviceCredentialsChanged();
+    this.needsYouChanged();
     return this.teamInvite(input.inviteId);
   }
 

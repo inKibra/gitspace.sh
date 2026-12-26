@@ -6,7 +6,7 @@ import { wire } from './json-wire.js';
 
 /** The Settings pages a row can be fixed on. */
 export const NEED_PAGES = [
-  'my-inference', 'my-plugins', 'my-browsers', 'my-secrets', 'my-scripts', 'my-machines',
+  'my-inference', 'my-plugins', 'my-browsers', 'my-secrets', 'my-scripts', 'my-machines', 'my-people',
   'people', 'inference', 'plugins', 'browsers', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github',
 ] as const;
 export type NeedPage = (typeof NEED_PAGES)[number];
