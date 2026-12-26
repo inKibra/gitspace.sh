@@ -125,6 +125,7 @@ import {
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
+import { CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
@@ -2552,21 +2553,24 @@ export const PersonViewCodec = wire.object({
   passkeys: wire.integer({ min: 0 }),
   lastPasskeyUse: wire.nullable(wire.string),
   bot: wire.nullable(PersonBotCodec),
+  /** How they joined, when it was with GitHub; absent for anyone else, and from a worker on the release before it. */
+  github: wire.optional(GitHubJoinerCodec),
 });
 export type PersonView = InputOf<typeof PersonViewCodec>;
 /** One project a person is in, with their project role there. */
-export const PersonProjectCodec = wire.object({ projectId: wire.string, project: wire.string, roleId: wire.string, role: wire.string, joinedVia: wire.enum(['direct', 'join']) });
+export const PersonProjectCodec = wire.object({ projectId: wire.string, project: wire.string, roleId: wire.string, role: wire.string, joinedVia: wire.enum(['direct', 'join']), source: wire.optional(RoleSourceCodec) });
 export const listPeopleContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
   .output(wire.array(PersonViewCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
-/** A person and the projects they are in that the caller sees. A Member reads only themself. */
+/** A person and the projects they are in that the caller sees. A Member reads only themself. `keptOut`: for somebody who
+ * joined with GitHub, the projects a person (`by`, a principal id) took them out of, so GitHub doesn't put them back. */
 export const getPersonContract = gitspaceRpc
   .procedure()
   .input(wire.object({ principalId: wire.string }))
-  .output(wire.object({ person: PersonViewCodec, projects: wire.array(PersonProjectCodec) }))
+  .output(wire.object({ person: PersonViewCodec, projects: wire.array(PersonProjectCodec), keptOut: wire.optional(wire.array(wire.object({ projectId: wire.string, project: wire.string, by: wire.string }))) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** A promotion, and any Owner's change, takes a passkey step-up (`team.account-role.set`, targets: the principal id
@@ -2580,11 +2584,75 @@ export const setPersonAccountRoleContract = gitspaceRpc
   .mutation();
 /** Revokes the person's devices and passkeys and cancels their pending invitations; their row stays, so history keeps
  * their name. Removing an Owner takes a `team.person.remove` step-up naming them. Each bot they sponsor goes to the
- * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused. */
+ * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused.
+ * Their automations pause, their handles, shares, plugin sign-ins and paired Chromes end, and what they leave is listed
+ * (`people.left.list`). `stopAgents` false lets the turns their agents are in finish. `githubLogin`: their login on
+ * GitHub, when GitSpace knows none, so they can't join again with it. */
 export const removePersonContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)) }))
+  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)), stopAgents: wire.optional(wire.boolean), githubLogin: wire.optional(wire.string) }))
   .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Everyone who left with something still to sort out or stored, the latest first, and what each left. */
+export const listLeftContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(LeftBehindCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Leaves the workspaces someone was driving free to take: they are off the list of what the person left. */
+export const leaveLeftWorkspacesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ principalId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Deletes the scripts, skills and secrets of someone who left, for good: they don't come back with the person. */
+export const deleteLeftStoredContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ principalId: wire.string, deleted: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A link that signs a person of the team who has no passkey left in on one browser, once, within a day
+ * (`SIGN_IN_LINK_TTL_MS`), so they can add a new passkey. For Owners. `invite`: a browser invitation the caller's browser
+ * signed, as for `invites.create`; it takes a `team.sign-in-link.create` step-up naming the person and its invite id. A new
+ * link ends the one before, and so does a passkey added meanwhile. The audit log names who made it. */
+export const createSignInLinkContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, invite: wire.string }))
+  .output(wire.object({ principalId: wire.string, link: wire.string, expiresAt: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Cuts off everything named, of one person, in one step: a device they lost. Anyone cuts off their own; another person's
+ * takes Manage the team, and an Owner's an Owner. Takes a `team.device.lost` step-up naming the person and
+ * `cutOffDigest`. The browser asking is never cut off. `passkeysLeft`: how many passkeys they still have. */
+export const cutOffContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, ...CutOffFields }))
+  .output(wire.object({ principalId: wire.string, passkeysLeft: wire.integer({ min: 0 }), failed: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Who joined, left or changed projects by GitHub since the caller last said Got it, newest first. */
+export const listTeamNewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(TeamNewsCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Got it: the caller's own copies of the news in `ids` go. */
+export const clearTeamNewsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ids: wire.array(wire.integer({ min: 1 })) }))
+  .output(wire.object({ cleared: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Leaves a project whose only Lead left to the Owners: it is off the list of what the person left. */
+export const leaveLeftProjectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, projectId: wire.string }))
+  .output(wire.object({ principalId: wire.string, projectId: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** A person's presence as the caller may see it (TEAMS-DESIGN question 22): online while a tab of theirs holds the
@@ -2905,6 +2973,8 @@ export const ProjectMemberCodec = wire.object({
   joinedVia: wire.enum(['direct', 'join', 'owner']),
   addedBy: wire.nullable(wire.string),
   addedAt: wire.nullable(wire.string),
+  /** Who decides their role, for somebody who joined with GitHub. */
+  source: wire.optional(RoleSourceCodec),
 });
 export type ProjectMember = InputOf<typeof ProjectMemberCodec>;
 export const listProjectMembersContract = gitspaceRpc
@@ -3048,6 +3118,52 @@ export const revokeTeamInviteContract = gitspaceRpc
   .procedure()
   .input(wire.object({ inviteId: wire.string }))
   .output(TeamInviteCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** The GitHub organizations with the team's App, and who in each may join without an invitation. */
+export const getTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Who would join from an organization, and what each would get, read from GitHub now. */
+export const previewTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), writers: wire.boolean }))
+  .output(JoinPreviewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** The key GitSpace admits people with, for the caller's browser to sign: a passkey registration
+ * (`PasskeyRegistrationSchema`, JSON) it signs with its device key; null when the account has a signed one. */
+export const prepareTeamJoinKeyContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ registration: wire.nullable(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Lets an organization's members join, changes who may (`writers`), or stops it. Turning it on or changing it takes a
+ * `team.github-join.set` step-up; `key` is the registration `prepareKey` answered, signed (`SignedPasskeyRegistration`,
+ * JSON), when it answered one. People who joined stay when it is turned off, and GitHub still decides their projects. */
+export const setTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }), on: wire.boolean, writers: wire.boolean, key: wire.optional(wire.string) }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Leaves the people who joined from an organization the App is gone from on the team, until somebody removes them. */
+export const keepTeamJoinContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ organizationId: wire.integer({ min: 1 }) }))
+  .output(JoinStateCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Gives the project role of somebody who joined with GitHub back to GitHub. Answers whether they are still in the
+ * project. The same rules as `projects.members.setRole`. */
+export const followGitHubRoleContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, principalId: wire.string }))
+  .output(wire.object({ projectId: wire.string, principalId: wire.string, roleId: wire.nullable(wire.string), role: wire.nullable(wire.string) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** A project a new bot joins, as `roleId`. */
@@ -3538,6 +3654,14 @@ export const deleteAutomationContract = gitspaceRpc
 export const approveAutomationContract = gitspaceRpc
   .procedure()
   .input(wire.object({ ...automationTarget, revision: wire.integer({ min: 1 }) }))
+  .output(AutomationViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Decides an automation paused when the person who turned it on left (`AutomationView.pausedFor`), at the revision the
+ * caller read: `keep` runs it again in the caller's name; otherwise it is off. */
+export const settlePausedAutomationContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...automationTarget, revision: wire.integer({ min: 1 }), keep: wire.boolean }))
   .output(AutomationViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4745,14 +4869,21 @@ export const gitspaceContract = gitspaceRpc.contract({
     },
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
-  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract },
+  people: {
+    list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract,
+    left: { list: listLeftContract, leaveWorkspaces: leaveLeftWorkspacesContract, leaveProject: leaveLeftProjectContract, deleteStored: deleteLeftStoredContract },
+    signInLink: createSignInLinkContract, cutOff: cutOffContract, news: listTeamNewsContract, clearNews: clearTeamNewsContract,
+  },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
-  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
+  projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract, followGitHub: followGitHubRoleContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
-  team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
+  team: {
+    domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
+    join: { get: getTeamJoinContract, preview: previewTeamJoinContract, prepareKey: prepareTeamJoinKeyContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract },
+  },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },
   deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract, launchRelease: deploymentLaunchReleaseContract },
@@ -4860,6 +4991,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     update: updateAutomationContract,
     delete: deleteAutomationContract,
     approve: approveAutomationContract,
+    settlePaused: settlePausedAutomationContract,
     runNow: runAutomationNowContract,
     cancelRun: cancelAutomationRunContract,
     retryRun: retryAutomationRunContract,

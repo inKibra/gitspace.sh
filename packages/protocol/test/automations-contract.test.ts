@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import {
   automationConditionKinds,
+  describeAutomationAction,
   describeAutomationSchedule,
+  describeAutomationTrigger,
   nextAutomationRunAt,
   parseAutomationSchedule,
   renderAutomationInstruction,
@@ -45,6 +47,15 @@ describe('automation schedules (UTC cron)', () => {
     expect(describeAutomationSchedule('15 * * * *')).toBe('Every hour at :15');
     expect(describeAutomationSchedule('0 0 1 * 1')).toBe('0 0 1 * 1 (UTC)');
   });
+});
+
+it('says in one line what starts an automation and what it does', () => {
+  expect(describeAutomationTrigger({ kind: 'schedule', cron: '0 6 * * *' })).toBe('Every day at 06:00 UTC');
+  expect(describeAutomationTrigger({ kind: 'manual' })).toBe('Only when someone runs it');
+  expect(describeAutomationTrigger({ kind: 'label' })).toBe('A gitspace label added to an issue or pull request');
+  expect(describeAutomationAction({ kind: 'messageProjectAgent', instruction: 'Check the ovens.', when: 'queue' })).toBe('Messages the project agent');
+  expect(describeAutomationAction({ kind: 'messageWorkspace', workspaceId: 'space-menu', instruction: 'Check the menu.', when: 'queue' }, 'summer-menu')).toBe('Messages the agent of summer-menu');
+  expect(describeAutomationAction({ kind: 'messageWorkspace', workspaceId: 'space-menu', instruction: 'Check the menu.', when: 'queue' })).toBe('Messages the agent of one workspace');
 });
 
 describe('automation instructions', () => {

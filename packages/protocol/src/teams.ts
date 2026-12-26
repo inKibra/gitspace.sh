@@ -10,6 +10,7 @@ import { ChatterTopicActionSchema } from './chatter-contract.js';
 import { skillListScopeSchema, type SkillListScope } from './skills-contract.js';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import { decodeDeviceInviteToken, type StepUpAction, type StepUpPurpose } from './device-grant.js';
+import { CUT_OFF_KINDS, cutOffDigest } from './people-contract.js';
 export type { AuditGroup } from './audit.js';
 
 export type AccountRole = 'owner' | 'admin' | 'member';
@@ -725,6 +726,7 @@ export const PROCEDURE_POLICY = {
   'automations.update': propose,
   'automations.delete': propose,
   'automations.approve': enable,
+  'automations.settlePaused': enable,
   'automations.runNow': enable,
   'automations.cancelRun': enable,
   'automations.retryRun': enable,
@@ -905,6 +907,17 @@ export const PROCEDURE_POLICY = {
   'people.notices': personal,
   'people.stars': personal,
   'people.setStar': personal,
+  // What people left is for the Owners and Admins; an Admin reads what is in the projects they are in.
+  'people.left.list': { account: 'account.team' },
+  'people.left.leaveWorkspaces': { account: 'account.team' },
+  'people.left.leaveProject': { account: 'account.team' },
+  'people.left.deleteStored': { account: 'account.team' },
+  // Whoever has the link signs in as the person: the vault asks for an Owner.
+  'people.signInLink': { account: 'account.team' },
+  // Anyone cuts off their own; another person's takes the vault's `whyRevokeCredential`.
+  'people.cutOff': personal,
+  'people.news': { account: 'account.team' },
+  'people.clearNews': { account: 'account.team' },
   // Owners and Admins create bots and manage every bot (`whyManageBot`, Q-B9).
   'bots.create': { account: 'account.bots' },
   'bots.update': { account: 'account.bots' },
@@ -926,6 +939,7 @@ export const PROCEDURE_POLICY = {
   'projects.members.setRole': visible,
   'projects.members.remove': visible,
   'projects.members.join': { account: 'account.team' },
+  'projects.members.followGitHub': visible,
   'projectRoles.list': view,
   'projectRoles.create': { account: 'account.roles' },
   'projectRoles.update': { account: 'account.roles' },
@@ -933,6 +947,11 @@ export const PROCEDURE_POLICY = {
   'team.domains.list': view,
   'team.domains.add': { account: 'account.team' },
   'team.domains.remove': { account: 'account.team' },
+  'team.join.get': { account: 'account.team' },
+  'team.join.preview': { account: 'account.team' },
+  'team.join.prepareKey': { account: 'account.team' },
+  'team.join.set': { account: 'account.team' },
+  'team.join.keepPeople': { account: 'account.team' },
   // An Owner invitation, its resend and its revocation need an Owner: the vault applies `account.owners`.
   'invites.list': { account: 'account.team' },
   'invites.create': { account: 'account.team' },
@@ -1178,6 +1197,9 @@ export const PROCEDURE_STEP_UP = {
   'people.revoke': 'team.credential.revoke',
   'invites.create': 'team.invite.create',
   'invites.resend': 'team.invite.create',
+  'people.signInLink': 'team.sign-in-link.create',
+  'people.cutOff': 'team.device.lost',
+  'team.join.set': 'team.github-join.set',
 } as const satisfies Partial<Record<GitSpaceProcedurePath, StepUpPurpose>>;
 
 /** One call's step-up: the action its proof names, the project it changes (none for a team secret), and the change in
@@ -1207,6 +1229,10 @@ const StepUpProfileMachineInput = z.object({ machineId: z.string().min(1), profi
 const StepUpAccountRoleInput = z.object({ principalId: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']) });
 const StepUpRemovePersonInput = z.object({ principalId: z.string().min(1) });
 const StepUpRevokeCredentialInput = z.object({ principalId: z.string().min(1), kind: z.enum(['device', 'passkey', 'mcp-client', 'plugin']), id: z.string().min(1) });
+const StepUpSignInLinkInput = z.object({ principalId: z.string().min(1), invite: z.string().min(1) });
+const CutOffIds = z.array(z.string().min(1));
+const StepUpCutOffInput = z.object({ principalId: z.string().min(1), devices: CutOffIds, passkeys: CutOffIds, mcpClients: CutOffIds, machines: CutOffIds, chromes: CutOffIds });
+const StepUpJoinInput = z.object({ organizationId: z.number().int().positive(), on: z.boolean(), writers: z.boolean() });
 const StepUpInviteCreateInput = z.object({ email: z.string().min(1), accountRole: z.enum(['owner', 'admin', 'member']), invite: z.string().min(1).optional() });
 const StepUpInviteResendInput = z.object({ inviteId: z.string().min(1), invite: z.string().min(1).optional() });
 const STEP_UP_PATHS: Readonly<Record<string, StepUpPurpose>> = PROCEDURE_STEP_UP;
@@ -1243,6 +1269,28 @@ export function procedureStepUp(path: string, input: unknown): ProcedureStepUp |
     // MCP clients and plugin sign-ins revoke without a passkey (`credentialRevokeNeedsStepUp`).
     if (!credentialRevokeNeedsStepUp(kind)) return null;
     return { action: { purpose, targets: [principalId, kind, id] }, projectId: null, change: () => `Revoke ${kind} ${id} for ${principalId}` };
+  }
+  if (path === 'people.signInLink') {
+    const parsed = StepUpSignInLinkInput.safeParse(input);
+    const inviteId = parsed.success ? decodeDeviceInviteToken(parsed.data.invite)?.invite.inviteId ?? null : null;
+    if (!parsed.success || inviteId === null) return refused;
+    const { principalId } = parsed.data;
+    return { action: { purpose, targets: [principalId, inviteId] }, projectId: null, change: () => `Make a sign-in link for ${principalId}` };
+  }
+  if (path === 'people.cutOff') {
+    const parsed = StepUpCutOffInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { principalId, ...cut } = parsed.data;
+    const count = CUT_OFF_KINDS.reduce((sum, kind) => sum + cut[kind].length, 0);
+    return { action: { purpose, targets: [principalId, cutOffDigest(cut)] }, projectId: null, change: () => `Cut off ${count} ${count === 1 ? 'thing' : 'things'} of ${principalId}’s` };
+  }
+  if (path === 'team.join.set') {
+    const parsed = StepUpJoinInput.safeParse(input);
+    if (!parsed.success) return refused;
+    const { organizationId, on, writers } = parsed.data;
+    // Stopping it takes no passkey: nobody gets in because of it.
+    if (!on) return null;
+    return { action: { purpose, targets: [String(organizationId), writers ? 'writers' : 'everyone'] }, projectId: null, change: () => `Let ${writers ? 'people who can write' : 'people'} in the GitHub organization ${organizationId} join` };
   }
   if (path === 'invites.create') {
     const parsed = StepUpInviteCreateInput.safeParse(input);
