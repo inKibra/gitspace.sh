@@ -361,6 +361,22 @@ END`);
     } finally { process.env.PATH = path; configureCommandSandbox(sandbox); }
   });
 
+  test('it runs programs in another home’s ~/.local/bin and sees nothing of the ~/.local/share beside them', async () => {
+    const local = join(root, 'another-home/.local');
+    await mkdir(join(local, 'bin'), { recursive: true });
+    await mkdir(join(local, 'share/keyrings'), { recursive: true });
+    await writeFile(join(local, 'share/keyrings/login'), 'their-login');
+    await writeFile(join(local, 'bin/knead'), '#!/bin/sh\necho kneaded\n', { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${join(local, 'bin')}:${path}`;
+    configureCommandSandbox(new CommandSandbox(sandbox.options));
+    try {
+      const output = await bash(`${local}/bin/knead; cat ${local}/share/keyrings/login; ls ${local}/share && echo LISTED`);
+      expect(output).toContain('kneaded\n');
+      expect(output).not.toMatch(/their-login|LISTED/u);
+    } finally { process.env.PATH = path; configureCommandSandbox(sandbox); }
+  });
+
   test('GitSpace publishes its commits and fetches into it, and tells it nothing of a file it names as Git’s own', async () => {
     const stand = await expiringTokenRemote(10);
     const ran = join(root, 't/storefront/told'), heard: string[] = [];

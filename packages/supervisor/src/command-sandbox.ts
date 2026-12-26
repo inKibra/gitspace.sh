@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { access, lstat, mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { z } from 'zod';
@@ -165,6 +165,8 @@ const inside = (parent: string, path: string): boolean => {
   return from === '' || (from !== '..' && !from.startsWith('../') && !isAbsolute(from));
 };
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+/** The home the machine runs with, and its user's own where that is another. */
+const realHomes = async () => [...new Set(await Promise.all([homedir(), userInfo().homedir].map(home => realpath(home).catch(() => home))))];
 
 interface WorkspaceFolders { readonly root: string; readonly home: string; readonly tools: string; readonly handoff: string; readonly policies: string }
 /** How long what a boundary is made of is taken as it was found. */
@@ -287,7 +289,7 @@ export class CommandSandbox {
     await mkdir(rootPath, { recursive: true, mode: 0o700 });
     const own: SandboxWorkspace = { workspaceId: `server:${id}`, rootPath, repositories: [], objects: [] };
     const folder = cwd === null ? null : await realpath(cwd).catch(() => cwd);
-    if (folder !== null && this.isPrivate(folder, await realpath(homedir()))) throw new CommandSandboxRefusal(`An MCP server on this machine can’t start in ${cwd}: workspaces’ files, GitSpace’s or somebody’s logins are in or around that folder. Leave the folder empty, and it starts in one of its own.`);
+    if (folder !== null && this.isPrivate(folder, await realHomes())) throw new CommandSandboxRefusal(`An MCP server on this machine can’t start in ${cwd}: workspaces’ files, GitSpace’s or somebody’s logins are in or around that folder. Leave the folder empty, and it starts in one of its own.`);
     const server = new CommandSandbox({ ...this.options, workspaceOf: path => inside(rootPath, path) ? own : this.options.workspaceOf(path) });
     const command = await server.confine(rootPath, argv, { extra: folder === null ? [] : [{ kind: 'read', path: folder }] });
     return command && { argv: command.argv, env: await server.environment(rootPath), cwd: folder ?? rootPath };
@@ -400,20 +402,20 @@ export class CommandSandbox {
     const known = this.tools;
     if (known?.path === path && Date.now() - known.at < 60_000) return known.grants;
     const grants = (async () => {
-      const home = await realpath(homedir());
+      const homes = await realHomes();
       const found = new Set<string>();
       const add = async (candidate: string) => {
         const real = await realpath(candidate).catch(() => null);
-        if (real === null || LINUX_SYSTEM.some(system => inside(system, real)) || this.isPrivate(real, home)) return;
+        if (real === null || LINUX_SYSTEM.some(system => inside(system, real)) || this.isPrivate(real, homes)) return;
         found.add(real);
       };
       for (const entry of new Set([dirname(process.execPath), ...path.split(':')])) {
         if (!isAbsolute(entry)) continue;
         const bin = await realpath(entry).catch(() => null);
-        if (bin === null || this.isPrivate(bin, home)) continue;
+        if (bin === null || this.isPrivate(bin, homes)) continue;
         await add(bin);
-        // `~/.local/share` and its like hold more than tools.
-        if (basename(bin) === 'bin' && dirname(bin) !== home) for (const part of TOOL_PARTS) if (part !== 'share' || dirname(bin) !== join(home, '.local')) await add(join(dirname(bin), part));
+        // `~/.local/share` holds more than tools, in anybody's home.
+        if (basename(bin) === 'bin' && !homes.includes(dirname(bin))) for (const part of TOOL_PARTS) if (part !== 'share' || basename(dirname(bin)) !== '.local') await add(join(dirname(bin), part));
         // A program that is a link out of the folder: the file it names.
         for (const program of await readdir(bin, { withFileTypes: true }).catch(() => [])) {
           if (!program.isSymbolicLink()) continue;
@@ -421,7 +423,7 @@ export class CommandSandbox {
           if (target !== null && !inside(bin, target)) await add(target);
         }
       }
-      for (const name of [...HOME_TOOLS, ...HOME_TOOL_COLLECTIONS]) await add(join(home, name));
+      for (const name of [...HOME_TOOLS, ...HOME_TOOL_COLLECTIONS]) await add(join(await realpath(homedir()), name));
       // A folder beside a package cache is shared entry by entry, without it.
       for (const folder of [...found]) {
         const entries = await readdir(folder).catch(() => []);
@@ -440,9 +442,9 @@ export class CommandSandbox {
   }
 
   /** Whether sharing `path` would share something that isn't a tool. */
-  private isPrivate(path: string, home: string): boolean {
-    const hidden = [this.options.environmentRoot, ...['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config', '.gitspace', '.password-store', '.local/share/keyrings', '.mozilla', 'gitspace', 'Library/Keychains', 'Library/Application Support'].map(name => join(home, name))];
-    return path === '/' || inside(path, home) || inside(path, '/mnt') || inside('/mnt', path) || inside(tmpdir(), path) || inside(path, tmpdir())
+  private isPrivate(path: string, homes: readonly string[]): boolean {
+    const hidden = [this.options.environmentRoot, ...homes.flatMap(home => ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config', '.gitspace', '.password-store', '.local/share/keyrings', '.mozilla', 'gitspace', 'Library/Keychains', 'Library/Application Support'].map(name => join(home, name)))];
+    return path === '/' || homes.some(home => inside(path, home)) || inside(path, '/mnt') || inside('/mnt', path) || inside(tmpdir(), path) || inside(path, tmpdir())
       || hidden.some(folder => inside(folder, path) || inside(path, folder)) || this.options.checkoutRoots().some(root => inside(root, path) || inside(path, root)) || this.options.workspaceOf(path) !== null;
   }
 
