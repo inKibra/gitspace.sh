@@ -363,6 +363,19 @@ describe('five Claude sign-ins, one of ChatGPT, and a profile with Bedrock alone
     expect(await on(rows, twice, { workspaceId: 'space-1', out: order })).toEqual([`${order.join(' > ')}: ${ran} FAILED usage limit reached shelf@crumbco.example ran out.`, 'nobody FAILED Every anthropic account in this inference profile that offers claude-opus-5-5 is out']);
   });
   it('searches the web and reads images on the same account', async () => {
+    // A model that sees no images, on the ChatGPT sign-in, has the profile's Sonnet describe them.
+    const read = await on(rows, async w => {
+      await w.runtime.session.catalog();
+      const blind = w.runtime.models.getModels('openai').find(model => !model.input.includes('image'));
+      if (!blind) throw new Error(`None among ${w.runtime.models.getModels('openai').map(({ id }) => id).join()}`);
+      await w.turn({ conversation: 'blind', selection: { kind: 'explicit', provider: 'openai', modelId: blind.id } });
+      return w.uses(async runtime => {
+        const { signal } = new AbortController();
+        await runtime.bindInferenceConversation('blind', signal, [], [], { fastMode: false });
+        return JSON.stringify(await runtime.describeImages(signal, [{ role: 'user', content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }], timestamp: 0 }]));
+      });
+    }, { workspaceId: 'space-1' });
+    expect(read).toMatch(/^cart -> .*Image described by claude-subscription\/claude-sonnet-4-5/u);
     expect(await on(rows, w => w.uses((runtime, conversationId) => runtime.webSearch({ conversationId, args: { query: 'rye' } }).then(({ answer }) => answer)), { workspaceId: 'space-1' })).toBe('cart -> Found.');
   });
   it('leaves what was off turned off, names each account for what it is, and Bedrock’s profile and usage alone', async () => {
