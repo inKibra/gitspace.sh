@@ -146,7 +146,7 @@ export function ReleasesPage({ heading, deployment, onRefreshDeployment, machine
       </Section>
       {install ? <Note>{INSTALL_UPGRADES_SENTENCE} It launches to machines only, and has no Back to default.</Note> : null}
     </div>
-    {flow ? <ReleaseDialog key={flow.kind} flow={flow} status={deployment} launch={launch} line={{ said, failed }} onClose={() => setFlow(null)} onLaunched={() => { if (openId !== null) close(); }}
+    {flow ? <ReleaseDialog key={flow.kind} flow={flow} status={deployment} launch={launch} line={{ said, failed }} onClose={() => setFlow(null)}
       machines={machines.filter((machine) => machine.state === 'online' && (machine.owner === undefined || machine.owner === machineViewer?.principalId)).map(({ id, label }) => ({ id, label }))} /> : null}
   </SettingsCanvas>;
 }
@@ -199,7 +199,7 @@ function ReleasePanel({ item, status, machines, source, refusal, line, onLaunch,
     {release.error ? <Callout warn title="It didn’t launch."><span>{release.error}</span></Callout> : null}
     <PanelSection title="Where it went"><Summary rows={PARTS.map((part) => [RELEASE_TARGET_LABEL[part], went(part)])} /></PanelSection>
     {failures.length ? <PanelSection title="Failed on"><ul className="flex flex-col gap-1.5">{failures.map(([machineId, reason]) => <li key={machineId} className="flex flex-col"><span>{machines.find(({ id }) => id === machineId)?.label ?? machineId}</span><Hint>{reason}</Hint></li>)}</ul></PanelSection> : null}
-    <PanelSection title="Where it came from"><Summary rows={[['Source', source], ['Code', <span key="code" className="font-mono text-caption">{shortSha(release.sha)}</span>]]} /></PanelSection>
+    <PanelSection title="Where it came from"><Summary rows={[['Source', source], ['Code', <span key="code" className="font-mono text-caption">{shortSha(release.source === null || release.source.kind === 'release' ? release.sha : release.source.commit)}</span>]]} /></PanelSection>
     {release.startupWarning ? <Callout title="It starts slowly."><span>{release.startupWarning}.</span></Callout> : null}
     {!release.refusal && elsewhere && runs.length === 0 ? <PanelSection title="Go back to it"><Hint>Launch it to every part, or to one. It is built already, so this is quick.</Hint></PanelSection> : null}
   </SidePanel>;

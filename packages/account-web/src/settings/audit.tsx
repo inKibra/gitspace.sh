@@ -12,6 +12,7 @@ import { whyAccount } from '@gitspace/protocol/teams';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { rpcClient } from '../rpc-client.js';
+import { navigateProductUrl, SETTINGS_ITEM_PARAM, SETTINGS_PROJECT_PARAM } from '../routes.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { SettingsCanvas, Term, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListGroup, type ListItem } from './list.js';
@@ -159,10 +160,17 @@ function AuditLog({ heading, viewerId, projects }: { heading: SettingsHeading; v
   ];
   const days = [...Map.groupBy(items, ({ row }) => dayName(row.at, now))].map(([title, entries]): ListGroup<EntryItem> => ({ title, items: entries }));
   const at = items.find(({ id }) => id === openId);
+  /** The list again, for `projectId` or the project picked: from a panel, which covers it on a phone. */
+  const showList = (projectId: string | null) => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete(SETTINGS_ITEM_PARAM);
+    if (projectId !== null) url.searchParams.set(SETTINGS_PROJECT_PARAM, projectId);
+    navigateProductUrl(url, 'replace');
+  };
   return <SettingsCanvas {...heading} picker={picker} actions={<Button variant="secondary" onClick={() => setExporting(true)}>Export…</Button>}
     panel={at ? <EntryPanel row={at.row} actor={at.row.actorId === null ? undefined : person.get(at.row.actorId)} you={at.row.actorId === viewerId} project={at.row.projectId === null ? null : projectName(at.row.projectId)} when={`${dayName(at.row.at, now)}, ${clock(at.row.at)}`}
-      onActor={() => { if (at.row.actorId !== null) setFilters({ ...NO_FILTERS, actor: at.row.actorId }); }}
-      onProject={at.row.projectId === null || at.row.projectId === project || !projects.some((entry) => entry.id === at.row.projectId) ? null : () => pick(at.row.projectId)} onClose={close} /> : null}>
+      onActor={() => { if (at.row.actorId !== null) { setFilters({ ...NO_FILTERS, actor: at.row.actorId }); showList(null); } }}
+      onProject={at.row.projectId === null || at.row.projectId === project || !projects.some((entry) => entry.id === at.row.projectId) ? null : () => showList(at.row.projectId)} onClose={close} /> : null}>
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
         <Select value={filters.actor} onValueChange={(actor) => set({ actor })}><SelectTrigger aria-label="Person" /><SelectContent>

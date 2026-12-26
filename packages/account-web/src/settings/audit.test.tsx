@@ -124,7 +124,11 @@ it('says everything about an entry in its panel, and from there shows only that 
   expect(container.textContent).toContain('GitSpace asked for this and never heard whether it finished.');
   await click(button('Everything in Docs'));
   expect(lastFilter()).toEqual({ projectId: 'docs' });
+  // The panel gives way to the list it filtered, which it covers on a phone; the project stays picked.
+  expect(button('Everything by Ben Ortiz')).toBeUndefined();
+  await click(entry(3));
   await click(button('Everything by Ben Ortiz'));
+  expect(button('Everything by Ben Ortiz')).toBeUndefined();
   expect(lastFilter()).toEqual({ actor: 'ben', projectId: 'docs' });
 });
 

@@ -1,7 +1,7 @@
 import type { DeploymentStatusView } from '@gitspace/protocol';
 import { describe, expect, it } from 'vitest';
 import { deploymentStatusFixture } from './App.js';
-import { converging, machineConvergence, machineRollup } from './release.js';
+import { converging, machineConvergence } from './release.js';
 
 function splitReleaseStatus(): DeploymentStatusView {
   const record = deploymentStatusFixture.releases[0]!;
@@ -55,7 +55,7 @@ describe('independent target convergence', () => {
     expect(machineConvergence(status)).toEqual({ applied: 0, total: 1 });
   });
 
-  it('converges after a pending machine leaves the current fleet while preserving its historical release results', () => {
+  it('converges after a pending machine leaves the current fleet', () => {
     let status = splitReleaseStatus();
     status = {
       ...status,
@@ -74,7 +74,6 @@ describe('independent target convergence', () => {
     status = { ...status, current: { ...status.current, machines: { home: { sha: 'machine-release', generation: 'generation-a' } } } };
     expect(converging(status)).toBe(false);
     expect(machineConvergence(status)).toEqual({ applied: 1, total: 1 });
-    expect(machineRollup(status.releases[0]!).status).toBe('pending');
   });
 
   it('compares against defaultRelease when desired targets follow the default (null)', () => {

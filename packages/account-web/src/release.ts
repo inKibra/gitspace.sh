@@ -1,12 +1,10 @@
 import type { DeploymentStatusView, LaunchProgressView, LaunchSourceView, ReleaseStatus, ReleaseTarget } from '@gitspace/protocol';
-import type { BadgeProps } from '@gitspace/ui';
 
 /** One release as the machine reports it; the wire shape, not the zod one. */
 export type ReleaseRecordView = DeploymentStatusView['releases'][number];
 
 export const RELEASE_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
 export const RELEASE_TARGET_LABEL: Record<ReleaseTarget, string> = { worker: 'Worker', machine: 'Machine', frontend: 'Frontend' };
-export const RELEASE_STATUS_COLOR: Record<ReleaseStatus, NonNullable<BadgeProps['color']>> = { pending: 'amber', applied: 'green', failed: 'red', skipped: 'gray' };
 /** `skipped` is a target the release was never launched to. */
 export const RELEASE_STATUS_LABEL: Record<ReleaseStatus, string> = { pending: 'pending', applied: 'applied', failed: 'failed', skipped: 'not launched' };
 
@@ -26,24 +24,6 @@ export function shortSha(sha: string): string {
   return sha.startsWith('channel:') ? sha.slice('channel:'.length) : sha.slice(0, 10);
 }
 
-/** The release selected for one account-owned target; null follows the default release. */
-export function desiredLabel(status: DeploymentStatusView, target: ReleaseTarget): string {
-  const sha = status.desired[target] ?? status.defaultRelease;
-  if (sha === null) return 'No release yet';
-  const label = status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
-  return status.desired[target] === null ? `${label} (default)` : label;
-}
-
-/** Where a release came from, in words: its workspace commit and uncommitted files, the GitSpace project's branch and
- * commit, or the published release by its tag. */
-export function releaseSourceText(source: ReleaseRecordView['source']): string {
-  if (!source) return 'source not recorded';
-  if (source.kind === 'release') return `published ${source.tag ?? shortSha(source.pin)}, built by GitHub`;
-  if (source.kind === 'canonical') return `${source.branch ?? 'canonical'} @ ${shortSha(source.commit)}`;
-  const changes = source.uncommittedFiles === null ? '' : source.uncommittedFiles === 0 ? ', no uncommitted changes' : ` + ${source.uncommittedFiles} uncommitted`;
-  return `workspace ${source.workspaceId} @ ${shortSha(source.commit)}${changes}`;
-}
-
 /** Newest release built from a workspace, or null when it never launched. */
 export function workspaceRelease(status: DeploymentStatusView, workspaceId: string): ReleaseRecordView | null {
   let newest: ReleaseRecordView | null = null;
@@ -52,20 +32,6 @@ export function workspaceRelease(status: DeploymentStatusView, workspaceId: stri
     if (!newest || release.createdAt > newest.createdAt) newest = release;
   }
   return newest;
-}
-
-function fleetRollup(label: string, entries: ReleaseStatus[]): { status: ReleaseStatus; text: string } {
-  if (entries.length === 0) return { status: 'pending', text: `${label} · waiting` };
-  if (entries.includes('failed')) return { status: 'failed', text: `${label} · ${entries.filter((status) => status === 'failed').length} failed` };
-  const applied = entries.filter((status) => status === 'applied').length;
-  return applied === entries.length
-    ? { status: 'applied', text: `${label} · ${applied} applied` }
-    : { status: 'pending', text: `${label} · ${applied}/${entries.length} applied` };
-}
-
-/** Historical outcomes for this release, including machines that have since left the fleet. */
-export function machineRollup(record: ReleaseRecordView): { status: ReleaseStatus; text: string } {
-  return fleetRollup('Machines', Object.values(record.status.machines));
 }
 
 /** A release by its label, or its short sha when the account has no record of it. */

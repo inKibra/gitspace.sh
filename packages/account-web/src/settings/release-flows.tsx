@@ -34,10 +34,10 @@ export type ReleaseFlow =
   | { kind: 'default' }
   | { kind: 'discard'; launchId: string };
 
-interface FlowProps { status: DeploymentStatusView; launch: RuntimeLaunch; machines: ReadonlyArray<{ id: string; label: string }>; line: ChangeLine; onClose(): void; onLaunched(): void }
-/** The open dialog. `machines`: the online ones that can build. `onLaunched`: a launch began. */
+interface FlowProps { status: DeploymentStatusView; launch: RuntimeLaunch; machines: ReadonlyArray<{ id: string; label: string }>; line: ChangeLine; onClose(): void }
+/** The open dialog. `machines`: the online ones that can build. */
 export function ReleaseDialog({ flow, ...props }: FlowProps & { flow: ReleaseFlow }) {
-  const { status, launch, line, onClose, onLaunched } = props;
+  const { status, launch, line, onClose } = props;
   switch (flow.kind) {
     case 'release': case 'branch': return <LaunchDialog flow={flow} {...props} />;
     case 'discard': return <ActionDialog id="discard-launch" title="Discard this launch?" label="Discard launch" close="Keep it going" onClose={onClose}
@@ -48,7 +48,7 @@ export function ReleaseDialog({ flow, ...props }: FlowProps & { flow: ReleaseFlo
       const { defaultRelease } = status;
       if (defaultRelease === null) return null;
       const name = releaseLabel(status, defaultRelease);
-      return <ActionDialog id="back-to-default" title={`Go back to ${name}?`} label="Go back" onClose={onClose} act={() => begin(launch, line, `Going back to ${name}.`, () => launch.backToDefault(), () => { onClose(); onLaunched(); })}>
+      return <ActionDialog id="back-to-default" title={`Go back to ${name}?`} label="Go back" onClose={onClose} act={() => begin(launch, line, `Going back to ${name}.`, () => launch.backToDefault(), onClose)}>
         <Summary rows={PARTS.filter((part) => wanted(status, part) !== defaultRelease).map((part) => [RELEASE_TARGET_LABEL[part], `${releaseLabel(status, wanted(status, part) ?? '')} → ${name}`])} />
         <Hint>The worker changes over first. Machines and the frontend follow.</Hint>
       </ActionDialog>;
@@ -65,7 +65,7 @@ async function begin(launch: RuntimeLaunch, line: ChangeLine, done: string, star
   return null;
 }
 
-function LaunchDialog({ flow, status, launch, machines, line, onClose, onLaunched }: FlowProps & { flow: Extract<ReleaseFlow, { kind: 'release' | 'branch' }> }) {
+function LaunchDialog({ flow, status, launch, machines, line, onClose }: FlowProps & { flow: Extract<ReleaseFlow, { kind: 'release' | 'branch' }> }) {
   const [parts, setParts] = useState<ReadonlySet<ReleaseTarget>>(new Set(flow.parts));
   const [machineId, setMachineId] = useState(machines[0]?.id ?? '');
   const head = status.canonical;
@@ -83,7 +83,7 @@ function LaunchDialog({ flow, status, launch, machines, line, onClose, onLaunche
   const split = chosen.includes('worker') !== chosen.includes('frontend') && offered.includes('worker') && offered.includes('frontend');
   const start = () => release ? launch.launchRelease(release.sha, chosen) : head ? launch.start({ kind: 'canonical', repository: head.repository, branch: head.branch, commit: head.commit }, machineId, chosen) : Promise.reject(new Error('Check the branch first.'));
   return <ActionDialog id="launch-release" title={`Launch ${name}?`} label="Launch" ready={chosen.length > 0 && (release !== null || machineId !== '')} onClose={onClose}
-    act={() => begin(launch, line, `${release ? name : head?.branch ?? 'The branch'} is launching.`, start, () => { onClose(); onLaunched(); })}>
+    act={() => begin(launch, line, `${release ? name : head?.branch ?? 'The branch'} is launching. Its steps are at the top of the page.`, start, onClose)}>
     {release ? <Hint>It is built already.</Hint> : machines.length ? <div className="flex flex-col gap-1.5"><span className="text-body font-medium text-foreground">Which machine builds it?</span>
       <Select value={machineId} onValueChange={(value) => setMachineId(value ?? '')}><SelectTrigger aria-label="Which machine builds it?" className="w-full" /><SelectContent>{machines.map((machine, index) => <SelectItem key={machine.id} value={machine.id} index={index}>{machine.label}</SelectItem>)}</SelectContent></Select>
       <Hint>It fetches this commit into a clean folder. No workspace is touched.</Hint>
