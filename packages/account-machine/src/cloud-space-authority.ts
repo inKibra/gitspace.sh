@@ -457,6 +457,8 @@ export interface FleetMachineDefinition {
   operationId: string | null;
   error: string | null;
   commandSandbox?: CommandSandboxSetting;
+  /** When someone last asked for the end of what it started before its sandbox applied. */
+  endEarlierAt?: string;
 }
 
 

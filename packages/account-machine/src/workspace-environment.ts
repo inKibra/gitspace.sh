@@ -420,6 +420,8 @@ export class WorkspaceEnvironmentManager {
         GITSPACE_MACHINE_TOOLS: tools,
         GIT_TERMINAL_PROMPT: '0', ...machinePlatformEnvironment(), ...workspaceGatewayEnvironment(spaceId),
         GITSPACE_PROJECT_ID: current.projectId, GITSPACE_WORKSPACE_ID: spaceId, GITSPACE_MACHINE_ID: this.options.machineId,
+        // What approved machine setup leaves running is the machine's (`programsLeft`).
+        ...(machineSetup ? { GITSPACE_MACHINE_SETUP: '1' } : {}),
         GITSPACE_WORKSPACE_GENERATION: '', GITSPACE_ENVIRONMENT_PROFILE: machineSetup ? '' : current.selectedProfile,
         GITSPACE_WORKSPACE_SOURCE_COMMIT: machineSetup ? '' : definition?.sourceCommit ?? '',
         GITSPACE_LIFECYCLE_BINDINGS: JSON.stringify(machineSetup ? {} : state.bindings), GITSPACE_LIFECYCLE_OUTPUT: join(directory, 'output.json'),

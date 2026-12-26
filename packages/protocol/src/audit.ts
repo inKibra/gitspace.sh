@@ -180,6 +180,7 @@ export const PROCEDURE_AUDIT = {
   'machine.updateNotes': resource,
   'machine.updateAgentAttach': resource,
   'machine.updateCommandSandbox': resource,
+  'machine.endEarlierPrograms': resource,
   'machine.createSandbox': resource,
   'machine.sleep': resource,
   'machine.resume': resource,

@@ -344,8 +344,10 @@ export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRI
  * - `refused`: the computer can't apply the whole of it, and the machine is set to refuse commands without that;
  * - `lost`: the computer applied one before, or could if GitSpace were started elsewhere, and can't now: commands are
  *   refused until it can again or an Owner or Admin turns it off.
+ * - `earlier`: programs it started before its sandbox applied, or kept less in, still run outside; it is ending them
+ *   (`reportedOutside`).
  * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
-export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost'] as const;
+export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost', 'earlier'] as const;
 /** What an administrator of the computer runs there, once, to make a `restricted` sandbox `full`. */
 export const ALLOW_FULL_SANDBOX = 'gitspace machine allow-full-sandbox';
 export type CommandSandboxReport = (typeof COMMAND_SANDBOX_REPORTS)[number];
@@ -364,6 +366,23 @@ export function reportedCommandSandbox(features: readonly string[]): CommandSand
   for (const feature of features) if (feature.startsWith(COMMAND_SANDBOX_FEATURE)) return parseCommandSandbox(feature.slice(COMMAND_SANDBOX_FEATURE.length));
   return null;
 }
+const OUTSIDE_FEATURE = 'outside:';
+/** How many workspaces a machine names whose programs still run outside. */
+export const OUTSIDE_NAMED_MAX = 12;
+/** Beside `command-sandbox:earlier`: how many programs of a workspace still run outside. Null for an id too long to
+ * report. */
+export function outsideFeature(workspaceId: string, programs: number): string | null {
+  const feature = `${OUTSIDE_FEATURE}${workspaceId}=${programs}`;
+  return feature.length <= 64 ? feature : null;
+}
+/** How many programs of a workspace a machine still runs outside its sandbox. */
+export interface WorkspaceOutside { workspaceId: string; programs: number }
+export function reportedOutside(features: readonly string[]): WorkspaceOutside[] {
+  return features.flatMap(feature => {
+    const [, workspaceId, programs] = /^outside:(.+)=(\d+)$/u.exec(feature) ?? [];
+    return workspaceId === undefined ? [] : [{ workspaceId, programs: Number(programs) }];
+  });
+}
 /** A command sandbox as a person reads it. `shared`: on a team machine, where any project's work can run. */
 export function commandSandboxLabel(sandbox: CommandSandboxReport | null, shared = false): string {
   switch (sandbox) {
@@ -375,6 +394,7 @@ export function commandSandboxLabel(sandbox: CommandSandboxReport | null, shared
     case 'off': return 'Off';
     case 'refused': return 'Commands refused';
     case 'lost': return 'Commands stopped';
+    case 'earlier': return 'Not everything is inside yet';
   }
 }
 const PARTIAL_DETAIL = 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. They can still see other programs’ command lines and whether a file exists, and open the same user’s other terminals and shared memory.';
@@ -390,12 +410,13 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null, share
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
     case 'refused': return `This computer can’t apply the whole sandbox, and an Owner or Admin set it to run no commands without it. On Ubuntu this may allow it, run there once by an administrator of the computer: ${ALLOW_FULL_SANDBOX}`;
     case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
+    case 'earlier': return 'New commands run in the sandbox. Programs GitSpace started before it applied still run outside, where they can reach other projects. GitSpace ends them once running commands are done, within a minute, and starts declared services again inside.';
   }
 }
-/** Whether people should be warned: commands here run with nothing around them, or stopped running, or, on a team
- * machine (`shared`), with less around them than keeping projects apart takes. */
+/** Whether people should be warned: commands here run with nothing around them, or stopped running, or programs from
+ * before still run outside, or, on a team machine (`shared`), with less around them than keeping projects apart takes. */
 export function commandSandboxWarns(sandbox: CommandSandboxReport | null, shared = false): boolean {
-  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted'));
+  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === 'earlier' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted'));
 }
 /** A machine's setting: `on` (the default) sandboxes commands as far as the computer can and runs them without where it
  * never could, `required` runs them only where it applies the whole sandbox, `off` never sandboxes. */

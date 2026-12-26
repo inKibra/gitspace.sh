@@ -29,6 +29,8 @@ export interface WorkspaceTerminalView {
   createdAt: Date;
   exitCode: number | null;
   protected?: boolean;
+  /** Why GitSpace is about to end this terminal, or did. */
+  notice?: string;
 }
 
 export interface WorkspaceTerminalOutput {
@@ -661,8 +663,10 @@ function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceT
   };
 
 
+  /** GitSpace ended it, and its machine keeps its last screen until someone dismisses it. */
+  const closed = selected?.notice !== undefined && selected.state === 'exited';
   const stop = async (): Promise<void> => {
-    if (!selected || !isRunning(selected.state)) return;
+    if (!selected || !(closed || isRunning(selected.state))) return;
     try {
       await stopTerminal(machine.id, selected.name);
       if (selected.kind !== 'lifecycle') {
@@ -697,7 +701,7 @@ function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceT
           </TabsSubtle>
         : <span className="flex-1" />}
       {newTerminal}
-      {selected ? <Button variant="ghost" size="icon-compact" aria-label={`Terminate ${selected.name}`} onClick={() => void stop()} disabled={!isRunning(selected.state)}><Square width={16} height={16} strokeWidth={1.5} /></Button> : null}
+      {selected ? <Button variant="ghost" size="icon-compact" aria-label={`${closed ? 'Dismiss' : 'Terminate'} ${selected.name}`} onClick={() => void stop()} disabled={!closed && !isRunning(selected.state)}><Square width={16} height={16} strokeWidth={1.5} /></Button> : null}
       {props.onClose ? <Button variant="ghost" size="icon-compact" aria-label="Close terminals" onClick={props.onClose}><XClose width={16} height={16} strokeWidth={1.5} /></Button> : null}
     </header>
     {selected ? <>
@@ -707,6 +711,7 @@ function MachineTerminals(props: WorkspaceTerminalsProps & { machine: WorkspaceT
         <code className="min-w-0 truncate font-mono text-foreground">{selected.command}</code>
         <span className="ml-auto shrink-0">Machine <span className="font-mono text-foreground">{selected.machineId}</span></span>
       </div>
+      {selected.notice ? <p role="alert" className="shrink-0 px-3 py-1.5 text-caption text-warning">{selected.notice}</p> : null}
       <TerminalErrorBoundary resetKey={selected.id} onError={() => setError('Terminal display unavailable. Close and reopen to reconnect.')}><div className="flex min-h-0 flex-1 flex-col" key={selected.id}>{selected.protected ? <ProtectedTerminal spaceId={spaceId} machineId={machine.id} name={selected.name} running={isRunning(selected.state)} live={(name, after, signal) => props.live(machine.id, name, after, signal)} onData={sendInput} onDisconnect={() => { pendingInput.current.length = 0; }} onError={() => setError('Protected terminal display unavailable. Close and reopen to reconnect.')} /> : <HubGhosttyTerminal data={output?.data ?? ''} disabled={!isRunning(selected.state)} onData={sendInput} onError={(cause) => setError(cause.message)} />}</div></TerminalErrorBoundary>
     </> : <div className="flex min-h-0 flex-1 items-center justify-center p-6"><EmptyState icon={<TerminalSquare width={24} height={24} strokeWidth={1.5} />} title="No terminals" description={`Open a terminal on ${machine.label} in this workspace's checkout.`} action={newTerminal} /></div>}
   </section>;

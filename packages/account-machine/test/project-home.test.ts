@@ -48,7 +48,7 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
   const checkouts = new Map<string, { projectId: string; open: boolean }>();
   const rootOf = (workspaceId: string) => join(root, 'spaces', workspaceId);
   const sandbox = new CommandSandbox({
-    environmentRoot: state, measured: level, setting: 'on', shared: [],
+    environmentRoot: state, measured: level, setting: 'on', shared: [], checkoutRoots: () => [join(root, 'spaces')],
     workspaceOf: path => {
       const workspaceId = [...checkouts.keys()].find(id => path === rootOf(id) || path.startsWith(`${rootOf(id)}/`));
       return workspaceId === undefined ? null : { workspaceId, rootPath: rootOf(workspaceId), repositories: [], objects: [] };

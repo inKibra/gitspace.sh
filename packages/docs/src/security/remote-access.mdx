@@ -77,7 +77,7 @@ Every command a machine runs for a workspace runs in that workspace's sandbox: a
 | Read, run and change files in their own checkout, temporary folder, home folder and tools | Reach another workspace's checkout, temporary files, home folder or tools |
 | Read and run the system and the machine's shared tools | Change the system, or use `sudo` |
 | Use the network, and ports on the computer | Read GitSpace's state and keys, the team SSH key, or the machine user's logins (`~/.ssh`, `~/.aws`, `gh`, `docker` and others) |
-| Fetch and push their own repositories with the credentials GitSpace gives them | Use Docker: its socket opens every file on the computer |
+| Fetch and push their own repositories with the credentials GitSpace gives them | Use Docker, whose socket opens every file on the computer, or another program's daemon there, such as Nix's or watchman's |
 | Run programs the machine's user installed | Read that user's package caches, or keys the kernel keeps for them |
 
 A workspace's Git configuration and hooks are its own to change. GitSpace's Git runs with the workspace's rights when it works in its checkout, so nothing set there reaches further. Workspaces of one project share the Git objects GitSpace fetched for them, which their commands can read and not change.
@@ -93,20 +93,33 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 | Label | Meaning |
 | --- | --- |
 | Full | The whole sandbox. A Mac tries all of it when its machine starts, and says Full only if every part held. |
-| Partial | Files, logins, keys and sockets are kept apart, and commands can't change or signal what belongs to others. They can still see other programs' command lines and whether a file exists, and open the same user's other terminals and shared memory. On Ubuntu [one command](#the-whole-sandbox-on-ubuntu) makes it Full. On a Mac, its own check found one of these in reach. |
+| Partial | Files, logins, keys and sockets are kept apart, and commands can't change or signal what belongs to others. They can still see other programs' command lines, whether a file exists, its extended attributes and where a link leads, and open the same user's other terminals and shared memory. On Ubuntu [one command](#the-whole-sandbox-on-ubuntu) makes it Full. On a Mac, its own check found one of these in reach. |
 | Not enough for several projects | The same as Partial, on a team machine, where any project's work can run. Keep the machine to one project until it says Full. |
 | Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
 | Off | An Owner or Admin turned it off, with the same effect. |
 | Commands refused | The computer can't apply the whole sandbox, and an Owner or Admin set the machine to require it. |
 | Commands stopped | The computer could sandbox commands before, or could if GitSpace were started elsewhere, and can't now. It runs none until it can again: restart GitSpace from an ordinary terminal, not from inside another sandbox. An Owner or Admin can turn the sandbox off instead. |
+| Not everything is inside yet | New commands are sandboxed, but programs from before still run outside. GitSpace [is ending them](#when-the-sandbox-starts-to-apply). |
 
-Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to commands started afterwards.
+Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to new commands at once.
 
 - **on** (the default): commands run in as much of the sandbox as the computer can apply.
 - **required**: commands run only where the label says **Full**. Choose it for a team machine whose projects must never share a computer without the whole sandbox.
 - **off**: no sandbox.
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
+
+### When the sandbox starts to apply
+
+A program started before the sandbox applied runs outside it. So when a machine gets a release that brings or tightens the sandbox, when someone turns it on, or when a computer is allowed the whole of it, GitSpace ends what it started for workspaces on that machine:
+
+- Running commands and open terminals get up to a minute. A terminal says so above its screen. Save what is open in an editor there.
+- Declared services start again, inside.
+- Terminals, processes an agent or a person started, and programs a command left running stay ended. A closed terminal keeps its last screen, with why it closed, until you dismiss it or the machine restarts. The agent is told why a command or process of its ended.
+
+Your own programs on the computer are left alone, and so is what approved machine setup started. One exception: a release up to v0.2.0-rc.130 did not mark what setup started, so the first update from such a release ends that too. Run the setup again.
+
+Until all of it is gone the label says **Not everything is inside yet** and how many programs of which workspace still run. Owners and Admins can press **End them now**.
 
 ### The whole sandbox on Ubuntu
 
@@ -116,7 +129,7 @@ Ubuntu 23.10 and later let a program have its own view of files and processes on
 gitspace machine allow-full-sandbox
 ```
 
-It writes one AppArmor profile to `/etc/apparmor.d` and loads it. Ubuntu's protection stays on for every other program. A running machine uses the whole sandbox within a minute, for commands started after that, and GitSpace updates keep it. Commands that already run stay as they started: restart a service or terminal to move it.
+It writes one AppArmor profile to `/etc/apparmor.d` and loads it. Ubuntu's protection stays on for every other program. A running machine uses the whole sandbox within a minute, and GitSpace updates keep it. It then [ends what it started before](#when-the-sandbox-starts-to-apply), so choose a moment when nobody is in the middle of something.
 
 The profile names the launcher by its folder, `~/.config/gitspace/machine/sandbox`. No workspace's command can write there. Another program of the machine's user could, and would get the same permission.
 

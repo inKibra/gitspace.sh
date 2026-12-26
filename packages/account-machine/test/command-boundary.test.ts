@@ -46,8 +46,8 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
     await bash('true');
     const launcher = (await readdir(launchers)).find(entry => entry.startsWith('launcher-')) ?? '';
     await copyFile(join(launchers, launcher), join(storefront.rootPath, 'probe'));
-    // Before its sixth version Landlock keeps nobody from sockets without a file, so those connections are checked too.
-    expect(await bash('chmod +x probe; ./probe --probe; rm -f probe')).toContain(`"watched":${!namespaces || applied.landlock < 6}`);
+    // A daemon's socket file can lie in any folder every workspace reads, so connections are checked in each of them.
+    expect(await bash('chmod +x probe; ./probe --probe; rm -f probe')).toContain('"watched":true');
   });
 
   test('a command works in its own checkout, temporary folder and home', async () => {
@@ -495,7 +495,7 @@ afterAll(removeBoundaryFixtures);
 
 test.skipIf(!linux)('a computer without a boundary runs commands as before, or refuses them where a person required one', async () => {
   const folder = await realpath(await mkdtemp(join(homedir(), '.gitspace-boundary-none-')));
-  const none = { environmentRoot: folder, measured: { namespaces: false, landlock: 0, sockets: false, seatbelt: false }, shared: [], workspaceOf: () => null, temporaryFolder: async () => folder };
+  const none = { environmentRoot: folder, measured: { namespaces: false, landlock: 0, sockets: false, seatbelt: false }, shared: [], checkoutRoots: () => [], workspaceOf: () => null, temporaryFolder: async () => folder };
   try {
     expect(new CommandSandbox({ ...none, setting: 'on' }).workspace(folder)).toBeNull();
     expect(() => new CommandSandbox({ ...none, setting: 'required' }).workspace(folder)).toThrow('set to run commands only in the whole sandbox');

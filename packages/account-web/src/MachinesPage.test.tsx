@@ -115,6 +115,26 @@ it('shows the command sandbox each machine reports, and unknown for one whose re
   expect(warned('older')).toContain('Command sandbox: Unknown.');
 });
 
+it('says what still runs outside a machine’s sandbox, by workspace, and lets Owners and Admins end it at once', async () => {
+  const onEndEarlier = vi.fn<NonNullable<MachinesPageProps['onEndEarlier']>>().mockRejectedValueOnce(new Error('The machine did not answer')).mockResolvedValue(undefined);
+  const show = (end: MachinesPageProps['onEndEarlier']) => act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} projects={[{ id: 'bakery', name: 'Riverbend Bakery' }]}
+    workspaces={[{ id: 'menu', projectId: 'bakery', name: 'New menu', attachedMachineIds: ['desk'] }]} machines={[machine('desk', 'Linux desk', 'online', 'physical')]}
+    deployment={{ ...deploymentStatusFixture, machineFeatures: { desk: ['command-sandbox:earlier', 'outside:menu=2', 'outside:unseen=1'] } }}
+    error={null} onOpenWorkspace={vi.fn()} onConfigure={vi.fn()} onEndEarlier={end} />));
+  const button = () => container.querySelector<HTMLButtonElement>('button[aria-label="End them now on Linux desk"]');
+  await show(undefined);
+  expect(container.querySelector('[data-machine="desk"] [role="alert"]')?.textContent).toContain('Command sandbox: Not everything is inside yet.');
+  // A workspace the viewer doesn't see is counted, not named.
+  expect(container.querySelector('[data-earlier-programs]')?.textContent).toBe('Still outside: 2 programs of New menu, 1 program of another workspace');
+  expect(button()).toBeNull();
+  await show(onEndEarlier);
+  await act(async () => button()?.click());
+  expect(container.querySelector('[data-earlier-programs] [role="alert"]')?.textContent).toBe('The machine did not answer');
+  await act(async () => button()?.click());
+  expect(onEndEarlier).toHaveBeenLastCalledWith('desk');
+  expect([button()?.textContent, button()?.disabled]).toEqual(['Ending them', true]);
+});
+
 it('says whether a machine copies project homes instantly or slowly, and how to make them instant', async () => {
   await act(() => root.render(<MachinesPage servers={[]} viewerId={null} people={[]} placements={[]} workspaces={[]} projects={[]}
     machines={[machine('fast', 'Linux desk', 'online', 'physical'), machine('slow', 'Mac laptop', 'online', 'physical'), machine('off', 'Docker desk', 'online', 'physical')]}

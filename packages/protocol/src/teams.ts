@@ -497,6 +497,7 @@ export const PROCEDURE_POLICY = {
   'machine.updateAgentAttach': resources,
   // Owners' and Admins' even on someone's own machine: it holds the team's projects, and this keeps them apart.
   'machine.updateCommandSandbox': resources,
+  'machine.endEarlierPrograms': resources,
   'machine.createSandbox': resources,
   'machine.sleep': resources,
   'machine.resume': resources,

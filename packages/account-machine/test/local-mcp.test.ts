@@ -13,6 +13,7 @@ import type {
 } from '@gitspace/protocol';
 import { MachineMcpCoordinator, hostMcpCall, testMcpCall, type MachineMcpAuthority } from '../src/local-mcp.js';
 import { listMachineMcpEnv, setMachineMcpEnv, unsetMachineMcpEnv } from '../src/machine-mcp-env.js';
+import { CommandSandbox, configureCommandSandbox } from '@gitspace/supervisor';
 import type { RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { RuntimeWorkspaceIdSchema } from '@gitspace/protocol-runtime';
 import type { SecretUse } from '../src/cloud-space-authority.js';
@@ -289,6 +290,29 @@ describe('the machine\'s own store', () => {
     authority.connections[0]!.target = { kind: 'workspace' };
     authority.connections[0]!.transport = { ...authority.connections[0]!.transport, type: 'stdio', command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: null, environment: [{ name: 'LEDGER_KEY', secret: { source: 'machine', name: 'LEDGER_KEY' } }] };
     await expect(coordinator.execute({ ...scope, workspacePath: import.meta.dir, operation: 'discover', args: { connectionId: 'ledger' } })).rejects.toThrow('runs only pinned to one');
+  });
+
+  it('starts a pinned server apart for each project it is turned on in, in a folder of its own unless one was chosen', async () => {
+    const { root, authority, coordinator } = await pinned();
+    const sandbox = new CommandSandbox({
+      environmentRoot: root, launchers: root, measured: { namespaces: false, landlock: 0, sockets: false, seatbelt: false }, setting: 'off', shared: [],
+      workspaceOf: () => null, checkoutRoots: () => [], temporaryFolder: async () => root,
+    });
+    const started: { id: string; cwd: string | null }[] = [];
+    sandbox.confineServer = async (id, _argv, cwd) => { started.push({ id, cwd }); return null; };
+    configureCommandSandbox(sandbox);
+    try {
+      const target = { kind: 'machine' as const, machineId: 'machine-a' }, transport = { type: 'stdio' as const, command: process.execPath, args: [join(import.meta.dir, 'fixtures', 'fake-mcp-stdio.ts')], cwd: null, environment: [] };
+      authority.connections = [connection({ id: 'ledger', label: 'Ledger', target, transport })];
+      authority.grants = [grant('ledger'), { ...grant('ledger'), projectId: 'project-b' }];
+      // From a workspace whose checkout is here, too, it belongs to none.
+      for (const [projectId, workspacePath] of [['project-a', null], ['project-a', import.meta.dir], ['project-b', null]] as const) {
+        await coordinator.execute({ ...scope, projectId, workspacePath, operation: 'discover', args: { connectionId: 'ledger' } });
+      }
+      expect(started.map(({ cwd }) => cwd)).toEqual([null, null, null]);
+      expect(started[0]?.id).toBe(started[1]?.id ?? '');
+      expect(started[2]?.id).not.toBe(started[0]?.id);
+    } finally { configureCommandSandbox(null); }
   });
 });
 

@@ -183,3 +183,19 @@ it('shows a machine that failed its release update with the reason and the relea
   expect(alert?.textContent).toBe('On v0.2.0-rc.94 · Update to v0.2.0-rc.95 failed: This release runs on Bun 1.4.4; this machine runs Bun 1.4.0');
   expect(alert?.className).toContain('text-warning');
 });
+
+it('says, before the sandbox is turned on, that what runs there now is ended', async () => {
+  const onSetMachineCommandSandbox = vi.fn(noop), confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  await render({ onSetMachineCommandSandbox, machines: [{ id: 'studio', label: 'Studio desk', state: 'online', kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 1, operationId: null, error: null, commandSandbox: 'off' }] });
+  const choose = async (label: string) => {
+    await act(async () => container.querySelector<HTMLElement>('[aria-label="Command sandbox on Studio desk"]')?.click());
+    await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === label)?.click());
+  };
+  await choose('Sandbox: on');
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('commands and terminals get up to a minute, so save open work first'));
+  expect(onSetMachineCommandSandbox).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  await choose('Sandbox: on');
+  expect(onSetMachineCommandSandbox).toHaveBeenCalledWith('studio', 'on');
+});

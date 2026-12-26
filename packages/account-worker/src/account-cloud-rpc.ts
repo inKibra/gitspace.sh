@@ -15,7 +15,7 @@ import {
 import {
   gitspaceContract, getUserSettingsContract, updateUserSettingsContract, reserveUserHandleContract,
   getGitIdentityContract, getRuntimeSettingsContract, setRuntimeSettingContract, settingsStateContract, getAgentPreferencesContract, setAgentPreferencesContract, listMachinesContract,
-  createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract, updateMachineCommandSandboxContract,
+  createSandboxMachineContract, updateMachineNotesContract, updateMachineAgentAttachContract, updateMachineCommandSandboxContract, endEarlierProgramsContract,
   sleepMachineContract, resumeMachineContract, destroyMachineContract, removeMachineContract, setMachineOwnerContract,
   listCloudImagesContract, getCloudImageDefaultContract, setCloudImageDefaultContract,
   setCloudImageContract, retryCloudImageContract, cancelCloudImageContract, recoverCloudImageContract,
@@ -342,6 +342,15 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return ok(updated);
     } catch (error) { return err(errors.OperationFailed({ operation: 'update machine command sandbox', message: message(error) })); }
   });
+  const endEarlierPrograms = server.implement(endEarlierProgramsContract).handler(async ({ input, errors }) => {
+    try {
+      const machine = await catalog.getMachine(input.machineId);
+      if (!machine) throw new Error('Machine does not exist');
+      const updated = await catalog.putMachine({ ...machine, endEarlierAt: new Date().toISOString() });
+      await notifyMachines(env, [input.machineId], ['settings']);
+      return ok(updated);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'end earlier programs', message: message(error) })); }
+  });
   const setOwner = server.implement(setMachineOwnerContract).handler(async ({ input, errors }) => {
     try {
       if (input.owner !== null) {
@@ -659,7 +668,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
     settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
-    machines, machine: { createSandbox, updateNotes, updateAgentAttach, updateCommandSandbox, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
+    machines, machine: { createSandbox, updateNotes, updateAgentAttach, updateCommandSandbox, endEarlierPrograms, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),

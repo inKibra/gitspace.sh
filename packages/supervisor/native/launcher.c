@@ -8,9 +8,10 @@
 // POLICY is a text file, one directive a line, a tab between the word and its value:
 //   namespaces 0|1   a private file view, process list and System V IPC (user, mount, PID and IPC namespaces)
 //   landlock 0|1     Landlock, at the kernel's ABI version
-//   sockets 0|1      connections go through this process, which refuses socket files outside the boundary and every
-//                    abstract socket (seccomp user notification)
+//   sockets 0|1      connections go through this process, which makes those to socket files in a `write`, `temp` or
+//                    `lend` path, and none to another or to an abstract socket (seccomp user notification)
 //   read PATH        readable and runnable; `read?` may be absent
+//   lend PATH        as `read`, and programs may connect to the socket files in it
 //   write PATH       readable, runnable and writable; `write?` may be absent
 //   temp PATH        PATH, a folder already writable, also appears as /tmp and /var/tmp (namespaces only)
 //   pin PATH         PATH cannot be renamed or replaced (namespaces only)
@@ -85,7 +86,7 @@ struct landlock_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __a
 #define LL_READ (LL_EXECUTE | LL_READ_FILE | LL_READ_DIR)
 #define LL_ON_FILE (LL_EXECUTE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE | LL_IOCTL_DEV)
 
-enum kind { READ, WRITE, TEMP, PIN };
+enum kind { READ, LEND, WRITE, TEMP, PIN };
 struct entry { enum kind kind; int optional; char *path; };
 static struct entry *entries;
 static size_t entry_count;
@@ -117,6 +118,7 @@ static void add_entry(char *line) {
   size_t word = strlen(line);
   if (word && line[word - 1] == '?') { entry.optional = 1; line[word - 1] = 0; }
   if (!strcmp(line, "read")) entry.kind = READ;
+  else if (!strcmp(line, "lend")) entry.kind = LEND;
   else if (!strcmp(line, "write")) entry.kind = WRITE;
   else if (!strcmp(line, "temp")) entry.kind = TEMP;
   else if (!strcmp(line, "pin")) entry.kind = PIN;
@@ -160,25 +162,46 @@ static int landlock_abi(void) {
 
 static int old_root, new_root;
 
-/** Makes the folder or empty file `path` in the new view, with its parents. */
+/** Enters folder `name` of `folder` and never through a link, making it where it is missing. `replace`: what is no
+ * folder there is removed first. */
+static int enter_folder(int folder, const char *name, int replace) {
+  struct open_how_v0 how = { .flags = O_PATH | O_DIRECTORY | O_CLOEXEC, .resolve = RESOLVE_NO_SYMLINKS_FLAG | RESOLVE_NO_MAGICLINKS_FLAG | 0x08 /* RESOLVE_BENEATH */ };
+  for (int made = 0;; made = 1) {
+    int entered = (int)syscall(NR_openat2, folder, name, &how, sizeof how);
+    if (entered >= 0 || made) return entered;
+    if (replace && (errno == ELOOP || errno == ENOTDIR)) unlinkat(folder, name, 0);
+    else if (errno != ENOENT) return -1;
+    if (mkdirat(folder, name, 0755) && errno != EEXIST) return -1;
+  }
+}
+
+/** Makes the folder or empty file `path` in the new view, with its parents. Some lie in folders the workspace writes,
+ * where a link may lead to the machine's files: each step is taken from the folder before it. */
 static void make_target(const char *path, int directory) {
   char copy[4096];
   if (snprintf(copy, sizeof copy, "%s", path) >= (int)sizeof copy) { errno = ENAMETOOLONG; die("%s", path); }
-  for (char *slash = copy + 1; (slash = strchr(slash, '/')); slash++) {
+  // The temporary folder also appears as /tmp, so its own path there leads through itself. What the workspace put in the
+  // way would keep every later command from starting.
+  int folder = new_root, replace = temp_path && !strncmp(path, "/tmp/", 5);
+  char *name = copy + 1;
+  for (char *slash; (slash = strchr(name, '/')); name = slash + 1) {
     *slash = 0;
-    if (mkdirat(new_root, copy + 1, 0755) && errno != EEXIST && errno != EROFS) die("folder %s", copy);
-    *slash = '/';
-  }
-  if (!copy[1]) return;
-  if (directory) {
-    if (mkdirat(new_root, copy + 1, 0755) && errno != EEXIST && errno != EROFS) die("folder %s", copy);
-    return;
+    int next = enter_folder(folder, name, replace);
+    if (next < 0) die("folder %s", path);
+    if (folder != new_root) close(folder);
+    folder = next;
   }
   struct stat existing;
-  if (!fstatat(new_root, copy + 1, &existing, AT_SYMLINK_NOFOLLOW)) return;
-  int file = openat(new_root, copy + 1, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
-  if (file < 0) die("file %s", copy);
-  close(file);
+  if (*name && directory) {
+    int made = enter_folder(folder, name, replace);
+    if (made < 0) die("folder %s", path);
+    close(made);
+  } else if (*name && fstatat(folder, name, &existing, AT_SYMLINK_NOFOLLOW)) {
+    int file = openat(folder, name, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (file < 0) die("file %s", path);
+    close(file);
+  }
+  if (folder != new_root) close(folder);
 }
 
 /** Attaches the location `source` (opened) at `target` in the new view. */
@@ -226,7 +249,7 @@ static void attach_entry(const struct entry *entry) {
     }
     if (source < 0) { if (entry->optional && errno == ENOENT) return; die("%s", path); }
   }
-  attach(source, path, entry->kind == READ);
+  attach(source, path, entry->kind == READ || entry->kind == LEND);
   close(source);
 }
 
@@ -377,7 +400,7 @@ static void apply_landlock(void) {
   uint64_t write = handled & ~(LL_MAKE_CHAR | LL_MAKE_BLOCK | LL_IOCTL_DEV);
   uint64_t device = (LL_READ | LL_WRITE_FILE | LL_TRUNCATE | LL_IOCTL_DEV) & handled;
   for (size_t index = 0; index < entry_count; index++) {
-    if (entries[index].kind == READ) allow_path(ruleset, entries[index].path, read, entries[index].optional, O_NOFOLLOW);
+    if (entries[index].kind == READ || entries[index].kind == LEND) allow_path(ruleset, entries[index].path, read, entries[index].optional, O_NOFOLLOW);
     if (entries[index].kind == WRITE) allow_path(ruleset, entries[index].path, write, entries[index].optional, O_NOFOLLOW);
   }
   if (use_namespaces) {
@@ -494,9 +517,37 @@ static int in_boundary(int place, int reading) {
   if (length <= 0) return 0;
   path[length] = 0;
   for (size_t index = 0; index < entry_count; index++) {
-    if (entries[index].kind != WRITE && !(reading && entries[index].kind == READ)) continue;
+    if (entries[index].kind != WRITE && !(reading && (entries[index].kind == READ || entries[index].kind == LEND))) continue;
     size_t size = strlen(entries[index].path);
     if (!strncmp(path, entries[index].path, size) && (path[size] == '/' || !path[size])) return 1;
+  }
+  return 0;
+}
+
+/** Whether the socket file `place` holds open is in a folder of the workspace's or in one lent to it. Every other folder
+ * it can read may hold a daemon's. Its name doesn't settle it, since a program can show one folder at the place of another
+ * in a view of its own: the same file has to stand there in this process's view. */
+static int own_socket(int place) {
+  char link[64], path[4096];
+  struct stat asked, there;
+  snprintf(link, sizeof link, "/proc/self/fd/%d", place);
+  ssize_t length = readlink(link, path, sizeof path - 1);
+  if (length <= 0 || fstat(place, &asked)) return 0;
+  path[length] = 0;
+  for (size_t index = 0; index < entry_count; index++) {
+    const struct entry *entry = &entries[index];
+    if (entry->kind != WRITE && entry->kind != LEND && entry->kind != TEMP) continue;
+    const char *const shown[] = { entry->path, "/tmp", "/var/tmp" };
+    for (int name = 0; name < (entry->kind == TEMP ? 3 : 1); name++) {
+      size_t size = strlen(shown[name]);
+      if (strncmp(path, shown[name], size) || path[size] != '/') continue;
+      int folder = open(entry->path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      int found = folder < 0 ? -1 : open_beneath(folder, path + size, O_NOFOLLOW);
+      int same = found >= 0 && !fstat(found, &there) && there.st_dev == asked.st_dev && there.st_ino == asked.st_ino;
+      if (found >= 0) close(found);
+      if (folder >= 0) close(folder);
+      if (same) return 1;
+    }
   }
   return 0;
 }
@@ -563,7 +614,7 @@ static int prepare(int listener, const struct seccomp_notif *request, struct con
   int error = errno;
   close(base);
   if (place < 0) return -error;
-  if (!in_boundary(place, 1)) { close(place); return -EACCES; }
+  if (!own_socket(place)) { close(place); return -EACCES; }
   // The file just checked, whatever its name leads to now. It stays open for the connection.
   connection->place = place;
   struct sockaddr_un direct = { .sun_family = AF_UNIX };
@@ -1030,6 +1081,8 @@ static int run_program(const struct program *program, void (*enter)(void)) {
   if (!child) {
     // The boundary ends with this process, however that ends.
     prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    // A session of its own: /dev/tty is the terminal of whoever started this process.
+    if (setsid() < 0) die("session");
     if (!use_namespaces && getppid() != parent) _exit(125);
     if (use_namespaces) {
       if (enter) enter();

@@ -37,7 +37,7 @@ async function measure(disk: string, partial: boolean): Promise<void> {
     console.log(`\n${disk} (${await run(['stat', '-f', '-c', '%T', root])}), ${level} sandbox`);
     const open = new Set<string>();
     const sandbox = new CommandSandbox({
-      environmentRoot: state, measured, setting: 'on', shared: [],
+      environmentRoot: state, measured, setting: 'on', shared: [], checkoutRoots: () => [spaces],
       workspaceOf: path => { const id = [...open].find(name => path === join(spaces, name) || path.startsWith(`${join(spaces, name)}/`)); return id === undefined ? null : { workspaceId: id, rootPath: join(spaces, id), repositories: [join(spaces, id)], objects: [] }; },
       temporaryFolder: async id => { const folder = join(root, 't', id.replace(/\W/gu, '-')); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; },
     });

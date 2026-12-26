@@ -90,8 +90,9 @@ export interface GitOptions {
 /** A git that was started, its output and errors to be read. */
 export type GitProcess = Bun.Subprocess<Blob | Uint8Array | ReadableStream<Uint8Array> | 'ignore', 'pipe', 'pipe'>;
 
-function start(argv: string[], cwd: string, env: Record<string, string>, input: GitInput | undefined): GitProcess {
-  return Bun.spawn(argv, { cwd, env, stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
+/** `detached`: in a session of its own, where /dev/tty is not the terminal this process was started from. */
+function start(argv: string[], cwd: string, env: Record<string, string>, input: GitInput | undefined, detached: boolean): GitProcess {
+  return Bun.spawn(argv, { cwd, env, detached, stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
 }
 
 /** A folder of GitSpace's own for one of its git operations. A checkout's git reaches the one its caller hands it
@@ -119,13 +120,13 @@ export async function checkoutProgram(checkout: string, argv: readonly string[],
   // `workspace` refuses a folder of no workspace, and where commands must be confined and can't be.
   const lent: SandboxGrant[] = options.scratch ? [{ kind: 'write', path: options.scratch.folder }] : [];
   const confined = sandbox?.workspace(checkout) ? await sandbox.confineGit(checkout, argv, lent, cwd) : null;
-  if (sandbox === null || confined === null) return start([...argv], cwd, hardenedGitEnvironment({ ...inheritedCommandEnvironment(), ...machineVariables([...PROXIES, ...NETWORK]) }, env), options.input);
+  if (sandbox === null || confined === null) return start([...argv], cwd, hardenedGitEnvironment({ ...inheritedCommandEnvironment(), ...machineVariables([...PROXIES, ...NETWORK]) }, env), options.input, true);
   // A proxy's address can carry a login.
   const proxies = Object.entries(machineVariables(PROXIES)).filter(([, value]) => !value.includes('@'));
   return start(confined.argv, confined.cwd, hardenedGitEnvironment(
     { ...inheritedCommandEnvironment(), ...machineVariables(NETWORK), ...Object.fromEntries(proxies) }, env,
     { ...await sandbox.environment(checkout), GIT_CONFIG_GLOBAL: sandbox.gitConfiguration(checkout) ?? undefined },
-  ), options.input);
+  ), options.input, true);
 }
 
 /** Starts GitSpace's git on the workspace checkout `checkout`, inside its workspace. */
@@ -144,7 +145,7 @@ export async function ownGit(repository: string | null, args: readonly string[],
     { ...inheritedCommandEnvironment(), ...machineVariables([...PROXIES, ...NETWORK]) },
     // A folder around GitSpace's own may be a repository.
     repository === null ? { GIT_CEILING_DIRECTORIES: dirname(cwd) } : {}, env,
-  ), options.input);
+  ), options.input, false);
 }
 
 /** What a git that was started with `args` prints, once it succeeded; `signal` aborting kills it and rejects with the

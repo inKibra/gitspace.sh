@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { chmod, mkdir, readFile, readdir, realpath, rm, open, stat, type FileHandle } from 'node:fs/promises';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { Browser, detectBrowserPlatform, getInstalledBrowsers, install, resolveBuildId } from '@puppeteer/browsers';
-import { commandSandbox, confinedCommand, ProcessSupervisor, DaemonStartSpecSchema, DaemonSpecSchema, ProcessIdentitySchema, processIdentity, sameProcess, type ContainedFiles } from '@gitspace/supervisor';
+import { commandSandbox, confinedCommand, isBehind, ProcessSupervisor, DaemonStartSpecSchema, DaemonSpecSchema, ProcessIdentitySchema, processIdentity, sameProcess, type BoundaryStrength, type ContainedFiles } from '@gitspace/supervisor';
 import { RuntimeBrowserArgumentsSchema, RuntimeBrowserGrantSchema, canonicalJson, type RuntimeBrowserAuthorization, type RuntimeBrowserAuthorizationBody, type RuntimeBrowserGrant, type RuntimeBrowserSignedGrant, type RuntimeBrowserPreparation, type RuntimeBrowserPreview, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import { browserOriginMatches } from '@gitspace/protocol-environment';
@@ -36,7 +36,8 @@ const ScreencastFrameEvent = z.object({ method: z.literal('Page.screencastFrame'
 type CaptureResult = { endedAt: string; count: number; width: number; height: number; reason: string | null; files: Record<string, string> };
 type Capture = { projectId: string; workspaceId: string; tab: Tab; files: ContainedFiles; directory: string; file: FileHandle; recorder: ScreencastRecorder; unsubscribe(): void; stopping?: Promise<CaptureResult> };
 type Tab = { grant: RuntimeBrowserGrant; scope: string; channel: RuntimeBrowserRelayChannel; targetId: string; sessionId: string; refs: Map<string, number>; document: number; stale: boolean; reason?: string; timer: NodeJS.Timeout; unsubscribe: () => void; closeServices?: () => Promise<void>; servicePolicy?: BrowserServicePolicy; profileKey?: string };
-type Profile = { connection: BrowserConnection; record: ManagedRecord; path: string; tabs: number };
+/** `strength`: of the boundary the browser was started in; null in none. */
+type Profile = { connection: BrowserConnection; record: ManagedRecord; path: string; tabs: number; strength: BoundaryStrength | null };
 type Recovery = { id: string; projectId: string; workspaceId: string; state: 'uncertain' | 'fenced' | 'stopped'; reason: string; path: string; record?: ManagedRecord; expiresAt?: string; targetId?: string; groupId?: string };
 export type MachineBrowserOptions = { directory: string; executablePath?: string; relay?: RuntimeBrowserRelay; enabled: boolean; services?: BrowserServiceAccess; grantMilliseconds?: number; verifyAuthorization?: (authorization: RuntimeBrowserAuthorization, dispatch: RuntimeToolDispatch) => Promise<RuntimeBrowserAuthorizationBody> };
 async function durableWrite(path: string, value: unknown) {
@@ -170,7 +171,7 @@ export class MachineBrowser {
     const key = this.profileKey(dispatch), existing = this.profiles.get(key);
     if (existing) return existing;
     if ([...this.records.values()].some(item => (item.projectId === 'unknown' || item.projectId === dispatch.projectId) && (item.workspaceId === 'unknown' || item.workspaceId === dispatch.workspaceId) && item.state === 'uncertain')) throw new Error('Workspace browser profile requires recovery');
-    const profile = join(this.options.directory, 'profiles', key), name = `browser-${randomUUID()}`;
+    const profile = join(this.options.directory, 'profiles', key), name = `browser-${randomUUID()}`, strength = commandSandbox()?.strength ?? null;
     await mkdir(profile, { recursive: true, mode: 0o700 });
     await chmod(profile, 0o700);
     const executable = await this.executable();
@@ -193,12 +194,28 @@ export class MachineBrowser {
       signal.throwIfAborted();
       const connection = new BrowserConnection(supervisor.privatePipe(name));
       await connection.send('Browser.getVersion');
-      const result = { connection, record, path, tabs: 0 };
+      const result: Profile = { connection, record, path, tabs: 0, strength };
       this.profiles.set(key, result); return result;
     } catch (error) {
       try { await this.stopManaged(record, path); } catch (cleanup) { this.records.set(name, { id: name, projectId: dispatch.projectId, workspaceId: dispatch.workspaceId, state: 'uncertain', reason: boundedText(String(cleanup), 1024), record, path }); }
       throw error;
     }
+  }
+  /** Ends the browsers started in less of a boundary than `wanted`. Their next use starts one inside, with the profile. */
+  async endBehind(wanted: BoundaryStrength): Promise<void> {
+    for (const [key, { strength }] of [...this.profiles]) if (isBehind(strength, wanted)) await this.serial(key, async () => {
+      const profile = this.profiles.get(key);
+      if (!profile) return;
+      for (const tab of [...this.tabs.values()]) {
+        if (tab.profileKey !== key) continue;
+        tab.stale = true; tab.refs.clear(); clearTimeout(tab.timer); tab.unsubscribe();
+        await tab.closeServices?.();
+        this.tabs.delete(tab.targetId);
+      }
+      await this.stopManaged(profile.record, profile.path);
+      await profile.connection.close();
+      this.profiles.delete(key);
+    });
   }
   private async closeTab(tab: Tab, explicit = false) {
     tab.stale = true; tab.refs.clear(); clearTimeout(tab.timer); tab.unsubscribe();

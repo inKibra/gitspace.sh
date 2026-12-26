@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { commandSandbox, daemonClientForProject, inheritedCommandEnvironment } from '@gitspace/supervisor';
+import { commandSandbox, daemonClientForProject, inheritedCommandEnvironment, whyEnded } from '@gitspace/supervisor';
 import type { DaemonBrokerClient, DaemonResponse, DaemonSnapshot } from '@gitspace/supervisor';
 import { TOOL_RESULT_MAX_BYTES } from '@gitspace/protocol-runtime';
 
@@ -79,6 +79,12 @@ export const runSupervisorCommand: RunExecutorCommand = async command => {
           return { exitCode: 124, output: `${output}${output.endsWith('\n') || !output ? '' : '\n'}[timed out after ${command.timeoutMs} ms; process tree stopped]\n` };
         }
         throw new Error(waited.timedOut ? 'Command deadline exceeded; process tree stopped' : 'Command canceled; process tree stopped');
+      }
+      // GitSpace ended it: the output so far is kept, with why.
+      const why = whyEnded(waited.daemon.id);
+      if (why !== undefined) {
+        const output = await keptOutput(client, name, path, waited.daemon);
+        return { exitCode: waited.daemon.exitCode ?? 143, output: `${output}${output.endsWith('\n') || !output ? '' : '\n'}[${why}]\n` };
       }
       if (waited.daemon.exitCode === null) throw new Error(waited.daemon.failure ?? 'Process exited without an exit code');
       return { exitCode: waited.daemon.exitCode, output: await keptOutput(client, name, path, waited.daemon) };

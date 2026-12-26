@@ -18,7 +18,7 @@ import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRe
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
 import { objectStoresPath, type LocalAttachment, type ExecutorOperationHandler, type ExecutorContent, type MachineToolOptions } from '@gitspace/runtime-machine';
 import { createArtifactsCredentialHelper } from './artifacts-credential-helper.js';
-import { commandSandbox, ContainedFiles, gitSpaceClientFor, stopProjectBrokers } from '@gitspace/supervisor';
+import { commandSandbox, ContainedFiles, gitSpaceClientFor, stopProjectBrokers, type BoundaryStrength } from '@gitspace/supervisor';
 import type { WorkspaceGateway } from './workspace-gateway.js';
 import { checkoutGitLfs, gitLfsPointerFiles, gitLfsRestoreReceipt, hydrateGitLfs, requireGitLfs, type MachineGitLfsAccess } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeEvents, watchGitWorktree, type GitWorktreeClock, type GitWorktreeEvents } from './git-worktree-watch.js';
@@ -82,8 +82,9 @@ const duration = (ms: number) => ms % 60_000 ? `${ms / 1000} s` : `${ms / 60_000
 export type WorkspaceIdentity = { projectId: string; workspaceId: string };
 /** Nothing here polls the cloud: `sync` reads the machine's assignments (startup, every relay connection, retries of
  * failed attaches) or, given a workspace, that workspace's (each `assignments` notice naming it, each use of it), and
- * `refreshWorkspace` reads one workspace's cloud version (every `workspace.snapshot` notice). */
-export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; working(): string[]; idle(): Promise<void>; close(): Promise<void> };
+ * `refreshWorkspace` reads one workspace's cloud version (every `workspace.snapshot` notice). `endBrowsers`: those
+ * started in less of a boundary than the one given. */
+export type MachineExecutorRuntime = { executor: MachineExecutor; journal: ExecutorJournal; sync(workspace?: WorkspaceIdentity): Promise<void>; refreshWorkspace(workspaceId: string): Promise<void>; drainWorkspace(workspaceId: string): Promise<void>; useWorkspace(workspaceId: string): Promise<void>; endBrowsers(wanted: BoundaryStrength): Promise<void>; working(): string[]; idle(): Promise<void>; close(): Promise<void> };
 export async function createMachineExecutor(options: {
   environmentRoot: string; machineId: string; cloud: CloudRuntimeClient;
   managedSpaceRoot?: string;
@@ -1426,6 +1427,7 @@ export async function createMachineExecutor(options: {
     idle: async () => {
       while (lanes.size > 0) await Promise.allSettled([...lanes.values()].map(lane => lane.idle));
     },
+    endBrowsers: wanted => browser.endBehind(wanted),
     useWorkspace: async workspaceId => {
       await settled(workspaceId);
       const local = journal.attachments().find(item => item.attachment.workspaceId === workspaceId && item.attachment.state !== 'detached');

@@ -31,7 +31,7 @@ Local identity and runtime state live under `~/.config/gitspace/`. The daemon lo
 
 ### MCP servers on this computer
 
-A plugin's MCP server can be pinned to one of your machines. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your team's GitSpace.
+A plugin's MCP server can be pinned to a machine: Owners and Admins pin the team's to a team machine, and anyone can pin one of their own to their own computer. It runs in a sandbox and folder of its own for each project it is turned on in, and sees no project's files. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your team's GitSpace.
 
 | Command | Purpose |
 | --- | --- |

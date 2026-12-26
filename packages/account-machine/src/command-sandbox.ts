@@ -3,8 +3,8 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { MACHINE_FEATURES, commandSandboxFeature, homeCopiesFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
-import { CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, type CommandSandboxOptions } from '@gitspace/supervisor';
+import { MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
+import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
@@ -16,6 +16,11 @@ export function hostCommandSandboxReport(environmentRoot: string): CommandSandbo
 
 /** The last setting read from the account, for a start that can't read it. Commands can't reach it. */
 const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-setting');
+/** The boundary everything was last found in, and else what still ran outside of it, as features. */
+const insideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-inside');
+const outsideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-outside');
+let inside: BoundaryStrength | null = null;
+const readText = (path: string): string => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 
 /** What this machine tells its sandbox; what the computer can apply and the setting are found here. */
 export type MachineSandboxOptions = Omit<CommandSandboxOptions, 'measured' | 'setting' | 'expected'>;
@@ -51,12 +56,19 @@ export async function startCommandSandbox(options: MachineSandboxOptions, measur
   const sandbox = new CommandSandbox({ ...options, measured, setting, expected });
   if (sandbox.level !== 'none' && !expected) await replaceFile(applied, sandbox.level);
   if (sandbox.lost) console.error(JSON.stringify({ event: 'command_sandbox_lost', measured }));
+  inside = await readFile(insideFile(options.environmentRoot), 'utf8').then(text => BoundaryStrengthSchema.parse(JSON.parse(text)), () => null);
   await configure(sandbox);
 }
 
 async function configure(sandbox: CommandSandbox): Promise<void> {
   configureCommandSandbox(sandbox);
-  await replaceFile(reportFile(sandbox.options.environmentRoot), commandSandboxReport());
+  const { environmentRoot } = sandbox.options;
+  // Whatever starts from here on is in no boundary: a later one finds it outside.
+  if (sandbox.strength === null) {
+    inside = null;
+    await rm(insideFile(environmentRoot), { force: true });
+  }
+  await replaceFile(reportFile(environmentRoot), commandSandboxReport());
 }
 
 async function replaceFile(path: string, text: string): Promise<void> {
@@ -65,7 +77,35 @@ async function replaceFile(path: string, text: string): Promise<void> {
   await rename(`${path}.next`, path);
 }
 
-/** Applies the machine's setting to commands started from now on; what already runs stays as it started. Returns
+/** Whether nothing GitSpace started for a workspace runs in less of a boundary than programs get now, as far as this
+ * machine has made sure (`BoundaryRenewal`). */
+export function everythingInside(): boolean {
+  const wanted = commandSandbox()?.strength ?? null;
+  return wanted === null || !isBehind(inside, wanted);
+}
+
+/** Records that everything runs in a boundary of `strength`, so a later start need not look again. */
+export async function allInside(strength: BoundaryStrength): Promise<void> {
+  const sandbox = commandSandbox();
+  if (!sandbox) return;
+  const { environmentRoot } = sandbox.options;
+  inside = strength;
+  await replaceFile(insideFile(environmentRoot), JSON.stringify(strength));
+  await rm(outsideFile(environmentRoot), { force: true });
+  await replaceFile(reportFile(environmentRoot), commandSandboxReport());
+}
+
+/** Records what still runs outside, for the machine's report. Returns whether that is news. */
+export async function showOutside(running: readonly { workspaceId: string; programs: number }[]): Promise<boolean> {
+  const environmentRoot = commandSandbox()?.options.environmentRoot;
+  if (environmentRoot === undefined) return false;
+  const text = running.slice(0, OUTSIDE_NAMED_MAX).flatMap(({ workspaceId, programs }) => outsideFeature(workspaceId, programs) ?? []).join('\n');
+  if (readText(outsideFile(environmentRoot)) === text) return false;
+  await replaceFile(outsideFile(environmentRoot), text);
+  return true;
+}
+
+/** Applies the machine's setting to commands started from now on; `BoundaryRenewal` ends what ran in less. Returns
  * whether it changed. */
 export async function applyCommandSandboxSetting(setting: CommandSandboxSetting): Promise<boolean> {
   const sandbox = commandSandbox();
@@ -76,7 +116,7 @@ export async function applyCommandSandboxSetting(setting: CommandSandboxSetting)
 }
 
 /** Looks whether an administrator has allowed the launcher what this computer kept from it, and applies the whole
- * sandbox to commands started from then on. Returns whether it changed. */
+ * sandbox to commands started from then on (`BoundaryRenewal` ends the others). Returns whether it changed. */
 export async function allowedCommandSandbox(measure = measureCommandSandbox): Promise<boolean> {
   const sandbox = commandSandbox();
   if (!sandbox?.options.measured.restricted) return false;
@@ -93,6 +133,7 @@ export function commandSandboxReport(): CommandSandboxReport {
   if (sandbox.options.setting === 'off') return 'off';
   if (sandbox.refuses) return 'refused';
   if (sandbox.lost) return 'lost';
+  if (!everythingInside()) return 'earlier';
   return sandbox.level === 'partial' && sandbox.options.measured.restricted ? 'restricted' : sandbox.level;
 }
 
@@ -104,7 +145,8 @@ export const homeFolders = (environmentRoot: string) => ({ projects: join(enviro
  * whose answer (`report`) and state folder it passes. */
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
-  if (environmentRoot === undefined || (report !== 'full' && report !== 'partial' && report !== 'restricted')) return features;
+  if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier'].includes(report)) return features;
+  if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
   const { projects, workspaces } = homeFolders(environmentRoot);
   for (const folder of [projects, workspaces]) mkdirSync(folder, { recursive: true, mode: 0o700 });
   return [...features, homeCopiesFeature(clonesFiles(projects, workspaces) ? 'instant' : 'full')];

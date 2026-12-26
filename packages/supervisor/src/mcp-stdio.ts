@@ -1,9 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, ReadBuffer, SSEClientTransport, StreamableHTTPClientTransport, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
+import { homedir } from 'node:os';
 import { descendants, sameProcess, signalIdentity } from './process-identity.js';
 import type { ProcessIdentity } from './protocol.js';
-import { commandSandbox, confinedCommand } from './command-sandbox.js';
+import { commandSandbox, confinedCommand, isBehind, type BoundaryStrength } from './command-sandbox.js';
 
 /** One discovery or invocation on a server: `authorize` runs before it starts and again before a tool is called. */
 export interface McpOperation {
@@ -15,15 +16,14 @@ export interface McpOperation {
   authorize(): Promise<void>;
 }
 
-export interface McpStdioOperation extends McpOperation {
+interface McpStdioRun extends McpOperation {
   command: string;
   args: string[];
-  cwd: string;
   env: Record<string, string>;
-  /** Whose boundary it runs in: the workspace whose checkout holds `cwd`, or, with `server`, one of its own named for
-   * that id. */
-  server?: string;
 }
+/** A server in the boundary of the workspace whose checkout holds `cwd`. With `server`, one of no checkout: in a
+ * boundary of its own named for that id, and in a folder of its own where `cwd` is null. */
+export type McpStdioOperation = McpStdioRun & ({ cwd: string; server?: undefined } | { cwd: string | null; server: string });
 
 /** A server this machine reaches over HTTP (`http`: Streamable HTTP; `sse`: HTTP+SSE), such as one on its loopback. */
 export interface McpNetworkOperation extends McpOperation {
@@ -32,11 +32,18 @@ export interface McpNetworkOperation extends McpOperation {
   headers: Record<string, string>;
 }
 
+/** The servers running now. Each lives for one operation. */
+const running = new Set<McpPipe>();
+/** Those started in less of a boundary than `wanted`. */
+export const mcpServersBehind = (wanted: BoundaryStrength): Pick<McpPipe, 'close'>[] => [...running].filter(server => isBehind(server.strength, wanted));
+
 /** Private duplex pipes, never a terminal or a shared supervisor output log. */
 class McpPipe implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
+  /** Of the boundary it was started in. */
+  strength: BoundaryStrength | null = null;
   private child?: ChildProcessWithoutNullStreams;
   private readonly buffer = new ReadBuffer({ maxBufferSize: 16 * 1024 * 1024 });
   private identities = new Map<number, ProcessIdentity>();
@@ -48,13 +55,15 @@ class McpPipe implements Transport {
     if (this.child) throw new Error('MCP pipe is already started');
     const { command, args, cwd, env, server } = this.options;
     const sandbox = commandSandbox();
+    this.strength = sandbox?.strength ?? null;
     const own = server === undefined ? null : await sandbox?.confineServer(server, [command, ...args], cwd);
     const [program = command, ...words] = own?.argv ?? (server === undefined ? await confinedCommand(cwd, [command, ...args]) : [command, ...args]);
     const confined = own ? own.env : server === undefined ? await sandbox?.environment(cwd) ?? {} : {};
     // Inside a boundary the program is looked up there, on the machine's `PATH`.
     const path = Object.keys(confined).length && process.env.PATH !== undefined ? { PATH: process.env.PATH } : {};
-    const child = spawn(program, words, { cwd: own?.cwd ?? cwd, env: { ...path, ...confined, ...env }, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
+    const child = spawn(program, words, { cwd: own?.cwd ?? cwd ?? homedir(), env: { ...path, ...confined, ...env }, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
     this.child = child;
+    running.add(this);
     child.stderr.resume();
     child.stdout.on('data', chunk => {
       try {
@@ -80,8 +89,7 @@ class McpPipe implements Transport {
     await new Promise<void>((resolve, reject) => child.stdin.write(serializeMessage(message), error => error ? reject(error) : resolve()));
   }
   close(): Promise<void> {
-    if (this.closing) return this.closing;
-    this.closing = this.stop();
+    this.closing ??= this.stop().finally(() => running.delete(this));
     return this.closing;
   }
   private async stop(): Promise<void> {
