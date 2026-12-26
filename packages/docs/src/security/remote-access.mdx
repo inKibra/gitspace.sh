@@ -138,6 +138,8 @@ Until all of it is gone the label says **Not everything is inside yet** and how 
 
 A program somebody made to go unnoticed can survive that. Restarting the computer ends it. So after a time without a sandbox (an earlier release, or the setting **off**) the label says **Full once this computer restarts**, and **Full** after the restart. Restart it when it suits the people who work there: on Windows with WSL run `wsl --shutdown` in Windows, and for a cloud machine press **Stop**, then **Start**. Commands run in the sandbox meanwhile. What somebody planted on the computer before it had a sandbox, such as a line in a shell profile or a cron job, isn't undone by any of this.
 
+**Going back to a release from before the sandbox:** what runs in the sandbox keeps running, but that release doesn't list it, so a service it starts can find its port taken. Save open work, then end it all on that computer with `pkill -f '^'"$HOME"'/.config/gitspace/machine/sandbox/'`, or restart the computer.
+
 ### The whole sandbox on Ubuntu
 
 Ubuntu 23.10 and later let a program have its own view of files and processes only when an administrator allows that program. Until then GitSpace applies part of the sandbox. To allow GitSpace's launcher, run this once on the computer, as someone who may use `sudo`:
