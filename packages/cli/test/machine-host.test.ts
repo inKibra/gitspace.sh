@@ -247,3 +247,28 @@ it('reports and stops a legacy machine.pid-only host', async () => {
   expect(await host.exited).not.toBe(0);
   expect((await gitspace(root, 'machine', 'status')).stdout).toContain('Daemon: stopped');
 });
+
+it('says that a machine waits for GitSpace, starts no second one, and stops it', async () => {
+  const root = await configRoot();
+  const host = liveProcess();
+  await installRuntime(root, `throw new Error('a second machine was started')`);
+  await writeFile(join(root, 'machine', 'host-waiting.json'), JSON.stringify({ pid: host.pid, at: new Date().toISOString(), why: 'GitSpace is finishing an update' }));
+  expect((await gitspace(root, 'machine', 'status')).stdout).toContain(`Daemon: starting (pid ${host.pid}): GitSpace does not answer yet (GitSpace is finishing an update); it asks again until it does`);
+  expect((await gitspace(root, 'machine', 'start')).stderr).toContain(`Machine is already starting (pid ${host.pid})`);
+  expect((await gitspace(root, 'machine', 'stop')).stdout).toContain('Machine stopped');
+  expect(await host.exited).not.toBe(0);
+  expect((await gitspace(root, 'machine', 'status')).stdout).toContain('Daemon: stopped');
+});
+
+it('stops an updater that is bringing the machine back, and the host it was starting', async () => {
+  const root = await configRoot();
+  const updater = liveProcess();
+  const host = liveProcess();
+  await writeFile(join(root, 'machine', 'machine-update.json'), JSON.stringify({ version: 1, pid: updater.pid, successorPid: host.pid, phase: 'rollback' }));
+  expect((await gitspace(root, 'machine', 'status')).stdout).toContain('Daemon: starting (an update is under way)');
+  expect((await gitspace(root, 'machine', 'stop')).stdout).toContain('Machine stopped');
+  expect(await updater.exited).not.toBe(0);
+  expect(await host.exited).not.toBe(0);
+  // The next start takes the update up again.
+  expect(existsSync(join(root, 'machine', 'machine-update.json'))).toBe(true);
+});

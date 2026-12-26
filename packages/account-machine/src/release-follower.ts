@@ -23,6 +23,7 @@ import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type M
 import { reportedMachineFeatures } from './command-sandbox.js';
 import { z } from 'zod';
 import { environmentLaunchResponseSchema, environmentStatusSchema, type EnvironmentLaunchRequest, type EnvironmentStatus } from './replacement-environment.js';
+import { accountUnanswered } from './cloud-space-authority.js';
 import { machineUpdateFailureSchema, machineUpdatePending, readJson, requestMachineUpdate } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 import { FRONTEND_TRANSFER_CONCURRENCY, forEachConcurrent, frontendManifestSchema, releaseObjectKeys } from './release-objects.js';
@@ -62,7 +63,7 @@ export interface ReleaseFollowerOptions {
   onError?: (error: unknown) => void;
   /** Work a machine update would cut short; the update waits for it to end, for `UPDATE_HOLD_LIMIT_MS` at most. */
   longOperations?: LongOperations;
-  /** Arms the end of an update's hold; tests pass a manual one. */
+  /** Arms the end of an update's hold and the repeat of an unanswered pass; tests pass a manual one. */
   clock?: GitWorktreeClock;
   /** The updater entry of the running generation (`machine-update.js`), which assembles a release for another Bun when
    * run on that Bun (`MACHINE_ASSEMBLY_COMMAND`). Without it this machine takes only releases for its own Bun. */
@@ -77,6 +78,11 @@ interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['tre
 /** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
  * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
 export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
+
+/** How often in a row a release may end while it waits for the account before that is reported as its failure. */
+const UNANSWERED_UPDATES = 3;
+/** The wait before a pass the account did not answer is repeated; twice as long each time, a minute at most. */
+const AGAIN_MS = 2_000;
 
 /** Work that runs for minutes or hours and that stopping this machine process would cut short: a project copy, a
  * checkout being attached. */
@@ -101,12 +107,25 @@ export class ReleaseFollower {
   private waitingForIdle = false;
   /** The update waiting for long operations: its release, and whether its hold limit has passed. */
   private hold: { sha: string | null; expired: boolean; cancel: () => void } | null = null;
-  private readonly pass = coalesced(() => this.converge().catch((error: unknown) => this.options.onError?.(error)));
+  private cancelAgain = () => {};
+  private againInMs = AGAIN_MS;
+  private readonly pass = coalesced(async () => {
+    this.cancelAgain();
+    try {
+      await this.converge();
+      this.againInMs = AGAIN_MS;
+    } catch (error) {
+      this.options.onError?.(error);
+      if (this.stopped || !accountUnanswered(error)) return;
+      this.cancelAgain = (this.options.clock ?? gitWorktreeClock).schedule(this.againInMs, () => { void this.nudge(); });
+      this.againInMs = Math.min(this.againInMs * 2, 60_000);
+    }
+  });
 
   constructor(private readonly options: ReleaseFollowerOptions) {}
 
   /** Report only committed machine generations. Nothing polls: startup, every relay connection and every release
-   * notice nudge one pass. */
+   * notice nudge one pass, and one the account did not answer is repeated. */
   async start(): Promise<void> {
     this.stopped = false;
     await this.nudge();
@@ -114,6 +133,7 @@ export class ReleaseFollower {
 
   stop(): void {
     this.stopped = true;
+    this.cancelAgain();
     this.endHold();
   }
 
@@ -144,7 +164,8 @@ export class ReleaseFollower {
     // A launch that cleared this machine's failure lets this process try the release again.
     for (const key of [...this.reportedFailures]) if (!recorded(key.slice('machine:'.length))) this.reportedFailures.delete(key);
     const updateFailure = machineUpdateFailureSchema.nullable().parse(await readJson(join(this.options.environmentRoot, 'machine-update-failure.json')));
-    if (updateFailure?.sha && !recorded(updateFailure.sha) && current(updateFailure.sha, updateFailure.at)) await this.reportFailure(updateFailure.sha, 'machine', updateFailure.error);
+    const answered = (updateFailure?.unanswered ?? UNANSWERED_UPDATES) >= UNANSWERED_UPDATES;
+    if (updateFailure?.sha && answered && !recorded(updateFailure.sha) && current(updateFailure.sha, updateFailure.at)) await this.reportFailure(updateFailure.sha, 'machine', updateFailure.error);
     if (this.options.hostUrl && this.options.controlToken && this.options.generation
       && process.env.GITSPACE_MACHINE_RUNTIME_PATH && !process.env.GITSPACE_HOST_PID
       && updateFailure?.hash !== this.options.generation) {

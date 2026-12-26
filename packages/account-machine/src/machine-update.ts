@@ -10,14 +10,21 @@ import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspa
 import { z } from 'zod';
 
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
- * follower reports to the account. Updaters older than `at` wrote it without one. */
+ * follower reports to the account. Updaters older than `at` wrote it without one. `unanswered`: how many times in a row
+ * the release's start ended while it waited for the account, which says nothing about the release: the follower tries it
+ * again before it reports it (`UNANSWERED_UPDATES`). */
 export const machineUpdateFailureSchema = z.object({
   sha: z.string().nullable(),
   hash: z.string(),
   error: z.string(),
   at: z.string().optional(),
+  unanswered: z.number().int().positive().optional(),
 });
 type MachineUpdateFailure = z.infer<typeof machineUpdateFailureSchema>;
+/** `host-waiting.json`: the host whose machine waits for the account to answer before it is ready, since when it last
+ * asked and why it asks again. */
+const hostWaitingSchema = z.object({ pid: z.number().int(), at: z.string(), why: z.string() });
+export type HostWaiting = z.infer<typeof hostWaitingSchema>;
 export interface MachineSelection {
   version: 1;
   path: string;
@@ -453,6 +460,7 @@ async function startHost(
   root: string,
   selection: MachineSelection,
   transaction: UpdateTransaction,
+  limits: Pick<typeof UPDATE_LIMITS, 'readyMs' | 'waitMs'>,
   legacy = false,
 ): Promise<number> {
   if (legacy) {
@@ -461,6 +469,7 @@ async function startHost(
   } else await verifyMachine(selection);
   await rm(join(root, 'host-ready.json'), { force: true });
   await rm(join(root, 'host-machine.json'), { force: true });
+  await rm(join(root, 'host-waiting.json'), { force: true });
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
     GITSPACE_HOST_SELECTION: JSON.stringify(selection),
@@ -477,7 +486,8 @@ async function startHost(
   );
   await atomicJson(join(root, 'machine-update.json'), transaction);
   const pid = transaction.successorPid;
-  const deadline = performance.now() + 150_000;
+  const started = performance.now();
+  let deadline = started + limits.readyMs, waitedAt: string | null = null;
   while (alive(pid)) {
     const ready = legacy
       ? await readJson<HostMachine>(join(root, 'host-machine.json')).then((machine) =>
@@ -487,6 +497,11 @@ async function startHost(
     if (ready?.pid === pid && ready.hash === selection.hash) {
       const response = await fetch(`${ready.url}/health`, { signal: AbortSignal.timeout(5_000) }).catch(() => null);
       if (response?.ok) return pid;
+    }
+    const waiting = hostWaitingSchema.nullable().catch(null).parse(await readJson(join(root, 'host-waiting.json')));
+    if (waiting?.pid === pid && waiting.at !== waitedAt && performance.now() - started < limits.waitMs) {
+      waitedAt = waiting.at;
+      deadline = performance.now() + limits.readyMs;
     }
     if (performance.now() > deadline) break;
     await Bun.sleep(100);
@@ -500,7 +515,11 @@ function updateEvent(stage: string, detail: Record<string, unknown> = {}): void 
   console.info(JSON.stringify({ event: 'machine_update', at: new Date().toISOString(), pid: process.pid, stage, ...detail }));
 }
 
-export async function runMachineUpdate(): Promise<void> {
+/** `readyMs`: how long a release may take to start. `waitMs`: how long it may wait for the account besides, before the
+ * machine goes back. `againMs`: before the predecessor is started again, twice as long each time. */
+const UPDATE_LIMITS = { readyMs: 150_000, waitMs: 15 * 60_000, againMs: 1_000 };
+
+export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
   const root = process.env.GITSPACE_ENVIRONMENT_ROOT!;
   const path = join(root, 'machine-update.json');
   if (process.env.GITSPACE_UPDATE_HANDOFF === '1') {
@@ -573,7 +592,7 @@ export async function runMachineUpdate(): Promise<void> {
         await atomicJson(path, transaction);
         await atomicJson(join(root, 'machine-selection.json'), transaction.candidate);
         updateEvent('starting');
-        await startHost(root, transaction.candidate, transaction);
+        await startHost(root, transaction.candidate, transaction, limits);
         await atomicJson(join(root, 'host-selection.json'), transaction.candidate);
         await migration?.commit();
         transaction.phase = 'committed';
@@ -584,7 +603,7 @@ export async function runMachineUpdate(): Promise<void> {
       // commit writes it too. Before the commit is durable it names the predecessor's, which a rollback keeps.
       if (transaction.phase === 'committed' && transaction.runtimeSelection) await atomicJson(join(dirname(root), 'runtime-selection.json'), transaction.runtimeSelection);
       if (transaction.phase === 'committed' && (!transaction.successorPid || !alive(transaction.successorPid))) {
-        await startHost(root, transaction.candidate, transaction);
+        await startHost(root, transaction.candidate, transaction, limits);
       }
     } catch (error) {
       transaction.error = String(error);
@@ -603,21 +622,39 @@ export async function runMachineUpdate(): Promise<void> {
       }
       if (transaction.phase === 'prepared' && (alive(transaction.hostPid) || alive(transaction.machinePid)))
         throw error;
-      if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
-      transaction.phase = 'rollback';
-      await atomicJson(path, transaction);
-      if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);
-      await migration?.rollback();
-      if (transaction.legacyHostEntry) await rm(join(root, 'host-selection.json'), { force: true });
-      else await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
-      await atomicJson(join(root, 'machine-update-failure.json'), {
+      const goingBack = transaction.phase === 'rollback';
+      const waiting = hostWaitingSchema.nullable().catch(null).parse(await readJson(join(root, 'host-waiting.json')));
+      const waitedFor = waiting !== null && waiting.pid === transaction.successorPid ? waiting.why : null;
+      const failurePath = join(root, 'machine-update-failure.json');
+      const recorded = machineUpdateFailureSchema.nullable().catch(null).parse(await readJson(failurePath));
+      const before = recorded?.hash === transaction.candidate.hash ? recorded : null;
+      // An interrupted way back recorded the failure already.
+      const failure: MachineUpdateFailure = goingBack && before !== null ? before : {
         sha: transaction.candidate.releaseSha,
         hash: transaction.candidate.hash,
-        error: String(error),
+        error: waitedFor === null ? String(error) : `GitSpace did not answer while the release started: ${waitedFor}`,
         at: new Date().toISOString(),
-      } satisfies MachineUpdateFailure);
+        ...(waitedFor === null ? {} : { unanswered: (before?.unanswered ?? 0) + 1 }),
+      };
+      transaction.phase = 'rollback';
       updateEvent('rollback');
-      await startHost(root, transaction.predecessor, transaction, Boolean(transaction.legacyHostEntry));
+      // Nothing else brings this machine back, so the way back is repeated until the predecessor runs.
+      for (let againInMs = limits.againMs; ; againInMs = Math.min(againInMs * 2, 60_000)) {
+        try {
+          if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
+          await atomicJson(path, transaction);
+          if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);
+          await migration?.rollback();
+          if (transaction.legacyHostEntry) await rm(join(root, 'host-selection.json'), { force: true });
+          else await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
+          await atomicJson(failurePath, failure);
+          await startHost(root, transaction.predecessor, transaction, { readyMs: limits.readyMs, waitMs: Infinity }, Boolean(transaction.legacyHostEntry));
+          break;
+        } catch (again) {
+          updateEvent('rollback-again', { error: String(again), againInMs });
+          await Bun.sleep(againInMs);
+        }
+      }
       updateEvent('rolled-back');
     }
     await rm(path, { force: true });

@@ -1,4 +1,4 @@
-import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
+import { machineDeploymentStatusSchema, machineExecutionAdmissionSchema, RELEASE_UPDATING, releaseRecordSchema, tenantDesiredSchema, type LaunchProgress, type LauncherStartedInput, type MachineDeploymentStatus, type machineProtocolInputSchema, type MachineExecutionAdmission } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import type { ProjectCopyReport } from './project-lifecycle.js';
 import { collectBytes, streamBytes, WorkspaceDomainError, WorkspaceFailureSchema } from '@gitspace/protocol-workspace';
@@ -122,6 +122,14 @@ function transientTransferCode(error: unknown): number | string | null {
     if ('code' in cause && typeof cause.code === 'string' && Object.hasOwn(transferRetryCodes, cause.code)) return cause.code;
   }
   return null;
+}
+
+/** Whether a request to the account failed without its answer: it could not be reached, failed by itself (5xx), or
+ * said it is finishing an update, which releases up to rc.130 say with a 400. The same request can succeed later. */
+export function accountUnanswered(error: unknown): boolean {
+  if (transientTransferCode(error) !== null) return true;
+  if (error instanceof CloudSpaceAuthorityError) return error.message.includes(RELEASE_UPDATING);
+  return error instanceof Error && (error.name === 'TimeoutError' || ('code' in error && error.code === 'ENOTFOUND'));
 }
 
 /** The Worker checks signature age before acting, so an expired request changed nothing and may be re-signed. */
@@ -648,7 +656,8 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
           });
           diagnostics.response = response;
           diagnostics.stage = 'response-body';
-          const body = await response.json() as { status?: unknown; value?: unknown; error?: { code?: unknown; message?: unknown; [key: string]: unknown } };
+          // A failure in front of the account answers a page, not JSON.
+          const body = await response.json().catch((error: unknown) => { if (response.ok) throw error; return {}; }) as { status?: unknown; value?: unknown; error?: { code?: unknown; message?: unknown; [key: string]: unknown } };
           diagnostics.stage = response.ok ? 'application' : 'http';
           if (!response.ok || body.status !== 'ok') {
             const environment = EnvironmentFailureSchema.safeParse(body.error);
@@ -658,7 +667,7 @@ export class CloudSpaceCheckpointAuthority implements EnvironmentLifecycleAuthor
             throw new CloudSpaceAuthorityError(
               typeof body.error?.code === 'string' ? body.error.code : 'CONTROL_FAILED',
               typeof body.error?.message === 'string' ? body.error.message : `Control operation failed with ${response.status}`,
-              body.error ?? {},
+              { ...body.error, status: response.status },
             );
           }
           return body.value as T;

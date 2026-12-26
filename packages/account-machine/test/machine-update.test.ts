@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createExecutableArtifactManifest, nativeHostAbi } from '@gitspace/deployment/manifest';
-import { alive, atomicJson, readJson, type MachineSelection } from '../src/machine-update.js';
+import { ACCOUNT_WAIT_EVENT } from '../src/account-wait.js';
+import { alive, atomicJson, readJson, type MachineSelection, type runMachineUpdate } from '../src/machine-update.js';
 
 const source = (name: string) => pathToFileURL(resolve(import.meta.dir, '../src', name)).href;
 const fixtures: Array<{ base: string; root: string; child: Bun.Subprocess }> = [];
@@ -62,7 +63,7 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
     `
     import { runMachineUpdate } from ${JSON.stringify(source('machine-update.ts'))};
     export { runMachineUpdate };
-    if (import.meta.main) await runMachineUpdate();
+    if (import.meta.main) await runMachineUpdate(process.env.FIXTURE_UPDATE_LIMITS ? JSON.parse(process.env.FIXTURE_UPDATE_LIMITS) : undefined);
   `,
   );
   await writeFile(
@@ -118,6 +119,13 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
       await Bun.write(root + '/candidate-waiting', String(process.pid));
       await Promise.withResolvers().promise;
     }
+    // \`ends-<label>\`: how many of its next starts end; \`unanswered-<label>\`: it waits for the account while that is there.
+    const ends = Number(await Bun.file(root + '/ends-${label}').text().catch(() => '0'));
+    if (ends > 0) { await Bun.write(root + '/ends-${label}', String(ends - 1)); process.exit(1); }
+    while (await Bun.file(root + '/unanswered-${label}').exists()) {
+      console.info(JSON.stringify({ event: ${JSON.stringify(ACCOUNT_WAIT_EVENT)}, what: 'the Git identity', why: 'GitSpace is finishing an update', againInMs: 100 }));
+      await Bun.sleep(100);
+    }
     console.log('GitSpace RPC ready at http://127.0.0.1:' + server.port + '/rpc');
   `,
   );
@@ -130,8 +138,8 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
 }
 
 /** A disposable machine: its environment root at `<base>/machine`, beside it the place of a computer's
- * `runtime-selection.json` and `runtimes/`. */
-async function fixture(prepare?: (root: string) => Promise<void>) {
+ * `runtime-selection.json` and `runtimes/`. `limits`: its updaters'. */
+async function fixture(prepare?: (root: string) => Promise<void>, limits?: Parameters<typeof runMachineUpdate>[0]) {
   const base = await mkdtemp(join(tmpdir(), 'gitspace-whole-update-'));
   const root = join(base, 'machine');
   await mkdir(root);
@@ -155,6 +163,7 @@ async function fixture(prepare?: (root: string) => Promise<void>) {
     GITSPACE_WEB_PORT: '0',
     GITSPACE_RELAY_URL: '',
     GITSPACE_MACHINE_PID_PATH: join(root, 'machine.pid'),
+    ...(limits ? { FIXTURE_UPDATE_LIMITS: JSON.stringify(limits) } : {}),
   };
   const child = Bun.spawn([process.execPath, join(initial.selection.path, 'host-runtime.js')], {
     cwd: root,
@@ -252,6 +261,64 @@ it('restores the whole predecessor and its data after an unhealthy candidate', a
   } finally {
     database.close();
   }
+}, 60_000);
+
+/** The state after an update that went back: the predecessor serves, and what the updater recorded. */
+const wentBack = (root: string, initial: MachineSelection, candidate: MachineSelection) => eventually(async () => {
+  const failure = await readJson<{ sha: string; error: string; unanswered?: number }>(join(root, 'machine-update-failure.json'));
+  const current = await readJson<Ready>(join(root, 'host-ready.json'));
+  return failure?.sha === candidate.releaseSha && current?.hash === initial.hash && !(await readJson(join(root, 'machine-update.json'))) && { failure, current };
+}, 'the way back');
+
+it('waits past its readiness limit for a candidate the account does not answer yet, and keeps it once it is answered', async () => {
+  const { root, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); }, { readyMs: 2_000, waitMs: 60_000, againMs: 50 });
+  await request(ready, next.selection);
+  const waiting = await eventually(() => readJson<{ pid: number; why: string }>(join(root, 'host-waiting.json')), 'the wait');
+  expect(waiting.why).toBe('GitSpace is finishing an update');
+  // Real time: the updater's readiness limit runs in another process.
+  await Bun.sleep(4_000);
+  await rm(join(root, 'unanswered-next'));
+  const updated = await eventually(async () => {
+    const current = await readJson<Ready>(join(root, 'host-ready.json'));
+    return current?.hash === next.selection.hash && !(await readJson(join(root, 'machine-update.json'))) && current;
+  }, 'commit after the wait');
+  expect(updated.pid).toBe(waiting.pid);
+  expect(await readJson(join(root, 'host-waiting.json'))).toBeNull();
+  expect(await readJson(join(root, 'machine-update-failure.json'))).toBeNull();
+}, 60_000);
+
+it('goes back from a candidate that is never answered, and counts how often in a row', async () => {
+  const { root, initial, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); }, { readyMs: 1_500, waitMs: 100, againMs: 50 });
+  await request(ready, next.selection);
+  const first = await wentBack(root, initial.selection, next.selection);
+  expect(first.failure).toMatchObject({ unanswered: 1, error: 'GitSpace did not answer while the release started: GitSpace is finishing an update' });
+  await rm(join(root, 'host-ready.json'));
+  await request(first.current, next.selection);
+  expect((await wentBack(root, initial.selection, next.selection)).failure.unanswered).toBe(2);
+}, 60_000);
+
+it('starts the predecessor again until it runs, when it fails too', async () => {
+  const { root, initial, bad, ready } = await fixture(undefined, { readyMs: 20_000, waitMs: 100, againMs: 50 });
+  await writeFile(join(root, 'ends-initial'), '3');
+  await request(ready, bad.selection);
+  const { failure, current } = await wentBack(root, initial.selection, bad.selection);
+  expect(failure.unanswered).toBeUndefined();
+  expect(await (await fetch(`${current.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
+  expect((await readFile(join(root, 'machine.log'), 'utf8')).match(/"stage":"rollback-again"/gu)).toHaveLength(3);
+}, 60_000);
+
+it('stops at once while its machine waits for the account, leaving no process', async () => {
+  const { root, ready, initial, environment } = await fixture();
+  process.kill(ready.pid, 'SIGTERM');
+  await eventually(async () => !alive(ready.pid), 'the first host to stop');
+  await writeFile(join(root, 'unanswered-initial'), '');
+  const host = Bun.spawn([process.execPath, join(initial.selection.path, 'host-runtime.js')], { cwd: root, env: environment, stdout: 'ignore', stderr: 'ignore' });
+  await eventually(async () => (await readJson<{ pid: number }>(join(root, 'host-waiting.json')))?.pid === host.pid, 'the wait');
+  const machine = Number((await readFile(join(root, 'lifecycle'), 'utf8')).trim().split('\n').at(-1)?.split(' ')[2]);
+  expect(alive(machine)).toBe(true);
+  host.kill('SIGTERM');
+  await host.exited;
+  expect(alive(machine)).toBe(false);
 }, 60_000);
 
 it('recovers an updater crash after the candidate starts without admitting two writers', async () => {
