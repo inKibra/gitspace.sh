@@ -2,7 +2,7 @@
 // Lead turns them on in their projects; Team › Browsers, for Owners and Admins, lists every Chrome, with whose it is. The
 // last row is the cloud browser, which every project has. A Chrome's panel says where it is on and what agents may do with
 // it there, each switch saved at once with an Undo, and names, notes and unpairs it.
-import { Button, Switch } from '@gitspace/ui';
+import { Badge, Button, Switch } from '@gitspace/ui';
 import { Plus } from '@untitledui/icons';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BROWSER_POWER_LABELS, BROWSER_POWERS, type RuntimeAccountBrowserRelayStatus, type RuntimeProjectBrowserPreferences, type RuntimeProjectBrowserSettings } from '@gitspace/protocol-runtime';
@@ -73,7 +73,7 @@ export function BrowsersPage({ whose, heading, projects }: Pick<SettingsPageProp
   const shown = within(scope).sort((left, right) => needs(left) - needs(right) || left.name.localeCompare(right.name));
   const here = projects.find(({ id }) => id === project)?.name;
   const groups = [{ title: null, items: shown.filter((item) => !off(item)) }, { title: here ? `Off in ${here}` : 'Off in your projects', items: shown.filter(off) }];
-  const badge = ({ chrome }: BrowserItem) => <ScopeBadge whose={chrome === null || chrome.owner === null ? 'team' : chrome.yours ? 'yours' : { name: chrome.owner.name }} />;
+  const badge = ({ chrome }: BrowserItem) => chrome === null ? <Badge>Built in</Badge> : <ScopeBadge whose={chrome.owner === null ? 'team' : chrome.yours ? 'yours' : { name: chrome.owner.name }} />;
   const onText = ({ chrome, on }: BrowserItem) => chrome === null || (on.length === projects.length && on.length > 1) ? 'All projects' : on.length === 0 ? 'Not in use' : `${on[0]?.name ?? ''}${on.length > 1 ? ` +${on.length - 1}` : ''}`;
   const columns: ListColumn<BrowserItem>[] = [
     ...(own ? [] : [{ id: 'whose', label: 'Belongs to', width: 140, cell: badge, by: (item: BrowserItem) => item.whose }]),
@@ -142,7 +142,7 @@ function EditDialog({ chrome, act, onClose }: { chrome: Chrome; act(change: { na
 }
 
 function CloudPanel({ workspaces, onClose }: { workspaces: number; onClose(): void }) {
-  return <SidePanel id={CLOUD} title="Cloud browser" badge={<ScopeBadge whose="team" />} detail="Available" onClose={onClose}>
+  return <SidePanel id={CLOUD} title="Cloud browser" badge={<Badge>Built in</Badge>} detail="Available" onClose={onClose}>
     <p className="text-body text-foreground">Built in and on in every project, with its own profile for each <Term of="workspace">workspace</Term>. It isn’t limited to a project’s approved sites. There is nothing to set.</p>
     <Summary rows={[['Open now', workspaces === 0 ? 'Nowhere' : `In ${workspaces} ${workspaces === 1 ? 'workspace' : 'workspaces'}`]]} />
   </SidePanel>;
