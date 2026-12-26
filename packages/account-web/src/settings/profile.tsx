@@ -16,6 +16,7 @@ import { navigateProductUrl, settingsForUrl, type SettingsPageId } from '../rout
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
+import { KeepCommitAuthor } from './first-steps.js';
 import { PartIndex, SettingsCanvas, Term, useChangeLine, type SettingsHeading } from './frame.js';
 import { SlackLinks } from './slack-link.js';
 import { FlowDialog, FlowError, Hint, Row, RowField, Rows, Section, refusalOf } from './team-kit.js';
@@ -66,6 +67,7 @@ export function CommitsSection({ settings, git, onGit, onSame, errors, viewerEma
       <Hint>GitHub doesn’t know this address, so it can’t show these commits as yours.</Hint>
       {github ? <div><Button variant="tertiary" size="compact" loading={asking} disabled={asking} onClick={() => { setAsking(true); void onGitHubEmail().finally(() => setAsking(false)); }}>Use your GitHub email</Button></div> : null}
     </>}
+    <KeepCommitAuthor />
   </Section>;
 }
 

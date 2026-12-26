@@ -1,14 +1,14 @@
-// Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then what
-// waits for the viewer ("Needs you"), their own pages ("You · <name>"), then the team's ("Team · <team name>"), which
-// only Owners and Admins see (TEAMS-DESIGN §2). An entry counts what needs the viewer on its page, and the page is
-// headed by it (`needs.tsx`).
+// Settings is a full page: it replaces the app sidebar, with "← Back to work" at the top of its own nav, then a new
+// person's first steps (`first-steps.tsx`), what waits for the viewer ("Needs you"), their own pages ("You · <name>"),
+// then the team's ("Team · <team name>"), which only Owners and Admins see (TEAMS-DESIGN §2). An entry counts what needs
+// the viewer on its page, and the page is headed by it (`needs.tsx`).
 // Every page is one entry of SETTINGS_PAGES, addressed as `/settings?page=<id>`. A resource that can be the team's or a
 // person's has two pages: yours (`my-*`) under You, and the team's under Team, where Owners and Admins also see what
 // each person has of their own. Someone who manages a bot gets "Settings for" above them (Q-B9): picking a bot shows its
 // own pages in place of yours (`bot-settings.tsx`), addressed as `/settings?page=<id>&bot=<principal id>`.
 import { Button, type IconComponent } from '@gitspace/ui';
-import { BookOpen01, ClipboardCheck, Code02, GitPullRequest, Globe02, Inbox01, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
-import { useEffect, type ComponentType, type ReactNode } from 'react';
+import { BookOpen01, ClipboardCheck, Code02, Flag01, GitPullRequest, Globe02, Inbox01, Key01, LayersThree01, Lock01, Mail01, MessageChatCircle, MessageTextSquare01, Monitor01, PuzzlePiece01, Rocket02, Server01, Settings02, Stars01, Terminal, User01, Users01 } from '@untitledui/icons';
+import { useContext, useEffect, type ComponentType, type ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { navigateProductUrl, ownPageUrl, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, SETTINGS_PROJECT_PARAM, yourSettingsPage, type SettingsPageId } from '../routes.js';
@@ -33,6 +33,7 @@ import { CanvasTop, FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Te
 import { InferencePage } from './inference.js';
 import { MyInferencePage } from './my-inference.js';
 import { NeedsBand, NeedsYouPage, useSettingsNeeds } from './needs.js';
+import { FirstStepsContext, FirstStepsPage, StepDone, useStepsTitle } from './first-steps.js';
 import { SecretsPage } from './secrets.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { ProfilePage } from './profile.js';
@@ -56,10 +57,10 @@ export interface SettingsFrameProps extends SettingsPageProps {
   onBack(): void;
 }
 
-/** `group`: what waits for the viewer (`top`), their own pages (`you`) or the team's (`team`, Owners and Admins only: a
- * Member never sees its nav entries, and its address shows them who manages it in place of its controls). `action`: the
- * account action a viewer needs to see the page. `membersOnly`: the team's page shows Owners and Admins all of it, so
- * only a Member's nav lists it. */
+/** `group`: first steps and what waits for the viewer (`top`), their own pages (`you`) or the team's (`team`, Owners and
+ * Admins only: a Member never sees its nav entries, and its address shows them who manages it in place of its controls).
+ * `action`: the account action a viewer needs to see the page. `membersOnly`: the team's page shows Owners and Admins all
+ * of it, so only a Member's nav lists it. */
 interface PageBase { group: 'top' | 'you' | 'team'; icon: IconComponent; action?: AccountAction; membersOnly?: true }
 /** A page under a heading (`SettingsHeading`). `noun`: what it lists, for a page the other group has too: someone who
  * sees both reads whose it is in its title ("Your machines"). */
@@ -83,6 +84,7 @@ const DRIVING = <Term of="driving">driving</Term>;
 const BROWSERS = { noun: 'browsers', description: 'Browsers agents can use. A Chrome works only in projects where it is on.', learnMore: '/remote-access' };
 const SCRIPTS = { noun: 'approved scripts', description: 'Commands agents may run once a person approves them. They can use secrets without seeing them.', learnMore: '/approvals' };
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
+  start: { group: 'top', icon: glyph(Flag01), description: 'What helps your agents work.', Canvas: FirstStepsPage },
   needs: { group: 'top', icon: glyph(Inbox01), description: 'What waits for you in Settings, from every page. What waits in your workspaces is on the board.', Canvas: NeedsYouPage },
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Canvas: MyAgentPreferences },
@@ -115,7 +117,11 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
 };
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
-export function SettingsPage({ page, bot: botId, atMenu, onOpenPage, onBack, ...props }: SettingsFrameProps) {
+export function SettingsPage({ page: named, bot: botId, atMenu, onOpenPage, onBack, ...props }: SettingsFrameProps) {
+  const steps = useContext(FirstStepsContext)?.view;
+  const stepsTitle = useStepsTitle();
+  // An address that names no page opens somebody's first steps, while they have some.
+  const page = atMenu && steps != null ? 'start' : named;
   // The viewer's own name, as the team's people name them.
   const viewerName = useHandle()?.viewerName?.trim() || null;
   const you = useYouTitle();
@@ -143,9 +149,12 @@ export function SettingsPage({ page, bot: botId, atMenu, onOpenPage, onBack, ...
   const { rows: needs } = useSettingsNeeds();
   // What needs the viewer is never a bot's to deal with, so its entries count nothing.
   const item = (candidate: SettingsPageId, label: string, active: boolean, forBot: string | null) => <NavItem key={candidate} id={candidate} label={label} icon={SETTINGS_PAGES[candidate].icon}
-    href={href(candidate, forBot)} active={active} count={forBot !== null ? 0 : candidate === 'needs' ? needs.length : needs.filter((need) => need.page === candidate).length} onOpen={() => onOpenPage(candidate, forBot)} />;
-  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate) && (!SETTINGS_PAGES[candidate].membersOnly || viewer?.accountRole === 'member'))
-    .map((candidate) => item(candidate, SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
+    href={href(candidate, forBot)} active={active} note={candidate === 'start' && steps ? `${steps.steps.filter(({ done }) => done).length} of ${steps.steps.length}` : undefined}
+    count={forBot !== null ? 0 : candidate === 'needs' ? needs.length : needs.filter((need) => need.page === candidate).length} onOpen={() => onOpenPage(candidate, forBot)} />;
+  // First steps are listed while the viewer has some.
+  const listed = (candidate: SettingsPageId) => visible(candidate) && (!SETTINGS_PAGES[candidate].membersOnly || viewer?.accountRole === 'member') && (candidate !== 'start' || steps != null);
+  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && listed(candidate))
+    .map((candidate) => item(candidate, candidate === 'start' ? stepsTitle : SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
   const teamItems = group('team');
   const botName = bot ? personName(bot) : '';
   const picker = viewer && managed.bots?.length ? <SettingsFor current={bot?.principalId ?? viewer.principalId}
@@ -189,7 +198,7 @@ export function SettingsPage({ page, bot: botId, atMenu, onOpenPage, onBack, ...
   return <FullPage back="Back to work" onBack={onBack} atMenu={atMenu} onMenu={() => onOpenPage(null, botId)} nav={nav}>
     {botView !== null ? <div key={`${botId}:${botPage}`} data-settings-page={botPage} data-settings-for-bot={botId} className="flex min-h-0 flex-1 flex-col">{botView}</div>
       : <div key={page} data-settings-page={page} className="flex min-h-0 flex-1 flex-col">
-        <CanvasTop.Provider value={needPage === undefined ? null : <NeedsBand page={needPage} projects={props.projects} />}>{visible(page) ? own() : refused}</CanvasTop.Provider>
+        <CanvasTop.Provider value={<><StepDone page={page} />{needPage === undefined ? null : <NeedsBand page={needPage} projects={props.projects} />}</>}>{visible(page) ? own() : refused}</CanvasTop.Provider>
       </div>}
   </FullPage>;
 }

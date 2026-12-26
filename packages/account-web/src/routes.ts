@@ -38,11 +38,12 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
   settings: '/settings',
 };
 
-/** Settings' pages, in the order its nav lists them: what waits for the viewer, the viewer's own (`my-*` the personal
- * half of a resource the team also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['needs', 'profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
+/** Settings' pages, in the order its nav lists them: a new person's first steps, what waits for the viewer, the viewer's
+ * own (`my-*` the personal half of a resource the team also has), then the team's. `/settings?page=<id>` opens one. */
+export const SETTINGS_PAGE_IDS = ['start', 'needs', 'profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
+  start: 'Get your agents ready',
   needs: 'Needs you',
   profile: 'Profile',
   agent: 'Agent preferences',

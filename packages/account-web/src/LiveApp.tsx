@@ -19,6 +19,7 @@ import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
 import { OnboardingPage } from './settings/onboarding.js';
 import type { SettingsPageProps } from './settings/props.js';
+import { FirstRun, FirstStepsProvider } from './settings/first-steps.js';
 import { SettingsPage } from './settings/pages.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
@@ -974,15 +975,19 @@ function GitSpaceProduct() {
     if (result.status === 'error') throw result.error;
     await machinesQuery.refetch();
   };
+  /** Makes the team's own GitSpace project when it is missing. */
+  const ensureGitSpaceProject = async (): Promise<void> => {
+    const ensured = await ensureStarterProject.mutateAsync({
+      sourceBranch: import.meta.env.VITE_GITSPACE_SOURCE_BRANCH || undefined,
+      sourceCommit: import.meta.env.VITE_GITSPACE_SOURCE_COMMIT || undefined,
+    });
+    if (ensured.status === 'error') throw ensured.error;
+    await productProjectsQuery.refetch();
+  };
   const completeOnboarding = async (next: UserSettings): Promise<void> => {
     setSettingsError(null);
     try {
-      const ensured = await ensureStarterProject.mutateAsync({
-        sourceBranch: import.meta.env.VITE_GITSPACE_SOURCE_BRANCH || undefined,
-        sourceCommit: import.meta.env.VITE_GITSPACE_SOURCE_COMMIT || undefined,
-      });
-      if (ensured.status === 'error') throw ensured.error;
-      await productProjectsQuery.refetch();
+      await ensureGitSpaceProject();
       await saveSettings({ ...next, onboardingComplete: true });
       const url = setProductRoute(new URL(window.location.href), 'projects');
       url.searchParams.delete('project');
@@ -1071,8 +1076,13 @@ function GitSpaceProduct() {
     saving: ensureStarterProject.state === 'pending' || updateSettings.state === 'pending' || reserveHandle.state === 'pending' || setRuntimeSetting.state === 'pending' || updateMachineNotes.state === 'pending' || createSandboxMachine.state === 'pending' || sleepMachine.state === 'pending' || resumeMachine.state === 'pending' || destroyMachine.state === 'pending' || removePairedMachine.state === 'pending',
     error: settingsError,
   };
-  if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
-  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
+  if (forceOnboarding) return <OnboardingPage {...props} />;
+  if (!draft.onboardingComplete) return <FirstRun onPrepare={ensureGitSpaceProject} onBegun={async () => {
+    // A link to a project or a workspace still opens it; the steps wait in Settings.
+    if (selectedProjectId === '') navigateProductUrl(settingsForUrl('start', null), 'replace');
+    await settingsQuery.refetch();
+  }} />;
+  return <FirstStepsProvider page={settingsPage ?? 'profile'}><SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} /></FirstStepsProvider>;
 }
 
 type DeviceGateState =

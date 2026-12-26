@@ -15,9 +15,6 @@ import { countPeople, joined, withArticle } from './people-words.js';
 import { PasskeyDialog, firstName } from './team-flows.js';
 import { ActionDialog, Act, Callout, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
-/** The people on the team who joined from an organization. */
-const cameFrom = (scene: PeopleScene, login: string) => scene.data.people.filter((person) => person.status === 'active' && person.github?.organization === login);
-
 /** Installs the App on GitHub again, which only Owners do. */
 export function InstallAgain({ scene, login }: { scene: PeopleScene; login: string }) {
   const [leaving, setLeaving] = useState(false);
@@ -131,7 +128,7 @@ export function JoinDialog({ scene, organization, onFlow, onClose }: { scene: Pe
 }
 
 export function JoinOffDialog({ scene, organization: { organizationId, login, writers }, onClose }: { scene: PeopleScene; organization: JoinOrganization; onClose(): void }) {
-  const came = cameFrom(scene, login);
+  const came = scene.data.people.filter((person) => person.status === 'active' && person.github?.organization === login);
   const [only] = came;
   return <ActionDialog id="join-off" title={`Stop people in @${login} joining?`} label="Turn off" onClose={onClose}
     act={() => scene.run(`join:${organizationId}`, `Stop people in @${login} joining`, () => rpcClient.team.join.set({ organizationId, on: false, writers }), () => { onClose(); return { text: `Nobody new can join from @${login}.` }; })}>
