@@ -1,9 +1,9 @@
 import { afterEach, expect, it, spyOn } from 'bun:test';
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, renameSync, symlinkSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { collectBytes, confirmGitLfsObjects, GitLfsObjectSchema, type GitLfsStore } from '@gitspace/protocol-workspace';
+import { collectBytes, confirmGitLfsObjects, GitLfsObjectSchema, parseGitLfsPointer, type GitLfsStore } from '@gitspace/protocol-workspace';
 import { createGitIntermediateCheckpoint, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, IncrementalGitSnapshots, type GitIntermediateCheckpoint } from '../src/git-checkpoint.js';
 import { checkoutGitLfs, gitLfsPointerFiles, hydrateGitLfs, restoredGitLfsPaths } from '../src/git-lfs.js';
 import { ArtifactsGitRemote } from '../src/artifacts-git-remote.js';
@@ -89,6 +89,87 @@ it('installs a cloud version with as few git processes in a checkout of many fil
     } finally { processes.mockRestore(); }
   };
   expect(await installing(60)).toBe(await installing(0));
+}, 30_000);
+
+/** The LFS files of `ref`, asking git for each file on its own. */
+function lfsFilesOneByOne(root: string, ref: string): string[] {
+  const listed = Bun.spawnSync(['git', 'ls-tree', '-r', '-z', ref], { cwd: root }).stdout.toString().split('\0').filter(Boolean);
+  return listed.flatMap(record => {
+    const [mode = '', kind, oid = ''] = record.slice(0, record.indexOf('\t')).split(' ');
+    if (kind !== 'blob' || mode === '120000' || Number(git(root, 'cat-file', '-s', oid)) > 1024) return [];
+    return parseGitLfsPointer(Bun.spawnSync(['git', 'cat-file', 'blob', oid], { cwd: root }).stdout) ? [record.slice(record.indexOf('\t') + 1)] : [];
+  });
+}
+
+it('finds the LFS files a call per file finds, whatever their names, attributes and neighbours', async () => {
+  const f = fixture(), pointer = (value: string) => f.pointer(value).text;
+  /** Commits each file as it is written, without Git LFS making a pointer of it. */
+  const commit = (message: string) => { git(f.root, '-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=cat', '-c', 'filter.lfs.required=false', 'add', '.'); git(f.root, 'commit', '-m', message); };
+  const held = ['two words.bin', 'tab\there.bin', 'new\nline.bin', '"quoted".bin', '-dash.bin', ':colon.bin', 'Bäckerei 🥐.bin', '*.bin', 'back\\slash.bin'];
+  for (const name of held) writeFileSync(join(f.root, name), pointer(name));
+  // An attribute of a folder of its own, and a pointer no attribute names.
+  mkdirSync(join(f.root, 'ovens/photos'), { recursive: true });
+  writeFileSync(join(f.root, 'ovens/.gitattributes'), '*.dat filter=lfs\n*.bin -filter\n');
+  writeFileSync(join(f.root, 'ovens/photos/rye.dat'), pointer('rye'));
+  writeFileSync(join(f.root, 'ovens/plain.txt'), pointer('unnamed'));
+  // The same pointer twice, and what only looks like one.
+  writeFileSync(join(f.root, 'ovens/again.dat'), pointer('rye'));
+  writeFileSync(join(f.root, 'empty.bin'), '');
+  writeFileSync(join(f.root, 'long.bin'), `${pointer('long')}${'x'.repeat(1024)}`);
+  writeFileSync(join(f.root, 'cut.bin'), 'version https://git-lfs.github.com/spec/v1\noid sha256:12\n');
+  writeFileSync(join(f.root, 'zero.bin'), Buffer.from([0, 10, 0, 10, 13, 10]));
+  symlinkSync(pointer('linked'), join(f.root, 'link.bin'));
+  // A repository of its own inside the checkout is one entry here, and answers for itself.
+  const inner = fixture();
+  renameSync(inner.root, join(f.root, 'inner'));
+  commit('recipes');
+  const first = git(f.root, 'rev-parse', 'HEAD');
+  // The next version turns the attributes round.
+  writeFileSync(join(f.root, 'ovens/.gitattributes'), '*.dat -filter\n*.bin filter=lfs\n');
+  writeFileSync(join(f.root, 'ovens/new.bin'), pointer('new'));
+  writeFileSync(join(f.root, 'two words.bin'), 'contents, not a pointer');
+  commit('attributes');
+  const second = git(f.root, 'rev-parse', 'HEAD');
+  // With no contents to put in their place, every one found is left and named.
+  rmSync(join(f.root, '.git/lfs/objects'), { recursive: true });
+  const found = [];
+  for (const version of [first, second]) {
+    const files = await checkoutGitLfs(f.root, version);
+    expect(files.toSorted()).toEqual(lfsFilesOneByOne(f.root, version).toSorted());
+    found.push(files);
+  }
+  expect(found[0]?.toSorted()).toEqual(['asset.bin', ...held, 'ovens/photos/rye.dat', 'ovens/plain.txt', 'ovens/again.dat'].toSorted());
+  expect(found[1]).toContain('ovens/new.bin');
+  expect(found[1]).not.toContain('two words.bin');
+  rmSync(join(f.root, 'inner/.git/lfs/objects'), { recursive: true });
+  expect(await checkoutGitLfs(join(f.root, 'inner'), 'HEAD')).toEqual(['asset.bin']);
+  // An object that is gone is refused rather than taken for an ordinary file.
+  const gone = git(f.root, 'rev-parse', `${second}:cut.bin`);
+  rmSync(join(f.root, '.git/objects', gone.slice(0, 2), gone.slice(2)), { force: true });
+  await expect(checkoutGitLfs(f.root, second)).rejects.toThrow('is missing');
+}, 60_000);
+
+it('installs a version in a sparse checkout as in a whole one', async () => {
+  const f = fixture();
+  mkdirSync(join(f.root, 'ovens')); mkdirSync(join(f.root, 'tills'));
+  writeFileSync(join(f.root, 'ovens/rye.bin'), f.pointer('rye').text); writeFileSync(join(f.root, 'tills/north.txt'), 'north'); writeFileSync(join(f.root, 'tills/north.bin'), f.pointer('north').text);
+  git(f.root, 'add', '.'); git(f.root, 'commit', '-m', 'both');
+  const base = await f.capture(1);
+  const target = mkdtempSync(join(tmpdir(), 'gitspace-lfs-cache-')); roots.push(target);
+  git(target, 'init', '-b', 'main');
+  git(target, 'fetch', f.root, `${base.checkpointRef}:${base.checkpointRef}`);
+  await restoreGitIntermediateCheckpoint({ repositoryPath: target, checkpoint: base, branch: 'main', lfs: f.lfs });
+  // Git keeps a file written in the same second as its index, so the folder goes first.
+  rmSync(join(target, 'tills'), { recursive: true });
+  git(target, 'sparse-checkout', 'set', '--cone', 'ovens');
+  expect(git(target, 'ls-files', '-t', 'tills')).toBe('S tills/north.bin\nS tills/north.txt');
+  writeFileSync(join(f.root, 'ovens/rye.bin'), f.pointer('darker rye').text);
+  git(f.root, 'add', '.'); git(f.root, 'commit', '-m', 'rye');
+  const next = await f.capture(2);
+  git(target, 'fetch', f.root, `${next.checkpointRef}:${next.checkpointRef}`);
+  await applyGitCacheCheckpoint({ repositoryPath: target, previous: base, checkpoint: next, lfs: f.lfs });
+  expect(readFileSync(join(target, 'ovens/rye.bin'), 'utf8')).toBe('darker rye');
+  expect(existsSync(join(target, 'tills'))).toBe(false);
 }, 30_000);
 
 it('applies committed LFS deltas to hydrated caches without replacing later held-back bytes', async () => {
