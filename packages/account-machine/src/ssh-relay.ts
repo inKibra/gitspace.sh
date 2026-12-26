@@ -47,19 +47,11 @@ call.end();
 
 const CallSchema = z.object({ args: z.array(z.string().max(4096)).max(32), protocol: z.string().regex(/^version=\d$/u).nullable() });
 
-/** `host/path` of a repository address, however it is written; null for one SSH can't reach. */
-export function sshRepository(address: string): string | null {
-  const scp = /^(?:[\w.-]+@)?([\w.-]+):(?!\/\/)(.+)$/u.exec(address);
-  const url = scp ? null : URL.parse(address);
-  if (!scp && (!url || !['ssh:', 'https:', 'git+ssh:'].includes(url.protocol))) return null;
-  const host = scp?.[1] ?? url?.host, path = scp?.[2] ?? url?.pathname;
-  if (!host || !path) return null;
-  return `${host.toLowerCase()}/${path.replace(/^\/+/u, '').replace(/\/+$/u, '').replace(/\.git$/u, '')}`;
-}
-
-/** What git asks SSH to run, and where: git-upload-pack, git-receive-pack or Git LFS's authentication for one
- * repository. Null for anything else. */
-export function sshRequest(args: readonly string[]): { host: string; port: string | null; command: string; repository: string } | null {
+/** What git asks SSH to run, and where: git-upload-pack, git-receive-pack or, `lfs`, Git LFS's authentication for one
+ * repository. */
+export interface SshRequest { readonly host: string; readonly port: string | null; readonly command: string; readonly path: string; readonly lfs: boolean }
+/** The request `args` make of `ssh`; null for anything else. */
+export function sshRequest(args: readonly string[]): SshRequest | null {
   const rest = [...args];
   let port: string | null = null;
   for (;;) {
@@ -72,11 +64,29 @@ export function sshRequest(args: readonly string[]): { host: string; port: strin
   const [host, ...words] = rest;
   if (!host || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/u.test(host)) return null;
   const command = words.join(' ');
-  const path = /^git[ -](?:upload-pack|receive-pack) '([\w./~@+ -]+)'$/u.exec(command)?.[1] ?? /^git-lfs-authenticate '?([\w./~@+-]+)'? (?:download|upload)$/u.exec(command)?.[1];
-  if (path === undefined) return null;
-  const name = host.replace(/^.*@/u, '');
-  const repository = sshRepository(port === null || port === '22' ? `${name}:${path}` : `ssh://${name}:${port}/${path.replace(/^\/+/u, '')}`);
-  return repository === null ? null : { host, port, command, repository };
+  const stored = /^git[ -](?:upload-pack|receive-pack) '([\w./~@+ -]+)'$/u.exec(command)?.[1], lfs = /^git-lfs-authenticate '?([\w./~@+-]+)'? (?:download|upload)$/u.exec(command)?.[1];
+  const path = stored ?? lfs;
+  return path === undefined ? null : { host, port, command, path, lfs: stored === undefined };
+}
+
+/** Whether `asked` is what git asks SSH for when it uses the repository address `address`: the same user, host, port and
+ * path, as written. On a server of one's own each names something else. A hosting service that is also reached over
+ * HTTPS, and GitHub, has one user for everyone and one repository however its path is written. */
+export function sshServes(address: string, { host, port, path, lfs }: SshRequest): boolean {
+  const scp = /^(?:([\w.-]+)@)?([\w.-]+):(?!\/\/)(.+)$/u.exec(address);
+  const url = scp ? null : URL.parse(address);
+  const web = url?.protocol === 'https:';
+  if (!scp && !web && !['ssh:', 'git+ssh:'].includes(url?.protocol ?? '')) return false;
+  const named = (scp?.[2] ?? url?.hostname ?? '').toLowerCase(), user = scp?.[1] ?? (web ? 'git' : url?.username ?? '');
+  const at = host.lastIndexOf('@');
+  if (host.slice(at + 1).toLowerCase() !== named || host.slice(0, Math.max(at, 0)) !== user || (port ?? '22') !== (web ? '22' : url?.port || '22')) return false;
+  // Git leaves out the `/` before a home folder's `~`.
+  const own = scp?.[3] ?? url?.pathname.replace(/^\/(?=~)/u, '') ?? '', given = url ? encodeURI(path) : path;
+  if (own === given) return true;
+  const repository = (written: string) => written.replace(/^\/+/u, '').replace(/\/+$/u, '').replace(/\.git$/u, '');
+  if (named === 'github.com') return repository(own).toLowerCase() === repository(given).toLowerCase();
+  // Git LFS writes a path with or without its first `/`, and only asks for an address and a token.
+  return (web || lfs) && repository(own) === repository(given);
 }
 
 /** Serves `ssh` on the gateway. `repositories`: the addresses of a workspace's own repositories. `command`: the real
@@ -94,8 +104,7 @@ export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (wo
     const call = CallSchema.safeParse((() => { try { return JSON.parse(Buffer.from(String(request.headers['x-gitspace-ssh'] ?? ''), 'base64url').toString()); } catch { return null; } })());
     const asked = call.success ? sshRequest(call.data.args) : null;
     if (!call.success || asked === null) { refuse('GitSpace runs SSH here only for git, on this workspace’s own repositories.'); return; }
-    const own = (await options.repositories(workspaceId)).map(sshRepository);
-    if (!own.includes(asked.repository)) { refuse(`${asked.repository} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. To read it, use its HTTPS address with a token a person gave you as a secret.`); return; }
+    if (!(await options.repositories(workspaceId)).some(address => sshServes(address, asked))) { refuse(`${asked.host}:${asked.path} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. To read it, use its HTTPS address with a token a person gave you as a secret.`); return; }
     const [program = 'ssh', ...words] = await options.command(workspaceId);
     const child = Bun.spawn([program, ...words, '-o', 'SendEnv=GIT_PROTOCOL', ...asked.port === null ? [] : ['-p', asked.port], '--', asked.host, asked.command], {
       env: { ...Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), ...call.data.protocol === null ? {} : { GIT_PROTOCOL: call.data.protocol } },
