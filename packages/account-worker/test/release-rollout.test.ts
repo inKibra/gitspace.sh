@@ -5,7 +5,7 @@ import { CredentialVaultDO } from '../src/application.js';
 import { ProjectAuthorityDO, UserProjectIndexDO } from '../src/project-authority.js';
 import { SpaceAuthorityDO } from '../src/space-authority.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
-import { acrossRelease, ReleaseUpdatingError, restartObjectsForRelease } from '../src/release-worker.js';
+import { acrossRelease, objectFailed, ReleaseUpdatingError, restartObjectsForRelease } from '../src/release-worker.js';
 import { browser } from './fixtures/passkeys.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,6 +26,19 @@ describe('objects left on older code by a release', () => {
     expect(await instance()).toBe(running);
     expect(await vault().restartForRelease('next-release')).toBe('restarting');
     await vi.waitFor(async () => expect(await instance()).not.toBe(running));
+  });
+
+  it('a restart ends the calls under way with words that say so, which decides nothing about what they asked', async () => {
+    const reason = await runInDurableObject(env.CREDENTIALS.getByName(env.ACCOUNT_ID), async (instance, state) => {
+      const restarted = Promise.withResolvers<string>();
+      const abort = vi.spyOn(state, 'abort').mockImplementation((why) => { restarted.resolve(String(why)); });
+      expect(await instance.restartForRelease('next-release')).toBe('restarting');
+      return restarted.promise.finally(() => abort.mockRestore());
+    });
+    // A caller gets the reason as an error's message, with no mark of the runtime's.
+    expect(reason).toBe('Restarting on release next-release');
+    expect(objectFailed(new Error(reason))).toBe(true);
+    expect(objectFailed(new Error('Project role not allowed'))).toBe(false);
   });
 
   /** The class and name of every object `restartObjectsForRelease` tells, the release object last. */
