@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { strict as assert } from 'node:assert';
-import { RuntimeAttachInputSchema, RuntimeHeartbeatInputSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
+import { RuntimeAttachInputSchema, RuntimeHeartbeatInputSchema, RuntimeToolDispatchSchema, type RuntimeCacheObservation } from '@gitspace/protocol-runtime';
 import { AttachmentStore } from '../src/attachments.js';
 
 /** A workspace object whose attachments predate `runtime_setup_runs` starts, then records a setup step the cloud ran
@@ -23,6 +23,14 @@ export class AttachmentsProof extends DurableObject {
     // The machine's heartbeat repeats the step waiting; the run's step stays.
     store.observe({ ...heartbeat, executionObservation: { activeExecutions: 0, observedAt: new Date().toISOString() } });
     assert.deepEqual(store.list().map(item => item.cache?.setup.map(step => step.state)), [['running']]);
+    // GitSpace on the machine changes releases while a command runs: the result comes from the release that takes over.
+    const answers = [Response.json({ error: 'Executor unavailable' }, { status: 503 }), Response.json({ requestId: 'r', attemptId: 'a', status: 'completed', content: [{ type: 'text', text: 'baked' }] })];
+    const changing = new AttachmentStore(this.ctx.storage, { ...services, dispatch: async () => answers.shift() ?? Response.error() });
+    changing.presence(attachment.machineId, true);
+    const ran = await changing.execute(RuntimeToolDispatchSchema.parse({
+      version: 1, projectId: 'p', workspaceId: 'w', machineId: 'm', attachmentId: attachment.attachmentId, generation: 1, conversationId: '1', conversationKind: 'main', taskId: 't', attemptId: 'a', requestId: 'r', tool: 'bash', args: { command: 'bake' }, deadlineAt: new Date(Date.now() + 60_000).toISOString(), replay: 'unsafe',
+    }), new AbortController().signal);
+    assert.deepEqual([ran.status, answers.length], ['completed', 0]);
     store.detach({ ...attachment });
     assert.equal(this.ctx.storage.sql.exec('SELECT run_id FROM runtime_setup_runs').toArray().length, 0);
 

@@ -28,8 +28,10 @@ export class ExecutorNotConnected extends TaggedError('ExecutorNotConnected')<{ 
 const RESULT_RECOVERY_MS = 120_000;
 const RESULT_RETRY_MS = 2_000;
 const TransportFailureSchema = z.object({ error: z.object({ code: z.literal('TUNNEL_TRANSPORT_FAILED') }) });
-/** The relay lost the machine connection after it sent the command, so the reply never arrived. */
+/** No result came: the relay lost the machine's connection after it sent the command, or GitSpace there is changing
+ * releases (503). The release that takes over runs the command, or answers with the result it already has. */
 async function lostReply(response: Response): Promise<boolean> {
+  if (response.status === 503) return true;
   return response.status === 502 && TransportFailureSchema.safeParse(await response.clone().json().catch(() => null)).success;
 }
 function delay(ms: number, signal: AbortSignal): Promise<void> {
