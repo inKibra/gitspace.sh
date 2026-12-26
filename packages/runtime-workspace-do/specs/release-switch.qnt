@@ -46,7 +46,8 @@ module release_switch {
   const POWER: bool         // power cuts
   const HARM: bool          // a power cut damages the files of the update, or another process gets the updater's pid
   const AUTHORIZED: bool    // host.ts: a successor starts only while the update names it
-  const FIXES: Set[str]     // changes left out or in: "interrupted", "transfer", "nudge", "recovery", "watch", "select", "one-launch"
+  const FIXES: Set[str]     // in the code since rc.131: "wait", "own", "watch"; proposed: "interrupted", "transfer", "nudge",
+                            // "recovery", "select", "one-launch"
 
   type Machine = {
     on: bool,               // its person wants it running: false after a stop or a power cut, until a start by hand
@@ -207,9 +208,11 @@ module release_switch {
   pure def failedOn(k: Machine, count: int, passes: bool): Machine =
     { ...k, fail: k.to, count: count, fresh: true, temp: if (passes) k.temp.union(Set(k.to)) else k.temp }
   pure def goesBack(k: Machine): Machine = { ...k, upd: "back", host: "starting", code: k.from, sel: k.from }
-  /** "watch": a host of a release in WAITS, started by an update whose updater is gone. */
+  /** The release whose updater runs: up to rc.130 the one the update goes to; with "own" the one that runs. */
+  pure def updaterOf(k: Machine): int = if (FIXES.contains("own") and WAITS.contains(k.from)) k.from else k.to
+  /** "watch": a host of a release in WAITS while an update is pending whose updater is gone. */
   pure def watches(k: Machine): bool =
-    FIXES.contains("watch") and WAITS.contains(k.code) and Set("start", "back").contains(k.upd) and not(k.alive) and k.host != "off"
+    FIXES.contains("watch") and WAITS.contains(k.code) and k.upd != "none" and not(k.alive) and k.host != "off"
 
   /** The start of a host asks the account: answered, or not, for a moment (`gone`). */
   action start(m: str): bool = {
@@ -266,7 +269,7 @@ module release_switch {
       else if (k.upd == "start" and k.host == "off") machine(m, goesBack(failedOn(k, 3, false)))
       else if (k.upd == "back" and k.host == "up") machine(m, { ...k, upd: "none", alive: false, nudge: true })
       else all { k.upd == "back", k.host == "off",
-        if (WAITS.contains(k.to)) machine(m, { ...k, host: "starting" }) else machine(m, { ...k, alive: false }) }
+        if (WAITS.contains(updaterOf(k))) machine(m, { ...k, host: "starting" }) else machine(m, { ...k, alive: false }) }
     }
   }
   /** The running machine did not acknowledge in 30 s: the update ends before it stopped anything. */
@@ -275,13 +278,19 @@ module release_switch {
     all { k.upd == "prepared", k.alive, k.host == "up", fault,
       machine(m, { ...failedOn(k, if (FIXES.contains("transfer")) 1 else 3, true), upd: "none", alive: false, nudge: FIXES.contains("nudge") }) }
   }
-  /** A start waited for as long as its updater allows. The way back of a release in WAITS has no limit. */
+  /** A start waited for as long as its updater allows. The way back has no limit in an updater of WAITS. */
   action waitEnds(m: str): bool = {
     val k = ms.get(m)
     val count = if (k.fail == k.to and k.count < 3) k.count + 1 else 1
     all { k.alive, k.host == "waiting", fault,
-      if (k.upd == "start") machine(m, goesBack(failedOn(k, if (WAITS.contains(k.to)) count else 3, true)))
-      else all { k.upd == "back", not(WAITS.contains(k.to)), machine(m, { ...k, alive: false }) } }
+      if (k.upd == "start") machine(m, goesBack(failedOn(k, if (WAITS.contains(updaterOf(k))) count else 3, true)))
+      else all { k.upd == "back", not(WAITS.contains(updaterOf(k))), machine(m, { ...k, alive: false }) } }
+  }
+  /** Between a host's end and the next start, an updater without "wait" can end without a word. */
+  action updaterVanishes(m: str): bool = {
+    val k = ms.get(m)
+    all { Set("start", "back").contains(k.upd), k.alive, k.host == "off", not(FIXES.contains("wait") and WAITS.contains(updaterOf(k))), fault,
+      machine(m, { ...k, alive: false }) }
   }
 
   action updaterKilled(m: str): bool = {
@@ -290,10 +299,12 @@ module release_switch {
     all { KILLS, k.upd != "none", k.alive, act,
       machine(m, { ...k, alive: false, orphan: unrecorded and k.host == "starting", host: if (unrecorded and k.host == "starting") "off" else k.host }) }
   }
-  /** "watch": once the host serves, another updater finishes the update; one that waits for the account goes on waiting. */
+  /** "watch": once the host serves, another updater finishes the update; one that waits for the account goes on waiting.
+   * The host an update was to replace drops the update when nothing was stopped, and its machine reports it. */
   action updaterReplaced(m: str): bool = {
     val k = ms.get(m)
-    all { watches(k), k.host == "up", machine(m, { ...k, alive: true }), free }
+    all { watches(k), k.host == "up", free,
+      if (k.upd == "prepared") machine(m, { ...failedOn(k, 3, true), upd: "none", nudge: true }) else machine(m, { ...k, alive: true }) }
   }
   /** A successor nobody recorded: it ends, or without the check it serves beside whatever else does. */
   action orphanEnds(m: str): bool = {
@@ -324,7 +335,7 @@ module release_switch {
   action step = any {
     launch, refuse, upload, healthy, rollBack, rollBackRefused, settle, answer, answerLost, discard, objectRestarts, look,
     { nondet m = MACHINES.oneOf() any { start(m), pass(m), begin(m), transferFails(m), updater(m), updateRefused(m), waitEnds(m),
-      updaterKilled(m), updaterReplaced(m), orphanEnds(m), powerCut(m), stopByHand(m), startByHand(m) } }
+      updaterVanishes(m), updaterKilled(m), updaterReplaced(m), orphanEnds(m), powerCut(m), stopByHand(m), startByHand(m) } }
   }
 
   // ---- what must hold ----
@@ -372,14 +383,24 @@ module release_switch_rc130_buggy {
   import release_switch(MACHINES = Set("m"), RELEASES = Set(1, 2), START = 1, REFUSES = Set(2), WAITS = Set(), LATE = Set(), BROKEN = Set(),
     LAUNCHES = 1, FAULTS = 0, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set()).*
 }
-/** Back to a former release while the account does not answer: its updater gives up while the machine it started again
- * still waits, and that host then refuses everything. machinesRun: violated. */
+/** Up to the release after rc.130, which does not start: its updater can end before it goes back. machinesRun: violated. */
+module release_switch_up_buggy {
+  import release_switch(MACHINES = Set("m"), RELEASES = Set(1, 3), START = 1, REFUSES = Set(2), WAITS = Set(3, 4), LATE = Set(), BROKEN = Set(3),
+    LAUNCHES = 1, FAULTS = 2, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set()).*
+}
+/** Back to a former release while the account does not answer: that release's updater gives up while the machine it
+ * started again still waits, or ends before it goes back. machinesRun: violated, also with "watch" alone. */
 module release_switch_back_buggy {
   import release_switch(MACHINES = Set("m"), RELEASES = Set(1, 3), START = 3, REFUSES = Set(2), WAITS = Set(3, 4), LATE = Set(), BROKEN = Set(),
     LAUNCHES = 1, FAULTS = 3, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set()).*
 }
-/** The same with host.ts replacing an updater that is gone. machinesRun and oneHost: hold. */
+/** Both with the updater's wait, the running release's updater, and hosts that replace one that is gone. machinesRun and
+ * oneHost: hold. */
+module release_switch_up_fixed {
+  import release_switch(MACHINES = Set("m"), RELEASES = Set(1, 3), START = 1, REFUSES = Set(2), WAITS = Set(3, 4), LATE = Set(), BROKEN = Set(3),
+    LAUNCHES = 1, FAULTS = 2, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set("wait", "own", "watch")).*
+}
 module release_switch_back_fixed {
   import release_switch(MACHINES = Set("m"), RELEASES = Set(1, 3), START = 3, REFUSES = Set(2), WAITS = Set(3, 4), LATE = Set(), BROKEN = Set(),
-    LAUNCHES = 1, FAULTS = 3, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set("watch")).*
+    LAUNCHES = 1, FAULTS = 3, ACTS = 0, OVERLAP = false, KILLS = false, POWER = false, HARM = false, AUTHORIZED = true, FIXES = Set("wait", "own", "watch")).*
 }
