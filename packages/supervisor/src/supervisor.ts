@@ -453,6 +453,12 @@ export class ProcessSupervisor {
       if (request.instanceId !== undefined && request.instanceId !== run.stored.daemon.id || request.restartCount !== undefined && request.restartCount !== run.stored.daemon.restartCount) throw new Error(PROCESS_INSTANCE_REPLACED);
     }
     switch (request.op) {
+      case 'output': {
+        const path = run.stored.spec.keepOutput?.path;
+        const text = path === undefined ? null : await readFile(path, 'utf8').catch(() => null);
+        if (request.remove && path !== undefined) await rm(path, { force: true });
+        return { op: 'output', text };
+      }
       case 'describe': return { op: 'describe', daemon: { ...run.stored.daemon }, spec: structuredClone(run.stored.spec) };
       case 'stop': await this.stop(run, request.timeoutMs ?? 5000); await this.drain(run); return { op: 'stop', daemon: { ...run.stored.daemon } };
       case 'restart':

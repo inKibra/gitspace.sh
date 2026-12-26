@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -122,3 +123,24 @@ test('a broker lock left without an owner record is taken over once past the sta
     await rm(base, { recursive: true, force: true });
   }
 }, 60_000);
+
+test('a broker answers only callers that bring its directory\'s secret', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'gitspace-broker-secret-'));
+  const client = await daemonClientForProject(project);
+  try {
+    expect((await client.request({ op: 'list' })).op).toBe('list');
+    const ask = async (request: Record<string, unknown>) => {
+      const answered = Promise.withResolvers<string>();
+      const socket = createConnection(join(client.runtimeDir, 'broker.sock'), () => socket.write(`${JSON.stringify(request)}\n`));
+      socket.once('data', data => { answered.resolve(String(data)); socket.destroy(); });
+      socket.once('error', answered.reject);
+      return answered.promise;
+    };
+    expect(await ask({ op: 'list' })).toContain('answers only its own workspace');
+    expect(await ask({ op: 'list', token: 'guessed' })).toContain('answers only its own workspace');
+    expect((await stat(join(client.runtimeDir, 'token'))).mode & 0o777).toBe(0o600);
+  } finally {
+    await client.request({ op: 'shutdown' }).catch(() => null);
+    await rm(project, { recursive: true, force: true });
+  }
+});

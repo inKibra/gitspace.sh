@@ -5,13 +5,18 @@ import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ProcessIdentity } from './protocol.js';
+import { macProcess, macProcesses } from './mac-processes.js';
 const exec = promisify(execFile);
+/** Inside a macOS boundary, where `ps` can't run. */
+const withoutPs = process.platform === 'darwin' && process.env.GITSPACE_COMMAND_SANDBOX !== undefined;
 /** Where every broker's runtime directory lives. */
 export function supervisorHome(): string {
   return process.env.GITSPACE_SUPERVISOR_HOME ?? join(homedir(), '.gitspace', 'supervisor');
 }
+/** The runtime directory of a project's unconfined broker. Releases before brokers asked for a secret (`BROKER_TOKEN`)
+ * named theirs for the project alone, and one of those left running is another directory. */
 export function getDaemonRuntimeDir(projectDir: string): string {
-  return join(supervisorHome(), createHash('sha256').update(resolve(projectDir)).digest('hex').slice(0, 24));
+  return join(supervisorHome(), createHash('sha256').update(`${resolve(projectDir)}\0unconfined`).digest('hex').slice(0, 24));
 }
 /** Boot evidence is independent of whether a launch committed its child PID. */
 export async function bootIdentity(): Promise<string | null> {
@@ -33,6 +38,11 @@ export async function processIdentity(pid: number): Promise<ProcessIdentity | nu
       if (!started) throw new Error('Missing kernel process start identity');
       return { pid, boot: boot.trim(), started };
     }
+    if (withoutPs) {
+      const boot = await bootIdentity();
+      const found = macProcess(pid);
+      return boot === null || found === null ? null : { pid, boot, started: found.started };
+    }
     if (process.platform === 'darwin') {
       const [boot, started] = await Promise.all([exec('/usr/sbin/sysctl', ['-n', 'kern.boottime']), exec('/bin/ps', ['-p', String(pid), '-o', 'lstart='])]);
       if (!started.stdout.trim()) return null;
@@ -50,8 +60,8 @@ export async function sameProcess(identity: ProcessIdentity): Promise<boolean> {
 }
 /** Enumerate before signaling: descendants can create their own sessions/groups. */
 export async function descendants(pid: number): Promise<ProcessIdentity[]> {
-  const { stdout } = await exec('/bin/ps', ['-axo', 'pid=,ppid=']);
-  const rows = stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+  const rows = withoutPs ? macProcesses().map(entry => [entry.pid, entry.ppid])
+    : (await exec('/bin/ps', ['-axo', 'pid=,ppid='])).stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
   const ids = new Set([pid]);
   for (let changed = true; changed;) {
     changed = false;

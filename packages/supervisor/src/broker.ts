@@ -1,11 +1,15 @@
 import { createServer } from 'node:net';
 import { existsSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { z } from 'zod';
 import { DaemonRequestSchema, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess } from './process-identity.js';
 import { ProcessSupervisor } from './supervisor.js';
-import { BROKER_RECORD } from './reconcile.js';
+import { BROKER_RECORD, BROKER_TOKEN } from './client.js';
+
+const TokenSchema = z.object({ token: z.string().optional() });
 
 /** A broker with nothing to supervise and no requests for this long exits; the next caller starts one again. */
 const IDLE_EXIT_MS = 10 * 60_000;
@@ -18,9 +22,15 @@ const OWNERLESS_LOCK_GRACE_MS = 10_000;
 export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   const project = process.env.GITSPACE_SUPERVISOR_PROJECT;
   if (!project) throw new Error('GITSPACE_SUPERVISOR_PROJECT is required');
-  const root = getDaemonRuntimeDir(resolve(project));
+  // Inside a workspace's boundary the client names the state folder, the only one the broker may write, and hands over
+  // the socket it made: nothing inside can put another in its place.
+  const state = process.env.GITSPACE_SUPERVISOR_STATE;
+  const handedSocket = process.env.GITSPACE_SUPERVISOR_SOCKET;
+  const root = state ?? process.env.GITSPACE_SUPERVISOR_DIRECTORY ?? getDaemonRuntimeDir(resolve(project));
   await mkdir(root, { recursive: true, mode: 0o700 });
   const lock = join(root, 'broker.lock');
+  // The launcher that handed over the socket holds this directory for this broker alone.
+  if (handedSocket === 'descriptor') await rm(lock, { recursive: true, force: true });
   try { await mkdir(lock, { mode: 0o700 }); } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
     // A live identity fences a competing broker. A missing, empty or unparseable identity fences only while the lock
@@ -34,11 +44,18 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   if (!identity) throw new Error('Cannot establish supervisor process identity');
   await writeFile(join(lock, 'owner.json'), JSON.stringify(identity), { mode: 0o600 });
   // Names this directory's project for `reconcileBrokers`; it outlives the broker.
-  await writeFile(join(root, BROKER_RECORD), JSON.stringify({ project: resolve(project) }), { mode: 0o600 });
-  const socketPath = join(root, 'broker.sock');
-  await rm(socketPath, { force: true });
+  if (state === undefined) await writeFile(join(root, BROKER_RECORD), JSON.stringify({ project: resolve(project), gitspace: process.env.GITSPACE_SUPERVISOR_OWN === '1' }), { mode: 0o600 });
+  const socketPath = handedSocket ?? join(root, 'broker.sock');
+  if (handedSocket === undefined) await rm(socketPath, { force: true });
   const supervisor = new ProcessSupervisor(root);
   await supervisor.recover();
+  let token = process.env.GITSPACE_SUPERVISOR_TOKEN;
+  if (token === undefined) {
+    // It stays with the directory, so callers that hold a client keep it across brokers.
+    await writeFile(join(root, BROKER_TOKEN), randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 }).catch(() => undefined);
+    token = await readFile(join(root, BROKER_TOKEN), 'utf8');
+  }
+  const secret = Buffer.from(token);
   let lastRequestAt = Date.now();
   let stopping: Promise<Error | null> | undefined;
   /** Stops accepting connections, then shuts the supervisor down and removes the socket and lock, whatever the
@@ -56,7 +73,7 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
     clearTimeout(timer);
     if (outcome) console.error('GitSpace supervisor shutdown failed:', outcome.message);
     // The lock goes last: a broker that takes it next listens on a new socket this one must not remove.
-    await rm(socketPath, { force: true });
+    if (handedSocket === undefined) await rm(socketPath, { force: true });
     await rm(lock, { recursive: true, force: true });
     return outcome;
   })();
@@ -83,7 +100,10 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
       socket.pause();
       void (async () => {
         try {
-          const request = DaemonRequestSchema.parse(JSON.parse(frame));
+          const message: unknown = JSON.parse(frame);
+          const given = Buffer.from(TokenSchema.parse(message).token ?? '');
+          if (given.length !== secret.length || !timingSafeEqual(given, secret)) throw new Error('This supervisor answers only its own workspace');
+          const request = DaemonRequestSchema.parse(message);
           if (request.op === 'shutdown') {
             const failure = await stop();
             socket.end(JSON.stringify(failure ? { ok: false, code: 'SUPERVISOR_FAILURE', error: failure.message } : { ok: true, value: { op: 'shutdown' } }) + '\n', () => process.exit(0));
@@ -97,9 +117,10 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   });
   const listening = Promise.withResolvers<void>();
   server.once('error', listening.reject);
-  server.listen(socketPath, () => listening.resolve());
+  if (handedSocket === 'descriptor') server.listen({ fd: 3 }, () => listening.resolve());
+  else server.listen(socketPath, () => listening.resolve());
   await listening.promise;
-  await chmod(socketPath, 0o600);
+  if (handedSocket !== 'descriptor') await chmod(socketPath, 0o600);
   console.log(`GitSpace supervisor ready: ${socketPath}`);
   process.on('SIGTERM', exitAfterStop);
   process.on('SIGINT', exitAfterStop);

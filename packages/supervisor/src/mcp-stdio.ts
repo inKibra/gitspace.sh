@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Client, ReadBuffer, SSEClientTransport, StreamableHTTPClientTransport, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 import { descendants, sameProcess, signalIdentity } from './process-identity.js';
 import type { ProcessIdentity } from './protocol.js';
+import { commandSandbox, confinedCommand } from './command-sandbox.js';
 
 /** One discovery or invocation on a server: `authorize` runs before it starts and again before a tool is called. */
 export interface McpOperation {
@@ -19,6 +20,9 @@ export interface McpStdioOperation extends McpOperation {
   args: string[];
   cwd: string;
   env: Record<string, string>;
+  /** Whose boundary it runs in: the workspace whose checkout holds `cwd`, or, with `server`, one of its own named for
+   * that id. */
+  server?: string;
 }
 
 /** A server this machine reaches over HTTP (`http`: Streamable HTTP; `sse`: HTTP+SSE), such as one on its loopback. */
@@ -42,7 +46,14 @@ class McpPipe implements Transport {
   constructor(private readonly options: McpStdioOperation) {}
   async start(): Promise<void> {
     if (this.child) throw new Error('MCP pipe is already started');
-    const child = spawn(this.options.command, this.options.args, { cwd: this.options.cwd, env: this.options.env, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
+    const { command, args, cwd, env, server } = this.options;
+    const sandbox = commandSandbox();
+    const own = server === undefined ? null : await sandbox?.confineServer(server, [command, ...args], cwd);
+    const [program = command, ...words] = own?.argv ?? (server === undefined ? await confinedCommand(cwd, [command, ...args]) : [command, ...args]);
+    const confined = own ? own.env : server === undefined ? await sandbox?.environment(cwd) ?? {} : {};
+    // Inside a boundary the program is looked up there, on the machine's `PATH`.
+    const path = Object.keys(confined).length && process.env.PATH !== undefined ? { PATH: process.env.PATH } : {};
+    const child = spawn(program, words, { cwd: own?.cwd ?? cwd, env: { ...path, ...confined, ...env }, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
     this.child = child;
     child.stderr.resume();
     child.stdout.on('data', chunk => {

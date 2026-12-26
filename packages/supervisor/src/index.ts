@@ -1,4 +1,5 @@
-export { daemonClientForProject, closeDaemonClients, DaemonBrokerClient } from './client.js';
+export { daemonClientForProject, gitSpaceClientFor, closeDaemonClients, stopProjectBrokers, DaemonBrokerClient } from './client.js';
+export { CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, checkoutGitCommand, commandSandbox, configureCommandSandbox, confinedCommand, measureCommandSandbox, sandboxLevel, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
 export { getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';
 export { reconcileBrokers, type BrokerReconciliation } from './reconcile.js';
 export { ProcessSupervisor } from './supervisor.js';
@@ -6,3 +7,4 @@ export { DAEMON_BROKER_WORKER_ARG, TERMINAL_OUTPUT_WORKER_ARG, ProcessIdentitySc
 export type { DaemonSpec, DaemonStartSpec, DaemonSnapshot, DaemonState, DaemonRequest, DaemonResponse } from './protocol.js';
 export { TerminalProjection, startTerminalOutputWorker } from './terminal-output.js';
 export { executeMcpNetwork, executeMcpStdio, type McpNetworkOperation, type McpStdioOperation, type McpStdioResult } from './mcp-stdio.js';
+export { checkCommandSandbox, describeSandboxCheck, type SandboxCheck } from './sandbox-check.js';

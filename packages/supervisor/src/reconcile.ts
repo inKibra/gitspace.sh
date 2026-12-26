@@ -2,13 +2,10 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { DaemonBrokerClient } from './client.js';
+import { DaemonBrokerClient, readBrokerRecord } from './client.js';
 import { ProcessIdentitySchema } from './protocol.js';
-import { sameProcess, supervisorHome } from './process-identity.js';
+import { sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
 
-/** A broker's runtime-directory record of the project it supervises. */
-export const BROKER_RECORD = 'broker.json';
-const BrokerRecordSchema = z.object({ project: z.string() });
 const FINISHED = ['exited', 'failed'];
 
 export interface BrokerReconciliation {
@@ -57,11 +54,13 @@ export async function reconcileBrokers(home = supervisorHome()): Promise<BrokerR
   const results: BrokerReconciliation[] = [];
   for (const name of await readdir(home)) {
     const directory = join(home, name);
-    const record = BrokerRecordSchema.safeParse(await readJson(join(directory, BROKER_RECORD)).catch(() => null));
-    const project = record.success ? record.data.project : null;
+    const record = await readBrokerRecord(directory);
+    const project = record?.project ?? null;
+    // Inside a boundary the broker's lock names processes of another process list; its launcher's identity is ours.
+    const confined = record?.boundary !== undefined;
     const projectGone = project !== null && !existsSync(project);
-    if (!await identityAlive(await readJson(join(directory, 'broker.lock', 'owner.json')).catch(() => null))) {
-      if (projectGone && !await recordsLive(directory)) {
+    if (!await identityAlive(confined ? record.launcher : await readJson(join(directory, 'broker.lock', 'owner.json')).catch(() => null))) {
+      if (projectGone && (confined || !await recordsLive(directory))) {
         await rm(directory, { recursive: true, force: true });
         results.push({ directory, project, outcome: 'pruned', live: [] });
       }
@@ -69,7 +68,11 @@ export async function reconcileBrokers(home = supervisorHome()): Promise<BrokerR
     }
     const client = new DaemonBrokerClient(directory);
     const listed = await client.request({ op: 'list' }).catch(() => null);
-    if (listed?.op !== 'list') continue;
+    if (listed?.op !== 'list') {
+      // One whose checkout is gone and that answers nothing is ended with everything in its boundary.
+      if (confined && projectGone && record.launcher) await signalIdentity(record.launcher, 'SIGKILL');
+      continue;
+    }
     const live = listed.daemons.filter(daemon => !FINISHED.includes(daemon.state)).map(daemon => daemon.name);
     if (!projectGone && live.length > 0) {
       results.push({ directory, project, outcome: 'captured', live });

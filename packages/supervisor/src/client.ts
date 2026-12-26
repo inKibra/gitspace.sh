@@ -2,38 +2,112 @@ import { createConnection } from 'node:net';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
-import { BrokerReplySchema, DAEMON_BROKER_WORKER_ARG, SHUTDOWN_DEADLINE_MS, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
-import { getDaemonRuntimeDir } from './process-identity.js';
+import { BrokerReplySchema, DAEMON_BROKER_WORKER_ARG, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
+import { getDaemonRuntimeDir, processIdentity, sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
+
+/** A broker's record in its runtime directory, written by whoever starts it. `gitspace`: it runs GitSpace's own work,
+ * outside any boundary. `boundary`: the digest of the one it runs inside, and `launcher`, the process that holds it. */
+export const BROKER_RECORD = 'broker.json';
+export const BrokerRecordSchema = z.object({ project: z.string(), gitspace: z.boolean().optional(), boundary: z.string().optional(), launcher: ProcessIdentitySchema.nullable().optional() });
+export type BrokerRecord = z.infer<typeof BrokerRecordSchema>;
+export const readBrokerRecord = (directory: string): Promise<BrokerRecord | null> =>
+  readFile(join(directory, BROKER_RECORD), 'utf8').then(text => BrokerRecordSchema.parse(JSON.parse(text))).catch(() => null);
+
+/** The secret a broker's callers send with each request, in its runtime directory. Commands in a boundary see no other
+ * broker's directory; without one, only the machine's user can read it. */
+export const BROKER_TOKEN = 'token';
+
+const FINISHED = ['exited', 'failed'];
+/** The launcher's exit when another broker holds the directory's lock. */
+const LOCKED = 75;
 
 /** A broker exits after sitting idle, so a socket that existed may be gone by the next request. */
 const brokerGone = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED');
+/** The socket of a broker inside a boundary is there before the broker: a connection waiting for one that ended is
+ * reset. Whether the broker had read the request is not known. */
+const brokerReset = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ECONNRESET' || error.code === 'EPIPE');
 /** Requests to the broker whose runtime directory is `runtimeDir` (`getDaemonRuntimeDir(project)`). With `reacquire`,
- * a request whose connection fails (it never reached a broker) is sent once more through a newly started broker. */
+ * a request whose connection fails (it never reached a broker) is sent once more through a newly started broker.
+ * `earlier`: brokers of the same project started before its boundary changed (an update, the machine's setting, another
+ * repository). What still runs there carries on and answers by name; nothing new starts there. */
 export class DaemonBrokerClient {
-  constructor(readonly runtimeDir: string, private readonly reacquire?: () => Promise<DaemonBrokerClient>) {}
+  constructor(readonly runtimeDir: string, private readonly reacquire?: () => Promise<DaemonBrokerClient>, private earlier: DaemonBrokerClient[] = [], private readonly confined = false) {}
+  private token?: string;
+  /** Where the broker keeps what it writes: its runtime directory, or inside a boundary the one folder of it the
+   * broker sees. */
+  get stateDir(): string { return this.confined ? join(this.runtimeDir, 'state') : this.runtimeDir; }
   async request(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
+    if (this.earlier.length && request.op !== 'watch' && request.op !== 'shutdown') {
+      const answered = await this.askEarlier(request, signal);
+      if (answered) return answered;
+    }
+    return this.own(request, signal);
+  }
+  private async own(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
     try { return await this.send(request, signal); } catch (error) {
-      if (!this.reacquire || !brokerGone(error)) throw error;
-      return (await this.reacquire()).send(request, signal);
+      if (!this.reacquire || !(brokerGone(error) || this.confined && brokerReset(error))) throw error;
+      const next = await this.reacquire();
+      if (brokerReset(error)) {
+        // Sent again only when it can't happen twice. The broker records a start before it starts anything.
+        if (request.op === 'send' || request.op === 'restart' || request.op === 'start' && !request.spec.persist) throw error;
+        if (request.op === 'start' && await next.send({ op: 'describe', name: request.spec.name }, signal).then(described => described.op === 'describe' && described.daemon.owner === request.owner, () => false)) throw error;
+      }
+      return next.send(request, signal);
     }
   }
-  private send(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
+  /** What a process kept from before answers; null when the request is this broker's. A restart moves the process here. */
+  private async askEarlier(request: Exclude<DaemonRequest, { op: 'watch' | 'shutdown' }>, signal?: AbortSignal): Promise<DaemonResponse | null> {
+    const kept = [];
+    for (const broker of [...this.earlier]) {
+      const listed = await broker.send({ op: 'list' }, signal).catch(() => null);
+      const live = listed?.op === 'list' ? listed.daemons.filter(daemon => !FINISHED.includes(daemon.state)) : [];
+      if (!live.length) {
+        this.earlier = this.earlier.filter(other => other !== broker);
+        await broker.send({ op: 'shutdown' }).catch(() => null);
+        continue;
+      }
+      kept.push({ broker, live });
+    }
+    if (request.op === 'list') {
+      const own = await this.own(request, signal);
+      return own.op === 'list' ? { op: 'list', daemons: [...own.daemons, ...kept.flatMap(({ live }) => live)] } : own;
+    }
+    const name = request.op === 'start' ? request.spec.name : request.name;
+    const holder = kept.find(({ live }) => live.some(daemon => daemon.name === name))?.broker;
+    if (!holder) return null;
+    if (request.op !== 'restart') return holder.send(request, signal);
+    const described = await holder.send({ op: 'describe', name }, signal);
+    if (described.op !== 'describe') throw new Error('Supervisor returned an invalid describe response');
+    if (request.env === undefined && described.spec.envNames.length) throw new SupervisorRequestError('ENVIRONMENT_UNAVAILABLE', `Process ${name} started before this workspace's sandbox changed, so it can't be restarted with the environment it had; stop it and start it again`);
+    await holder.send({ op: 'stop', name, timeoutMs: request.timeoutMs }, signal);
+    const { envNames: _names, ...spec } = described.spec;
+    const started = await this.own({ op: 'start', owner: described.daemon.owner, spec: { ...spec, env: request.env ?? {} } }, signal);
+    if (started.op !== 'start') throw new Error('Supervisor returned an invalid start response');
+    return { op: 'restart', daemon: started.daemon };
+  }
+  private async send(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
+    // A broker of an earlier release has none and asks for none.
+    this.token ??= await readFile(join(this.runtimeDir, BROKER_TOKEN), 'utf8').catch(() => undefined);
     const result = Promise.withResolvers<DaemonResponse>();
     if (signal?.aborted) { result.reject(signal.reason); return result.promise; }
     const socket = createConnection(join(this.runtimeDir, 'broker.sock'));
-    let buffer = '';
+    const parts: string[] = [];
     const abort = () => socket.destroy(new Error('Supervisor request aborted', { cause: signal?.reason }));
     signal?.addEventListener('abort', abort, { once: true });
     socket.setEncoding('utf8');
-    socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
+    socket.on('connect', () => socket.write(JSON.stringify({ ...request, token: this.token }) + '\n'));
     socket.on('error', error => result.reject(error));
     socket.on('close', () => { signal?.removeEventListener('abort', abort); result.reject(new Error('Supervisor connection closed before a response')); });
     socket.on('data', (data: string) => {
-      buffer += data;
-      const newline = buffer.indexOf('\n');
+      const newline = data.indexOf('\n');
+      parts.push(newline === -1 ? data : data.slice(0, newline));
       if (newline === -1) return;
       try {
-        const reply = BrokerReplySchema.parse(JSON.parse(buffer.slice(0, newline)));
+        const reply = BrokerReplySchema.parse(JSON.parse(parts.join('')));
         if (reply.ok) result.resolve(reply.value); else result.reject(new SupervisorRequestError(reply.code, reply.error));
       } catch (error) { result.reject(error); }
       socket.destroy();
@@ -42,43 +116,142 @@ export class DaemonBrokerClient {
   }
 }
 const clients = new Map<string, Promise<DaemonBrokerClient>>();
-export function daemonClientForProject(projectDirectory: string): Promise<DaemonBrokerClient> {
+
+/** The broker of the workspace whose checkout `projectDirectory` is, inside the workspace's boundary where this machine
+ * applies one (`commandSandbox`). Whatever it starts is inside too, so a caller has nothing to add; a folder that is no
+ * workspace's checkout is refused there. */
+export async function daemonClientForProject(projectDirectory: string): Promise<DaemonBrokerClient> {
   const project = resolve(projectDirectory);
-  const existing = clients.get(project);
+  const boundary = await commandSandbox()?.confine(project, []) ?? null;
+  return acquire(project, boundary?.digest ?? null, false);
+}
+
+/** The broker of GitSpace's own work in `directory`, outside any boundary: only for programs GitSpace wrote or chose
+ * whose arguments and files no workspace supplies. Never for a workspace's command. */
+export function gitSpaceClientFor(directory: string): Promise<DaemonBrokerClient> {
+  return acquire(resolve(directory), null, true);
+}
+
+/** Named for the project, and for the boundary where there is one: a changed boundary gets another broker. */
+function runtimeDirectory(project: string, boundary: string | null, own: boolean): string {
+  if (!own && boundary === null) return getDaemonRuntimeDir(project);
+  return join(supervisorHome(), createHash('sha256').update(`${project}\0${own ? 'gitspace' : boundary}`).digest('hex').slice(0, 24));
+}
+
+/** The project's brokers in other directories that still answer. */
+async function earlierBrokers(project: string, current: string): Promise<DaemonBrokerClient[]> {
+  const found: DaemonBrokerClient[] = [];
+  for (const name of await readdir(supervisorHome()).catch(() => [])) {
+    const directory = join(supervisorHome(), name);
+    if (directory === current) continue;
+    const record = await readBrokerRecord(directory);
+    if (record?.project !== project || record.gitspace) continue;
+    const client = new DaemonBrokerClient(directory, undefined, [], record.boundary !== undefined);
+    if (await client.request({ op: 'list' }).then(() => true, () => false)) found.push(client);
+  }
+  return found;
+}
+
+function acquire(project: string, boundary: string | null, own: boolean): Promise<DaemonBrokerClient> {
+  const runtimeDir = runtimeDirectory(project, boundary, own);
+  const existing = clients.get(runtimeDir);
   if (existing) return existing;
   const connecting: Promise<DaemonBrokerClient> = (async () => {
-    const client = new DaemonBrokerClient(getDaemonRuntimeDir(project), () => {
+    const client = new DaemonBrokerClient(runtimeDir, () => {
       // This broker is gone: drop it from the cache so the next acquisition starts one.
-      if (clients.get(project) === connecting) clients.delete(project);
-      return daemonClientForProject(project);
-    });
-    const probe = new DaemonBrokerClient(client.runtimeDir);
+      if (clients.get(runtimeDir) === connecting) clients.delete(runtimeDir);
+      return own ? gitSpaceClientFor(project) : daemonClientForProject(project);
+    }, own ? [] : await earlierBrokers(project, runtimeDir), boundary !== null);
+    const probe = new DaemonBrokerClient(runtimeDir);
     try { await probe.request({ op: 'list' }); return client; } catch (error) {
-      if (!brokerGone(error)) throw error;
+      if (!brokerGone(error) && !brokerReset(error)) throw error;
     }
-    const entry = process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY ?? fileURLToPath(new URL('./entry.ts', import.meta.url));
-    let broker: ChildProcess | undefined;
+    let broker: { child: ChildProcess; refusal: () => Promise<string> } | undefined;
     let spawnError: Error | undefined;
     const deadline = Date.now() + SHUTDOWN_DEADLINE_MS + 10_000;
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
+      const code = broker?.child.exitCode;
+      if (boundary !== null && broker && code !== null && code !== undefined && code !== LOCKED && code !== 0) throw new CommandSandboxRefusal(await broker.refusal());
       // A broker still shutting down keeps its lock, so one started meanwhile exits at once; another is started once it
       // has, until the old broker is gone.
-      if (!broker || broker.exitCode !== null) {
-        broker = spawn(process.execPath, [entry, DAEMON_BROKER_WORKER_ARG], { detached: true, stdio: 'ignore', env: { ...process.env, GITSPACE_SUPERVISOR_PROJECT: project } });
-        broker.unref();
-        broker.once('error', error => { spawnError = error; });
+      if (!broker || code !== null) {
+        broker = boundary === null ? startUnconfined(project, runtimeDir, own) : await startConfined(project, runtimeDir, boundary);
+        broker.child.unref();
+        broker.child.once('error', error => { spawnError = error; });
       }
       try { await probe.request({ op: 'list' }); return client; } catch (error) {
-        if (!brokerGone(error)) throw error;
+        if (!brokerGone(error) && !brokerReset(error)) throw error;
       }
-      await Bun.sleep(100);
+      await Bun.sleep(boundary === null ? 100 : 20);
     }
     throw new Error('GitSpace supervisor failed to become reachable');
   })();
-  clients.set(project, connecting);
-  void connecting.catch(() => { if (clients.get(project) === connecting) clients.delete(project); });
+  clients.set(runtimeDir, connecting);
+  void connecting.catch(() => { if (clients.get(runtimeDir) === connecting) clients.delete(runtimeDir); });
   return connecting;
 }
+
+const brokerArguments = () => [process.execPath, process.env.GITSPACE_SUPERVISOR_WORKER_ENTRY ?? fileURLToPath(new URL('./entry.ts', import.meta.url)), DAEMON_BROKER_WORKER_ARG];
+
+function startUnconfined(project: string, runtimeDir: string, own: boolean) {
+  const [program = process.execPath, ...args] = brokerArguments();
+  const child = spawn(program, args, { detached: true, stdio: 'ignore', env: { ...process.env, GITSPACE_SUPERVISOR_PROJECT: project, GITSPACE_SUPERVISOR_DIRECTORY: runtimeDir, GITSPACE_SUPERVISOR_OWN: own ? '1' : '0' } });
+  return { child, refusal: async () => '' };
+}
+
+/** Starts the project's broker inside its boundary. Its runtime directory stays outside, with its record, its lock and
+ * the socket callers connect to; only `state` in it is the broker's. Its environment is the workspace's, never the
+ * machine's: what it starts can inherit it. */
+async function startConfined(project: string, runtimeDir: string, boundary: string) {
+  const sandbox = commandSandbox();
+  if (!sandbox) throw new Error('The command sandbox was removed while a broker started');
+  const state = join(runtimeDir, 'state');
+  await mkdir(state, { recursive: true, mode: 0o700 });
+  const token = randomBytes(32).toString('base64url');
+  const tokenFile = join(runtimeDir, BROKER_TOKEN);
+  await writeFile(tokenFile, token, { flag: 'wx', mode: 0o600 }).catch(() => undefined);
+  const socket = join(runtimeDir, 'broker.sock');
+  const linux = process.platform === 'linux';
+  // On macOS the broker makes the socket itself, in a place where it may make nothing else.
+  if (!linux) await rm(socket, { force: true });
+  const command = await sandbox.confine(project, brokerArguments(), {
+    extra: [{ kind: 'write', path: state }], listen: socket, ...linux ? { lock: join(runtimeDir, 'broker.held') } : {},
+  });
+  const [program, ...args] = command?.argv ?? [];
+  if (program === undefined) throw new Error('The command sandbox was turned off while a broker started');
+  const kept = ['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TZ'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]);
+  const env = {
+    ...Object.fromEntries(kept), ...await sandbox.environment(project),
+    GITSPACE_SUPERVISOR_PROJECT: project, GITSPACE_SUPERVISOR_STATE: state, GITSPACE_SUPERVISOR_SOCKET: linux ? 'descriptor' : socket, GITSPACE_SUPERVISOR_TOKEN: await readFile(tokenFile, 'utf8'),
+  };
+  const log = join(runtimeDir, 'start.log');
+  const output = await open(log, 'w', 0o600);
+  try {
+    const child = spawn(program, args, { cwd: state, detached: true, stdio: ['ignore', 'ignore', output.fd], env });
+    const launcher = child.pid === undefined ? null : await processIdentity(child.pid);
+    // One that lost the lock to another leaves the other's record.
+    if (child.exitCode === null) await writeFile(join(runtimeDir, BROKER_RECORD), JSON.stringify({ project, boundary, launcher } satisfies BrokerRecord), { mode: 0o600 });
+    return { child, refusal: async () => (await readFile(log, 'utf8')).trim() || 'GitSpace could not apply this workspace’s sandbox, so the command did not run.' };
+  } finally { await output.close(); }
+}
+
 /** Disconnect callers only: process lifetime is not coupled to agent/client lifetime. */
 export async function closeDaemonClients(): Promise<void> { clients.clear(); }
+
+/** Ends every broker of the workspace whose checkout is `projectDirectory`, with everything it started: the checkout is
+ * about to be removed. */
+export async function stopProjectBrokers(projectDirectory: string): Promise<void> {
+  const project = resolve(projectDirectory);
+  for (const name of await readdir(supervisorHome()).catch(() => [])) {
+    const directory = join(supervisorHome(), name);
+    const record = await readBrokerRecord(directory);
+    if (record?.project !== project || record.gitspace) continue;
+    clients.delete(directory);
+    await new DaemonBrokerClient(directory).request({ op: 'shutdown' }).catch(() => null);
+    if (!record.launcher) continue;
+    // The launcher ends what the broker left running before it ends itself.
+    for (let wait = 0; wait < 100 && await sameProcess(record.launcher); wait++) await Bun.sleep(50);
+    await signalIdentity(record.launcher, 'SIGKILL');
+  }
+}
