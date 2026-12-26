@@ -224,7 +224,7 @@ describe('automations on GitHub events', () => {
     expect(await authority.getWorkspace(run?.workspaceId ?? '')).toMatchObject({ name: 'plan-issue-7', phase: 'plan', sourceKind: 'base', sourceCommit: commit('1') });
     // An automation's workspace starts free (Q-H2).
     expect((await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).workspaceHandle(run?.workspaceId ?? '', { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders).toEqual([]);
-    expect((await runs())[1]?.timeline.map(entry => entry.label)).toEqual(expect.arrayContaining(['Started workspace plan-issue-7 in Plan with model role Default', 'Linked to Issue #7']));
+    expect((await runs())[1]?.timeline.map(entry => entry.label)).toEqual(expect.arrayContaining(['Started workspace plan-issue-7 in Plan with model role Main', 'Linked to Issue #7']));
     expect((await automations.list(projectId)).links).toMatchObject([{ subject: { kind: 'issue', number: 7, title: 'Pantry search is slow' }, workspaceId: run?.workspaceId, source: 'started', detail: 'Start work from labels · gitspace:plan' }]);
   });
 
@@ -264,11 +264,10 @@ describe('automations on GitHub events', () => {
     await work();
     const [started] = await runs();
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith({ projectId, workspaceId: started?.workspaceId, requestId: `automation:${started?.id}`, text: expect.stringContaining('Review https://github.com/inKibra/pantry/pull/12.'), role: 'reviewer' }));
-    expect((await runs())[0]?.timeline.map(entry => entry.label)).toContain('Started workspace review-pr-12 in Review with model role reviewer');
+    expect((await runs())[0]?.timeline.map(entry => entry.label)).toContain('Started workspace review-pr-12 in Review with model role Reviewer');
 
-    const { 'modelRoles.reviewer': _reviewer, ...withoutReviewer } = withReviewer.value.profiles.find(profile => profile.id === profileId)?.settings ?? {};
     const revision = withReviewer.value.profiles.find(profile => profile.id === profileId)?.revision ?? 0;
-    expect(await vault.updateInferenceProfile({ profileId, name: original.name, settings: withoutReviewer, expectedRevision: revision })).toMatchObject({ status: 'ok' });
+    expect(await vault.updateInferenceProfile({ profileId, name: original.name, settings: original.settings, expectedRevision: revision })).toMatchObject({ status: 'ok' });
     await send('pull_request', { action: 'opened', sender: { login: 'bradleat' }, pull_request: pull(13, { author: 'bradleat', head: 'fix-shelves' }) });
     await work();
     const [dropped] = await runs();
@@ -426,7 +425,7 @@ describe('automations on GitHub events', () => {
     const test = (deliveryId: string) => automations.testDraft({ projectId, draft: reviewPullRequests, requestedBy: 'Brad', deliveryId });
     expect(automationValue(await test(outsider))).toMatchObject({ results: [{ result: 'Skipped: author not trusted (@outside-dev)', runs: false }], checks: [{ passed: false }, { passed: null }, { passed: null }] });
     expect(automationValue(await test(draft))).toMatchObject({ results: [{ result: 'Skipped: the pull request is a draft', runs: false }], checks: [{ passed: true }, { passed: true }, { label: 'not a draft', passed: false }] });
-    expect(automationValue(await test(ready))).toMatchObject({ results: [{ result: 'Would start workspace review-pr-15 in Review with model role Default, linked to PR #15', runs: true }], instruction: 'Review https://github.com/inKibra/pantry/pull/15 against main.' });
+    expect(automationValue(await test(ready))).toMatchObject({ results: [{ result: 'Would start workspace review-pr-15 in Review with model role Main, linked to PR #15', runs: true }], instruction: 'Review https://github.com/inKibra/pantry/pull/15 against main.' });
     expect(await runs()).toEqual([]);
 
     const saved = automationValue(await automations.create({ projectId, draft: reviewPullRequests, by: brad }));

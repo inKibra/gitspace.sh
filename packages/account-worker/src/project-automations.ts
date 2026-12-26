@@ -54,7 +54,8 @@ import {
   type PullRequestState,
 } from '@gitspace/protocol/automations-contract';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
-import { BUILT_IN_MODEL_ROLES, MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
+import { BUILT_IN_MODEL_ROLES } from '@gitspace/protocol/inference';
+import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { cloudResourceId, projectRepositories, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { profileModelRoles } from '@gitspace/runtime-core/inference';
@@ -1604,7 +1605,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (current?.state !== 'running') return;
     // A link a person or agent made meanwhile stays; one found by branch gives way to the started workspace.
     const linked = this.putLink(start.subject, start.repository, workspaceId, 'started', start.detail, now);
-    const timeline = [...TimelineSchema.parse(JSON.parse(current.timeline_json)), { at: now, label: `Started workspace ${start.name} in ${MODE_LABEL[start.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` },
+    const timeline = [...TimelineSchema.parse(JSON.parse(current.timeline_json)), { at: now, label: `Started workspace ${start.name} in ${MODE_LABEL[start.mode]} with model role ${roleLabel(start.role ?? 'default')}` },
       { at: now, label: linked ? `Linked to ${automationSubjectName(start.subject)}` : `${automationSubjectName(start.subject)} stays linked to another workspace` }];
     this.ctx.storage.sql.exec('UPDATE automation_runs SET start_json=?, timeline_json=? WHERE id=?', JSON.stringify({ ...start, created: true }), JSON.stringify(timeline), run.id);
   }
@@ -1803,7 +1804,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
             return { ...failedPlan(`Skipped: workspace ${name} already exists`, 'skipped'), checks, timeline };
           }
           const start: Start = { name, mode: action.mode, role: action.role ?? null, subject: own, repository: null, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name };
-          return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` };
+          return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} with model role ${roleLabel(start.role ?? 'default')}` };
         }
         if (!subject) return { ...failedPlan('Skipped: the event names no pull request, issue or branch', 'skipped'), checks, timeline };
         const linked = await context.linked();
@@ -1828,7 +1829,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           sourceRef: subject.kind === 'pullRequest' ? String(number) : subject.kind === 'issue' ? '' : subject.branch ?? '',
           detail: event.label === null ? automation.name : `${automation.name} · ${event.label}`,
         };
-        return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}, linked to ${automationSubjectName(subject)}` };
+        return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[mode]} with model role ${roleLabel(start.role ?? 'default')}, linked to ${automationSubjectName(subject)}` };
       }
       case 'sendToLinked': {
         const linked = await context.linked();
