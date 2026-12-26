@@ -12,7 +12,7 @@ import { ASSISTANT_DENY, buildReadOnlyCatalog, buildToolCatalog, inputSecrets, n
 import { accountRpcAuthority } from '@gitspace/protocol/account-rpc';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { requiresOperatorDecision, scopeAllowsProject } from '@gitspace/protocol/device-grant';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { teamDefaults } from './vault-inference.js';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { GHOST_QUESTION_MAX } from '@gitspace/protocol-runtime';
@@ -94,7 +94,7 @@ export async function askSessionGhost(env: Env, input: {
     conversationId: null,
     until: null,
     archived: input.archived ?? false,
-    profileId: DEFAULT_INFERENCE_PROFILE_ID,
+    profileId: (await teamDefaults(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID))).profile.id,
   };
   const asker = { projectId: input.projectId, workspaceId: input.projectId, conversationId: input.askerId };
   const reply = await acrossRelease(async () => await accountObject(env.GHOSTS, `${env.ACCOUNT_ID}:ghost:${ghostId}`).ask({

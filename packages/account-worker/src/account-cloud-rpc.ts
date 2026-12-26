@@ -3,7 +3,7 @@ import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-r
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
 import { GhostAskResultSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { personModelProcedures, teamInferenceProcedures } from './account-inference-rpc.js';
 import { requireVisibleWorkspace } from './runtime-access.js';
 import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import {
@@ -613,10 +613,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       let open: { workspaceId: string; workspace: string; conversationId: string | null; until: number | null; archived: boolean; profileId: string } | null = null;
       if (!isFollowUp) {
         const [inference, wsMeta] = await Promise.all([
-          vault.ensureInference(),
+          vault.teamInference(),
           accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getWorkspace(targetWorkspaceId),
         ]);
-        const profileId = inference.assignments.find((a: { projectId: string; profileId: string }) => a.projectId === input.projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
+        const profileId = inference.assignments.find((assignment) => assignment.projectId === input.projectId)?.profileId ?? inference.defaultProfileId;
         open = {
           workspaceId: targetWorkspaceId,
           workspace: wsMeta?.name ?? targetWorkspaceId,
@@ -647,7 +647,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer, currentDevice),
-    inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
+    inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign, ...teamInferenceProcedures(env, userId) },
     speech: speechCloudProcedures(env, userId, deviceId, viewer),
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations, spaceApi: configuration.spaceApi,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
@@ -657,7 +657,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
     devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
-    personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
+    personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite),
     ...boardCloudProcedures(env, viewer, scope, deviceId),
     ...needsYouCloudProcedures(env, userId, viewer),

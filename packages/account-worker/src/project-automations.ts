@@ -982,6 +982,20 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
+  /** The model role `role` of the project's inference profile is called `to` now, or is deleted (null): the automations
+   * that start a workspace with it, and their runs still queued, start with that, or with the main role. Answers how
+   * many automations changed. */
+  async renameRole(input: { projectId: string; role: string; to: string | null }): Promise<number> {
+    const projectId = this.ensureProject(input.projectId);
+    const changed = this.ctx.storage.transactionSync(() => {
+      const { sql } = this.ctx.storage;
+      sql.exec("UPDATE automation_runs SET start_json=json_set(start_json, '$.role', ?) WHERE state='queued' AND json_extract(start_json, '$.role')=?", input.to, input.role);
+      return sql.exec("UPDATE automations SET revision=revision+1, updated_at=?, action_json=CASE WHEN ?2 IS NULL THEN json_remove(action_json, '$.role') ELSE json_set(action_json, '$.role', ?2) END WHERE json_extract(action_json, '$.role')=?3 RETURNING id", Date.now(), input.to, input.role).toArray().length;
+    });
+    if (changed > 0) await this.changed(projectId);
+    return changed;
+  }
+
   /** Deletes an automation, or dismisses a proposal, with its workspace exceptions. Its queued runs are skipped; a run
    * already working finishes and its history stays. */
   async delete(input: { projectId: string; automationId: string }): Promise<AutomationOutcome<{ projectId: string; automationId: string; deleted: boolean }>> {
@@ -2115,7 +2129,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** The model roles the project's inference profile offers: those every profile has, and its own. */
   private async modelRoles(projectId: string): Promise<string[]> {
     const catalog = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).cloudInferenceCatalog(projectId);
-    return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.profile.settings) : [])])];
+    return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.form.settings) : [])])];
   }
 
   /** The project's repositories as GitHub `owner/name`, first first; `''` for one not on GitHub. */

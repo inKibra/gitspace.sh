@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { CHATTER_MAX_PICKS, CHATTER_PROJECT_STRIP, defaultChatterLevel, type ChatterAuthor, type ChatterHeard, type ChatterKind, type ChatterLeft, type ChatterLevel } from '@gitspace/protocol/chatter-contract';
 import type { RuntimeDecideArgumentsSchema } from '@gitspace/protocol-runtime';
-import type { InferenceProfile } from '@gitspace/protocol/inference';
+import type { RunProfile } from './vault-inference.js';
 import { z } from 'zod';
 
 // The hybrid digest (docs/CHATTER-DESIGN.md §3): for one listening agent, the posts since it last heard, excluding its
@@ -256,28 +256,21 @@ export function samenessSuggestions(asked: readonly { key: string; candidates: r
 export type DigestDecide = (args: DecideArgs) => Promise<{ answers: unknown; model: string }>;
 /** A build's decider: the project's inference profile. */
 export async function projectDecider(env: Env, projectId: string): Promise<DigestDecide> {
-  const { profile } = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).resolveCloudInference(projectId);
+  const { projectInference } = await import('./vault-inference.js');
+  const { profile } = await projectInference(accountObject(env.CREDENTIALS, env.ACCOUNT_ID), projectId);
   return profileDecider(env, profile, projectId);
 }
 /** A decider on `profile`, paid by its own accounts; `workspaceId` is whose requests its models gate (the account's id
  * for decisions no workspace asks). */
-export async function profileDecider(env: Env, profile: InferenceProfile, workspaceId: string): Promise<DigestDecide> {
-  const [{ ProfileCatalogSchema, createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisionService }, { recordDecisionUsage }, { gatewayFetch }, { accountCreditMeter }] = await Promise.all([
-    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'), import('./gitspace-credits.js'),
+export async function profileDecider(env: Env, profile: Pick<RunProfile, 'id' | 'settings'>, workspaceId: string): Promise<DigestDecide> {
+  const [{ createRequestGate, createVaultModels, runProfileDecision }, { InMemoryModelsStore }, { workersAiDecisionService }, { recordDecisionUsage }, { gatewayFetch }, { accountCreditMeter }, { vaultAccess }] = await Promise.all([
+    import('@gitspace/runtime-core/inference'), import('@earendil-works/pi-ai'), import('./workers-ai-decisions.js'), import('./runtime-inference.js'), import('./gateway-fetch.js'), import('./gitspace-credits.js'), import('./vault-inference.js'),
   ]);
-  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
   const held = new Map<string, { credentialId: string }>();
   const pins = { read: async (provider: string) => held.get(provider) ?? null, write: async (provider: string, pin: { credentialId: string }) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
     profileId: profile.id, workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins, gatewayFetch: gatewayFetch(env, workspaceId),
-    vault: {
-      list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
-      resolve: request => vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }),
-      recordFailure: failure => vault.cloudCredentialFailure(failure),
-      recordSpend: spend => vault.recordSpend(spend),
-      catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
-      meter: accountCreditMeter(env, workspaceId === env.ACCOUNT_ID ? null : workspaceId),
-    },
+    vault: vaultAccess(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID), accountCreditMeter(env, workspaceId === env.ACCOUNT_ID ? null : workspaceId)),
   });
   await catalog.refresh({ allowNetwork: true });
   const models = await catalog.scope({ pins });

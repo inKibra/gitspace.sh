@@ -791,14 +791,15 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
   const ensureModels = () => {
     if (loaded !== null) return loaded;
     loaded = (async () => {
-      const [{ ProfileCatalogSchema, createRequestGate, createVaultModels }, { InMemoryModelsStore }, { gatewayFetch }, { accountCreditMeter }] = await Promise.all([
+      const [{ createRequestGate, createVaultModels }, { InMemoryModelsStore }, { gatewayFetch }, { accountCreditMeter }, { projectInference, vaultAccess }] = await Promise.all([
         import('@gitspace/runtime-core/inference'),
         import('@earendil-works/pi-ai'),
         import('./gateway-fetch.js'),
         import('./gitspace-credits.js'),
+        import('./vault-inference.js'),
       ]);
-      const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-      const { profile } = await vault.resolveCloudInference(projectId);
+      const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+      const { profile } = await projectInference(vault(), projectId);
       const gateId = workspaceId ?? projectId;
       const held = new Map<string, { credentialId: string }>();
       const pins = {
@@ -813,18 +814,7 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         gate: createRequestGate(),
         pins,
         gatewayFetch: gatewayFetch(env, gateId),
-        vault: {
-          list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
-          resolve: request => vault.cloudResolveCredential({
-            profileId: request.profileId,
-            credentialId: request.credentialId,
-            ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }),
-          }),
-          recordFailure: failure => vault.cloudCredentialFailure(failure),
-          recordSpend: spend => vault.recordSpend(spend),
-          catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
-          meter: accountCreditMeter(env, workspaceId),
-        },
+        vault: vaultAccess(vault, accountCreditMeter(env, workspaceId)),
       });
       await catalog.refresh({ allowNetwork: true });
       const models = await catalog.scope({ pins });

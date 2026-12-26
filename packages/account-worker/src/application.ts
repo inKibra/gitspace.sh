@@ -15,7 +15,7 @@ import { FiledIssueListInputSchema, FiledIssueResolveInputSchema } from '@gitspa
 import { beginLogin, respondLogin, pollLogin, publicLogin, loginStateSchema, storedOAuthCredentialSchema, workerOAuthProviderSchema, gitspaceOAuthProviderSchema, type LoginState, type UpstreamOAuthProvider } from '@gitspace/provider-auth';
 import { isUpstreamOAuthProvider, tokenEmail, loopbackCallback, refreshUpstreamCredential, storedUpstreamCredential, upstreamLoginEvent, upstreamOAuth, upstreamPromptText, upstreamRequestAuth } from './upstream-oauth.js';
 import { collectUsage, ProviderUsageError, providerUsageReportSchema, usageObservation, type UsageObservation } from '@gitspace/provider-auth';
-import { describeCloudProviders, listCloudModels, listCloudModelsOfType, publishedProviderSource, withListedModels, createDurableModelsStore, noAmbientAuth } from '@gitspace/runtime-core/inference';
+import { connectionAccount, describeCloudProviders, describeModelProviders, listCloudModels, listCloudModelsOfType, ProfileCatalogSchema, publishedProviderSource, withListedModels, createDurableModelsStore, noAmbientAuth } from '@gitspace/runtime-core/inference';
 import type { AccountFailure, CredentialAccount, ProfileCatalog, ResolvedCredential } from '@gitspace/runtime-core/inference';
 import { createModels, type AnyModel } from '@earendil-works/pi-ai';
 import { listAccountModels, accountModelSchema, ACCOUNT_MODEL_PROVIDERS, type AccountModel } from '@gitspace/provider-auth';
@@ -90,9 +90,12 @@ import {
 } from '@gitspace/protocol';
 import {
   DEFAULT_INFERENCE_PROFILE_ID, applyInferenceSettings, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
-  inferenceDeleteInputSchema, inferenceAssignInputSchema,
+  inferenceDeleteInputSchema, inferenceAssignInputSchema, inferenceProfileSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
+import { assistantInferenceInputSchema, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference } from '@gitspace/protocol/inference-profiles';
+import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
+import { InferenceProfileStore, inferenceProfileTables, type ProfileWrite } from './inference-profile-store.js';
 import { HostedIngressRegistrationSchema, LifecycleMutationSchema, SERVICE_TOKEN_MAX_TTL_S, ServiceTokenRequestSchema, authorizeLifecycleMachineMutation, environmentFailure, executionHash, parseServiceIngressContent, serviceIngressGroupsContent, type LifecycleState } from '@gitspace/protocol-environment';
 import { createManagedKey, ManagedKeySchema, mintServiceToken, sha256Hex, signManagedToken, type ManagedKey, type SignedServiceToken } from './service-tokens.js';
 import { LiveChanges } from './live-changes.js';
@@ -590,16 +593,18 @@ interface InferenceProfileRow extends Record<string, SqlStorageValue> {
   deleted_at: string | null;
   credential_generation: number;
 }
+/** `profile` is in the form releases before the four providers read, for a workspace still running one; `form` is what
+ * it holds, and `choices` the viewer's own models for its roles. */
 export interface CloudInferenceCatalog {
   profile: InferenceProfile;
+  form: ProfileForm;
+  choices: Record<string, string>;
   assignmentRevision: number;
   /** The profile's last built source models as JSON (`cloudProfileCatalog`); null before the first build. */
   catalogJson: string | null;
   accounts: CredentialAccount[];
 }
-export type InferenceWriteResult =
-  | { status: 'ok'; value: InferenceState }
-  | { status: 'conflict'; resource: 'inference-profile' | 'inference-assignment'; expected: number; actual: number };
+export type InferenceWriteResult = ProfileWrite<InferenceState>;
 
 interface ProfileCredentialRow extends CredentialRow {
   row_id: number;
@@ -770,6 +775,8 @@ function teamInviteView(row: TeamInviteRow): TeamInvite {
 export class CredentialVaultDO extends BudgetedDurableObject {
   private inferenceMigration: Promise<InferenceState> | null = null;
   private readonly inferenceChanges: LiveChanges;
+  /** The team's inference profiles, which one is the default, and people's own models. */
+  private readonly profiles: InferenceProfileStore;
   private readonly activeLoginAttempts = new Set<string>();
   /** Pi sign-in flows run in this object's memory; a restart abandons them (the row then reports an interruption). */
   private readonly upstreamLogins = new Map<string, UpstreamLogin>();
@@ -794,6 +801,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.inferenceChanges = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
+    this.profiles = new InferenceProfileStore(ctx.storage, {
+      changed: () => this.inferenceChanged(),
+      knownProviders: () => describeCloudProviders().flatMap(({ id }) => providersNamed(id)),
+    });
     const vaultKey = () => {
       const config = this.config();
       if (!config) throw new Error('This team has no credential vault');
@@ -1086,6 +1097,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (JSON.stringify(settings) === JSON.stringify(profile.settings)) continue;
         this.ctx.storage.sql.exec('UPDATE inference_profiles SET profile_json = ? WHERE profile_id = ?', JSON.stringify({ ...profile, settings, revision: profile.revision + 1, updatedAt: new Date().toISOString() }), row.profile_id);
       }
+      inferenceProfileTables(this.ctx.storage.sql);
+      if (this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version === 1) {
+        this.profiles.reconcile();
+        this.takeSlackAssistantModel();
+      }
       // OAuth connections have no bearer of their own: `token_hash` became nullable and `oauth_json` names the client.
       if (this.ctx.storage.sql.exec<{ name: string; notnull: number }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'token_hash' && column.notnull === 1)) {
         this.ctx.storage.transactionSync(() => {
@@ -1238,7 +1254,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec('SELECT project_id FROM inference_deleted_projects WHERE project_id = ?', projectId).toArray().length) return;
       this.ensureDefaultProfile();
-      if (this.ctx.storage.sql.exec('INSERT OR IGNORE INTO inference_assignments(project_id, profile_id, revision) VALUES (?, ?, 0)', projectId, DEFAULT_INFERENCE_PROFILE_ID).rowsWritten) this.inferenceChanged();
+      if (this.profiles.assignNew(projectId)) this.inferenceChanged();
     });
   }
 
@@ -1305,6 +1321,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await settings.finishInferenceMigration(prepared.generation);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec('UPDATE inference_migration SET version = 1 WHERE id = 1');
+      this.profiles.reconcile();
       this.inferenceChanged();
     });
     return this.inferenceState();
@@ -1314,22 +1331,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return {
       version: 1,
       revision: this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_migration WHERE id = 1').one().revision,
-      profiles: this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE deleted_at IS NULL ORDER BY rowid').toArray().map(row => JSON.parse(row.profile_json) as InferenceProfile),
+      // A profile this release could not read is left out, not the reason nothing opens.
+      profiles: this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE deleted_at IS NULL AND hidden_since IS NULL ORDER BY rowid').toArray().flatMap(row => inferenceProfileSchema.safeParse(JSON.parse(row.profile_json)).data ?? []),
       assignments: this.ctx.storage.sql.exec<{ project_id: string; profile_id: string; revision: number }>('SELECT project_id, profile_id, revision FROM inference_assignments ORDER BY project_id').toArray()
         .map(row => ({ projectId: row.project_id, profileId: row.profile_id, revision: row.revision })),
     };
   }
 
+  /** A profile as releases before the four providers read it. */
   private requireInferenceProfile(profileId: string): InferenceProfile {
-    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', profileId).toArray()[0];
+    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL AND hidden_since IS NULL', profileId).toArray()[0];
     if (!row) throw new Error('Inference profile is unavailable');
-    return JSON.parse(row.profile_json) as InferenceProfile;
+    return inferenceProfileSchema.parse(JSON.parse(row.profile_json));
   }
 
-  /** The profile whose settings describe a credential store's providers: the profile itself, or the default profile for
-   * a person's own credentials (`personal:<principalId>`), which are no profile. */
+  /** The profile whose settings describe a credential store's providers: the profile itself, or for a person's own
+   * credentials (`personal:<principalId>`), which are no profile, the default one with every profile's model servers. */
   private credentialProfile(profileId: string): InferenceProfile {
-    return this.requireInferenceProfile(personalCredentialsOwner(profileId) === null ? profileId : DEFAULT_INFERENCE_PROFILE_ID);
+    if (personalCredentialsOwner(profileId) === null) return this.requireInferenceProfile(profileId);
+    const defined = z.object({ providers: z.object({ models: z.record(z.string(), runtimeSettingValueSchema).optional() }).optional() });
+    const models = Object.fromEntries(this.inferenceState().profiles.flatMap(({ settings }) => Object.entries(defined.parse(applyInferenceSettings({}, settings)).providers?.models ?? {})));
+    return { ...this.requireInferenceProfile(this.profiles.defaultProfileId()), settings: { providers: { models } } };
   }
 
   private inferenceChanged(): void {
@@ -1345,64 +1367,88 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
   }
 
+  // `inference.create`, `update`, `delete` and `assign` take and answer the form of the releases before the four providers.
   async createInferenceProfile(input: z.infer<typeof inferenceCreateInputSchema>): Promise<InferenceState> {
-    const parsed = inferenceCreateInputSchema.parse(input);
+    const { name, sourceProfileId } = inferenceCreateInputSchema.parse(input);
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const source = this.requireInferenceProfile(parsed.sourceProfileId ?? DEFAULT_INFERENCE_PROFILE_ID);
-      const now = new Date().toISOString();
-      const profile: InferenceProfile = { ...source, id: crypto.randomUUID(), name: parsed.name, revision: 0, createdAt: now, updatedAt: now };
-      this.ctx.storage.sql.exec('INSERT INTO inference_profiles(profile_id, profile_json, credential_generation) VALUES (?, ?, 0)', profile.id, JSON.stringify(profile));
-      this.inferenceChanged();
-      return this.inferenceState();
-    });
+    this.profiles.copy(name, sourceProfileId);
+    return this.inferenceState();
   }
-
   async updateInferenceProfile(input: z.infer<typeof inferenceUpdateInputSchema>): Promise<InferenceWriteResult> {
     const validated = inferenceUpdateInputSchema.safeParse(input);
     if (!validated.success) throw new Error('Inference settings are invalid; keep credentials in the profile provider vault');
-    const parsed = validated.data;
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const profile = this.requireInferenceProfile(parsed.profileId);
-      if (profile.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-profile', expected: parsed.expectedRevision, actual: profile.revision };
-      const next: InferenceProfile = { ...profile, name: parsed.name, settings: parsed.settings, revision: profile.revision + 1, updatedAt: new Date().toISOString() };
-      this.ctx.storage.sql.exec('UPDATE inference_profiles SET profile_json = ? WHERE profile_id = ?', JSON.stringify(next), profile.id);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    const written = this.profiles.saveFormer(validated.data);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
   }
-
   async deleteInferenceProfile(input: z.infer<typeof inferenceDeleteInputSchema>): Promise<InferenceWriteResult> {
-    const parsed = inferenceDeleteInputSchema.parse(input);
+    const { profileId, expectedRevision } = inferenceDeleteInputSchema.parse(input);
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const profile = this.requireInferenceProfile(parsed.profileId);
-      if (profile.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-profile', expected: parsed.expectedRevision, actual: profile.revision };
-      if (profile.id === DEFAULT_INFERENCE_PROFILE_ID) throw new Error('Default inference profile cannot be deleted');
-      // Projects that used this profile move to Default rather than refusing the delete.
-      this.ctx.storage.sql.exec('UPDATE inference_assignments SET profile_id = ?, revision = revision + 1 WHERE profile_id = ?', DEFAULT_INFERENCE_PROFILE_ID, profile.id);
-      this.ctx.storage.sql.exec('UPDATE inference_profiles SET deleted_at = ?, credential_generation = credential_generation + 1 WHERE profile_id = ?', new Date().toISOString(), profile.id);
-      this.ctx.storage.sql.exec("UPDATE inference_credentials SET state = 'disabled' WHERE profile_id = ?", profile.id);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    const written = this.profiles.remove(profileId, expectedRevision);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
+  }
+  async assignInferenceProfile(input: z.infer<typeof inferenceAssignInputSchema>): Promise<InferenceWriteResult> {
+    const written = await this.setProjectProfile(inferenceAssignInputSchema.parse(input));
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
   }
 
-  async assignInferenceProfile(input: z.infer<typeof inferenceAssignInputSchema>): Promise<InferenceWriteResult> {
-    const parsed = inferenceAssignInputSchema.parse(input);
+  async teamInference(): Promise<TeamInference> {
     await this.ensureInference();
-    await this.requireInferenceProject(parsed.projectId);
-    return this.ctx.storage.transactionSync(() => {
-      this.requireInferenceProfile(parsed.profileId);
-      if (this.ctx.storage.sql.exec('SELECT project_id FROM inference_deleted_projects WHERE project_id = ?', parsed.projectId).toArray().length) throw new Error('Project has been deleted');
-      const current = this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_assignments WHERE project_id = ?', parsed.projectId).toArray()[0];
-      if (!current) throw new Error('Project inference assignment is unavailable');
-      if (current.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-assignment', expected: parsed.expectedRevision, actual: current.revision };
-      this.ctx.storage.sql.exec('UPDATE inference_assignments SET profile_id = ?, revision = revision + 1 WHERE project_id = ?', parsed.profileId, parsed.projectId);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    return this.profiles.team();
+  }
+  async createProfile(input: unknown): Promise<{ profileId: string; team: TeamInference }> {
+    await this.ensureInference();
+    const profileId = this.profiles.create(input);
+    return { profileId, team: this.profiles.team() };
+  }
+  async saveProfile(input: unknown): Promise<ProfileWrite<TeamInference>> {
+    await this.ensureInference();
+    const written = this.profiles.save(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.profiles.team() };
+  }
+  async setDefaultProfile(input: unknown): Promise<TeamInference> {
+    await this.ensureInference();
+    this.profiles.setDefault(input);
+    this.syncSlackAssistantModel();
+    return this.profiles.team();
+  }
+  async setProjectProfile(input: { projectId: string; profileId: string | null; expectedRevision: number }): Promise<ProfileWrite<TeamInference>> {
+    await this.ensureInference();
+    await this.requireInferenceProject(input.projectId);
+    const written = this.profiles.setProject(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.profiles.team() };
+  }
+  /** Renames or deletes a profile's role; `projects` use the profile, so their automations may name it. */
+  async changeProfileRole(input: unknown): Promise<ProfileWrite<{ team: TeamInference; projects: string[] }>> {
+    await this.ensureInference();
+    const written = this.profiles.changeRole(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: { team: this.profiles.team(), projects: written.value } };
+  }
+  personModels(principalId: string): PersonModel[] { return this.profiles.personModels(principalId); }
+  setPersonModel(principalId: string, input: unknown): PersonModel[] { return this.profiles.setPersonModel(principalId, input); }
+
+  /** What the GitSpace assistant answers with: a profile (null: the default) and a model in it (null: its Main). */
+  async setAssistantInference(input: unknown): Promise<TeamInference> {
+    await this.ensureInference();
+    const { profileId, model } = assistantInferenceInputSchema.parse(input);
+    this.profiles.setAssistant(profileId, model);
+    this.syncSlackAssistantModel();
+    return this.profiles.team();
+  }
+  /** The assistant's model as the Slack app's row keeps it for a former release: by the company's name, and only while
+   * the assistant answers from the first profile, the one it uses there. */
+  private formerAssistantModel(): string | null {
+    const { profileId, model } = this.profiles.team().assistant;
+    return model === null || (profileId ?? this.profiles.defaultProfileId()) !== DEFAULT_INFERENCE_PROFILE_ID ? null : model.replace(/^[^/]+/u, companyProvider);
+  }
+  private syncSlackAssistantModel(): void {
+    if (this.slack.state().app) this.slack.setAssistantModel({ model: this.formerAssistantModel() });
+  }
+  /** Takes the assistant's model a former release, or a tab of one, chose on the Slack page. */
+  private takeSlackAssistantModel(): void {
+    if (!this.slack.state().app) return;
+    const model = this.slack.assistantModel();
+    if (model !== this.formerAssistantModel()) this.profiles.setAssistant(this.profiles.team().assistant.profileId, model === null ? null : this.profiles.namedModel(model));
   }
 
   private async requireInferenceProject(projectId: string): Promise<void> {
@@ -1716,6 +1762,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         // Somebody a person removes can't join with GitHub again; somebody who left their organization can, once back in it.
         if (actor !== null) this.githubJoin.bar(principalId, this.githubJoin.accountsOf(principalId));
         logins = [...new Set(sql.exec<{ login: string }>('DELETE FROM github_person_tokens WHERE principal_id = ? RETURNING login', principalId).toArray().map((token) => token.login))];
+        this.profiles.forgetPerson(principalId);
         sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
@@ -3830,8 +3877,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
   setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
-  slackAssistantModel() { return this.slack.assistantModel(); }
-  setSlackAssistantModel(input: unknown) { return this.slack.setAssistantModel(input); }
+  setSlackAssistantModel(input: unknown) {
+    this.slack.setAssistantModel(input);
+    this.takeSlackAssistantModel();
+    this.syncSlackAssistantModel();
+    return this.slack.state();
+  }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
   slackUpdateChannels(projectId: string) { return this.slack.updateChannels(projectId); }
@@ -4136,13 +4187,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
-  cloudInferenceCatalog(projectId: string, people: readonly string[] = []): CloudInferenceCatalog | null {
+  cloudInferenceCatalog(projectId: string, people: readonly string[] = [], viewer: string | null = null): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
     if (!assignment) return null;
-    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', assignment.profile_id).toArray()[0];
+    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL AND hidden_since IS NULL AND four_provider_json IS NOT NULL', assignment.profile_id).toArray()[0];
     if (!row) return null;
-    const profile = JSON.parse(row.profile_json) as InferenceProfile;
+    const profile = inferenceProfileSchema.parse(JSON.parse(row.profile_json));
     // The profile's last built catalog and each account's stored list and health, read only where they were recorded:
     // a passive read creates no table.
     const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs', 'principals')").toArray().map(table => table.name));
@@ -4177,27 +4228,31 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     return {
       profile,
+      form: this.profiles.form(profile.id),
+      choices: viewer === null ? {} : this.profiles.choicesIn(viewer, projectId, profile.id),
       assignmentRevision: assignment.revision,
       catalogJson: stored?.rows_json ?? null,
       accounts,
     };
   }
 
-  async resolveCloudInference(projectId: string, profileId?: string) {
+  /** A project's profile (or `profileId`'s): `form` is what it holds, `choices` the models `principalId` chose for its
+   * roles, and `profile` the same as a workspace still running a former release reads it. */
+  async resolveCloudInference(projectId: string, profileId?: string, principalId: string | null = null) {
     await this.ensureInference();
-    const config = this.config();
-    if (!config) throw new Error('Vault is not configured');
+    if (!this.config()) throw new Error('Vault is not configured');
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
-    if (!assignment && !profileId) throw new Error('Project inference assignment is unavailable');
-    const profile = this.requireInferenceProfile(profileId ?? assignment!.profile_id);
-    this.assertProfileAccess(profile.id);
-    return { projectId, assignmentRevision: assignment?.revision ?? null, profile };
+    const id = profileId ?? assignment?.profile_id;
+    if (id === undefined) throw new Error('Project inference assignment is unavailable');
+    const profile = this.requireInferenceProfile(id);
+    this.assertProfileAccess(id);
+    return { projectId, assignmentRevision: assignment?.revision ?? null, profile, form: this.profiles.form(id), choices: principalId === null ? {} : this.profiles.choicesIn(principalId, projectId, id) };
   }
 
-  /** The profile's active accounts, `provider`'s only when named; then the own accounts of `people` (TEAMS-DESIGN §7)
-   * of the kinds the profile lets pay (`providers.personal`: `<provider>:subscription` or `<provider>:api_key`), each
-   * with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who is not an
-   * active member of the team brings none. */
+  /** The profile's active accounts, `provider`'s only when named, each under its company's name; then the own accounts
+   * of `people` (TEAMS-DESIGN §7) of every provider the profile allows (the profile store writes `providers.personal`
+   * so), each with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who
+   * is not an active member of the team brings none. */
   async cloudCredentialAccounts(profileId: string, provider?: string, people: readonly string[] = []): Promise<CredentialAccount[]> {
     await this.ensureInference();
     this.assertProfileAccess(profileId);
@@ -4226,7 +4281,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (!member) continue;
         const used = this.ctx.storage.sql.exec<{ spent: number; tokens: number }>(`SELECT COALESCE(SUM(cost_usd), 0) AS spent, COALESCE(SUM(input + output), 0) AS tokens FROM (${CREDENTIAL_SPEND_ROWS}) WHERE day = ? AND owner_principal = ?`, today, owner).one();
         for (const account of await accounts(personalCredentialsId(owner))) {
-          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${account.provider} account` });
+          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) { const provider = connectionProvider(account.provider, account.type); result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${MODEL_PROVIDER_NAMES[provider] ?? provider} account` }); }
         }
       }
     }
@@ -4515,11 +4570,24 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * the model, or while it has answered no listing. */
   async cloudModels(profileId: string) {
     const catalog = await this.profileCatalog(profileId);
-    const accounts = await this.cloudCredentialAccounts(profileId);
-    const settings = this.requireInferenceProfile(profileId).settings;
+    const accounts = (await this.cloudCredentialAccounts(profileId)).map(connectionAccount);
+    const { settings } = this.profiles.form(profileId);
     const offer = await aiOffers.models(this.env.AI);
     const now = Date.now();
     return { models: offeredChatModels(listCloudModels(settings, catalog, accounts, now), offer), imageModels: listCloudModelsOfType('image', settings, catalog, accounts, now), decisionModels: listCloudModelsOfType('classifier', settings, catalog, accounts, now) };
+  }
+
+  /** Every provider a profile may allow, with its models (`inference.models`): those of `profileId`'s accounts as it
+   * last read them, with the model servers it defines; the default profile's when null. GitSpace's own only while the
+   * platform offers credits. */
+  async modelProviders(profileId: string | null): Promise<ModelProvider[]> {
+    await this.ensureInference();
+    this.ensureCredentialModels();
+    const id = profileId ?? this.profiles.defaultProfileId(), { settings } = this.profiles.form(id);
+    const stored = this.ctx.storage.sql.exec<{ rows_json: string }>('SELECT rows_json FROM profile_catalogs WHERE profile_id = ?', id).toArray()[0];
+    const credits = await this.creditsOffer().catch(() => null), offer = await aiOffers.models(this.env.AI);
+    return describeModelProviders(settings, stored ? ProfileCatalogSchema.parse(JSON.parse(stored.rows_json)) : {}).filter(provider => !provider.connect.credits || credits !== null)
+      .map(provider => { const kept = new Set(offeredChatModels(provider.models.map(model => ({ provider: provider.id, id: model.id })), offer).map(model => model.id)); return { ...provider, models: provider.models.filter(model => kept.has(model.id)) }; });
   }
 
   /** pi.dev's published rows, by provider shard, shared by every profile of the account (pi keeps their 4-hour TTL). */
@@ -5046,11 +5114,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       // Retain row ids on an identity upsert, but never reuse a disabled row: a delayed
       // logout from another client must not disable a subsequently uploaded key.
       await this.storeCredential(target?.id ?? crypto.randomUUID(), credential, profileId);
-      for (const { row, credential: current } of existing) {
-        if (row.id !== target?.id && (matches.some((match) => match.row.id === row.id) || (credential.type !== 'api_key' && current.type === 'api_key'))) {
-          this.disableCredentialRow(profileId, row.row_id);
-        }
+      for (const { row } of existing) {
+        if (row.id !== target?.id && matches.some((match) => match.row.id === row.id)) this.disableCredentialRow(profileId, row.row_id);
       }
+      if (!target && personalCredentialsOwner(profileId) === null) this.profiles.allowConnected(profileId, credential.provider, credential.type === 'api_key' ? 'api_key' : 'oauth');
       return target ? 'refreshed' : 'added';
   }
 

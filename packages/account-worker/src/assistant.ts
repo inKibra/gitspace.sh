@@ -10,7 +10,7 @@
 import { z } from 'zod';
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { botSponsors } from '@gitspace/protocol/bots';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { teamDefaults } from './vault-inference.js';
 import { accountObject } from './account-objects.js';
 import { needsYouFor } from './account-needs-you-rpc.js';
 import type { AssistantActor } from './assistant-caller.js';
@@ -115,18 +115,16 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   return { ...reply, subjectName, answerId };
 }
 
-/** Settings › Inference on its Providers tab, where an Owner or Admin connects the Default profile's providers. */
+/** Settings › Inference, where an Owner or Admin connects what the assistant's profile allows. */
 function inferenceProvidersUrl(env: Env): string {
   const url = new URL('/settings', env.ACCOUNT_URL);
   url.searchParams.set('page', 'inference');
-  url.searchParams.set('tab', 'providers');
   return url.href;
 }
 
-/** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */
+/** The team's Decisions service: the default inference profile, paid by its own (the team's) accounts. */
 async function teamDecider(env: Env): Promise<DigestDecide> {
-  const profile = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
-  if (!profile) throw new Error('This team has no default inference profile');
+  const { profile } = await teamDefaults(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID));
   return profileDecider(env, profile, env.ACCOUNT_ID);
 }
 

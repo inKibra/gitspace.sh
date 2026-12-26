@@ -5,7 +5,7 @@
 // the messages sent to the Decisions service and to a ghost (in memory only, `ghost.ts`) are not kept, and the
 // `slack_pulse_*` tables hold ids, times and a hash of the last post.
 import { z } from 'zod';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { teamDefaults } from './vault-inference.js';
 import { accountObject } from './account-objects.js';
 import { askSessionGhost } from './assistant-tools.js';
 import { profileDecider } from './chatter-digest.js';
@@ -118,7 +118,7 @@ export async function processSlackPulse(env: Env, item: DueSlackPulseThread, now
     if (projectWorkspaces.length >= MAX_OFFERED_WORKSPACES) break;
   }
 
-  const profile = (await vault.ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
+  const profile = await teamDefaults(() => vault).then(({ profile }) => profile, () => undefined);
   if (!profile) {
     await vault.slackRecordPulseOutcome({ channelId: item.channelId, threadTs: item.threadTs, checkedTs: latestTs, now });
     return { chatterPosted: false, slackPosted: false, skippedReason: 'no_default_profile' };

@@ -8,6 +8,7 @@ import { BackgroundAgentsDoc, type BackgroundAgentTask } from './background-agen
 import { AgentDefinitionContextDoc, SUBAGENT_QUEUED, SubagentRunQueueDoc, type SubagentMetadata } from './subagent-state.js';
 import { ConversationLifecycleDoc, type ConversationLifecycle } from './conversation-lifecycle.js';
 import { BUILT_IN_MODEL_ROLES, modelRoleThinkingSchema } from '@gitspace/protocol/inference';
+import { storedModel } from '@gitspace/protocol-runtime/model-providers';
 import { ContextAddendaDoc, type Addendum } from './addenda.js';
 import { WorkingDirectoryDoc, chainAddenda, cwdChain, entering, markTold, nextEntry, resolveCwd, type DirectoryChain, type DirectoryState } from './working-directory.js';
 import { SELECTED_CONTEXT_ENTRY, buildSelectedContext, type DriveTextReader } from './context-handoff.js';
@@ -88,7 +89,7 @@ export function createConversationTools(options: ConversationToolOptions) {
         // A named role wins; a definition's roles are tried in order; a worker (no definition) prefers Fast. Admission
         // resolves the chain against the profile and fails for an unknown or unavailable role.
         const chain = args.role ? [args.role] : parsed ? definitionRoleChain(parsed.modelSelectors) : ['fast', 'default'];
-        const selection: ModelSelectionIntent = previous?.selection ?? (chain ? { kind: 'role', role: chain[0]!, ...(chain.length > 1 ? { fallback: chain.slice(1) } : {}) } : definition?.provider && definition.model ? { kind: 'explicit', provider: definition.provider, modelId: definition.model } : { kind: 'default' });
+        const selection: ModelSelectionIntent = previous?.selection ?? (chain ? { kind: 'role', role: chain[0]!, ...(chain.length > 1 ? { fallback: chain.slice(1) } : {}) } : definition?.provider && definition.model ? { kind: 'explicit', ...storedModel(definition.provider, definition.model) } : { kind: 'default' });
         const roleId = selection.kind === 'role' ? selection.role : null;
         const thinking = previous ? previous.thinking : modelRoleThinkingSchema.parse(parsed?.thinking ?? definition?.thinking ?? null);
         const narrowedTools = parsed?.toolsSpecified ? parsed.tools : [...SUBAGENT_READONLY_TOOLS];
@@ -152,7 +153,7 @@ export function createConversationTools(options: ConversationToolOptions) {
           const model = await options.admitInference({ conversationId: childId, requestId: input.attemptId, parentConversationId: input.conversationId, selection: metadata.model ? { kind: 'explicit', ...metadata.model } : metadata.selection });
           // The definition's effort, else its role's; with neither, the parent's current effort.
           const thinking = metadata.thinking ?? model.thinking ?? (await harness.snapshot(AgentDoc, target.id, context))?.thinkingLevel ?? null;
-          await child.commit(async tx => { const childState = await tx.doc(AgentDefinitionContextDoc, child.id); if (childState.child && !childState.child.model) { childState.child.model = { provider: model.provider, modelId: model.modelId }; childState.child.thinking = thinking; if (model.role) { childState.child.role = model.role; (await tx.doc(SessionControlsDoc, child.id)).role = model.role; } } }, context);
+          await child.commit(async tx => { const childState = await tx.doc(AgentDefinitionContextDoc, child.id); if (childState.child && !childState.child.model) { childState.child.model = { provider: model.provider, modelId: model.modelId, ...(model.connection === undefined ? {} : { connection: model.connection }) }; childState.child.thinking = thinking; if (model.role) { childState.child.role = model.role; (await tx.doc(SessionControlsDoc, child.id)).role = model.role; } } }, context);
           await options.configureModel(child.id, model);
           const instructions = metadata.definition ? parseCloudAgentDefinition(metadata.definition.path, metadata.definition.content).instructions : '';
           const cwd = (await harness.snapshot(WorkingDirectoryDoc, child.id, context))?.cwd ?? null;

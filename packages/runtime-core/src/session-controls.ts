@@ -18,6 +18,7 @@ import { answerFromMessage, closeConversationQuestions, closeRepliedQuestions, t
 import { answerMcpElicitation, mcpElicitationResult, type McpElicitationAnswerer } from './mcp-elicitation.js';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
 import { modelRoleThinkingSchema, parseModelRoleSelector } from '@gitspace/protocol/inference';
+import { companyProvider, providersNamed, storedModel, storedModelProviders } from '@gitspace/protocol-runtime/model-providers';
 import { answersMessage, commentsMessage } from '@gitspace/protocol-runtime/comments';
 import { commentLookup, editStagedComment, stageAnswer, stageComment, stagedComments, unstageAnswer, unstageComments } from './comments.js';
 import type { PlanDecision } from './plan.js';
@@ -25,7 +26,8 @@ import { runOf } from './runs.js';
 
 const ThinkingSchema = modelRoleThinkingSchema.unwrap();
 const ThinkingSelectionSchema = z.discriminatedUnion('source', [z.object({ source: z.literal('profile') }), z.object({ source: z.literal('conversation'), thinking: modelRoleThinkingSchema })]);
-const ControlsSchema = z.object({ revision: z.number(), settingsRevision: z.number(), instructionsRevision: z.number(), inferenceRevision: z.number(), selection: ModelSelectionIntentSchema, role: z.string().nullable(), thinkingSelection: ThinkingSelectionSchema.optional(), fastMode: z.boolean(), goal: SessionControlSchema.shape.goal, definitions: z.array(AgentDefinitionSchema), definitionErrors: z.array(z.object({ path: z.string(), message: z.string() })).optional() });
+/** `roleNotes`: when agents use each role of the profile, as `loadDefinitions` last read them. */
+const ControlsSchema = z.object({ revision: z.number(), settingsRevision: z.number(), instructionsRevision: z.number(), inferenceRevision: z.number(), selection: ModelSelectionIntentSchema, role: z.string().nullable(), thinkingSelection: ThinkingSelectionSchema.optional(), fastMode: z.boolean(), goal: SessionControlSchema.shape.goal, definitions: z.array(AgentDefinitionSchema), definitionErrors: z.array(z.object({ path: z.string(), message: z.string() })).optional(), roleNotes: z.array(z.object({ role: z.string(), when: z.string() })).optional() });
 export const SessionControlsDoc = defineDoc<z.infer<typeof ControlsSchema>>({ kind: 'gitspace.session-controls', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ revision: 0, settingsRevision: 0, instructionsRevision: 0, inferenceRevision: 0, selection: { kind: 'default' }, role: null, thinkingSelection: { source: 'profile' }, fastMode: false, goal: null, definitions: [] }), checkpointWhen: boundedReplay });
 /** An explicit session effort (including auto/null) wins until the user selects another role. */
 export async function applyInferenceThinking(target: Conversation, admission: InferenceModelAdmission): Promise<void> {
@@ -87,7 +89,8 @@ export function resolveAgentDefinitions(definitions: readonly z.infer<typeof Age
 export const sessionControlsExtension = defineExtension({ name: 'gitspace.session-controls', sections: [{ key: 'session-controls', async render(input, context) {
   const controls = await input.read.snapshot(SessionControlsDoc, input.conversationId, context);
   if (!controls) return '';
-  return [controls.goal?.status === 'active' ? `Active goal: ${controls.goal.objective}` : '', ...(controls.definitionErrors ?? []).map(error => `Unavailable agent definition ${error.path}: ${error.message}`), ...resolveAgentDefinitions(controls.definitions).agents.map(definition => `Available agent ${definition.name}: ${definition.description}; model ${definition.modelSelectors.join(', ') || 'role default'}; tools ${definition.tools.join(', ') || 'read-only defaults'}. Invoke agents spawn with agent: "${definition.name}" and task, plus role (a model role id such as default, deep or fast) to choose its model role; name is a separate optional address. This child uses only its saved instructions and retained repository rules.`)].filter(Boolean).join('\n\n');
+  const roles = controls.roleNotes?.length ? `Model roles, to choose one when you spawn an agent:\n${controls.roleNotes.map(({ role, when }) => `- ${role}: ${when}`).join('\n')}` : '';
+  return [controls.goal?.status === 'active' ? `Active goal: ${controls.goal.objective}` : '', roles, ...(controls.definitionErrors ?? []).map(error => `Unavailable agent definition ${error.path}: ${error.message}`), ...resolveAgentDefinitions(controls.definitions).agents.map(definition => `Available agent ${definition.name}: ${definition.description}; model ${definition.modelSelectors.join(', ') || 'role default'}; tools ${definition.tools.join(', ') || 'read-only defaults'}. Invoke agents spawn with agent: "${definition.name}" and task, plus role (a model role id such as default, deep or fast) to choose its model role; name is a separate optional address. This child uses only its saved instructions and retained repository rules.`)].filter(Boolean).join('\n\n');
 } }] });
 export interface SessionHistoryService {
   conversation(id: string): Promise<ConversationId>;
@@ -100,6 +103,13 @@ export interface SessionHistoryService {
 }
 /** A passive snapshot; an unavailable profile has no displayed default to adopt. */
 export type SessionCatalog = { models: SessionControlView['models']; roles: SessionControlView['roles']; inference?: SessionControlView['inference'] };
+/** The model a file, a tab or a person names `<provider>/<id>`, or by its id alone. A company's name alone means its API,
+ * and its subscription where only that is connected: names were written so before the two were told apart. */
+function catalogModel(catalog: SessionCatalog, name: string): SessionCatalog['models'][number] | undefined {
+  const slash = name.indexOf('/'), provider = name.slice(0, Math.max(slash, 0));
+  return catalog.models.find(model => `${model.provider}/${model.id}` === name || model.id === name)
+    ?? catalog.models.find(model => providersNamed(provider).includes(model.provider) && model.id === name.slice(slash + 1));
+}
 /** The decisions a person (`deviceId`) sent with a prompt whose text is `text`. */
 export type HeldDecisions = { deviceId: string; text: string; decisions: RuntimeMessageDecision[] };
 export type SessionControlServices = Pick<RuntimeHarnessOptions, 'admitInference' | 'setWorkspacePhase'> & {
@@ -165,7 +175,7 @@ export function createSessionControls(services: SessionControlServices) {
       const { selector, thinking } = parseModelRoleSelector(value);
       const alias = selector.startsWith('pi/') ? selector.slice(3) : selector.startsWith('@') ? selector.slice(1) : undefined;
       const role = alias === undefined ? undefined : catalog.roles.find(value => value.id === alias);
-      const model = role ? catalog.models.find(value => value.provider === role.provider && value.id === role.model) : alias === undefined ? catalog.models.find(value => `${value.provider}/${value.id}` === selector || value.id === selector) : undefined;
+      const model = role ? catalog.models.find(value => value.provider === role.provider && value.id === role.model) : alias === undefined ? catalogModel(catalog, selector) : undefined;
       return { role, model, thinking };
     });
     const selected = selections.find(value => value.model !== undefined);
@@ -192,9 +202,11 @@ export function createSessionControls(services: SessionControlServices) {
         else definitionErrors.push({ path, message: result.reason instanceof Error ? result.reason.message : String(result.reason) });
       }
       const merged = [...loaded, ...overrides];
-      if (JSON.stringify(draft.definitions) !== JSON.stringify(merged) || JSON.stringify(draft.definitionErrors ?? []) !== JSON.stringify(definitionErrors)) {
+      const roleNotes = catalog.roles.flatMap(({ id, when }) => when ? [{ role: id, when }] : []);
+      if (JSON.stringify([draft.definitions, draft.definitionErrors ?? [], draft.roleNotes ?? []]) !== JSON.stringify([merged, definitionErrors, roleNotes])) {
         draft.definitions = merged;
         draft.definitionErrors = definitionErrors;
+        draft.roleNotes = roleNotes;
         draft.revision++;
       }
     }, ctx);
@@ -208,11 +220,17 @@ export function createSessionControls(services: SessionControlServices) {
     const cost = buckets.reduce((sum, value) => sum + value.cost.total, 0);
     const pending = questions?.items.find(item => item.kind === 'ask' && item.conversationId === String(target.id) && questionState(item) === 'open');
     const queueText = (mode: 'steer' | 'followUp') => (inbox?.items ?? []).flatMap(item => item.mode === mode ? [typeof item.content === 'string' ? item.content : item.content.filter(part => part.type === 'text').map(part => part.text).join('\n')] : []);
-    const currentModel = catalog.models.find(model => model.provider === agent.model?.provider && model.id === agent.model?.modelId);
+    const intendedRole = state.selection.kind === 'role' ? state.selection.role : state.selection.kind === 'default' ? 'default' : null;
+    // pi names the model by its company; the provider it runs at is the one chosen, else its role's.
+    const running = child?.model ?? agent.model;
+    const chosen = child?.model ?? (state.selection.kind === 'explicit' ? state.selection : undefined);
+    const ofRole = catalog.roles.find(role => role.id === (child?.role ?? state.role ?? intendedRole));
+    const names = !running ? [] : chosen?.modelId === running.modelId && chosen.provider === running.provider ? storedModelProviders(chosen)
+      : ofRole?.model === running.modelId && companyProvider(ofRole.provider) === running.provider ? [ofRole.provider] : providersNamed(running.provider);
+    const currentModel = names.map(provider => catalog.models.find(model => model.provider === provider && model.id === running?.modelId)).find(model => model !== undefined);
     // A main conversation has no model before its first message is admitted, and its agent still carries the harness's
     // default effort: show the role its selection resolves to, with that role's effort or the one chosen here.
-    const intendedRole = state.selection.kind === 'role' ? state.selection.role : state.selection.kind === 'default' ? 'default' : null;
-    const intended = child || agent.model ? undefined : catalog.roles.find(role => role.id === (state.role ?? intendedRole));
+    const intended = child || agent.model ? undefined : ofRole;
     const tokens = history.tokens;
     const context = tokens !== null && currentModel?.contextWindow ? { tokens, contextWindow: currentModel.contextWindow, percent: tokens / currentModel.contextWindow * 100 } : null;
     const clock = await harness.snapshot(GoalClockDoc, target.id, ctx);
@@ -221,7 +239,7 @@ export function createSessionControls(services: SessionControlServices) {
     const inEffect = plan?.status === 'approved' ? { text: plan.text, steps: plan.steps ?? [] } : plan?.approved;
     const planView: SessionControlView['plan'] = inEffect ? { status: 'approved', revision: plan?.revision ?? 0, summary: inEffect.text, steps: inEffect.steps } : plan && plan.status !== 'draft' ? { status: plan.status, revision: plan.revision ?? 0, summary: plan.text, steps: plan.steps ?? [] } : null;
     const payer = await services.payer?.(String(target.id));
-    return { sessionId: String(target.id), ...(catalog.inference ? { inference: catalog.inference } : {}), role: child?.role ?? state.role ?? intended?.id ?? null, roleLabel: child ? child.role : catalog.roles.find(role => role.id === (state.role ?? intended?.id))?.label ?? null, roles: catalog.roles.map(role => ({ ...role, current: role.id === state.role })), provider: child?.model?.provider ?? agent.model?.provider ?? intended?.provider ?? null, models: catalog.models, model: child?.model?.modelId ?? agent.model?.modelId ?? intended?.model ?? null, thinking: child ? child.thinking : intended ? (state.thinkingSelection?.source === 'conversation' ? state.thinkingSelection.thinking : intended.thinking) ?? null : agent.thinkingLevel, fastMode: state.fastMode, planMode: !child && workspace?.phase === 'plan', context, cost, todos: todos ? [{ name: 'Workspace', tasks: todos.items.map(item => ({ content: item.text, status: item.status === 'active' ? 'in_progress' : item.status, blocker: null, ...(item.planStep ? { planStep: item.planStep } : {}) })) }] : [], queue: { steering: queueText('steer'), followUp: queueText('followUp') }, historyAnchorId: history.anchorId, history: boundSessionControl({ history: history.prompts }).history, goal, pendingAsk: pending ? { id: pending.id, source: 'ask-tool', links: [], questions: [{ id: pending.id, question: pending.prompt, header: null, options: pending.choices.map(label => ({ label, description: null, preview: null })), multi: false, recommended: null, written: true }] } : null, plan: planView, ...(payer === undefined ? {} : { payer }) };
+    return { sessionId: String(target.id), ...(catalog.inference ? { inference: catalog.inference } : {}), role: child?.role ?? state.role ?? intended?.id ?? null, roleLabel: child ? child.role : catalog.roles.find(role => role.id === (state.role ?? intended?.id))?.label ?? null, roles: catalog.roles.map(role => ({ ...role, current: role.id === state.role })), provider: currentModel?.provider ?? names[0] ?? intended?.provider ?? null, models: catalog.models, model: running?.modelId ?? intended?.model ?? null, thinking: child ? child.thinking : intended ? (state.thinkingSelection?.source === 'conversation' ? state.thinkingSelection.thinking : intended.thinking) ?? null : agent.thinkingLevel, fastMode: state.fastMode, planMode: !child && workspace?.phase === 'plan', context, cost, todos: todos ? [{ name: 'Workspace', tasks: todos.items.map(item => ({ content: item.text, status: item.status === 'active' ? 'in_progress' : item.status, blocker: null, ...(item.planStep ? { planStep: item.planStep } : {}) })) }] : [], queue: { steering: queueText('steer'), followUp: queueText('followUp') }, historyAnchorId: history.anchorId, history: boundSessionControl({ history: history.prompts }).history, goal, pendingAsk: pending ? { id: pending.id, source: 'ask-tool', links: [], questions: [{ id: pending.id, question: pending.prompt, header: null, options: pending.choices.map(label => ({ label, description: null, preview: null })), multi: false, recommended: null, written: true }] } : null, plan: planView, ...(payer === undefined ? {} : { payer }) };
   }
   /** `deviceId`: the signed-in device that sent the command, when a person sent it; Take over records it as the tab's
    * holder. `by`: that person's principal; a comment they write names them. */
@@ -375,9 +393,9 @@ export function createSessionControls(services: SessionControlServices) {
       case 'unstageComment': await unstageComments(harness, [command.id]); break;
       case 'stageAnswer': await stageAnswer(harness, target, command.questionId, command.answer, canApprove, deviceId ?? null); break;
       case 'unstageAnswer': await unstageAnswer(harness, command.questionId); break;
-      case 'setModel': { const catalog = await services.catalog(by); if (!catalog.models.some(model => model.provider === command.provider && model.id === command.model)) throw new Error('Model is not admitted by the inference profile'); await services.configureModel(target.id, { provider: command.provider, modelId: command.model }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', provider: command.provider, modelId: command.model }; }); break; }
+      case 'setModel': { const chosen = catalogModel(await services.catalog(by), `${command.provider}/${command.model}`); if (!chosen) throw new Error('Model is not admitted by the inference profile'); const model = storedModel(chosen.provider, chosen.id); await services.configureModel(target.id, { provider: model.provider, modelId: model.modelId }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', ...model }; }); break; }
       case 'setThinking': { const thinking = modelRoleThinkingSchema.parse(command.thinking); await target.configure({ thinkingLevel: thinking }, ctx); await mutate(draft => { draft.thinkingSelection = { source: 'conversation', thinking }; }); break; }
-      case 'cycleRole': { const catalog = await services.catalog(by); if (!catalog.roles.length) throw new Error('No configured inference roles'); const state = await harness.snapshot(SessionControlsDoc, target.id, ctx); const index = catalog.roles.findIndex(role => role.id === state?.role); const next = index < 0 ? command.direction === 'forward' ? 0 : catalog.roles.length - 1 : (index + (command.direction === 'forward' ? 1 : catalog.roles.length - 1)) % catalog.roles.length; const role = catalog.roles[next]!; await services.configureModel(target.id, { provider: role.provider, modelId: role.model }); await target.configure({ thinkingLevel: modelRoleThinkingSchema.parse(role.thinking) }, ctx); await mutate(draft => selectRole(draft, role.id)); break; }
+      case 'cycleRole': { const catalog = await services.catalog(by); if (!catalog.roles.length) throw new Error('No configured inference roles'); const state = await harness.snapshot(SessionControlsDoc, target.id, ctx); const index = catalog.roles.findIndex(role => role.id === state?.role); const next = index < 0 ? command.direction === 'forward' ? 0 : catalog.roles.length - 1 : (index + (command.direction === 'forward' ? 1 : catalog.roles.length - 1)) % catalog.roles.length; const role = catalog.roles[next]!; await services.configureModel(target.id, { provider: companyProvider(role.provider), modelId: role.model }); await target.configure({ thinkingLevel: modelRoleThinkingSchema.parse(role.thinking) }, ctx); await mutate(draft => selectRole(draft, role.id)); break; }
       case 'setFast': await mutate(draft => { draft.fastMode = command.enabled; }); break;
       case 'setWorkspacePhase':
         await services.setWorkspacePhase?.(command.phase, command.expectedPhase);

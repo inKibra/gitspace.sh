@@ -584,13 +584,17 @@ describe('@GitSpace answers (K2)', () => {
   it('persists and clears an explicit Slack assistant model override', async () => {
     slackApi(200);
     await install();
-    expect(await vault().slackAssistantModel()).toBeNull();
+    const chosen = async () => (await vault().teamInference()).assistant.model;
+    expect(await chosen()).toBeNull();
     const set = await vault().setSlackAssistantModel({ model: 'google-vertex/gemini-4-neon:medium' });
     expect(set.app?.assistantModel).toBe('google-vertex/gemini-4-neon:medium');
-    expect(await vault().slackAssistantModel()).toBe('google-vertex/gemini-4-neon:medium');
+    expect(await chosen()).toBe('google-vertex/gemini-4-neon:medium');
+    // Chosen on the Inference page, a former release finds it in the Slack app's row by the company's name.
+    await vault().setAssistantInference({ profileId: null, model: 'claude-subscription/claude-haiku-4-5' });
+    expect((await vault().slackState()).app?.assistantModel).toBe('anthropic/claude-haiku-4-5');
     const cleared = await vault().setSlackAssistantModel({ model: null });
     expect(cleared.app?.assistantModel).toBeUndefined();
-    expect(await vault().slackAssistantModel()).toBeNull();
+    expect(await chosen()).toBeNull();
   });
 });
 

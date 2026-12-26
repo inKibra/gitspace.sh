@@ -25,7 +25,7 @@ function chooseModel<T extends ModelTypeMap[keyof ModelTypeMap]>(candidates: rea
     const expression = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*')}$`, 'iu');
     return expression.test(`${model.provider}/${model.id}`) || expression.test(model.id);
   };
-  const admitted = candidates.filter(model => !config.enabledModels?.length || config.enabledModels.some(pattern => matches(pattern, model)));
+  const admitted = candidates.filter(model => config.enabledModels?.some(pattern => matches(pattern, model)) ?? true);
   const visited = new Set<string>();
   const resolve = (value: string | string[]): { model: T; thinking: ModelRoleSelector['thinking'] } | undefined => {
     for (const valueSelector of typeof value === 'string' ? [value] : value) {

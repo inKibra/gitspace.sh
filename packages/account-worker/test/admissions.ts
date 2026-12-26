@@ -14,10 +14,12 @@ const stamp = '2026-01-01T00:00:00.000Z';
  * and binds it as its model call runs; a request only admitted waits in the queue. Restore with `vi.restoreAllMocks`. */
 export async function workspaceAdmissions(ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }) {
   let profile: InferenceProfile = { version: 1, id: 'profile', name: 'Profile', revision: 1, settings: {}, createdAt: stamp, updatedAt: stamp };
-  vi.spyOn(CredentialVaultDO.prototype, 'resolveCloudInference').mockImplementation(async projectId => ({ projectId, assignmentRevision: 1, profile }));
+  /** What the profile holds: every model allowed, and its settings. */
+  const held = () => ({ form: { settings: { enabledModels: ['*'], ...profile.settings }, roleNotes: {}, ownModels: true }, choices: {} });
+  vi.spyOn(CredentialVaultDO.prototype, 'resolveCloudInference').mockImplementation(async projectId => ({ projectId, assignmentRevision: 1, profile, ...held() }));
   vi.spyOn(CredentialVaultDO.prototype, 'cloudCredentialAccounts').mockResolvedValue([{ id: 'key', provider: 'openai', type: 'api_key', revision: 1, expiresAt: null, identity: 'test' }]);
   vi.spyOn(CredentialVaultDO.prototype, 'cloudProfileCatalog').mockResolvedValue('{}');
-  vi.spyOn(CredentialVaultDO.prototype, 'cloudInferenceCatalog').mockImplementation(() => ({ profile, assignmentRevision: 1, catalogJson: null, accounts: [{ id: 'key', provider: 'openai', type: 'api_key', revision: 1, expiresAt: null, identity: null }] }));
+  vi.spyOn(CredentialVaultDO.prototype, 'cloudInferenceCatalog').mockImplementation(() => ({ profile, ...held(), assignmentRevision: 1, catalogJson: null, accounts: [{ id: 'key', provider: 'openai', type: 'api_key', revision: 1, expiresAt: null, identity: null }] }));
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([], { headers: { etag: 'catalog-1' } }));
   // No admission here sends a GitSpace request, so none holds a settle.
   const open = () => createCloudRuntimeInference(ctx, env, RuntimeIdentitySchema.parse(identity), [], createAttemptRunner(), requestId => promptActor(ctx.storage, requestId), { hold: async () => {}, flush: async () => {} });

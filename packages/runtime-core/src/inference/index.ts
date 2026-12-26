@@ -4,8 +4,11 @@ import { isModelType } from '@earendil-works/pi-ai';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
 import type { Credential, ProviderResponse } from '@earendil-works/pi-ai';
 import { limitContextWindows } from './catalog.js';
-import { classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution, type CreditMeter } from './selection.js';
+import { companyModel, companyProviderOf } from './connections.js';
+import { companyProvider } from '@gitspace/protocol-runtime/model-providers';
+import { accountOut, classifyAuthFailure, noAccountLeft, orderedAccounts, providerResetAt, refusedSignInNote, type VaultAccess, type CredentialAccount, type CredentialPins, type Payers, type ResolvedCredential, type SpendAttribution, type CreditMeter } from './selection.js';
 import { withCatalogRows, type ProfileCatalog } from './account-models.js';
+import type { ReadyModel } from './admission.js';
 import { contextWindowLimits } from './admission.js';
 import { attemptOptions, createAttemptRunner, inferenceProviderSource, noAmbientAuth, profileProviders, resolveRequestAuth, type AttemptRequest, type AttemptRunner, type ModelAttempt, type WebSearchAttempt } from './attempts.js';
 import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
@@ -33,6 +36,7 @@ export * from './gitspace.js';
 export * from './web-search.js';
 export * from './metering.js';
 export * from './account-models.js';
+export * from './connections.js';
 export { claudeCode, XxHash64, type ClaudeCodeTransport } from './claude-code-request.js';
 export { imageDimensions, omitLostImages } from './image-limits.js';
 export type { AttachmentRendition } from './attachments.js';
@@ -68,8 +72,9 @@ export type VaultModelsScope = { pins: CredentialPins; fastMode?: boolean; pinne
 /** A request's spending, as pi reports it on a result: what is missing counts as none. */
 const SpendingSchema = z.object({ usage: z.object({ input: z.number(), output: z.number(), cacheRead: z.number().default(0), cacheWrite: z.number().default(0), cost: z.object({ total: z.number() }) }) });
 /** A profile's models as one request uses them, with web search by a model's built-in search tool on the profile's
- * accounts (chosen, refreshed and rotated as for its requests). It throws naming the provider's refusal. */
-export type ProfileModels = Models & { webSearch(model: Model<Api>, search: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchAnswer> };
+ * accounts (chosen, refreshed and rotated as for its requests), which throws naming the provider's refusal. `ready`
+ * says which of them an account serves now, so a role goes on to what it falls back to while its first model is out. */
+export type ProfileModels = Models & { webSearch(model: Model<Api>, search: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchAnswer>; ready(): Promise<ReadyModel> };
 /** A profile's catalog (served with `pins`, never in fast mode) and the views its requests share it through. */
 export type VaultModels = ProfileModels & {
   /** A view of this catalog for one request: its own credential pins, serving mode, Claude Code session and pinned
@@ -204,8 +209,9 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
     }
     /** Each dispatch gets its own Models/auth object; concurrent accounts never share a credential slot. */
     function bind(resolved: ResolvedCredential) {
-      const provider = providerById.get(resolved.provider);
-      if (!provider) throw new Error(`Unknown provider ${resolved.provider}`);
+      const admitted = providerById.get(resolved.provider);
+      if (!admitted) throw new Error(`Unknown provider ${resolved.provider}`);
+      const provider = companyProviderOf(admitted);
       const models = createModels({ authContext: noAmbientAuth, modelsStore: options.modelsStore });
       models.setProvider({ ...(fastMode ? fastServingProvider(provider) : provider), auth: { apiKey: { name: 'Profile vault', resolve: async ({ signal }) => { signal.throwIfAborted(); return { ...(await resolveRequestAuth(resolved, signal)), source: 'Profile vault' }; } } } });
       return models;
@@ -475,7 +481,7 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
           return `${reason} (after ${seconds.toFixed(1)} s: ${events.toLocaleString('en-US')} events, ${characters.toLocaleString('en-US')} characters received; ${carried})`;
         };
         const ending = (reason: 'aborted' | 'error', errorMessage: string): AssistantMessageEvent => {
-          const message: AssistantMessage = { role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id, stopReason: reason, timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, errorMessage };
+          const message: AssistantMessage = { role: 'assistant', content: [], api: model.api, provider: companyProvider(model.provider), model: model.id, stopReason: reason, timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, errorMessage };
           return { type: 'error', reason, error: message };
         };
         let ended = false;
@@ -518,22 +524,26 @@ export async function createVaultModels(options: VaultModelsOptions): Promise<Va
       checkAuth: async provider => { const account = (await options.vault.list(options.profileId, provider))[0]; return account ? { type: account.type, source: 'Profile vault' } : undefined; },
       getAvailable: async provider => (await available(provider)).filter(model => isModelType(model, 'chat')),
       getAvailableOfType: async (type, provider) => (await available(provider)).filter(model => isModelType(model, type)),
+      async ready() {
+        const payers = await rotation?.payers('*'), accounts = await options.vault.list(options.profileId, undefined, payers?.people), now = Date.now();
+        return model => accounts.some(account => account.provider === model.provider && !account.signIn && accountOut(account, model.id, now) === null);
+      },
       getAllAvailable: available,
-      getAuth: async (provider, overrides) => { rejectOverrides(overrides); const id = typeof provider === 'string' ? provider : provider.provider; if (typeof provider !== 'string') canonical(provider); const candidate = (await orderedAccounts({ ...options, provider: id }))[0]!; const models = await bound(id, { credentialId: candidate.id }); return typeof provider === 'string' ? models.getAuth(provider) : models.getAuth(provider); },
+      getAuth: async (provider, overrides) => { rejectOverrides(overrides); const id = typeof provider === 'string' ? provider : provider.provider; if (typeof provider !== 'string') canonical(provider); const candidate = (await orderedAccounts({ ...options, provider: id }))[0]!; const models = await bound(id, { credentialId: candidate.id }); return typeof provider === 'string' ? models.getAuth(companyProvider(provider)) : models.getAuth(companyModel(provider)); },
       login: async () => { throw new Error('Login requires the signed profile management endpoint'); },
       logout: async () => { throw new Error('Logout requires the signed profile management endpoint'); },
       refresh,
       stream<T extends Api>(model: Model<T>, context: Context, request?: ModelsApiStreamOptions<T>) {
-        return lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('stream', model, context, request), request?.signal); });
+        return lazyStream(companyModel(model), async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('stream', model, context, request), request?.signal); });
       },
       complete: (model, context, request) => facade.stream(model, context, request).result(),
-      streamSimple: (model, context, request) => lazyStream(model, async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('streamSimple', model, context, request), request?.signal); }),
+      streamSimple: (model, context, request) => lazyStream(companyModel(model), async () => { rejectOverrides(request); return streamAttempts(model, sized(model, context, request?.maxTokens), attempted('streamSimple', model, context, request), request?.signal); }),
       completeSimple: (model, context, request) => facade.streamSimple(model, context, request).result(),
-      streamDeferred: (model, handle, request) => lazyStream(model, async () => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); return (await bound(model.provider, pin, request?.signal)).streamDeferred(model, handle, { ...request, fetch: cloudFetch }); }),
+      streamDeferred: (model, handle, request) => lazyStream(companyModel(model), async () => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); return (await bound(model.provider, pin, request?.signal)).streamDeferred(companyModel(model), handle, { ...request, fetch: cloudFetch }); }),
       fetchDeferred: (model, handle, request) => facade.streamDeferred(model, handle, request).result(),
-      cancelDeferred: async (model, handle, request) => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); await (await bound(model.provider, pin, request?.signal)).cancelDeferred(model, handle, { ...request, fetch: cloudFetch }); },
-      generateImages: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).generateImages(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
-      classify: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).classify(model, context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
+      cancelDeferred: async (model, handle, request) => { rejectOverrides(request); canonical(model); const pin = await pins.read(model.provider); if (!pin) throw new Error('Deferred response has no admitted account'); await (await bound(model.provider, pin, request?.signal)).cancelDeferred(companyModel(model), handle, { ...request, fetch: cloudFetch }); },
+      generateImages: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).generateImages(companyModel(model), context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
+      classify: async (model, context, request) => { rejectOverrides(request); return resultAttempts(model, () => ({ inputTokens: estimateTextTokens(JSON.stringify(context)), maxTokens: 0 }), (credential, attempt) => bind(credential).classify(companyModel(model), context, { ...request, fetch: attempt.fetch, onResponse: async (response, selected) => { attempt.observe(response); await request?.onResponse?.(response, selected); } }), request?.signal); },
       async webSearch(model, search, signal) {
         const outcome = await resultAttempts(model, () => ({ inputTokens: estimateTextTokens(search.query), maxTokens: model.maxTokens }), (credential, attempt) => searched(model, search, credential, attempt, signal), signal);
         if (outcome.stopReason === 'error') throw new Error(outcome.errorMessage);
