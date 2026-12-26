@@ -112,10 +112,7 @@ describe('Settings as a full page', () => {
     session.role = 'owner';
   });
 
-  it('shows a moved page as its own surface, and Save changes only where typed text has to be saved', () => {
-    const inference = renderToStaticMarkup(frame('inference'));
-    expect(inference).toContain('Inference surface');
-    expect(inference).not.toContain('Save changes');
+  it('offers Save changes only where typed text has to be saved', () => {
     expect(renderToStaticMarkup(frame('profile'))).toContain('Save changes');
     expect(renderToStaticMarkup(frame('source'))).not.toContain('Save changes');
   });

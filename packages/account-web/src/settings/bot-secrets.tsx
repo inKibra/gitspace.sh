@@ -3,13 +3,14 @@
 // each with what it unlocks and its rule. Only turns the bot starts get one; its rule says whether only while the bot
 // holds the workspace and whether it goes to approved scripts or waits for the sponsor's approval of each use, which
 // asks the sponsor in Needs you (B4b). Never a cleared shell: a bot has no passkey.
-import { Button, InputField, InputGroup, Switch } from '@gitspace/ui';
+import { Button, Switch } from '@gitspace/ui';
 import { FileCode01, Plus, UserCheck01 } from '@untitledui/icons';
 import { useEffect, useState } from 'react';
 import type { BotSecret } from '@gitspace/protocol/rpc-contract';
 import { botSecretSubject, ruleLine, SecretRuleSchema, type SecretRule } from '@gitspace/protocol/secret-rules';
 import type { rpcClient } from '../rpc-client.js';
-import { ChoiceCards, FlowDialog, FlowError, FlowSuccess, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
+import { SecretField } from './fields.js';
+import { ActionDialog, ChoiceCards, Field, FlowDialog, FlowError, FlowSuccess, Hint, Note, refusalOf, Row, Rows, Section } from './team-kit.js';
 
 export interface BotSecretsApi {
   list(): Promise<readonly BotSecret[]>;
@@ -41,25 +42,22 @@ function deliveryNote(rule: SecretRule, bot: string): string {
     : `Approved scripts ${bot}’s turns run get it; nothing else in the workspace does.`;
 }
 
-type Open = { kind: 'add' } | { kind: 'replace'; entry: BotSecret } | { kind: 'rule'; entry: BotSecret };
+type Open = { kind: 'add' } | { kind: 'replace' | 'rule' | 'delete'; entry: BotSecret };
 
 export function BotSecretsPage({ api, bot, sponsor }: { api: BotSecretsApi; bot: string; sponsor: string }) {
   const [entries, setEntries] = useState<readonly BotSecret[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
-  const [busy, setBusy] = useState(false);
   const refresh = async (): Promise<void> => {
     try { setEntries(await api.list()); setError(null); }
     catch (cause) { setError(refusalOf(cause, `Read ${bot}’s secrets`)); }
   };
   useEffect(() => { void refresh(); }, [api]);
   const line = (entry: BotSecret): string => ruleLine(botSecretSubject('bot', entry.name), SecretRuleSchema.parse(entry.rule), { person: () => bot, project: (id) => id, projectRole: (id) => id });
-  const remove = async (entry: BotSecret): Promise<void> => {
-    if (!window.confirm(`Delete ${bot}’s ${entry.name}? Its scripts no longer get it.`)) return;
-    setBusy(true);
-    try { await api.remove(entry.name); await refresh(); }
-    catch (cause) { setError(refusalOf(cause, `Delete ${entry.name}`)); }
-    finally { setBusy(false); }
+  /** Makes a dialog's change and closes it, or answers why it was refused. */
+  const change = async (what: string, make: () => Promise<void>): Promise<string | null> => {
+    try { await make(); setOpen(null); return null; }
+    catch (cause) { return refusalOf(cause, what); }
   };
   const saved = (next: BotSecret): void => {
     setEntries((current) => [...(current ?? []).filter((entry) => entry.name !== next.name), next].sort((left, right) => left.name < right.name ? -1 : 1));
@@ -68,7 +66,7 @@ export function BotSecretsPage({ api, bot, sponsor }: { api: BotSecretsApi; bot:
     {error ? <FlowError>{error}</FlowError> : null}
     <Section title="Its own secrets"
       description={`${bot}’s own, from its own accounts: used only by turns it starts, never by ${sponsor}’s. Values are write-only: nobody sees them again, not even whoever added them. Each one’s rule picks whether only while ${bot} holds the workspace, and how it’s delivered: only to approved scripts its turns run, or once ${sponsor} approves each use with a passkey (each use asks ${sponsor} in Needs you and waits; an approval covers that one use). Never a cleared shell: a bot has no passkey. Its sponsor, Owners and Admins manage them.`}
-      actions={<Button variant="primary" leadingIcon={Plus} disabled={busy} onClick={() => setOpen({ kind: 'add' })}>Add secret</Button>}>
+      actions={<Button variant="primary" leadingIcon={Plus} onClick={() => setOpen({ kind: 'add' })}>Add secret</Button>}>
       {entries === null ? <Hint>Loading…</Hint> : entries.length ? <Rows label={`${bot}’s secrets`}>{entries.map((entry, index) => <Row key={entry.name} index={index}
         title={<code className="font-mono">{entry.name}</code>}
         description={entry.description}
@@ -77,16 +75,20 @@ export function BotSecretsPage({ api, bot, sponsor }: { api: BotSecretsApi; bot:
           {entry.rule.delivery.kind === 'sponsor' ? <span data-bot-secret-waits={entry.name} className="text-muted-foreground">{deliveryNote(SecretRuleSchema.parse(entry.rule), bot)}</span> : null}
           <span className="text-muted-foreground">Revision {entry.revision} · {new Date(entry.updatedAt).toLocaleString()}</span>
         </span>}>
-        <Button variant="ghost" disabled={busy} onClick={() => setOpen({ kind: 'rule', entry })}>Edit rule</Button>
-        <Button variant="ghost" disabled={busy} onClick={() => setOpen({ kind: 'replace', entry })}>Replace</Button>
-        <Button variant="ghost" disabled={busy} aria-label={`Delete ${bot}’s ${entry.name}`} onClick={() => void remove(entry)}>Delete</Button>
+        <Button variant="ghost" onClick={() => setOpen({ kind: 'rule', entry })}>Edit rule…</Button>
+        <Button variant="ghost" onClick={() => setOpen({ kind: 'replace', entry })}>Replace…</Button>
+        <Button variant="ghost" aria-label={`Delete ${bot}’s ${entry.name}…`} onClick={() => setOpen({ kind: 'delete', entry })}>Delete…</Button>
       </Row>)}</Rows> : <Note>{bot} has no secrets of its own yet.</Note>}
     </Section>
     {open?.kind === 'add' ? <AddBotSecretFlow api={api} bot={bot} sponsor={sponsor} taken={(entries ?? []).map((entry) => entry.name)} onSaved={saved} onClose={() => setOpen(null)} /> : null}
     {open?.kind === 'replace' ? <ReplaceDialog entry={open.entry} bot={bot} onClose={() => setOpen(null)}
-      send={async (description, value) => { saved(await api.set(open.entry.name, description, value)); }} /> : null}
+      send={(description, value) => change(`Replace ${open.entry.name}`, async () => saved(await api.set(open.entry.name, description, value)))} /> : null}
     {open?.kind === 'rule' ? <RuleDialog entry={open.entry} bot={bot} sponsor={sponsor} onClose={() => setOpen(null)}
-      send={async (rule) => { saved(await api.setRule(open.entry.name, rule)); }} /> : null}
+      send={(rule) => change(`Save ${open.entry.name}’s rule`, async () => saved(await api.setRule(open.entry.name, rule)))} /> : null}
+    {open?.kind === 'delete' ? <ActionDialog id="bot-secret-delete" title={`Delete ${bot}’s ${open.entry.name}?`} label="Delete" onClose={() => setOpen(null)}
+      act={() => change(`Delete ${open.entry.name}`, async () => { await api.remove(open.entry.name); setEntries((current) => (current ?? []).filter((entry) => entry.name !== open.entry.name)); })}>
+      <p className="text-muted-foreground">{bot}’s scripts no longer get it. Nobody can bring the value back.</p>
+    </ActionDialog> : null}
   </>;
 }
 
@@ -143,59 +145,34 @@ function AddBotSecretFlow({ api, bot, sponsor, taken, onSaved, onClose }: { api:
     steps={STEPS} step={step} done={done !== null} onClose={() => { if (!busy) onClose(); }}
     footer={done ? <Button variant="primary" onClick={onClose}>Done</Button> : <>
       {step > 0 ? <Button variant="ghost" disabled={busy} onClick={() => { setError(null); setStep(step - 1); }}>Back</Button> : null}
-      <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button variant="primary" loading={busy} disabled={busy} onClick={() => void next()}>{step === 2 ? 'Add secret' : 'Next'}</Button>
     </>}>
     {done ? <FlowSuccess title={ruleLine(botSecretSubject('bot', done.name), SecretRuleSchema.parse(done.rule), { person: () => bot, project: (id) => id, projectRole: (id) => id })}>{deliveryNote(SecretRuleSchema.parse(done.rule), bot)}</FlowSuccess>
       : step === 0 ? <>
-        <InputGroup className="w-full">
-          <InputField index={0} label="Variable" placeholder="NPM_PUBLISH_TOKEN" value={name} onChange={setName} autoFocus />
-          <InputField index={1} label="What it unlocks" placeholder="npm publish for @crumbco/* packages" value={unlocks} onChange={setUnlocks} />
-        </InputGroup>
-        <Hint>Approved scripts get it as ${typed || 'NAME'}; it never lands in the repository or the transcript.</Hint>
+        <Field label="Variable" placeholder="NPM_PUBLISH_TOKEN" value={name} onChange={setName} autoFocus hint={`Approved scripts get it as $${typed || 'NAME'}; it never lands in the repository or the transcript.`} />
+        <Field label="What it unlocks" placeholder="npm publish for @crumbco/* packages" value={unlocks} onChange={setUnlocks} />
       </> : step === 1 ? <>
-        <InputGroup className="w-full"><InputField index={0} type="password" autoComplete="new-password" label="Secret value" value={value} onChange={setValue} autoFocus /></InputGroup>
-        <Hint>Encrypted at rest; nobody sees it again, not even you. Replace it from its row.</Hint>
+        <SecretField label="Secret value" value={value} onChange={setValue} autoFocus hint="Encrypted at rest; nobody sees it again, not even you. Replace it from its row." />
       </> : <RuleFields bot={bot} sponsor={sponsor} holding={holding} setHolding={setHolding} kind={kind} setKind={setKind} />}
     {error ? <FlowError>{error}</FlowError> : null}
   </FlowDialog>;
 }
 
-function ReplaceDialog({ entry, bot, send, onClose }: { entry: BotSecret; bot: string; send(description: string, value: string): Promise<void>; onClose(): void }) {
+function ReplaceDialog({ entry, bot, send, onClose }: { entry: BotSecret; bot: string; send(description: string, value: string): Promise<string | null>; onClose(): void }) {
   const [unlocks, setUnlocks] = useState(entry.description);
   const [value, setValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const save = async (): Promise<void> => {
-    if (!value) { setError(`Paste ${bot}’s new ${entry.name}.`); return; }
-    setBusy(true);
-    try { await send(unlocks, value); onClose(); }
-    catch (cause) { setError(refusalOf(cause, `Replace ${entry.name}`)); setBusy(false); }
-  };
-  return <FlowDialog id="bot-secret-replace" title={`Replace ${bot}’s ${entry.name}`} description="Its rule stays as it is." onClose={onClose}
-    footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void save()}>Save</Button></>}>
-    <InputGroup className="w-full">
-      <InputField index={0} label="What it unlocks" value={unlocks} onChange={setUnlocks} />
-      <InputField index={1} label={`New ${entry.name}`} type="password" autoComplete="new-password" value={value} onChange={setValue} autoFocus />
-    </InputGroup>
-    {error ? <FlowError>{error}</FlowError> : null}
-  </FlowDialog>;
+  return <ActionDialog id="bot-secret-replace" title={`Replace ${bot}’s ${entry.name}`} description="Its rule stays as it is." label="Replace" ready={value !== ''} act={() => send(unlocks, value)} onClose={onClose}>
+    <Field label="What it unlocks" value={unlocks} onChange={setUnlocks} />
+    <SecretField label={`New ${entry.name}`} value={value} onChange={setValue} autoFocus />
+  </ActionDialog>;
 }
 
-function RuleDialog({ entry, bot, sponsor, send, onClose }: { entry: BotSecret; bot: string; sponsor: string; send(rule: SecretRule): Promise<void>; onClose(): void }) {
+function RuleDialog({ entry, bot, sponsor, send, onClose }: { entry: BotSecret; bot: string; sponsor: string; send(rule: SecretRule): Promise<string | null>; onClose(): void }) {
   const current = SecretRuleSchema.parse(entry.rule);
   const [holding, setHolding] = useState(current.whileHolding);
   const [kind, setKind] = useState<'scripts' | 'sponsor'>(current.delivery.kind === 'sponsor' ? 'sponsor' : 'scripts');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const save = async (): Promise<void> => {
-    setBusy(true);
-    try { await send(ruleOf(holding, kind)); onClose(); }
-    catch (cause) { setError(refusalOf(cause, `Save ${entry.name}’s rule`)); setBusy(false); }
-  };
-  return <FlowDialog id="bot-secret-rule" title={`Rule · ${entry.name}`} description={`Only turns ${bot} starts use it.`} onClose={onClose}
-    footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={busy} onClick={() => void save()}>Save</Button></>}>
+  return <ActionDialog id="bot-secret-rule" title={`Rule · ${entry.name}`} description={`Only turns ${bot} starts use it.`} label="Save" act={() => send(ruleOf(holding, kind))} onClose={onClose}>
     <RuleFields bot={bot} sponsor={sponsor} holding={holding} setHolding={setHolding} kind={kind} setKind={setKind} />
-    {error ? <FlowError>{error}</FlowError> : null}
-  </FlowDialog>;
+  </ActionDialog>;
 }

@@ -2043,7 +2043,7 @@ export const slackAssistantViewSetContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Picks a specific team model for Slack's @GitSpace assistant (null: fall back to the Default inference profile). */
+/** Picks a specific team model for Slack's @GitSpace assistant (null: use the team's default inference profile). */
 export const slackModelSetContract = gitspaceRpc
   .procedure()
   .input(SlackAssistantModelSetCodec)

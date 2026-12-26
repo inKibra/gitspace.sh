@@ -87,7 +87,7 @@ export interface InboxSources {
   needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
   sponsors: ReadonlyMap<string, string | null>;
-  /** Whether the Default inference profile or the viewer's own accounts have a provider signed in; null until read, or
+  /** Whether the team's default inference profile or the viewer's own accounts have a provider signed in; null until read, or
    * when the read failed. */
   providerConnected: boolean | null;
   /** Who has none of a secret a project asks for, and waits for the viewer to say what to do. */

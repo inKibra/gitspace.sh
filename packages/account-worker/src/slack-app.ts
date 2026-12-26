@@ -401,7 +401,7 @@ export class SlackApp {
     return this.state();
   }
 
-  /** Explicit team-provider model override for Slack's @GitSpace assistant, or null for Default profile roles. */
+  /** Explicit team-provider model override for Slack's @GitSpace assistant, or null for the roles of the team's default profile. */
   assistantModel(): string | null {
     return this.row()?.assistant_model ?? null;
   }

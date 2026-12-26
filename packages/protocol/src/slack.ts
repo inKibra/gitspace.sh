@@ -67,7 +67,7 @@ export const SLACK_ASSISTANT_VIEW_EVENTS = ['assistant_thread_started', 'assista
 export const SlackAssistantViewSetSchema = z.object({ enabled: z.boolean() }).strict();
 export type SlackAssistantViewSet = z.infer<typeof SlackAssistantViewSetSchema>;
 
-/** Selects an explicit model for Slack's @GitSpace assistant from the team's Default inference providers (null: use Default profile roles). */
+/** Selects an explicit model for Slack's @GitSpace assistant from the providers of the team's default inference profile (null: use its roles). */
 export const SlackAssistantModelSetSchema = z.object({ model: z.string().trim().min(1).max(200).nullable() }).strict();
 export type SlackAssistantModelSet = z.infer<typeof SlackAssistantModelSetSchema>;
 

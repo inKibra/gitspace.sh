@@ -179,6 +179,7 @@ it('lets someone who may approve ask a colleague to check it: the colleague sees
 it('deletes the files of somebody’s own scripts and what was asked about them with the scripts, and nobody else’s', async () => {
   const [holder, colleague] = await Promise.all([caller(), caller()]);
   const place = await project([[holder, 'engineer'], [colleague, 'engineer']]);
+  await index().claimHandle({ workspaceId: place.workspaceId, principalId: holder.principalId, via: 'claim' });
   const shared = `echo ${crypto.randomUUID()}`, own = `echo ${crypto.randomUUID()}`;
   const mine = await submit(place, { name: unique('mine'), scope: 'personal', submittedBy: holder.principalId, files: [await file('load.sh', shared), await file('own.sh', own)] });
   const theirs = await submit(place, { name: unique('theirs'), scope: 'personal', submittedBy: colleague.principalId, files: [await file('load.sh', shared)] });

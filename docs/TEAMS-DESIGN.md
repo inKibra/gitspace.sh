@@ -67,16 +67,15 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
   only the viewer's own. For a bot, see section 10. On a phone the menu and the page show one at a time.
 - **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"), for Owners and Admins only: People &
   roles (with Bots, and everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential`
-  allows), Inference (profiles and team accounts), Plugins (with the Composio setup and the Slack app), Browsers (team
-  Chromes and the cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the
-  App and the team machines' SSH key), Domains (with the team's GitSpace handle), Releases, Runtime (with Run setup
-  again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages shows "Owners and
-  Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the
-  role refusal.
-- **Everyone else's**, for Owners and Admins: Team › Machines is one list of every machine, with whose it is and the
-  tabs All, Team and People's. Team › Browsers and Approved scripts have an **Everyone** section: other people's own
-  Chromes and personal scripts, each named, with the controls an Owner or Admin has on them (Forget). Team ›
-  Inference, Plugins and Skills list no one's own items.
+  allows), Inference (profiles and team accounts), Plugins (with the Composio setup), Browsers (team Chromes and the
+  cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, Slack (the app and its
+  channels), GitHub (the App and the team machines' SSH key), Domains (with the team's GitSpace handle), Releases,
+  Runtime (with Run setup again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages
+  shows "Owners and Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders
+  disabled with the role refusal.
+- **Everyone else's**, for Owners and Admins: Team › Machines, Browsers and Approved scripts are one list each, with
+  whose an item is and tabs by whom it belongs to: other people's own Chromes and personal scripts are there too, with
+  the controls an Owner or Admin has on them (Forget). Team › Inference, Plugins and Skills list no one's own items.
 - **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
   names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
 - **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
@@ -143,7 +142,7 @@ is the pattern that works: one page, "All projects" above the title, a project p
   projects (decided 2026-12-15). They change only their own. Owners and Admins see and manage every scope; a project's
   Leads manage the project scope.
 - **Slack is a Team page**: the Slack app (install, update, Agents & AI Apps, the assistant's model) and its
-  channels, which today sit at the bottom of Team › Plugins. A person's Slack link stays under You.
+  channels. A person's Slack link stays under You.
 - **Inference** stays split by what it is: a person's provider accounts move to the AI page (above), the team's
   profiles and accounts stay under Team.
 - **Project settings** keeps Members, Repositories, Inference, Environment and Automations; its Plugins and Secrets
@@ -622,11 +621,10 @@ Plugins gains a transport **"on <machine>"**:
 
 Built (SIMPLIFICATION 470, 472–476, 479); not deployed. A summary for admins is in the user docs, "Approvals".
 
-Approved scripts are a library at team, project and personal level: Settings › Approved scripts (the team's, plus,
-behind Also show, the project and personal ones you can see), Settings › My approved scripts, a bot's Approved scripts
-under Settings for <bot>, and a project's under Project settings › Environment. A script's page shows its scope, the
-version in use and any waiting, every version with its body, hash, submitter and approver, its last 50 runs in the
-projects you see, **Edit**, **Promote** and **Revoke**.
+Approved scripts are a library at team, project and personal level: Settings › Approved scripts under your team and under
+You, a bot's under Settings for <bot>, and a project's under Project settings › Environment. A script's panel shows what
+it runs with every file, what it can reach, whom it is for, any version waiting, every version with its submitter and
+approver, its last 50 runs in the projects you see, **Edit**, **Approve for more people** and **Stop agents running it**.
 
 - **Submitting:** an agent submits through its `script` tool (`submit`), as the person its turn acts as; a turn no
   person started can't, nor can a subagent. A version holds a bash body (≤ 64 KiB) and a manifest: secrets by name,
@@ -638,21 +636,24 @@ projects you see, **Edit**, **Promote** and **Revoke**.
   the Inspector says how many scripts wait. An approval, a decline or a request for changes reaches the agent as its
   conversation's next input, starting a turn when it is idle; each decision, a later revocation too, is also added
   once to its conversation's next model request with who decided and why.
-- **What an approval covers:** the version hash, over the body and the whole manifest, so changing a secret, input,
-  prompt, destination or profile makes a new version (Q-V1). The content hash `sha256("script\n"+body)` is what the
-  card shows and what the machine checks before running. Files the body calls are the agent's code, by decision; the
-  card says "Runs working-copy code the agent can change" when the body runs a relative path (Q-V3). Network
-  destinations are shown "Declared, not enforced" (Q-V4).
+- **What an approval covers:** the version hash, over the body, the whole manifest and the files of the working copy the
+  body runs, so changing a secret, input, prompt, destination, profile or file makes a new version (Q-V1). Submitting
+  keeps those files, at most 64 and 1 MB in all; the approver opens each before the approval counts, and the machine
+  refuses a run once one holds something else (this replaces Q-V3, which left them the agent's code). The content hash
+  `sha256("script\n"+body)` is what the machine checks of the body before running. Network destinations are shown
+  "Declared, not enforced" (Q-V4).
 - **Approving:** the card (Needs you, `/approve/<script>/<n>`, and the confirmation page of an MCP client's
   `scripts.approve` or `scripts.revoke`) shows the body, its diff from the previous approved version, and each secret
   with whether the viewer may use it. Approve takes a passkey. Who decides each scope: **For me**, a holder of the
   submitting workspace (for a bot holder, its sponsor, into the bot's library, Q-V7); **For the project**, its Leads and
   every Owner and Admin (Q-V6); **For the team**, Owners and Admins. Bots never approve. Nobody approves a script using
   a secret its rule wouldn't give them in the submitting project, whether or not they hold the workspace; the card
-  names the secret. A bot's own secret, in a script the bot submitted, is approved only by its sponsor. A holder, or a
-  decider refused only by a secret, can **Forward** it to people who can approve it,
-  whose Needs you then shows it. The first approval fixes the scope; a wider scope later copies the version there
-  (**Promote**), and narrowing is revoke and resubmit (Q-V5). Decline needs a reason, Ask for changes a note.
+  names the secret. A bot's own secret, in a script the bot submitted, is approved only by its sponsor. Whoever may
+  approve can ask colleagues in the project to check a script or say they lack a value it asks for, and whoever's agent
+  is stuck on one asks who can help: a request shows in their Needs you, is answered yes or no with a note, never
+  carries a value and decides nothing. An MCP client can also forward a version to people who can approve it
+  (`scripts.forward`). The first approval fixes the scope; a wider scope later copies the version there (**Approve for
+  more people**), and narrowing is stopping and resubmitting (Q-V5). Decline needs a reason, Ask for changes a note.
 - **Running:** `script run` by name: the person's own script while they hold the workspace, then the project's, then
   the team's, or the scope named; the newest approved version unless an older approved one is named (Q-V8, Q-V12). It
   runs on a machine that reports approved scripts and is ready for its profile, in the working copy, as
