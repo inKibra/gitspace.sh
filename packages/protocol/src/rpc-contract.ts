@@ -1775,6 +1775,14 @@ export const githubPersonGetContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** The private address GitHub gives the caller's connected account, by which it links commits to them. Asks GitHub. */
+export const githubPersonEmailContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ email: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
 /** Save the caller's own GitHub login (null forgets it): automations deliver nothing it authored. */
 export const githubPersonSetContract = gitspaceRpc
   .procedure()
@@ -1784,7 +1792,7 @@ export const githubPersonSetContract = gitspaceRpc
   .mutation();
 
 /** Start signing the caller in with the account's GitHub App: the browser opens `url` on GitHub, which returns to
- * `/github/callback` and then to Settings › Git identity with `github-sign-in=<state>` for `github.person.connect`. */
+ * `/github/callback` and then to Settings › Profile with `github-sign-in=<state>` for `github.person.connect`. */
 export const githubPersonSignInContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -4636,7 +4644,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     installation: { confirm: githubInstallationConfirmContract, uninstall: githubInstallationUninstallContract },
     uninstalled: { dismiss: githubUninstalledDismissContract },
     removed: { clear: githubRemovedClearContract },
-    person: { get: githubPersonGetContract, set: githubPersonSetContract, signIn: githubPersonSignInContract, connect: githubPersonConnectContract, token: { set: githubPersonTokenSetContract }, disconnect: githubPersonDisconnectContract },
+    person: { get: githubPersonGetContract, email: githubPersonEmailContract, set: githubPersonSetContract, signIn: githubPersonSignInContract, connect: githubPersonConnectContract, token: { set: githubPersonTokenSetContract }, disconnect: githubPersonDisconnectContract },
     projectAccess: githubProjectAccessContract,
     repositoryAccess: githubRepositoryAccessContract,
     remoteAccess: githubRemoteAccessContract,

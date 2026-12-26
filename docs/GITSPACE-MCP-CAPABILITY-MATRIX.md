@@ -257,6 +257,7 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
 | `github.person.get` | `rpc.read` | T | - | - | F | Tool | The caller's own GitHub: saved login and connected tokens (kind, login, connected at), never a token value. |
+| `github.person.email` | `rpc.read` | T | - | - | T | Tool | The private address GitHub gives the caller's connected account; asks GitHub with their token, which never enters responses or logs. |
 | `github.person.set` | `rpc.write` | F | F | T | F | Tool | Saves the caller's own login (requires `operator.decide` and `account.admin`); automations skip what any saved login authored. |
 | `github.person.signIn`<br>`github.person.connect` | `rpc.write` | F | F | F | T | Excluded | Signing in with the App is a browser redirect; `connect` finishes only the caller's own sign-in state. |
 | `github.person.token.set` | `rpc.write` | F | T | T | T | Tool | Stores a fine-grained token as the caller's after GitHub names its login; the token never enters responses or logs. |

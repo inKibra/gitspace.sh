@@ -1,6 +1,7 @@
 // Who started each turn of a workspace and every prompt it took (TEAMS-DESIGN §4, §6): a person's prompt starts a turn
 // or, as a steer, joins the running one. An agent acts as its turn's starter (`acting-person.ts`); a turn with no
 // starter (an automation's, the project agent's, a machine's, or one taken before starters were recorded) is the system's.
+import { gitSpaceIdentity } from '@gitspace/protocol';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
 import { SYSTEM_ACTOR, type AuditChange } from '@gitspace/protocol/audit';
 import { AUTOMATION_SHIP_REFUSAL } from '@gitspace/protocol/codemode-unit';
@@ -128,14 +129,6 @@ export async function personGitIdentity(env: Env, principalId: string, fallback:
   const identity = RuntimeGitIdentitySchema.safeParse({ name: git.authorName, email: git.authorEmail });
   if (identity.success) return identity.data;
   return fallback ? gitSpaceIdentity(principalId, profile, new URL(env.ACCOUNT_URL).host) : null;
-}
-
-/** A person's GitSpace commit identity, for one with no personal Git identity: their profile name (else their handle,
- * else their id) at `<handle or id>@users.<account host>`, as a bot's is `<handle>@bots.<account host>` (Q-B7). */
-function gitSpaceIdentity(principalId: string, profile: { readonly displayName: string; readonly handle: string | null }, host: string): { name: string; email: string } {
-  const local = profile.handle ?? principalId;
-  const name = profile.displayName.replace(/[<>\r\n\0]/gu, '').trim().slice(0, 160) || local;
-  return { name, email: `${local}@users.${host}` };
 }
 
 /** What `principalId` is on the team; null once they left it. */

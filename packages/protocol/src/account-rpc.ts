@@ -229,6 +229,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'github.removed.clear': 'cloud',
   'github.person.set': 'cloud',
   'github.person.get': 'cloud',
+  'github.person.email': 'cloud',
   'github.person.signIn': 'cloud',
   'github.person.connect': 'cloud',
   'github.person.token.set': 'cloud',

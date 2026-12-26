@@ -15,7 +15,7 @@ import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gits
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
-import { holderRepositoryToken, personRepositoryToken } from './github-person.js';
+import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
@@ -221,7 +221,7 @@ export async function readWebhookBody(request: Request): Promise<Uint8Array<Arra
 }
 
 /** GitHub's requests to the tenant: signed webhooks and the browser callbacks that end in Settings → GitHub, or, for a
- * person's sign-in with the App, in Settings › Git identity, whose page finishes it (`github.person.connect`). */
+ * person's sign-in with the App, in Settings › Profile, whose page finishes it (`github.person.connect`). */
 export async function githubRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
   const route = `${request.method} ${url.pathname}`;
   if (route !== 'POST /github/webhook' && route !== 'GET /github/app/created' && route !== 'GET /github/installed' && route !== 'GET /github/callback') return null;
@@ -236,7 +236,8 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
       return serviceShare ?? completeGuideReaderSignIn(request, env, url);
     }
     const target = new URL('/settings', env.ACCOUNT_URL);
-    target.searchParams.set('page', 'git');
+    target.searchParams.set('page', 'profile');
+    target.searchParams.set('part', 'github');
     if (code === '') {
       target.searchParams.set('github', 'error');
       target.searchParams.set('message', 'GitHub did not authorize the sign-in.');
@@ -480,6 +481,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const code = row.code;
     const { login } = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).connectGitHubPerson(principalId, app.client_id, code, new URL('/github/callback', this.env.ACCOUNT_URL).href));
     return this.setPerson(principalId, login);
+  }
+
+  /** The private address GitHub gives the account a person connected (`githubPrivateEmail`), asked of GitHub with their
+   * token, App user token first, so it names the account's current login. */
+  async personEmail(principalId: string): Promise<string> {
+    const clientId = this.app()?.client_id ?? null;
+    const tokens = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId));
+    return githubPrivateEmail(tokens, token => githubRequest('/user', { token: token.token, schema: z.object({ id: z.number().int().positive(), login: GitHubLoginSchema }) }).catch((error: unknown) => {
+      // A token that expired or was revoked on GitHub.
+      if (error instanceof GitHubApiError && error.status === 401) return null;
+      throw error;
+    }));
   }
 
   /** The token an agent command uses for `repository` (`personRepositoryToken`): its person's, else, and always for a

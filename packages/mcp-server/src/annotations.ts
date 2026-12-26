@@ -31,6 +31,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "github.removed.clear": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.person.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.person.get": { readOnlyHint: true, openWorldHint: false },
+  "github.person.email": { readOnlyHint: true, openWorldHint: true },
   "github.person.token.set": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   "github.person.disconnect": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   "storageIncidents.list": { readOnlyHint: true, openWorldHint: false },

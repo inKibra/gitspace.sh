@@ -678,6 +678,7 @@ export const PROCEDURE_POLICY = {
   'github.removed.clear': source,
   'github.person.set': personal,
   'github.person.get': personal,
+  'github.person.email': personal,
   'github.person.signIn': personal,
   'github.person.connect': personal,
   'github.person.token.set': personal,

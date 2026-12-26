@@ -144,7 +144,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.bot.list', 'secrets.asks.list', 'configuration.values.get',
   'environment.state', 'environment.get', 'environment.serviceTokens', 'environment.serviceShares', 'environment.revisions.list', 'environment.revisions.get',
   'storageIncidents.list',
-  'github.state', 'github.person.get', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
+  'github.state', 'github.person.get', 'github.person.email', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
   'slack.get', 'slack.links.get',
   'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list',
   'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list', 'automations.codemodeChannels', 'automations.codemodeReceipts', 'spaceApi.get', 'spaceApi.test',

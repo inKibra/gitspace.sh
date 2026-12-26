@@ -7,6 +7,16 @@
 import type { GitHubAttemptToken, GitHubRepositoryAccess, GitHubRepositoryToken } from '@gitspace/protocol/github';
 import type { GitHubPersonToken } from './application.js';
 
+/** The address GitHub gives every account, `<number>+<login>@users.noreply.github.com`, for the first of a person's
+ * `tokens` GitHub still answers (`account` null: it does not). GitHub links a commit to the account by the number. */
+export async function githubPrivateEmail(tokens: readonly GitHubPersonToken[], account: (token: GitHubPersonToken) => Promise<{ id: number; login: string } | null>): Promise<string> {
+  for (const token of tokens) {
+    const found = await account(token);
+    if (found) return `${found.id}+${found.login}@users.noreply.github.com`;
+  }
+  throw new Error('GitHub no longer accepts your connection. Connect GitHub again under Settings › Profile.');
+}
+
 /** A token GitHub names no expiry for is answered as valid this long, so a machine asks again within it. */
 const UNDATED_TOKEN_MS = 60 * 60_000;
 
@@ -62,7 +72,7 @@ export async function holderRepositoryToken(sources: HolderTokenSources): Promis
   const refused = (why: string) => new Error(`Pushing to github.com/${sources.repository} needs a person's credentials: ${why} Team machines' SSH key only fetches, and GitSpace's App is not installed on ${owner}.`);
   if (sources.acting === null) throw refused('no person started this turn.');
   const person = sources.acting !== undefined && sources.holders.includes(sources.acting) ? sources.acting : sources.holders[0];
-  if (person === undefined) throw refused('nobody holds this workspace. Hold it with your GitHub connected under Settings › Git identity.');
+  if (person === undefined) throw refused('nobody holds this workspace. Hold it with your GitHub connected under Settings › Profile.');
   const tokens = await sources.tokens(person);
   for (const token of tokens) {
     if (token.kind === 'app-user') continue;
@@ -70,5 +80,5 @@ export async function holderRepositoryToken(sources: HolderTokenSources): Promis
     return { token: token.token, expiresAt: new Date(token.expiresAt ?? Date.now() + UNDATED_TOKEN_MS).toISOString(), source: token.kind };
   }
   const who = tokens[0] === undefined ? 'The workspace\'s holder' : `@${tokens[0].login}, the workspace's holder,`;
-  throw refused(`${who} has no fine-grained token that reaches it. Add one under Settings › Git identity.`);
+  throw refused(`${who} has no fine-grained token that reaches it. Add one under Settings › Profile.`);
 }

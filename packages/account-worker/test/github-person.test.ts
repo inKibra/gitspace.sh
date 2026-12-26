@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GitHubRepositoryAccess } from '@gitspace/protocol/github';
 import type { GitHubPersonToken } from '../src/application.js';
-import { holderRepositoryToken, personRepositoryToken } from '../src/github-person.js';
+import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from '../src/github-person.js';
 
 const installation = { token: 'ghs_installation', expiresAt: '2099-01-01T00:00:00.000Z' };
 const appUser: GitHubPersonToken = { kind: 'app-user', login: 'ada-lane', token: 'ghu_ada', expiresAt: Date.parse('2099-01-02T00:00:00.000Z') };
@@ -87,12 +87,19 @@ describe('the token a team machine pushes to an origin the App does not cover wi
       answer: `Pushing to github.com/someone/widgets needs a person's credentials: no person started this turn.${trailer}`, asked: [],
     });
     expect(await holderPush({ acting: 'ada', holders: [], tokens, reaching: ['github_pat_ada'] })).toEqual({
-      answer: `Pushing to github.com/someone/widgets needs a person's credentials: nobody holds this workspace. Hold it with your GitHub connected under Settings › Git identity.${trailer}`, asked: [],
+      answer: `Pushing to github.com/someone/widgets needs a person's credentials: nobody holds this workspace. Hold it with your GitHub connected under Settings › Profile.${trailer}`, asked: [],
     });
     expect(await holderPush({ acting: 'ada', holders: ['ada'], tokens, reaching: [] })).toEqual({
-      answer: `Pushing to github.com/someone/widgets needs a person's credentials: @ada-lane, the workspace's holder, has no fine-grained token that reaches it. Add one under Settings › Git identity.${trailer}`,
+      answer: `Pushing to github.com/someone/widgets needs a person's credentials: @ada-lane, the workspace's holder, has no fine-grained token that reaches it. Add one under Settings › Profile.${trailer}`,
       asked: ['tokens ada', 'reaches github_pat_ada'],
     });
     expect((await holderPush({ acting: 'cy', holders: ['cy'] })).answer).toContain('credentials: The workspace\'s holder has no fine-grained token that reaches it.');
   });
+});
+
+it('makes the private address of the account of the first token GitHub still accepts, and refuses when it accepts none', async () => {
+  const accounts: Record<string, { id: number; login: string } | null> = { ghu_ada: null, github_pat_ada: { id: 4195271, login: 'ada-renamed' } };
+  // The login is GitHub's now, not the one the token was connected as.
+  expect(await githubPrivateEmail([appUser, fineGrained], async token => accounts[token.token] ?? null)).toBe('4195271+ada-renamed@users.noreply.github.com');
+  await expect(githubPrivateEmail([appUser], async () => null)).rejects.toThrow('Connect GitHub again');
 });
