@@ -124,7 +124,7 @@ GitSpace runs the script by itself, on each machine where the project is in use:
 
 It runs in a sandbox of its own, on a fresh checkout of the base branch without [submodules](#submodules) or Git LFS contents, for at most 30 minutes. It gets no one's logins, and only the secrets its approval names. What it leaves in its home folder becomes the project's home on that machine. Until a run succeeds, new workspaces keep getting the last good one.
 
-Its runs are listed under **Approved scripts** › `project-home` › **Usage**: when each ran, on which machine and commit, how large the result is, what was left out, and why a run changed nothing.
+Its runs are listed under **Approved scripts** › `project-home` › **Usage**: when each ran, on which machine and commit, how large the result is, and why a run changed nothing.
 
 ### What a workspace gets
 
@@ -132,16 +132,19 @@ A copy of its own. Nothing a workspace does changes the project's home or anothe
 
 GitSpace keeps one copy ready for the next workspace. If none is ready, it makes one while the workspace opens, and the workspace's setup and first command wait for it until 20 seconds after opening began. After that the workspace starts with an empty home folder and keeps it. The machine's card in the workspace's **Inspector › Environment** says which it got.
 
-### Secrets
+### Secrets in the project home
 
-If the script used secrets, GitSpace leaves out of the project home:
+**Everyone who can work in the project may end up able to read a secret this script uses.** The script installs packages, so the base branch's code and its packages' install steps run with the script's secrets. Everything they leave in the home folder goes to every new workspace. GitSpace doesn't look for secrets there: it couldn't recognize every way to write one down.
 
-- every file that contains one of their values, also as base64, hex or percent-encoded;
-- every file that only its owner may read, because tools store logins that way.
+So give the script only tokens that can do no more than read:
 
-It can't find a value inside a compressed or encrypted file. Don't let the script write secrets there.
+- **For a private package registry:** a read-only token, limited to the packages the project installs. On npm that is a granular access token with **Read only** permission.
+- **For private GitHub repositories:** a fine-grained token with read access to **Contents** of those repositories only.
+- **Never** a token that can publish, push, deploy or read other projects' data.
 
-Nobody holds a workspace while GitSpace runs this script, so its approval covers the secrets instead. The approval card names each one: approving lets this script use it, even when its rule is **Only while holding the workspace**. That is for this script only, and the rule stays as it is for everything else. The approver's role must allow the secret, and is checked again at each run. The run never uses anyone's own value: set the secret for the project or the team.
+Give the token an expiry date, and replace it when someone who shouldn't keep it leaves the project. If the packages need no token, name none.
+
+The approval card names each secret and says the same. Nobody holds a workspace while GitSpace runs this script, so approving it also lets it use a secret whose rule is **Only while holding the workspace**. That is for this script only, and the rule stays as it is for everything else. The approver's role must allow the secret, and is checked again at each run. The run never uses anyone's own value: set the secret for the project or the team.
 
 ### Submodules
 

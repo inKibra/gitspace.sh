@@ -10,7 +10,7 @@ import type { ProjectHomeFinishInput, ProjectHomeScript, ProjectHomeStart, Proje
 import { CommandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
 import { ProjectHomes, type ProjectHomesOptions } from '../src/project-home.js';
-import { clonesFiles, copyFolder, moveInto, removeFolder, removeOwn, takeOutPrivate } from '../src/project-home-files.js';
+import { clonesFiles, copyFolder, makeShareable, moveInto, removeFolder, removeOwn } from '../src/project-home-files.js';
 
 const linux = process.platform === 'linux';
 // Not in /tmp, which a boundary replaces with the workspace's own folder.
@@ -121,7 +121,7 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(levels)('project homes, 
     m.account.body = FILL;
     await m.homes.keep(PROJECT);
     expect(m.account.ends).toHaveLength(1);
-    expect(m.account.ends[0]).toMatchObject({ projectId: PROJECT, exitCode: 0, result: { made: { files: 2 }, leftOut: [], error: null, output: 'filled\n' } });
+    expect(m.account.ends[0]).toMatchObject({ projectId: PROJECT, exitCode: 0, result: { made: { files: 2 }, error: null, output: 'filled\n' } });
     expect(await m.workspace('two')).toMatchObject({ state: 'copied' });
     expect(await m.run('two', 'cat ~/.cache/pkg/recipe ~/.cache/latest && stat -c %h ~/.cache/pkg/again && git config --global --list >/dev/null && echo git')).toBe('sourdoughsourdough2\ngit');
     // The link the script made by its whole path leads into this copy.
@@ -171,37 +171,6 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(levels)('project homes, 
     expect(result?.made?.files).toBe(1);
   }, 60_000);
 
-  test('a secret is in nothing that is shared, however the script wrote it', async () => {
-    const m = await machine(level);
-    const secret = 'tok+9f3b/6c1d~e5';
-    m.account.secrets = { PACKAGE_TOKEN: secret, SIGNING_KEY: '-----BEGIN KEY-----\nMC4CAQAwBQYDK2VwBCIEIB\n-----END KEY-----\n' };
-    m.account.body = `
-      mkdir -p ~/.cache/many "$HOME/named-tok%2b9f3b%2f6c1d~e5" ~/.tool; echo fine > ~/.cache/fine
-      echo "registry-token=$PACKAGE_TOKEN" > ~/.toolrc
-      printf 'maya:%s' "$PACKAGE_TOKEN" | base64 -w0 > ~/.cache/basic
-      printf 'x%s:' "$PACKAGE_TOKEN" | base64 -w0 | tr '+/' '-_' > ~/.cache/url-safe
-      printf %s "$PACKAGE_TOKEN" | od -An -tx1 | tr -d ' \\n' > ~/.cache/hex
-      echo "https://maya:tok%2B9f3b%2F6c1d~e5@packages.example" > ~/.cache/percent
-      head -c 1048570 /dev/zero > ~/.cache/across; printf %s "$PACKAGE_TOKEN" >> ~/.cache/across
-      ln -s "/run/$PACKAGE_TOKEN" ~/.cache/link
-      echo session > ~/.tool/login; chmod 600 ~/.tool/login
-      for i in $(seq 25); do echo "$PACKAGE_TOKEN" > ~/.cache/many/$i; done
-      printf '%s\\n' "$SIGNING_KEY" | sed -n 2p > ~/.cache/many/key`;
-    await m.workspace('one');
-    await m.homes.keep(PROJECT);
-    const [end] = m.account.ends;
-    expect(end).toMatchObject({ exitCode: 0, result: { made: { files: 1 }, error: null } });
-    // The folder and the link named for it, the login, 26 of many and the six written other ways.
-    expect((end?.result.leftOut.length ?? 0) + (end?.result.leftOutMore ?? 0)).toBe(35);
-    expect(JSON.stringify(m.account.ends)).not.toContain(secret);
-    expect(await m.workspace('two')).toMatchObject({ state: 'copied' });
-    const [version = ''] = await readdir(join(await m.project(), 'versions'));
-    for (const folder of [join(await m.project(), 'versions', version), m.home('two')]) {
-      expect((await Bun.$`find ${folder} -type f ! -name .gitconfig`.text()).trim()).toBe(join(folder, '.cache/fine'));
-      expect(await Bun.$`find ${folder} -printf ${'%p %l\n'}`.text()).not.toContain('9f3b');
-    }
-  }, 60_000);
-
   test('a link the script or what it leaves running puts in its home folder leads the copy nowhere outside', async () => {
     const m = await machine(level);
     await m.workspace('one');
@@ -237,25 +206,19 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(levels)('project homes, 
     m.account.body = 'true';
     await m.homes.keep(PROJECT);
     expect(m.account.ends[2]).toMatchObject({ exitCode: null, result: { made: null, error: 'it left nothing in its home folder to share' } });
-    m.account.n = 4;
-    m.account.secrets = { PIN: '1234' };
-    m.account.body = 'echo $PIN > ~/pin';
     await m.homes.keep(PROJECT);
-    expect(m.account.ends[3]?.result.error).toContain('PIN has fewer than 8 characters');
-    await m.homes.keep(PROJECT);
-    expect(m.account.ends).toHaveLength(4);
+    expect(m.account.ends).toHaveLength(3);
     m.clock.now += 61 * 60_000;
     await m.homes.keep(PROJECT);
-    expect(m.account.ends).toHaveLength(5);
+    expect(m.account.ends).toHaveLength(4);
     // A body that isn't the approved one never runs.
     m.account.n = 5;
-    m.account.secrets = {};
     m.account.body = 'echo approved > ~/approved';
     m.account.sent = 'echo other > ~/other';
     await m.homes.keep(PROJECT);
-    expect(m.account.ends[5]?.result).toMatchObject({ made: null, error: 'its body is not the approved version’s' });
+    expect(m.account.ends[4]?.result).toMatchObject({ made: null, error: 'its body is not the approved version’s' });
     expect(await m.workspace('two')).toMatchObject({ state: 'copied' });
-    expect(await m.run('two', 'cat ~/.cache/pkg/recipe; ls ~/half ~/pin')).toMatch(/^sourdough/u);
+    expect(await m.run('two', 'cat ~/.cache/pkg/recipe; ls ~/half')).toMatch(/^sourdough/u);
     expect(existsSync(join(m.home('two'), 'half'))).toBe(false);
   }, 60_000);
 });
@@ -604,11 +567,13 @@ describe('copying folders', () => {
     expect(await readdir(root).then(all => all.filter(name => name.startsWith('.clone')))).toEqual([]);
   });
 
-  test('without secrets a file only its owner may read is shared: nothing in the run was private', async () => {
+  test('a copy keeps each file as its tool made it, but for what belongs to the run alone', async () => {
     const folder = await mkdtemp(join(scratch, 'c-'));
     await writeFile(join(folder, 'index'), 'cache', { mode: 0o600 });
-    expect(await takeOutPrivate(folder, '/nowhere', [])).toMatchObject({ files: 1, leftOut: [] });
-    expect(await takeOutPrivate(folder, '/nowhere', ['tok-9f3b6c1d'])).toMatchObject({ files: 0, leftOut: ['index'] });
+    await writeFile(join(folder, '.gitconfig'), '[user]\n');
+    await symlink('/nowhere/index', join(folder, 'latest'));
+    expect(await makeShareable(folder, '/nowhere')).toMatchObject({ files: 1 });
+    expect([(await readdir(folder)).sort(), await readlink(join(folder, 'latest'))]).toEqual([['index', 'latest'], 'index']);
     await rm(folder, { recursive: true });
   });
 });

@@ -64,7 +64,7 @@ async function start(env: Env, userId: string, machine: AdmittedMachine, { proje
     return { state: 'run', runId: run.runId, script: { scriptId: run.scriptId, n: run.n, contentHash: run.contentHash, body: home.version.body }, secrets, repositories };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    await finish(env, userId, machine, projectId, run.runId, null, { commits: {}, made: null, leftOut: [], leftOutMore: 0, error: reason.slice(0, 2_000), output: '' });
+    await finish(env, userId, machine, projectId, run.runId, null, { commits: {}, made: null, error: reason.slice(0, 2_000), output: '' });
     return { state: 'refused', reason };
   }
 }

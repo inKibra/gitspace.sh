@@ -1,6 +1,6 @@
 // The folders of project homes (`project-home.ts`): copying one, moving a finished copy into a workspace's home folder,
-// and taking out of a run's home folder what must not be shared. In a folder a workspace can write it follows no link.
-import { copyFileSync, createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+// and making what a run left fit for other places. In a folder a workspace can write it follows no link.
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, chmod, lstat, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { ContainedFiles } from '@gitspace/supervisor';
@@ -81,66 +81,24 @@ export async function moveInto(from: string, home: string): Promise<void> {
   await removeOwn(from);
 }
 
-/** Every form a value is looked for in: itself, each long line of one with several (a key), and those as base64
- * (wherever they start in the encoded text), hex, percent encoding and JSON write them. */
-function forms(secret: string): Buffer[] {
-  const lines = secret.split(/\r?\n/u).map(line => line.trim());
-  const found = new Set<string>();
-  for (const value of [secret, ...lines.length === 1 ? lines : lines.filter(line => line.length >= 20)]) {
-    const bytes = Buffer.from(value);
-    const percent = encodeURIComponent(value);
-    for (const form of [value, bytes.toString('hex'), bytes.toString('hex').toUpperCase(), percent, percent.replace(/%[0-9A-F]{2}/gu, code => code.toLowerCase()), JSON.stringify(value).slice(1, -1)]) found.add(form);
-    for (let before = 0; before < 3; before++) {
-      // Characters that also encode a neighbour's bits are left off both ends.
-      const encoded = Buffer.concat([Buffer.alloc(before), bytes]).toString('base64').replace(/=+$/u, '');
-      const inner = encoded.slice(before === 0 ? 0 : before + 1, (before + bytes.length) % 3 === 0 ? undefined : -1);
-      found.add(inner);
-      found.add(inner.replaceAll('+', '-').replaceAll('/', '_'));
-    }
-  }
-  return [...found].filter(form => form.length >= SHORTEST_SECRET).map(form => Buffer.from(form));
-}
+export interface SharedFiles { readonly files: number; readonly bytes: number }
 
-/** The shortest secret that can be told from ordinary text. */
-export const SHORTEST_SECRET = 8;
-
-async function holds(path: string, needles: readonly Buffer[]): Promise<boolean> {
-  const longest = Math.max(...needles.map(needle => needle.length));
-  let kept = Buffer.alloc(0);
-  for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) {
-    const text = Buffer.concat([kept, chunk]);
-    if (needles.some(needle => text.includes(needle))) return true;
-    kept = text.subarray(Math.max(0, text.length - longest + 1));
-  }
-  return false;
-}
-
-export interface SharedFiles { readonly files: number; readonly bytes: number; readonly leftOut: readonly string[] }
-
-/** Makes `folder`, a private copy of the home folder a run left at `home`, fit to share, and says what it holds.
- * Removed: git's settings, which name the run's own files; sockets and pipes; and, in a run that had `secrets`, each
- * file that holds one (`forms`) or that its tool made readable by its owner alone, as tools make files with logins.
- * Links into `home` become relative, so they lead into each copy. `leftOut` names what the secrets cost. */
-export async function takeOutPrivate(folder: string, home: string, secrets: readonly string[]): Promise<SharedFiles> {
-  const needles = secrets.flatMap(forms);
-  const leftOut: string[] = [];
+/** Makes `folder`, a private copy of the home folder a run left at `home`, fit to stand in other places, and says what
+ * it holds. Removed: git's settings, which name the run's own files, and sockets and pipes. Links into `home` become
+ * relative, so they lead into each copy. */
+export async function makeShareable(folder: string, home: string): Promise<SharedFiles> {
   const counted = new Set<number>();
   let files = 0, bytes = 0;
   await rm(join(folder, '.gitconfig'), { force: true });
   const visit = async (directory: string): Promise<void> => {
     const { mode } = await lstat(directory);
-    // Taking something out of a folder its tool made read-only needs it writable meanwhile.
+    // Changing something in a folder its tool made read-only needs it writable meanwhile.
     if ((mode & 0o700) !== 0o700) await chmod(directory, mode | 0o700);
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name), shown = relative(folder, path);
-      const named = needles.some(needle => entry.name.includes(needle.toString()));
-      if (entry.isDirectory()) {
-        if (named) { leftOut.push(`${shown}/`); await removeFolder(path); } else await visit(path);
-        continue;
-      }
+      if (entry.isDirectory()) { await visit(path); continue; }
       if (entry.isSymbolicLink()) {
         const target = await readlink(path);
-        if (named || needles.some(needle => target.includes(needle.toString()))) { leftOut.push(shown); await rm(path); continue; }
         if (target === home || target.startsWith(`${home}/`)) {
           await rm(path);
           await symlink(relative(dirname(shown) === '.' ? '/' : join('/', dirname(shown)), join('/', relative(home, target))) || '.', path);
@@ -149,7 +107,6 @@ export async function takeOutPrivate(folder: string, home: string, secrets: read
       }
       if (!entry.isFile()) { await rm(path); continue; }
       const info = await lstat(path);
-      if (needles.length > 0 && (named || !(info.mode & 0o077) || await holds(path, needles))) { leftOut.push(shown); await rm(path); continue; }
       files += 1;
       if (info.nlink > 1 && counted.has(info.ino)) continue;
       counted.add(info.ino);
@@ -159,5 +116,5 @@ export async function takeOutPrivate(folder: string, home: string, secrets: read
   };
   await mkdir(folder, { recursive: true });
   await visit(folder);
-  return { files, bytes, leftOut };
+  return { files, bytes };
 }

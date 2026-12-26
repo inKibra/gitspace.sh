@@ -50,15 +50,11 @@ export const ProjectHomeStartSchema = z.discriminatedUnion('state', [
 export type ProjectHomeStart = z.infer<typeof ProjectHomeStartSchema>;
 export type ProjectHomeRun = Extract<ProjectHomeStart, { state: 'run' }>;
 
-/** At most this many left-out files are named; `leftOutMore` counts the rest. */
-export const PROJECT_HOME_LEFT_OUT_MAX = 20;
 /** What a run made. `made`: the new project home's size, null when the run changed nothing (`error` says why).
- * `leftOut`: files not shared because they held a secret, or only their owner could read them in a run with secrets.
  * `output`: the end of what the script printed, its secrets redacted. */
 export const ProjectHomeResultSchema = z.object({
   commits: ProjectHomeCommitsSchema,
   made: z.object({ bytes: z.number().int().nonnegative(), files: z.number().int().nonnegative() }).strict().nullable(),
-  leftOut: z.array(z.string().max(1_024)).max(PROJECT_HOME_LEFT_OUT_MAX), leftOutMore: z.number().int().nonnegative(),
   error: z.string().max(2_000).nullable(),
   output: z.string().max(16_384),
 }).strict();

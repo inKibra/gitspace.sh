@@ -658,7 +658,7 @@ describe('project homes', () => {
     const results = await secrets().projectHomeResults(listed.map(run => run.runId));
     return listed.map(run => ({ state: run.state, exitCode: run.exitCode, principalId: run.principalId, result: results[run.runId] }));
   };
-  const made = { commits: { origin: commit }, made: { bytes: 3_000, files: 2 }, leftOut: [], leftOutMore: 0, error: null, output: 'done' };
+  const made = { commits: { origin: commit }, made: { bytes: 3_000, files: 2 }, error: null, output: 'done' };
 
   it('only the project’s own approved script fills one, and only a machine that holds a workspace of the project may ask', async () => {
     vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(commit);

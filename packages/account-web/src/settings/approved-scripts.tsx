@@ -209,14 +209,13 @@ function duration(run: ScriptUsage): string {
 }
 
 /** What a run made for the project home: its size and the commits it ran on, or that new workspaces keep the last one;
- * what was left out for holding a secret; and the end of what it printed. */
+ * and the end of what it printed. */
 function HomeResult({ result }: { result: ProjectHomeResult }) {
-  const { made, leftOut, leftOutMore } = result;
+  const { made } = result;
   const commits = Object.values(result.commits).map((commit) => commit.slice(0, 7)).join(', ');
   return <div className="flex flex-col gap-1">
     <span>{made ? `New workspaces there start with ${formatBytes(made.bytes)} in ${made.files.toLocaleString()} ${made.files === 1 ? 'file' : 'files'}, made from ${commits}.`
       : `Changed nothing: new workspaces there keep what the last good run made, if there was one.${result.error ? ` Why: ${result.error}` : ''}`}</span>
-    {leftOut.length ? <span className="break-all">Not shared, because they held a secret or were private to their owner: {leftOut.join(', ')}{leftOutMore ? ` and ${leftOutMore} more` : ''}.</span> : null}
     {result.output ? <details><summary className="cursor-pointer">Output</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-[8px] bg-muted px-2 py-1 font-mono text-[11px]">{result.output}</pre></details> : null}
   </div>;
 }

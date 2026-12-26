@@ -1,7 +1,7 @@
 // Project homes on this machine (#172): each project's new workspaces start with a copy of one home folder, so their first
 // install finds what an earlier one downloaded. GitSpace alone fills it, by running the project's approved
 // `project-home` script on the base branch in a sandbox no workspace shares. What that leaves in its home folder is
-// copied, cleared of secrets and becomes the project's home; a run that fails changes nothing.
+// copied and becomes the project's home; a run that fails changes nothing.
 //
 // Under `project-homes/<project>`: `versions/<run>` never changes once it is there and only the one `state.json` names is
 // used; `ready/<run>.<time>.<random>` is a whole copy waiting for the next workspace, which takes it by moving it;
@@ -16,7 +16,7 @@ import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
-import { PROJECT_HOME_LEFT_OUT_MAX, PROJECT_HOME_SCRIPT, ProjectHomeCommitsSchema, type ProjectHomeFinishInput, type ProjectHomeRepository, type ProjectHomeResult, type ProjectHomeRun, type ProjectHomeScript, type ProjectHomeStart, type ProjectHomeStartInput } from '@gitspace/protocol/project-home';
+import { PROJECT_HOME_SCRIPT, ProjectHomeCommitsSchema, type ProjectHomeFinishInput, type ProjectHomeRepository, type ProjectHomeResult, type ProjectHomeRun, type ProjectHomeScript, type ProjectHomeStart, type ProjectHomeStartInput } from '@gitspace/protocol/project-home';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { checkoutRootOf } from '@gitspace/protocol/workspace-repositories';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
@@ -29,7 +29,7 @@ import { killPathsProcesses } from './checkout-gc.js';
 import { coalesced } from './coalesced.js';
 import { homeFolders } from './command-sandbox.js';
 import { atomicJson } from './machine-update.js';
-import { clonesFiles, copyCommand, copyFolder, flushFolder, moveInto, removeFolder, removeOwn, SHORTEST_SECRET, takeOutPrivate } from './project-home-files.js';
+import { clonesFiles, copyCommand, copyFolder, flushFolder, makeShareable, moveInto, removeFolder, removeOwn } from './project-home-files.js';
 
 const GIB = 1024 ** 3;
 export const PROJECT_HOME_LIMITS = {
@@ -397,12 +397,14 @@ export class ProjectHomes {
     await running;
   }
 
-  /** One run: a checkout of the base branch and the approved script, in a sandbox and home folder of their own. */
+  /** One run: a checkout of the base branch and the approved script, in a sandbox and home folder of their own. The base
+   * branch's code runs with the script's secrets, and all it leaves is shared: the approval says so, and nothing here
+   * looks for them. */
   private async run(projectId: string, { runId, script, secrets, repositories }: ProjectHomeRun, at: number): Promise<void> {
     const values = Object.values(secrets);
     const folder = join(this.folder(projectId), 'runs', runId);
     const checkout = join(folder, 'checkout');
-    const result: ProjectHomeResult = { commits: {}, made: null, leftOut: [], leftOutMore: 0, error: null, output: '' };
+    const result: ProjectHomeResult = { commits: {}, made: null, error: null, output: '' };
     let exitCode: number | null = null;
     let staged: string | null = null;
     const ended = new AbortController();
@@ -410,8 +412,6 @@ export class ProjectHomes {
     const tooLong = setTimeout(() => ended.abort(new Error(`it ran for more than ${Math.round(this.limits.runMs / 60_000)} minutes`)), this.limits.runMs);
     const watch = setInterval(() => { void this.disk().then(({ free, total }) => { if (free < reserve(total) / 2) ended.abort(new Error('the machine’s disk was nearly full')); }, () => undefined); }, 5_000);
     try {
-      const short = Object.entries(secrets).find(([, value]) => value.length < SHORTEST_SECRET);
-      if (short) throw new Error(`${short[0]} has fewer than ${SHORTEST_SECRET} characters, so GitSpace couldn’t tell whether the script left it in its home folder`);
       if (await scriptContentHash(script.body) !== script.contentHash) throw new Error('its body is not the approved version’s');
       const box = this.box(runId, checkout, repositories);
       await mkdir(checkout, { recursive: true, mode: 0o700 });
@@ -431,8 +431,7 @@ export class ProjectHomes {
       const file = join(await box.handoff(runWorkspace(runId)), `${PROJECT_HOME_SCRIPT}.sh`);
       await writeFile(file, script.body, { mode: 0o600 });
       const command = await checkoutTerminalEnvironment({ workspace: checkout, firstRepository: roots[0]?.root ?? checkout }, await this.options.environmentRevision(projectId), environment);
-      // Files a tool doesn't mean to be private get modes that say so (`takeOutPrivate`).
-      const ran = await inside(box, checkout, ['/bin/bash', '-c', 'umask 022; exec /bin/bash --noprofile --norc "$1"', PROJECT_HOME_SCRIPT, file], { ...command, ...secrets }, signal);
+      const ran = await inside(box, checkout, ['/bin/bash', '--noprofile', '--norc', file], { ...command, ...secrets }, signal);
       result.output = sanitizeLifecycleOutput(redactKnown(ran.output, values)).slice(-16_384);
       exitCode = ran.exitCode;
       if (exitCode === 0) {
@@ -443,9 +442,7 @@ export class ProjectHomes {
         // leads this no further than the run's own sandbox.
         const copied = await inside(box, checkout, copyCommand(home, staged, 'auto'), environment, signal, staged);
         if (copied.exitCode !== 0) throw new Error(`its home folder could not be copied: ${copied.output.trim().slice(-400)}`);
-        const { files, bytes, leftOut } = await takeOutPrivate(staged, home, values);
-        result.leftOut = leftOut.slice(0, PROJECT_HOME_LEFT_OUT_MAX).map(path => redactKnown(path, values).slice(0, 1_024));
-        result.leftOutMore = Math.max(0, leftOut.length - PROJECT_HOME_LEFT_OUT_MAX);
+        const { files, bytes } = await makeShareable(staged, home);
         if (files === 0) throw new Error('it left nothing in its home folder to share');
         await flushFolder(staged);
         signal.throwIfAborted();

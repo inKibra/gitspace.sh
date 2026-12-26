@@ -366,7 +366,7 @@ describe('script run', () => {
     const { run } = await secrets().startProjectHomeRun({ projectId: place.projectId, machineId: 'studio' });
     const shown = async () => z.object({ runs: z.array(z.unknown()) }).parse(await call(lead, 'scripts.get', { scriptId })).runs;
     expect(await shown()).toEqual([expect.objectContaining({ by: { principalId: lead.principalId, name: expect.any(String) }, state: 'running', home: { machine: 'studio', result: null } })]);
-    const result = { commits: { origin: 'c'.repeat(40) }, made: { bytes: 3_000, files: 2 }, leftOut: ['.toolrc'], leftOutMore: 0, error: null, output: 'done' };
+    const result = { commits: { origin: 'c'.repeat(40) }, made: { bytes: 3_000, files: 2 }, error: null, output: 'done' };
     await secrets().endProjectHomeRun({ runId: run.runId, projectId: place.projectId, machineId: 'studio', exitCode: 0, result });
     expect(await shown()).toEqual([expect.objectContaining({ state: 'ended', exitCode: 0, home: { machine: 'studio', result } })]);
   }, 60_000);
