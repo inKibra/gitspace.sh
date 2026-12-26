@@ -58,12 +58,13 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
 
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
-- **The personal section**, titled "User · You (<name>)" (e.g. "User · You (Brad)"): Profile (your name and
-  appearance), Git identity (author, the SSH key your own machines use, your GitHub), Defaults (your default machine),
-  Agent preferences, Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome offers
-  Mine first), Skills, Secrets & values, Approved scripts, Machines (your own, and your decisions on machine profiles
-  for them), Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy API clients of yours),
-  MCP clients, Slack (your Slack links). Each lists only the viewer's own. For a bot, see section 10.
+- **The personal section**, titled "You · <name>" (e.g. "You · Maya"): Profile (your name and appearance, who signs your
+  commits, your GitHub, the SSH key your own machines use, and your Slack links, on one page), Defaults (your default
+  machine), Agent preferences, Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome
+  offers Mine first), Skills, Secrets & values, Approved scripts, Machines (your own, and your decisions on machine
+  profiles for them), Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy API clients of
+  yours), MCP clients. Each lists only the viewer's own. For a bot, see section 10. On a phone the menu and the page
+  show one at a time.
 - **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"), for Owners and Admins only: People &
   roles (with Bots, and everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential`
   allows), Inference (profiles and team accounts), Plugins (with the Composio setup and the Slack app), Browsers (team
@@ -127,10 +128,10 @@ is the pattern that works: one page, "All projects" above the title, a project p
 
 | Group | Pages | Who |
 |---|---|---|
-| **You** | Profile, Git identity, Defaults, Agent preferences, Passkeys and devices, MCP clients, Slack link | Everyone |
+| **You** | Profile (with Git identity and the Slack link), Defaults, Agent preferences, Passkeys and devices, MCP clients | Everyone |
 | **Library** | Skills, Approved scripts, Plugins, Secrets & values | Everyone; each sees what reaches them |
 | **Fleet** | Machines, Browsers, Machine profiles | Everyone; each sees their own and the team's |
-| **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Source, Runtime, Audit log | Owners and Admins |
+| **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Releases, Runtime, Audit log | Owners and Admins |
 
 - **A Library or Fleet page is one list.** Above the title, the scope: **All · Mine · Team · <project>** (the
   Automations picker, with Mine and Team beside the projects). Each row carries its scope badge (Yours, Team, the
@@ -446,7 +447,7 @@ that acts as the whole account): clean cutover, one concept.
 - **Sponsor:** an Admin or Owner. Creating a bot needs a passkey, like any identity.
 - **Roles:** account role Member at most; project memberships and project roles as for a person. Refusals name the
   bot's role.
-- **Pages**, picked with **Settings for** (section 2): Profile, Git identity, Defaults, Inference (its own providers;
+- **Pages**, picked with **Settings for** (section 2): Profile (with its commits and GitHub), Defaults, Inference (its own providers;
   subscriptions refused), Plugins (sign-ins made as the bot), Skills, Machines, **<bot>'s secrets**, **<bot>'s
   approved scripts**, and **Sign-ins**. Not shown for a bot: Voice and step-up (passkeys).
 - **Sign-ins:** connected MCP clients and client secrets, each with its slice of projects and capabilities. MCP clients
@@ -475,7 +476,7 @@ that acts as the whole account): clean cutover, one concept.
 ## 11. GitHub access
 
 - **Team default:** the team's GitHub App, through installation tokens. One App per account.
-- **Per person:** under **You › Git identity**, a person can connect GitHub by signing in with the App (a user token,
+- **Per person:** under **You › Profile**, a person can connect GitHub by signing in with the App (a user token,
   only where the App is installed), or with a fine-grained token as fallback.
 - **Token order for agent commands:** the acting person's App user token, then their fine-grained token, then the App
   installation token. The chosen token also sets `GH_TOKEN` and the git credential helper.

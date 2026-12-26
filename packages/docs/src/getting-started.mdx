@@ -98,7 +98,7 @@ Other providers may ask you to paste a code, a complete callback URL, or a proje
 
 ## 4. Configure Git and finish setup
 
-In the **Git** step, set your commit author name and email. Copy your public key and [add it to your GitHub account as an authentication key](https://github.com/settings/ssh/new): your own machines use it. Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too. Team machines fetch with the team's read-only key, under **Settings › GitHub**; while you hold a workspace, their pushes use the GitHub login or fine-grained token you connect under **Settings › Git identity**.
+In the **Git** step, choose who signs your commits: your profile's name, or a name and email of your own. Copy your public key and [add it to your GitHub account as an authentication key](https://github.com/settings/ssh/new): your own machines use it. Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too. Team machines fetch with the team's read-only key, under **Settings › GitHub**; while you hold a workspace, their pushes use the GitHub login or fine-grained token you connect under **Settings › Profile**.
 
 GitSpace uses the machine's SSH key for GitHub imports, including pasted HTTPS browser URLs. It configures the key before the first clone and keeps SSH host verification enabled.
 
