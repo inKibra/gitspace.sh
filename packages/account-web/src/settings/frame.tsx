@@ -48,18 +48,20 @@ export function NavGroup({ id, title, children }: { id: string; title: ReactNode
   </div>;
 }
 
-/** A page's nav entry: a link to its own address, so it opens in a new tab too; a plain click stays in place. `count`:
- * how many things there need the viewer. */
-export function NavItem({ id, label, icon: Icon, href, active, count = 0, onOpen }: { id: string; label: string; icon: IconComponent; href: string; active: boolean; count?: number; onOpen(): void }) {
+/** A page's nav entry: a link to its own address, so it opens in a new tab too; a plain click stays in place. `note`: a
+ * few words after its name. `count`: how many things there need the viewer. */
+export function NavItem({ id, label, icon: Icon, href, active, note, count = 0, onOpen }: { id: string; label: string; icon: IconComponent; href: string; active: boolean; note?: string; count?: number; onOpen(): void }) {
   const link = useRef<HTMLAnchorElement>(null);
   // A page opened by its address may be far down the nav. What loads above it later pushes it down by less than its
   // scroll margin, so it stays in view.
   useEffect(() => { if (active) link.current?.scrollIntoView({ block: 'nearest' }); }, [active]);
-  return <a ref={link} href={href} data-settings-nav={id} title={label} aria-label={count ? `${label}, ${count} ${count === 1 ? 'needs' : 'need'} you` : undefined} aria-current={active ? 'page' : undefined}
+  const said = [note, count ? `${count} ${count === 1 ? 'needs' : 'need'} you` : undefined].filter((part) => part !== undefined);
+  return <a ref={link} href={href} data-settings-nav={id} title={label} aria-label={said.length ? [label, ...said].join(', ') : undefined} aria-current={active ? 'page' : undefined}
     onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); onOpen(); }}
     className={`flex min-h-8 w-full min-w-0 scroll-mb-24 items-center gap-2 rounded-lg px-2 text-left text-[13px] max-md:min-h-10 ${active ? 'bg-active font-medium text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground'}`}>
     <span className="shrink-0"><Icon size={15} strokeWidth={1.5} /></span><span className="truncate">{label}</span>
-    {count ? <span aria-hidden data-count="" className="ml-auto min-w-5 shrink-0 rounded-full bg-[color-mix(in_oklab,var(--warning)_18%,transparent)] px-1.5 text-center text-caption font-medium tabular-nums text-foreground">{count}</span> : null}
+    {note !== undefined ? <span aria-hidden className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground">{note}</span> : null}
+    {count ? <span aria-hidden data-count="" className={`${note === undefined ? 'ml-auto' : ''} min-w-5 shrink-0 rounded-full bg-[color-mix(in_oklab,var(--warning)_18%,transparent)] px-1.5 text-center text-caption font-medium tabular-nums text-foreground`}>{count}</span> : null}
   </a>;
 }
 

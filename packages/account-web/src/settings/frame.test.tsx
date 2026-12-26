@@ -88,10 +88,11 @@ it('counts what needs the viewer in a page’s nav entry, in words too, and head
   const entry = (id: string, count: number) => <NavItem id={id} label="Secrets & values" icon={() => null} href={`/settings?page=${id}`} active={false} count={count} onOpen={() => undefined} />;
   await act(() => root.render(<>
     {entry('none', 0)}{entry('one', 1)}{entry('three', 3)}
+    <NavItem id="steps" label="Get ready" icon={() => null} href="/settings?page=start" active={false} note="2 of 7" onOpen={() => undefined} />
     <CanvasTop.Provider value={<p>Three things wait</p>}><SettingsCanvas kicker="You" title="Secrets & values"><p>The list</p></SettingsCanvas></CanvasTop.Provider>
   </>));
-  const names = ['none', 'one', 'three'].map((id) => { const link = document.body.querySelector(`[data-settings-nav="${id}"]`); return link?.getAttribute('aria-label') ?? link?.textContent; });
-  expect(names).toEqual(['Secrets & values', 'Secrets & values, 1 needs you', 'Secrets & values, 3 need you']);
+  const names = ['none', 'one', 'three', 'steps'].map((id) => { const link = document.body.querySelector(`[data-settings-nav="${id}"]`); return link?.getAttribute('aria-label') ?? link?.textContent; });
+  expect(names).toEqual(['Secrets & values', 'Secrets & values, 1 needs you', 'Secrets & values, 3 need you', 'Get ready, 2 of 7']);
   expect(document.body.querySelector('[data-settings-nav="three"] [data-count]')?.textContent).toBe('3');
   expect(document.body.textContent).toMatch(/Secrets & valuesThree things waitThe list$/);
 });
