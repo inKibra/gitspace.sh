@@ -176,6 +176,24 @@ it('lets someone who may approve ask a colleague to check it: the colleague sees
   expect((await asksOf(holder)).asks).toEqual([]);
 }, 60_000);
 
+it('deletes the files of somebody’s own scripts and what was asked about them with the scripts, and nobody else’s', async () => {
+  const [holder, colleague] = await Promise.all([caller(), caller()]);
+  const place = await project([[holder, 'engineer'], [colleague, 'engineer']]);
+  const shared = `echo ${crypto.randomUUID()}`, own = `echo ${crypto.randomUUID()}`;
+  const mine = await submit(place, { name: unique('mine'), scope: 'personal', submittedBy: holder.principalId, files: [await file('load.sh', shared), await file('own.sh', own)] });
+  const theirs = await submit(place, { name: unique('theirs'), scope: 'personal', submittedBy: colleague.principalId, files: [await file('load.sh', shared)] });
+  await value(holder, 'scripts.openFile', { scriptId: mine.scriptId, n: 1, path: 'own.sh' });
+  await value(holder, 'scripts.ask', { scriptId: mine.scriptId, n: 1, kind: 'check', to: [colleague.principalId], note: 'Is this safe?' });
+  expect(await secrets().deletePersonalStored(holder.principalId)).toMatchObject({ scriptIds: [mine.scriptId] });
+  await runInDurableObject(secrets(), async (_instance, state) => {
+    for (const table of ['approved_scripts', 'approved_script_versions', 'approved_script_files', 'approved_script_file_opens', 'approved_script_asks']) {
+      expect([table, state.storage.sql.exec(`SELECT 1 FROM ${table} WHERE ${table === 'approved_scripts' ? 'id' : 'script_id'} = ?`, mine.scriptId).toArray()]).toEqual([table, []]);
+    }
+    expect(state.storage.sql.exec('SELECT text FROM approved_script_file_texts WHERE text IN (?, ?)', shared, own).toArray()).toEqual([{ text: shared }]);
+  });
+  expect((await secrets().scriptFiles(theirs.scriptId, 1))?.map(({ path }) => path)).toEqual(['load.sh']);
+}, 60_000);
+
 it('tells someone whose agent is stuck why and whom to ask, and passes the request on to only them', async () => {
   const [holder, lead, engineer] = await Promise.all([caller(), caller(), caller()]);
   const place = await project([[holder, 'designer'], [lead, 'lead'], [engineer, 'engineer']]);

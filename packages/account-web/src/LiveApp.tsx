@@ -20,7 +20,6 @@ import { applyAppearance } from './appearance.js';
 import { OnboardingPage } from './settings/onboarding.js';
 import type { SettingsPageProps } from './settings/props.js';
 import { SettingsPage } from './settings/pages.js';
-import { useTeamTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';

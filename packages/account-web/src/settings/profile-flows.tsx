@@ -30,15 +30,6 @@ export function VersionContent({ version }: { version: MachineProfileContent }) 
   </>;
 }
 
-function ScriptField({ label, value, onChange, placeholder, hint }: { label: string; value: string; onChange(value: string): void; placeholder: string; hint?: string }) {
-  return <label className="flex flex-col gap-1.5">
-    <span className="text-caption font-medium text-foreground">{label}</span>
-    <textarea aria-label={label} value={value} rows={4} placeholder={placeholder} onChange={(event) => onChange(event.target.value)}
-      className="w-full resize-y rounded-lg bg-background px-3 py-2 font-mono text-caption shadow-[inset_0_0_0_1px_var(--border)] focus:outline-none" />
-    {hint ? <Hint>{hint}</Hint> : null}
-  </label>;
-}
-
 /** A new profile (`profile` null) or a new version of one. An Owner's or Admin's save goes on to a passkey step, which
  * approves the version for team machines, and closes with `onSaved`; a Lead's (`propose`, a project's Environment) is
  * sent as a proposal, which the dialog says. */
