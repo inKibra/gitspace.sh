@@ -231,3 +231,17 @@ it('reads the machine inventory again only on its notice, after the cursor it ho
   expect(inventory().map((read) => read.after)).toEqual([null, inventory()[0]!.cursor]);
   expect(tabs().map((tab) => tab.name)).toEqual(['agent-test', 'shell-main']);
 });
+
+it('says above a terminal that GitSpace is about to end it, keeps its last screen once it has, and lets a person dismiss it', async () => {
+  const main = shell('shell-main', 1), terminals = hub([{ ...main, notice: 'GitSpace ends it within a minute: save your work.' }]);
+  await render(terminals);
+  const notice = () => container.querySelector('[aria-label="Hub terminals"] > [role="alert"]')?.textContent;
+  expect(notice()).toContain('save your work');
+  terminals.update([{ ...main, state: 'exited', notice: 'GitSpace ended it.' }]);
+  await settle();
+  expect([notice(), output(), runningCount()]).toEqual(['GitSpace ended it.', 'shell-main output', '0']);
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss shell-main"]')?.click());
+  await settle();
+  expect(terminals.stop).toHaveBeenCalledWith('machine', 'shell-main');
+  expect(tabs()).toEqual([]);
+});

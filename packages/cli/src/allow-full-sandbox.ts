@@ -21,9 +21,9 @@ export async function allowFullSandbox(folder: string, options: { print: boolean
   if (!before.restricted) return { text: 'This computer doesn’t apply the whole sandbox, but not because of AppArmor’s rule about user namespaces, so this command can’t change it. `gitspace machine check-sandbox` shows what it can apply.', done: false };
   const { path, text } = launcherProfile(await realpath(folder));
   if (options.print) return { text: `${text}\n# Put this in ${path}, then run: sudo apparmor_parser -r ${path}`, done: true };
-  console.log(`This lets GitSpace’s launcher, and no other program, give each workspace its own view of this computer’s files and programs.\nIt writes ${path} and loads it, which needs an administrator’s password.`);
+  console.log(`This lets GitSpace’s launcher, and no other program, give each workspace its own view of this computer’s files and programs.\nIt writes ${path} and loads it, which needs an administrator’s password.\nIf GitSpace runs here, it then ends the commands, terminals and other processes it started for workspaces; commands and terminals get up to a minute. Declared services start again. To choose the moment yourself, stop here with Ctrl-C and run this later.`);
   const code = await load(path, text);
   if (code !== 0) return { text: `The profile was not loaded (exit code ${code}). Nothing changed for GitSpace. \`gitspace machine allow-full-sandbox --print\` shows the profile, to load it another way.`, done: false };
   if (sandboxLevel(await measure(folder)) !== 'full') return { text: `The profile in ${path} is loaded, but this computer still doesn’t apply the whole sandbox. \`gitspace machine check-sandbox\` shows what it can apply.`, done: false };
-  return { text: `Done. GitSpace applies the whole sandbox here: a running machine starts using it within a minute, for commands started after that. Updates keep it.\nTo undo it: sudo apparmor_parser -R ${path} && sudo rm ${path}`, done: true };
+  return { text: `Done. GitSpace applies the whole sandbox here. A running machine starts using it within a minute and ends what it started before, outside it. Updates keep it.\nTo undo it: sudo apparmor_parser -R ${path} && sudo rm ${path}`, done: true };
 }

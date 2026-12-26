@@ -21,9 +21,10 @@ import { z } from 'zod';
 import { machineLiveNoticeSchema, type MachineLiveNotice } from '@gitspace/protocol';
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, parseExecutableArtifactManifest, validateExecutableArtifact } from '@gitspace/deployment/manifest';
+import { ACCOUNT_WAIT_EVENT } from './account-wait.js';
 import { machineSecretEnvironment } from './machine-secrets.js';
-import { atomicJson, readJson, requestMachineUpdate } from './machine-update.js';
-import type { MachineSelection } from './machine-update.js';
+import { atomicJson, machineUpdatePending, readJson, requestMachineUpdate, UPDATER_GONE_MS } from './machine-update.js';
+import type { HostWaiting, MachineSelection } from './machine-update.js';
 import { pruneEnvironment, type EnvironmentPruneInput } from './environment-prune.js';
 
 /** Forwarded RPCs slower than this are logged even when they succeed. */
@@ -61,6 +62,8 @@ export interface ReplacementEnvironmentOptions {
   environment?: Record<string, string>;
   /** Sends the running generation's live notices over the host's relay connection. */
   liveNotices?: (notices: readonly MachineLiveNotice[]) => void;
+  /** How long a generation may take to serve; two minutes unless a test gives less. */
+  readyMs?: number;
 }
 
 /** One replacement: candidate artifacts plus the release identity they came from (null for a local file-save build). */
@@ -213,12 +216,20 @@ async function forwardStream(stream: ReadableStream<Uint8Array>, prefix: string)
   await forwardReader(stream.getReader(), new TextDecoder(), prefix);
 }
 
-async function waitForReady(process: Bun.Subprocess, hash: string): Promise<string> {
+/** The URL of a generation once it serves: within `readyMs`, and again within as long after each line that says it waits
+ * for the account (`untilAnswered`), whose reason `waits` is given. */
+async function waitForReady(process: Bun.Subprocess, hash: string, readyMs: number, waits: (why: string) => void): Promise<string> {
   const reader = (process.stdout as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
   let buffered = '';
   let forwarding = false;
   let deadline: Timer | undefined;
+  const overdue = Promise.withResolvers<never>();
+  const expectReady = () => {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => overdue.reject(new Error(`Machine generation ${hash} did not become ready within ${readyMs}ms`)), readyMs);
+  };
+  expectReady();
   const pump = async (): Promise<string> => {
     while (true) {
       const chunk = await reader.read();
@@ -228,6 +239,11 @@ async function waitForReady(process: Bun.Subprocess, hash: string): Promise<stri
       buffered = lines.pop() ?? '';
       for (const line of lines) {
         console.log(`[machine ${hash.slice(7, 15)}] ${line}`);
+        if (line.includes(ACCOUNT_WAIT_EVENT)) {
+          expectReady();
+          waits(z.object({ why: z.string() }).parse(JSON.parse(line)).why);
+          continue;
+        }
         const match = /GitSpace RPC ready at (http:\/\/[^/]+)\/rpc/u.exec(line);
         if (match) {
           forwarding = true;
@@ -241,9 +257,7 @@ async function waitForReady(process: Bun.Subprocess, hash: string): Promise<stri
     return await Promise.race([
       pump(),
       process.exited.then((code) => { throw new Error(`Machine generation ${hash} exited with ${code} before readiness`); }),
-      new Promise<never>((_resolve, reject) => {
-        deadline = setTimeout(() => reject(new Error(`Machine generation ${hash} did not become ready within 120000ms`)), 120_000);
-      }),
+      overdue.promise,
     ]);
   } finally {
     clearTimeout(deadline);
@@ -255,6 +269,8 @@ class MachineHost implements MachineReplacementHost {
   private current: MachineGenerationPointer | null = null;
   private activeUrl: string | null = null;
   private readonly running = new Map<string, RunningGeneration>();
+  /** Processes not ready yet. */
+  private readonly starting = new Set<Bun.Subprocess>();
   private accepting = true;
   /** Machine release identities inherited by a successor generation. */
   readonly releaseShas = new Map<string, string | null>();
@@ -455,6 +471,11 @@ class MachineHost implements MachineReplacementHost {
 
   async resumeAdmissions(): Promise<void> { this.accepting = true; }
 
+  /** Ends the processes that are not ready yet: one that waits for the account would hold a close as long. */
+  abandonStarts(): void {
+    for (const process of this.starting) process.kill('SIGKILL');
+  }
+
   async close(): Promise<void> {
     for (const generation of [...this.running.values()]) await this.stopGeneration(generation.pointer, 'release');
     await this.proxy.stop(true);
@@ -530,7 +551,16 @@ class MachineHost implements MachineReplacementHost {
     });
     void forwardStream(process.stderr as ReadableStream<Uint8Array>, `[machine ${pointer.hash.slice(7, 15)}] `);
     try {
-      const generation: RunningGeneration = { pointer, process, url: await waitForReady(process, pointer.hash) };
+      this.starting.add(process);
+      const waiting = join(this.options.root, 'host-waiting.json');
+      let recorded = Promise.resolve();
+      const url = await waitForReady(process, pointer.hash, this.options.readyMs ?? 120_000, (why) => {
+        recorded = recorded.then(() => atomicJson(waiting, { pid: globalThis.process.pid, at: new Date().toISOString(), why } satisfies HostWaiting))
+          .catch((error: unknown) => console.error('[gitspace-host] the wait was not recorded', error));
+      }).finally(() => this.starting.delete(process));
+      await recorded;
+      await rm(waiting, { force: true });
+      const generation: RunningGeneration = { pointer, process, url };
       this.running.set(pointer.socketPath, generation);
       void process.exited.then(exitCode => this.generationExited(generation, exitCode));
       await atomicJson(join(this.options.root, 'host-machine.json'), {
@@ -811,12 +841,32 @@ export class ReplacementEnvironment {
     return { changed };
   }
 
+  /** Hands this machine to an updater, which stops this host. Until then the host refuses every request, so when the
+   * updater ends before it stopped anything the update is dropped, and the machine told to report it. */
+  private async updateMachine(selection: MachineSelection): Promise<void> {
+    try {
+      await requestMachineUpdate(selection, this.hostUrl, this.options.controlToken);
+    } finally {
+      if (existsSync(join(this.options.root, 'machine-update.json'))) void this.updateEnds().catch((error: unknown) => console.error('[gitspace-host] the update was not watched to its end', error));
+    }
+  }
+
+  private async updateEnds(): Promise<void> {
+    do await Bun.sleep(UPDATER_GONE_MS); while (await machineUpdatePending(this.options.root, true));
+    const response = await fetch(`http://127.0.0.1:${this.machine.proxy.port}/__control/notice`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${this.options.controlToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ notices: [{ topics: ['release'] }] }),
+    });
+    if (!response.ok) throw new Error(`The machine answered HTTP ${response.status} to the end of its update`);
+  }
+
   /** A generation's request to swap to a release artifact it downloaded; failures roll back inside the engine and are reported, not thrown. */
   private async launch(input: EnvironmentLaunchRequest): Promise<EnvironmentLaunchResponse> {
     return withDeploymentSqliteContext({ releaseSha: input.sha, target: input.target }, async (): Promise<EnvironmentLaunchResponse> => {
       try {
         if (input.target === 'machine' && process.env.GITSPACE_HOST_PID === String(process.pid)) {
-          const update = this.queue.then(() => requestMachineUpdate({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha, ...(input.bun ? { bun: input.bun } : {}) }, this.hostUrl, this.options.controlToken));
+          const update = this.queue.then(() => this.updateMachine({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha, ...(input.bun ? { bun: input.bun } : {}) }));
           this.queue = update.catch(() => undefined);
           await update;
           return { status: 'pending', hash: input.hash, error: null };
@@ -852,7 +902,7 @@ export class ReplacementEnvironment {
       try {
         if (!retained) throw new Error(`No retained ${input.target} channel artifact is available`);
         if (input.target === 'machine' && process.env.GITSPACE_HOST_PID === String(process.pid)) {
-          await requestMachineUpdate({ version: 1, path: retained.path, hash: retained.hash, releaseSha: null }, this.hostUrl, this.options.controlToken);
+          await this.updateMachine({ version: 1, path: retained.path, hash: retained.hash, releaseSha: null });
           return { status: 'pending', hash: retained.hash, error: null };
         }
         await this.replace({
@@ -887,6 +937,7 @@ export class ReplacementEnvironment {
   }
 
   async close(): Promise<void> {
+    this.machine.abandonStarts();
     await this.frontend.close();
     await this.queue;
     await this.machine.close();

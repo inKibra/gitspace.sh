@@ -11,11 +11,12 @@ import type { ComponentProps, ComponentType, ReactNode } from 'react';
 import { isTaggedError } from 'result-rpc';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
+import { refusalMessage } from '../rpc-refusal.js';
 
 /** A refusal's own words: the server's message when it gave one, else what failed. */
 export function refusalOf(error: unknown, operation: string): string {
   if (isTaggedError(error) && error.data !== null && typeof error.data === 'object' && 'message' in error.data && typeof error.data.message === 'string' && error.data.message.trim()) return error.data.message;
-  return rpcErrorMessage(error, operation);
+  return refusalMessage(error) ?? rpcErrorMessage(error, operation);
 }
 
 export function Section({ title, description, scope, readOnly, actions, children }: { title: ReactNode; description?: ReactNode; scope?: 'Team' | 'Project'; readOnly?: string | null; actions?: ReactNode; children: ReactNode }) {

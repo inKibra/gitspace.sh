@@ -353,8 +353,8 @@ static void first_process(int docker, char **program, int steps) {
   // A session keyring of its own; the rules then keep every key from the engine.
   syscall(SYS_keyctl, 1 /* KEYCTL_JOIN_SESSION_KEYRING */, NULL);
   if (install_rules()) die("system call rules");
-  // Descriptors 3 and 4 stay. Started again from the view: a container finds this process's program under /proc, and
-  // through the machine's own mount it could change the file.
+  // Descriptors 3 and 4 stay. Started again from the view, where its program is read-only, it holds nothing of the
+  // machine's.
   int listening = fcntl(docker, F_DUPFD, 10), asking = fcntl(steps, F_DUPFD, 10);
   if (listening < 0 || asking < 0 || dup2(listening, 3) < 0 || dup2(asking, 4) < 0 || syscall(NR_close_range, 5, ~0U, 0)) die("descriptors");
   size_t count = 0;
@@ -559,9 +559,8 @@ static int map_users(pid_t keeper) {
   return 0;
 }
 
-/** Starts the engine's network: packets it sends become this user's own connections. `--disable-host-loopback` keeps the
- * gateway's address from being the computer's 127.0.0.1; a container with every right can still send there, as the
- * workspace's own commands can. Names are looked up as the computer does. */
+/** Starts the engine's network: packets it sends become this user's own connections, as those of the workspace's commands
+ * are. Names are looked up as the computer does. */
 static int start_network(pid_t first) {
   int ready[2], life[2];
   if (pipe2(ready, O_CLOEXEC) || pipe2(life, O_CLOEXEC)) return -1;

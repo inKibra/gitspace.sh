@@ -295,7 +295,7 @@ const TRIED = 'gitspace machine allow-docker';
 /** Starts an engine as a project gets it, asks it for its version and removes it. What went wrong, or null.
  * `launchers`: the folder the machine keeps its launcher in. */
 export async function tryContainerEngine(environmentRoot: string, launchers: string): Promise<string | null> {
-  const sandbox = new CommandSandbox({ environmentRoot, launchers, workspaceOf: () => null, temporaryFolder: async () => environmentRoot, shared: [], measured: await measureCommandSandbox(launchers), setting: 'on' });
+  const sandbox = new CommandSandbox({ environmentRoot, launchers, workspaceOf: () => null, checkoutRoots: () => [], temporaryFolder: async () => environmentRoot, shared: [], measured: await measureCommandSandbox(launchers), setting: 'on' });
   const engines = new ContainerEngines({ environmentRoot, sandbox: () => sandbox, checkouts: () => [] });
   await engines.look();
   const given = engines.of(TRIED);

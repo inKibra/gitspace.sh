@@ -8,6 +8,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type Mouse
 import type { z } from 'zod';
 import { useComposerStaging } from '../chat/staging.js';
 import { LightboxComments } from '../comments/LightboxComments.js';
+import { useMachineRefusals } from '../machine-refusals.js';
 import { useMediaPin, useResourceFile } from '../resource-files.js';
 import { ServiceShareControls } from '../ServiceShareControls.js';
 
@@ -211,6 +212,9 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
   const url = record ? resolveServiceUrl(record.service, port, path) : null;
   const heading = title ?? `${serviceName}${path ? ` · ${path}` : ''}`;
   const frameHeight = height ?? 400;
+  const refusals = useMachineRefusals();
+  const machines = record && bridge?.spaceId ? refusals(bridge.spaceId) : null;
+  const refusal = !record || !machines ? null : running ? machines.letGo(record.machineId) : machines.start(record.machineId);
 
   const renderBody = (fullScreen: boolean) => (
     <div className="relative w-full overflow-hidden bg-background" style={{ height: fullScreen ? '100%' : frameHeight }}>
@@ -242,7 +246,7 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
             </span>
           </div>
           {record && !running ? (
-            <Button size="default" variant="primary" type="button" disabled={!record.available || starting} onClick={() => void runAction('start')}>
+            <Button size="default" variant="primary" type="button" disabled={!record.available || starting || refusal !== null} onClick={() => void runAction('start')}>
               {starting ? <RefreshCcw01 width={15} height={15} className="animate-spin" /> : <Play width={15} height={15} />}
               {starting ? `Starting ${serviceName}…` : `Start ${serviceName}`}
             </Button>
@@ -273,9 +277,9 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
           ) : null}
           {record ? (
             running ? (
-              <Button size="compact" variant="ghost" type="button" disabled={busy} onClick={() => void runAction('stop')}>Stop</Button>
+              <Button size="compact" variant="ghost" type="button" disabled={busy || refusal !== null} onClick={() => void runAction('stop')}>Stop</Button>
             ) : (
-              <Button size="compact" variant="primary" type="button" disabled={!record.available || starting} onClick={() => void runAction('start')}>
+              <Button size="compact" variant="primary" type="button" disabled={!record.available || starting || refusal !== null} onClick={() => void runAction('start')}>
                 {starting ? <RefreshCcw01 width={13} height={13} className="animate-spin" /> : <Play width={13} height={13} />}
                 {starting ? 'Starting…' : 'Start service'}
               </Button>
@@ -286,6 +290,7 @@ export function ServiceFrameView({ service: serviceName, port, path, title, capt
           </Button>
         </figcaption>
         {renderBody(false)}
+        {refusal === null ? null : <p className="border-t border-border px-3.5 py-1.5 text-caption text-muted-foreground">{refusal}</p>}
         {caption ? <div className="border-t border-border bg-surface-2/50 px-3.5 py-1.5 text-caption text-muted-foreground">{caption}</div> : null}
       </figure>
 

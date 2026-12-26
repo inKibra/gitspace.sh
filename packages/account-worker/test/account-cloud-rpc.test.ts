@@ -39,7 +39,9 @@ import { SpaceContextDO } from '../src/space-context.js';
 import { CredentialVaultDO } from '../src/application.js';
 import { UserProjectIndexDO } from '../src/project-authority.js';
 import { AccountAuditDO } from '../src/audit-log.js';
+import { FleetCatalogDO } from '../src/fleet-catalog.js';
 import { actAs } from './principals.js';
+import { listComputers } from './machines.js';
 import { delegatedClient } from './fixtures/delegated-client.js';
 import { readCloudWorkspaceBase } from '../src/cloud-stack-status.js';
 import { createAccountWorkspaceRuntime } from '../src/account-runtime-host.js';
@@ -1202,6 +1204,62 @@ describe('account routing of machine work', () => {
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-b']);
   });
 
+  it('records what a person asks a team machine to do before the machine hears of it, until it is done; an own computer needs no record', async () => {
+    const { fixture, catalog, held } = await fleet();
+    // A stub per read: the machine's handler runs in the request that reached it.
+    const tasks = async (id: string) => (await env.FLEET_CATALOG.getByName(fixture.userId).machineAdmission(id))?.tasks;
+    const seen: unknown[] = [];
+    let reply: Record<string, unknown> = {};
+    // As a machine answers: the RPC's own wire format, which the cloud reads and passes on.
+    network.use(...['machine-b', 'machine-c'].map((id) => http.post(`https://${id}.test/rpc`, async () => {
+      seen.push(await tasks(id));
+      return new HttpResponse(stringify(reply), { headers: { 'content-type': 'application/result-rpc+devalue; sv=1' } });
+    })));
+    const answers = (value: unknown) => { reply = { v: 1, contractVersion: 'fixture', status: 'ok', value }; };
+    const ask = async (path: string, input: Record<string, unknown>, machineId = 'machine-b') => { await (await SELF.fetch(fixture.request(single(path, { machineId, ...input })))).text(); return seen.pop(); };
+    const { projectId, spaceId } = held;
+    const launch = { source: { kind: 'workspace', workspaceId: spaceId }, targets: ['worker'] };
+
+    answers({ launchId: 'launch-1' });
+    expect(await ask('deployment.launch', launch)).toMatchObject([{ kind: 'launch', projectId: null }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([{ kind: 'launch', projectId: null, ref: 'launch-1' }]));
+    // The same answer confirms the launch's row in the audit log.
+    await vi.waitFor(async () => expect(await runInDurableObject(env.AUDIT_LOG.getByName(fixture.userId), (_instance, state) => state.storage.sql.exec("SELECT outcome FROM audit WHERE action='deployment.launch'").toArray())).toEqual([{ outcome: 'done' }]));
+    await catalog.endMachineTask('machine-b', { kind: 'launch', projectId: null, ref: 'launch-1' });
+
+    const copy = { kind: 'copy', projectId, ref: 'copy-1' };
+    answers({ operationId: 'copy-1', projectId, state: 'running' });
+    expect(await ask('project.seed', { projectId })).toMatchObject([{ kind: 'copy', projectId }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([copy]));
+    // Read while it runs, it stands; read when it is over, it ends.
+    expect(await ask('project.seedOperation', { projectId, operationId: 'copy-1' })).toEqual([copy]);
+    answers({ operationId: 'copy-1', projectId, state: 'succeeded' });
+    expect(await ask('project.seedOperation', { projectId, operationId: 'copy-1' })).toEqual([copy]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+
+    // Reading an origin is over with its answer, and a request the machine refused never starts.
+    answers({ branches: [] });
+    expect(await ask('project.remote.branches', { projectId })).toMatchObject([{ kind: 'origin', projectId }]);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+    reply = { v: 1, contractVersion: 'fixture', status: 'error', error: { code: 'LAUNCH_BUSY', message: 'Another launch is running' } };
+    expect(await ask('deployment.launch', launch)).toHaveLength(1);
+    await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([]));
+
+    await catalog.setMachineOwner('machine-c', fixture.userId);
+    answers({ launchId: 'launch-2' });
+    expect(await ask('deployment.launch', launch, 'machine-c')).toEqual([]);
+    expect(await tasks('machine-c')).toEqual([]);
+  });
+
+  it('asks a person to wait while the fleet catalog cannot record what they ask a team machine, which never hears of it', async () => {
+    const { fixture, held, reached } = await fleet();
+    vi.spyOn(FleetCatalogDO.prototype, 'beginMachineTask').mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "beginMachineTask".'); });
+    const response = await SELF.fetch(fixture.request(single('deployment.launch', { machineId: 'machine-b', source: { kind: 'workspace', workspaceId: held.spaceId }, targets: ['worker'] })));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: 'RELEASE_UPDATING', message: 'GitSpace is finishing an update. Try again in a minute.' } });
+    expect(reached).toEqual([]);
+  });
+
   it('rejects mixed cloud and explicit machine work before either authority acts', async () => {
     const { fixture, held, reached } = await fleet();
     const response = await SELF.fetch(fixture.request({ v: 1, batch: [
@@ -2203,6 +2261,10 @@ describe('the account policy by account role', () => {
       expect(await call(member, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).toEqual(forbidden);
       expect(await call(member, 'machine.updateCommandSandbox', { machineId: own, commandSandbox: 'off' })).toEqual(forbidden);
       expect(parse((await call(admin, 'machine.updateCommandSandbox', { machineId: team, commandSandbox: 'off' })).text)).toMatchObject({ status: 'ok', value: { id: team, commandSandbox: 'off' } });
+      // So do they end at once what a machine started before its sandbox applied: the machine reads when from its record.
+      expect(await call(member, 'machine.endEarlierPrograms', { machineId: own })).toEqual(forbidden);
+      expect(parse((await call(admin, 'machine.endEarlierPrograms', { machineId: team })).text)).toMatchObject({ status: 'ok', value: { id: team, commandSandbox: 'off', endEarlierAt: expect.any(String) } });
+      expect((await catalog.getMachine(team))?.endEarlierAt).toEqual(expect.any(String));
       // A shell acts for its person with the workspace's rights: opening, typing into or stopping a terminal on a team machine, or
       // someone else's, is Owners' and Admins'; on their own machine only the workspace's handle decides.
       const terminal = (machineId: string) => ({ spaceId: `space-${crypto.randomUUID()}`, machineId });
@@ -2836,6 +2898,25 @@ describe('team management', () => {
     expect(PeopleSchema.parse(await value(owner, 'people.list'))).toContainEqual(expect.objectContaining({ principalId: member.principalId, status: 'removed' }));
     expect((await call(admin, 'people.remove', { principalId: member.principalId })).text).toContain('No such person is on this team');
     expect(await audit()).toEqual([['person.remove', admin.principalId, member.principalId]]);
+  });
+
+  it('a change of team role, project role or what a role allows ends the shares it no longer allows, with the team’s roles as they are after it', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin'), member = await person('member');
+    await value(owner, 'projects.members.add', { projectId, principalId: member.principalId, roleId: 'lead' });
+    const ended: string[][] = [];
+    vi.spyOn(UserProjectIndexDO.prototype, 'endLostShares').mockImplementation(async (people) => { ended.push(people.filter(({ principalId }) => [admin.principalId, member.principalId].includes(principalId)).map(({ accountRole }) => accountRole).sort()); });
+    const doubted = vi.spyOn(UserProjectIndexDO.prototype, 'doubtShares');
+    await value(owner, 'people.setAccountRole', { principalId: admin.principalId, accountRole: 'member' });
+    expect(doubted).toHaveBeenLastCalledWith(admin.principalId);
+    await value(owner, 'projects.members.setRole', { projectId, principalId: member.principalId, roleId: 'viewer' });
+    expect(doubted).toHaveBeenLastCalledWith(member.principalId);
+    await value(owner, 'projectRoles.update', { roleId: 'engineer', name: 'Engineer', description: 'Builds', allowed: ['phase.code'] });
+    expect(doubted).toHaveBeenLastCalledWith(null);
+    expect(ended).toEqual([['member', 'member'], ['member', 'member'], ['member', 'member']]);
+    await value(member, 'people.list');
+    expect(ended).toHaveLength(4);
   });
 
   it('lets a Lead manage members below Admin, an Admin only once joined, and lists Owners as the project\'s Leads', async () => {
@@ -4170,5 +4251,117 @@ describe('driving needs the handle', () => {
     const run = automationValue(await automations.runNow({ projectId, automationId: created.id, requestedBy: 'Brad' }));
     expect(run).toMatchObject({ state: 'running', workspaceId: spaceId });
     await vi.waitFor(() => expect(submitted).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: spaceId, requestId: `automation:${run.id}` })));
+  });
+
+  describe('what machines do in a workspace', () => {
+    const METHODS = ['runtimeCacheAttachmentRequest', 'runtimeAttachmentDetachRequest', 'runtimeServices', 'runtimeSync'] as const;
+    const reachMachines = () => { for (const method of METHODS) vi.spyOn(SpaceAuthorityDO.prototype, method).mockImplementation(() => Promise.reject(new Error('reached the workspace'))); };
+    const target = (machineId: string) => ({ machineId, attachmentId: 'checkout-1', generation: 1 });
+    const service = (projectId: string, workspaceId: string, op: string, machineId = 'studio'): [path: string, input: unknown] =>
+      ['runtime.services', { projectId, workspaceId, command: op === 'list' ? { op } : { op, ...target(machineId), ...(op.endsWith('All') ? {} : { name: 'web', source: 'declared' }) } }];
+    const sync = (projectId: string, workspaceId: string, args: unknown): [path: string, input: unknown] => ['runtime.sync', { projectId, workspaceId, requestId: 'sync-1', args }];
+    const attach = (projectId: string, workspaceId: string, machineId = 'studio'): [path: string, input: unknown] => ['runtime.attachment.cache.request', { projectId, workspaceId, machineId }];
+    const detach = (projectId: string, workspaceId: string, machineId = 'studio'): [path: string, input: unknown] => ['runtime.attachment.detach', { projectId, workspaceId, ...target(machineId) }];
+    const changes = (projectId: string, workspaceId: string) => [
+      attach(projectId, workspaceId), detach(projectId, workspaceId), ...['start', 'stop', 'restart', 'startAll', 'stopAll'].map((op) => service(projectId, workspaceId, op)),
+      sync(projectId, workspaceId, { method: 'resolve', path: 'menu.md', keep: 'cloud' }),
+    ];
+    const reads = (projectId: string, workspaceId: string) => [
+      service(projectId, workspaceId, 'list'), service(projectId, workspaceId, 'logs'), sync(projectId, workspaceId, { method: 'diff', on: 'studio' }), sync(projectId, workspaceId, { method: 'now', on: 'studio' }),
+    ];
+    /** Whether each call reached the workspace, or its refusal. */
+    const answers = async (caller: Fixture, calls: ReadonlyArray<readonly [path: string, input: unknown]>) => new Set(await Promise.all(calls.map(async (each) => {
+      const { text } = await call(caller, ...each);
+      return text.includes('reached the workspace') ? 'reached' : z.object({ error: z.object({ message: z.string() }) }).safeParse(text.startsWith('{') ? JSON.parse(text) : null).data?.error.message ?? text;
+    })));
+
+    it('changing it is its holder’s, an Owner included, through the web app or an MCP client; reading it is every member’s', async () => {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      const [mina, theo, viewer] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'engineer'), member(projectId, 'viewer')]);
+      const [minaClient, theoClient] = await Promise.all([clientOf(mina), clientOf(theo)]);
+      reachMachines();
+      const maya = { ...owner, principalId: owner.userId };
+      for (const caller of [maya, mina]) expect(await answers(caller, changes(projectId, spaceId))).toEqual(new Set(['Review is free: claim it first']));
+      expect(parse((await call(mina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+      for (const caller of [mina, minaClient]) expect(await answers(caller, changes(projectId, spaceId))).toEqual(new Set(['reached']));
+      for (const caller of [maya, theo, theoClient]) expect(await answers(caller, changes(projectId, spaceId))).toEqual(new Set([`${mina.principalId} holds Review: ask for the handle`]));
+      expect(await answers(viewer, changes(projectId, spaceId))).toEqual(new Set([expect.stringContaining('(Viewer) can\'t claim workspaces')]));
+      for (const caller of [maya, mina, theo, viewer]) expect(await answers(caller, reads(projectId, spaceId))).toEqual(new Set(['reached']));
+    });
+
+    it('a team of one changes it without a handle', async () => {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      reachMachines();
+      for (const workspaceId of [spaceId, projectId]) expect(await answers({ ...owner, principalId: owner.userId }, changes(projectId, workspaceId))).toEqual(new Set(['reached']));
+    });
+
+    it('the project’s own space, while nobody holds it, is for whoever edits the project’s settings: how a project is first imported', async () => {
+      const owner = await account(capabilities);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      const [lead, engineer] = await Promise.all([member(projectId, 'lead'), member(projectId, 'engineer')]);
+      reachMachines();
+      for (const caller of [{ ...owner, principalId: owner.userId }, lead]) expect(await answers(caller, changes(projectId, projectId))).toEqual(new Set(['reached']));
+      expect(await answers(engineer, changes(projectId, projectId))).toEqual(new Set(['Project is free: claim it first']));
+      expect(parse((await call(engineer, 'workspace.handle.claim', { workspaceId: projectId })).text)).toMatchObject({ status: 'ok' });
+      expect(await answers(engineer, changes(projectId, projectId))).toEqual(new Set(['reached']));
+      expect(await answers(lead, changes(projectId, projectId))).toEqual(new Set([`${engineer.principalId} holds Project: ask for the handle`]));
+    });
+
+    it('whoever owns a computer takes it out of a workspace and stops its services there, whoever holds it; starting them there stays the holder’s', async () => {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      const [mina, theo] = await Promise.all([member(projectId, 'engineer'), member(projectId, 'engineer')]);
+      const laptop = `mina-laptop-${crypto.randomUUID()}`;
+      await listComputers([laptop], mina.principalId);
+      expect(parse((await call(theo, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+      reachMachines();
+      const lettingGo = [detach(projectId, spaceId, laptop), service(projectId, spaceId, 'stop', laptop), service(projectId, spaceId, 'stopAll', laptop)];
+      expect(await answers(mina, lettingGo)).toEqual(new Set(['reached']));
+      const held = new Set([`${theo.principalId} holds Review: ask for the handle`]);
+      expect(await answers(mina, [detach(projectId, spaceId), attach(projectId, spaceId, laptop), service(projectId, spaceId, 'start', laptop), service(projectId, spaceId, 'restart', laptop)])).toEqual(held);
+      expect(await answers(theo, lettingGo)).toEqual(new Set(['reached']));
+    });
+
+    it('someone’s own computer copies a project in for its owner, and for others only once it is attached to the project’s own space', async () => {
+      const owner = await account(capabilities);
+      const { projectId } = await inspectorWorkspace(owner.userId);
+      const [mina, theo] = await Promise.all([member(projectId, 'lead'), member(projectId, 'lead')]);
+      const laptop = `mina-laptop-${crypto.randomUUID()}`;
+      await listComputers([laptop], mina.principalId);
+      const attached = vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAttachmentRecords').mockResolvedValue([]);
+      // The fixture's laptop has no address to be reached at: a call that is let through stops there.
+      const copy = (caller: Fixture) => call(caller, 'project.seed', { projectId, machineId: laptop }).then(({ text }) => text, (error: unknown) => String(error));
+      const refused = `${laptop} is someone’s own computer, which copies a project in only when its owner asks`;
+      expect(await copy(theo)).toContain(refused);
+      expect(await copy({ ...owner, principalId: owner.userId })).toContain(refused);
+      expect(await copy(mina)).toContain('Invalid URL');
+      attached.mockResolvedValue([RuntimeAttachmentSchema.parse({ projectId, workspaceId: projectId, attachmentId: 'checkout-1', machineId: laptop, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [], updatedAt: new Date().toISOString() })]);
+      expect(await copy(theo)).toContain('Invalid URL');
+    });
+
+    it('writes who attached, detached or started what on which machine, and nothing for reading', async () => {
+      const owner = await account(capabilities);
+      const { projectId, spaceId } = await inspectorWorkspace(owner.userId);
+      const mina = await member(projectId, 'engineer');
+      const studio = `studio-${crypto.randomUUID()}`;
+      await listComputers([studio]);
+      expect(parse((await call(mina, 'workspace.handle.claim', { workspaceId: spaceId })).text)).toMatchObject({ status: 'ok' });
+      const checkout = RuntimeAttachmentSchema.parse({ projectId, workspaceId: spaceId, attachmentId: 'checkout-1', machineId: studio, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [], updatedAt: new Date().toISOString() });
+      vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeCacheAttachmentRequest').mockResolvedValue({ attachment: checkout });
+      vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAttachmentDetachRequest').mockResolvedValue({ attachment: checkout });
+      vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeServices').mockResolvedValue({ op: 'list', machines: [] });
+      const from = new Date(Date.now() - 1_000).toISOString();
+      for (const each of [attach(projectId, spaceId, studio), service(projectId, spaceId, 'start', studio), service(projectId, spaceId, 'logs', studio), service(projectId, spaceId, 'list'), detach(projectId, spaceId, studio)]) await call(mina, ...each);
+      await vi.waitFor(async () => {
+        const { rows } = await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 });
+        expect(rows.filter((row) => row.workspaceId === spaceId && row.action.startsWith('runtime.')).map((row) => [row.action, row.actor, row.detail]).reverse()).toEqual([
+          ['runtime.attachment.cache.request', mina.principalId, { machine: studio, workspace: 'Review' }],
+          ['runtime.services', mina.principalId, { op: 'start', service: 'web', machine: studio, workspace: 'Review' }],
+          ['runtime.attachment.detach', mina.principalId, { machine: studio, workspace: 'Review' }],
+        ]);
+      });
+    });
   });
 });

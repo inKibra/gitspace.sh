@@ -64,7 +64,7 @@ test('a user’s ids are the first range large enough, by name or number, and a 
 test.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)('a machine says whether projects get a Docker: only in the whole sandbox, and once it is set up', async () => {
   const environmentRoot = await folder();
   const whole = { namespaces: true, landlock: 7, sockets: true, seatbelt: false }, partial = { ...whole, namespaces: false };
-  const options = { environmentRoot, workspaceOf: () => null, temporaryFolder: async () => environmentRoot, shared: [] };
+  const options = { environmentRoot, workspaceOf: () => null, checkoutRoots: () => [], temporaryFolder: async () => environmentRoot, shared: [] };
   let measured: typeof whole & { restricted?: boolean } = whole, setting: 'on' | 'off' = 'on', packages: string[] = ['uidmap'];
   let installed: InstalledContainerPrograms | null = null;
   const ids = { start: 100_000, count: 65_536 };

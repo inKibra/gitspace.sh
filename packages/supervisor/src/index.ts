@@ -1,7 +1,8 @@
 export { daemonClientForProject, gitSpaceClientFor, closeDaemonClients, hasLiveBroker, stopProjectBrokers, DaemonBrokerClient } from './client.js';
 export { ContainedFiles, ContainedPathError, type ContainedContent } from './contained-files.js';
 export type { ContainedWatcher } from './inotify.js';
-export { CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, commandSandbox, configureCommandSandbox, confinedCommand, gitScratchRoot, measureCommandSandbox, sandboxLevel, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
+export { BoundaryStrengthSchema, CommandSandbox, CommandSandboxRefusal, SandboxMeasurementSchema, commandSandbox, configureCommandSandbox, confinedCommand, gitScratchRoot, isBehind, measureCommandSandbox, sandboxLevel, type BoundaryStrength, type CommandSandboxOptions, type SandboxGrant, type SandboxLevel, type SandboxMeasurement, type SandboxSetting, type SandboxWorkspace } from './command-sandbox.js';
+export { brokersBehind, endBroker, endPrograms, noteEnded, programsLeft, whyEnded, type BrokerBehind, type ProgramLeft } from './earlier.js';
 export { checkoutGit, checkoutProgram, gitCommandName, gitOutput, GitScratch, hardenedGitEnvironment, inheritedCommandEnvironment, ownGit, withGitConfig, type GitInput, type GitOptions, type GitProcess } from './git.js';
 export { launcherProfile } from './launcher-profile.js';
 export { getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';
@@ -10,5 +11,5 @@ export { ProcessSupervisor } from './supervisor.js';
 export { DAEMON_BROKER_WORKER_ARG, TERMINAL_OUTPUT_WORKER_ARG, ProcessIdentitySchema, DaemonSpecSchema, DaemonStartSpecSchema, DaemonSnapshotSchema, DaemonStateSchema, DaemonRequestSchema, DaemonResponseSchema, SupervisorRequestError } from './protocol.js';
 export type { DaemonSpec, DaemonStartSpec, DaemonSnapshot, DaemonState, DaemonRequest, DaemonResponse } from './protocol.js';
 export { TerminalProjection, startTerminalOutputWorker } from './terminal-output.js';
-export { executeMcpNetwork, executeMcpStdio, type McpNetworkOperation, type McpStdioOperation, type McpStdioResult } from './mcp-stdio.js';
+export { executeMcpNetwork, executeMcpStdio, mcpServersBehind, type McpNetworkOperation, type McpStdioOperation, type McpStdioResult } from './mcp-stdio.js';
 export { checkCommandSandbox, describeSandboxCheck, type SandboxCheck } from './sandbox-check.js';

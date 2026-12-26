@@ -22,7 +22,8 @@ const quoted = (path: string) => `"${path.replaceAll('\\', '\\\\').replaceAll('"
 const subpath = (path: string) => `(subpath ${quoted(path)})`;
 
 export function seatbeltProfile(grants: readonly SandboxGrant[], options: { listen?: string; home: string }): string {
-  const read = grants.filter(grant => grant.kind === 'read').map(grant => grant.path);
+  const lend = grants.filter(grant => grant.kind === 'lend').map(grant => grant.path);
+  const read = [...grants.filter(grant => grant.kind === 'read').map(grant => grant.path), ...lend];
   const write = grants.filter(grant => grant.kind === 'write').map(grant => grant.path);
   const pin = grants.filter(grant => grant.kind === 'pin').map(grant => grant.path);
   const reach = [...read, ...write];
@@ -61,7 +62,7 @@ ${write.map(path => `  ${subpath(path)}`).join('\n')})
 (allow network-inbound (local ip))
 (allow network-bind (local ip))
 (allow network-outbound (literal "/private/var/run/mDNSResponder")
-${reach.map(path => `  ${subpath(path)}`).join('\n')})
+${[...lend, ...write].map(path => `  ${subpath(path)}`).join('\n')})
 (allow network-bind network-inbound
 ${write.map(path => `  ${subpath(path)}`).join('\n')})
 (deny file-read* file-write* (subpath ${quoted(`${options.home}/Library/Keychains`)}) (subpath "/Library/Keychains/System.keychain"))

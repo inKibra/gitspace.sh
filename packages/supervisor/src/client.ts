@@ -7,12 +7,13 @@ import { getDaemonRuntimeDir, processIdentity, sameProcess, signalIdentity, supe
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
+import { BoundaryStrengthSchema, CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
 
 /** A broker's record in its runtime directory, written by whoever starts it. `gitspace`: it runs GitSpace's own work,
- * outside any boundary. `boundary`: the digest of the one it runs inside, and `launcher`, the process that holds it. */
+ * outside any boundary. `boundary`: the digest of the one it runs inside, `strength` how much that keeps in, and
+ * `launcher` the process that holds it. */
 export const BROKER_RECORD = 'broker.json';
-export const BrokerRecordSchema = z.object({ project: z.string(), gitspace: z.boolean().optional(), boundary: z.string().optional(), launcher: ProcessIdentitySchema.nullable().optional() });
+export const BrokerRecordSchema = z.object({ project: z.string(), gitspace: z.boolean().optional(), boundary: z.string().optional(), strength: BoundaryStrengthSchema.optional(), launcher: ProcessIdentitySchema.nullable().optional() });
 export type BrokerRecord = z.infer<typeof BrokerRecordSchema>;
 export const readBrokerRecord = (directory: string): Promise<BrokerRecord | null> =>
   readFile(join(directory, BROKER_RECORD), 'utf8').then(text => BrokerRecordSchema.parse(JSON.parse(text))).catch(() => null);
@@ -44,8 +45,8 @@ const brokerGone = (error: unknown) => error instanceof Error && 'code' in error
 const brokerReset = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ECONNRESET' || error.code === 'EPIPE');
 /** Requests to the broker whose runtime directory is `runtimeDir` (`getDaemonRuntimeDir(project)`). With `reacquire`,
  * a request that reached no broker, or one that was ending, is sent once more through a newly started broker.
- * `earlier`: brokers of the same project started before its boundary changed (an update, the machine's setting, another
- * repository). What still runs there carries on and answers by name; nothing new starts there. */
+ * `earlier`: brokers of the same project started before its boundary changed. What still runs there answers by name, and
+ * nothing new starts there. One in less of a boundary than now is ended soon (`brokersBehind`); another carries on. */
 export class DaemonBrokerClient {
   constructor(readonly runtimeDir: string, private readonly reacquire?: () => Promise<DaemonBrokerClient>, private earlier: DaemonBrokerClient[] = [], private readonly confined = false) {}
   private token?: string;
@@ -242,7 +243,7 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
     const child = spawn(program, args, { cwd: state, detached: true, stdio: ['ignore', 'ignore', output.fd], env });
     const launcher = child.pid === undefined ? null : await processIdentity(child.pid);
     // One that lost the lock to another leaves the other's record.
-    if (child.exitCode === null) await writeFile(join(runtimeDir, BROKER_RECORD), JSON.stringify({ project, boundary, launcher } satisfies BrokerRecord), { mode: 0o600 });
+    if (child.exitCode === null) await writeFile(join(runtimeDir, BROKER_RECORD), JSON.stringify({ project, boundary, strength: sandbox.strength ?? undefined, launcher } satisfies BrokerRecord), { mode: 0o600 });
     return { child, refusal: async () => (await readFile(log, 'utf8')).trim() || 'GitSpace could not apply this workspace’s sandbox, so the command did not run.' };
   } finally { await output.close(); }
 }

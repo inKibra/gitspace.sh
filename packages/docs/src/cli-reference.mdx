@@ -21,9 +21,10 @@ Cloud-only use does not require this client.
 | `gitspace machine stop` | Ask the local runtime to stop. It does not force-kill a process that takes too long. |
 | `gitspace machine check-sandbox` | Try to leave a workspace's command sandbox on this computer and print what held. It works in folders of its own and removes them. |
 | `gitspace machine allow-full-sandbox [--print]` | On Ubuntu: let GitSpace apply the [whole command sandbox](/security/remote-access#the-whole-sandbox-on-ubuntu). Run it once, as someone who may use `sudo`. `--print` only shows the AppArmor profile. |
+| `gitspace machine allow-docker [--print]` | On Linux: set the computer up so that [each project gets a Docker of its own](/security/remote-access#docker-for-each-project). Run it once, as the user GitSpace runs as; it asks for `sudo` where the system needs an administrator. `--print` only shows what an administrator would run. |
 | `gitspace machine status` | Show the machine name, the local process, the running and desired machine releases (and a failed update's reason), separate relay-service and machine-tunnel probes, the team's URL, and log path. |
 | `gitspace machine remove` | Stop and revoke this computer, retaining its local workspace files and runtime installation. |
-| `gitspace machine recover --source <path> --workspace <id> [--targets worker,machine,frontend]` | Build and activate the selected releases from a ready GitSpace source checkout held by this machine. For recovering a host that can't take a release the normal way. |
+| `gitspace machine recover --source <path> --workspace <id> [--targets worker,machine,frontend]` | Build and activate the selected releases from a ready GitSpace source checkout held by this machine. For recovering a host that can't take a release the normal way. Run it on an Owner's own computer; a team machine launches only what someone asked it to launch from GitSpace. |
 
 Generate the pairing token in **Settings › Machines › Add a computer**. It expires after ten minutes. Confirm the machine name and signing key in that browser before approving it.
 
@@ -31,7 +32,7 @@ Local identity and runtime state live under `~/.config/gitspace/`. The daemon lo
 
 ### MCP servers on this computer
 
-A plugin's MCP server can be pinned to one of your machines. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your team's GitSpace.
+A plugin's MCP server can be pinned to a machine: Owners and Admins pin the team's to a team machine, and anyone can pin one of their own to their own computer. It runs in a sandbox and folder of its own for each project it is turned on in, and sees no project's files. Values it takes from that computer, such as a local token, stay on the computer in `~/.gitspace/mcp` and are never sent to your team's GitSpace.
 
 | Command | Purpose |
 | --- | --- |

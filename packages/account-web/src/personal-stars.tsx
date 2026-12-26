@@ -47,18 +47,43 @@ export function PersonalStarsProvider({ children }: { children: ReactNode }) {
   const orderRef = useRef(order);
   orderRef.current = order;
 
+  /** Counts changes of the list, so a read asked for before the last one does not undo it. */
+  const changes = useRef(0);
+  const keep = useCallback((ids: readonly string[]) => {
+    changes.current += 1;
+    setOrder([...ids]);
+    writeCachedStars(ids);
+  }, []);
+
+  // Another window of this browser changes the stored copy; one of another browser is read when this window is used again.
   useEffect(() => {
     let active = true;
-    const listRpc = rpcClient.people?.stars;
-    if (!listRpc) return;
-    void listRpc({}).then((result) => {
-      if (!active || result.status !== 'ok') return;
-      const next = [...result.value.workspaceIds];
-      setOrder(next);
-      writeCachedStars(next);
-    }).catch(() => { /* keep cached stars on transient network failure */ });
-    return () => { active = false; };
-  }, []);
+    let reading = false;
+    const read = () => {
+      const listRpc = rpcClient.people?.stars;
+      if (!listRpc || reading || document.visibilityState === 'hidden') return;
+      reading = true;
+      const asked = changes.current;
+      void listRpc({}).then((result) => {
+        if (active && result.status === 'ok' && changes.current === asked) keep(result.value.workspaceIds);
+      }).catch(() => { /* keep cached stars on transient network failure */ }).finally(() => { reading = false; });
+    };
+    const stored = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY) return;
+      changes.current += 1;
+      setOrder(readCachedStars());
+    };
+    read();
+    window.addEventListener('storage', stored);
+    window.addEventListener('focus', read);
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', stored);
+      window.removeEventListener('focus', read);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [keep]);
 
   const toggleStar = useCallback((workspaceId: string) => {
     if (!workspaceId) return;
@@ -67,24 +92,11 @@ export function PersonalStarsProvider({ children }: { children: ReactNode }) {
     const optimistic = currentlyStarred
       ? previous.filter((id) => id !== workspaceId)
       : [workspaceId, ...previous.filter((id) => id !== workspaceId)];
-    setOrder(optimistic);
-    writeCachedStars(optimistic);
+    keep(optimistic);
     const setRpc = rpcClient.people?.setStar;
     if (!setRpc) return;
-    void setRpc({ workspaceId, starred: !currentlyStarred }).then((result) => {
-      if (result.status !== 'ok') {
-        setOrder(previous);
-        writeCachedStars(previous);
-        return;
-      }
-      const next = [...result.value.workspaceIds];
-      setOrder(next);
-      writeCachedStars(next);
-    }).catch(() => {
-      setOrder(previous);
-      writeCachedStars(previous);
-    });
-  }, []);
+    void setRpc({ workspaceId, starred: !currentlyStarred }).then((result) => keep(result.status === 'ok' ? result.value.workspaceIds : previous), () => keep(previous));
+  }, [keep]);
 
   const value = useMemo<PersonalStarsValue>(() => {
     const starredIds = new Set(order);

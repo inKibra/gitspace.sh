@@ -9,7 +9,7 @@ import { credentialProtocolBase64, signCredentialAuthorityGrant } from '@gitspac
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion, type ServiceCaller } from '@gitspace/protocol/service-access';
 import { executionHash, serviceIngressContent, type HostedIngressCredential, type LifecycleActor, type LifecycleMutation, type ServiceIngressRoute } from '@gitspace/protocol-environment';
 import { network } from './network.js';
-import { computer } from './machines.js';
+import { computer, giveWork } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import type { ProjectAuthorityDO } from '../src/project-authority.js';
 
@@ -238,6 +238,7 @@ describe('signed caller registration', () => {
   /** A workspace whose environment declares the routes, approved; `run` starts a provision run on a machine. */
   async function provisioning(authority: DurableObjectStub<ProjectAuthorityDO>, workspaceId: string) {
     await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: workspaceId, branch: workspaceId, phase: null, sourceKind: 'branch', sourceRef: workspaceId, sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await giveWork('desktop', projectId, workspaceId);
     const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${workspaceId}`);
     const mutate = async (input: LifecycleMutation, actor: LifecycleActor) => {
       const result = await space.mutateLifecycleState({ projectId, workspaceId }, input, actor);
@@ -297,6 +298,7 @@ describe('signed caller registration', () => {
       registrations: [{ hostname, service: 'api', port: 'http', credentials: [{ kind: 'bearer', secret: 'HOOK_TOKEN', sha256: 'a'.repeat(64) }] }],
     });
     await authority.putWorkspace({ id: 'ws-r', projectId: revisionProject, kind: 'worktree', name: 'ws-r', branch: 'ws-r', phase: null, sourceKind: 'branch', sourceRef: 'ws-r', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+    await giveWork('desktop', revisionProject, 'ws-r');
     const space = env.SPACE_AUTHORITY.getByName(`${env.ACCOUNT_ID}:ws-r`);
     const mutate = async (input: LifecycleMutation, actor: LifecycleActor) => {
       const result = await space.mutateLifecycleState({ projectId: revisionProject, workspaceId: 'ws-r' }, input, actor);

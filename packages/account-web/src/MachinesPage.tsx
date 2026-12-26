@@ -1,6 +1,6 @@
 import type { DeploymentStatusView, SpacePlacementView } from '@gitspace/protocol';
 import type { AccountDirectorySnapshot, FleetMachineDefinition } from '@gitspace/protocol/account-directory';
-import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, homeCopiesDetail, reportedCommandSandbox, reportedHomeCopies } from '@gitspace/protocol/deployment';
+import { commandSandboxDetail, commandSandboxLabel, commandSandboxWarns, homeCopiesDetail, reportedCommandSandbox, reportedHomeCopies, reportedOutside, type WorkspaceOutside } from '@gitspace/protocol/deployment';
 import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@gitspace/ui';
 import { Monitor01, Server01, Settings01 } from '@untitledui/icons';
 import { Fragment, useState, type ReactElement, type ReactNode } from 'react';
@@ -70,6 +70,8 @@ export interface MachinesPageProps {
   error: string | null;
   onOpenWorkspace(projectId: string, workspaceId: string | null): void;
   onConfigure(): void;
+  /** Has a machine end at once what it started before its sandbox applied; absent for a viewer who may not. */
+  onEndEarlier?(machineId: string): Promise<void>;
   /** The viewer's principal, and the names of the people whose machines the viewer sees (Owners and Admins see
    * everyone's): each card says whose its machine is. */
   viewerId: string | null;
@@ -99,9 +101,24 @@ function MachineWorkspaces({ machine, runs, onOpen }: { machine: string; runs: r
   </>;
 }
 
+/** What a machine still runs outside its sandbox, by workspace. One the viewer doesn't see is counted, not named. */
+function EarlierPrograms({ outside, runs, onEnd, label }: { outside: readonly WorkspaceOutside[]; runs: readonly MachineRun[]; onEnd: (() => Promise<void>) | null; label: string }) {
+  const [state, setState] = useState<'idle' | 'asking' | 'asked'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const end = async () => {
+    setState('asking');
+    try { await onEnd?.(); setState('asked'); setError(null); } catch (cause) { setState('idle'); setError(cause instanceof Error ? cause.message : String(cause)); }
+  };
+  return <div data-earlier-programs="" className="flex flex-col items-start gap-1">
+    {outside.length ? <span className="text-foreground">Still outside: {outside.map(({ workspaceId, programs }) => `${programs} ${programs === 1 ? 'program' : 'programs'} of ${runs.find((run) => (run.workspaceId ?? run.projectId) === workspaceId)?.name ?? 'another workspace'}`).join(', ')}</span> : null}
+    {onEnd ? <Button variant="secondary" size="compact" aria-label={`End them now on ${label}`} disabled={state !== 'idle'} loading={state === 'asking'} onClick={() => void end()}>{state === 'asked' ? 'Ending them' : 'End them now'}</Button> : null}
+    {error ? <span role="alert" className="text-destructive">{error}</span> : null}
+  </div>;
+}
+
 /** The account's machines as a live page: each machine's state, release, the workspaces placed on it and the MCP
  * servers pinned to it that the viewer sees. Configuring a machine happens in Settings → Machines. */
-export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, viewerId, people, decisions }: MachinesPageProps): ReactElement {
+export function MachinesPage({ machines, placements, workspaces, projects, servers, deployment, error, onOpenWorkspace, onConfigure, onEndEarlier, viewerId, people, decisions }: MachinesPageProps): ReactElement {
   const configure = <Button variant="secondary" leadingIcon={glyph(Settings01)} onClick={onConfigure}>Machines settings</Button>;
   const runs = (machineId: string) => {
     const items: MachineRun[] = [];
@@ -168,6 +185,7 @@ export function MachinesPage({ machines, placements, workspaces, projects, serve
                     {machine.error ? <span role="alert" className="text-destructive">{machine.error}</span> : null}
                     <span role={release.tone === 'warning' ? 'alert' : undefined} className={release.tone === 'warning' ? 'text-warning' : 'text-muted-foreground'}>{release.text}</span>
                     <span role={commandSandboxWarns(sandbox, shared) ? 'alert' : undefined} className={commandSandboxWarns(sandbox, shared) ? 'text-warning' : 'text-muted-foreground'}>Command sandbox: {commandSandboxLabel(sandbox, shared)}. {commandSandboxDetail(sandbox, shared)}{sandbox === 'restricted' ? <> <a className="underline" href="https://docs.gitspace.sh/security/remote-access#the-whole-sandbox-on-ubuntu" target="_blank" rel="noreferrer">What that does</a></> : null}</span>
+                    {sandbox === 'earlier' ? <EarlierPrograms outside={reportedOutside(features)} runs={placed} onEnd={onEndEarlier && isOnline ? () => onEndEarlier(machine.id) : null} label={machine.label} /> : null}
                     {copies ? <span data-home-copies={copies} className="text-muted-foreground">{homeCopiesDetail(copies)}{copies === 'full' ? <> <a className="underline" href="https://docs.gitspace.sh/environment#instant-copies" target="_blank" rel="noreferrer">How to set that up</a></> : null}</span> : null}
                     {telemetry ? <div data-machine-telemetry="" className="my-1.5 flex flex-col gap-2 rounded-lg bg-surface-2 p-2.5 shadow-[inset_0_0_0_1px_var(--border)]">
                       <div className="grid grid-cols-3 gap-2.5">

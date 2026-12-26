@@ -6,7 +6,7 @@ import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { describe, expect, it } from 'vitest';
 import { AccountGitLfsStore } from '../src/git-lfs-store.js';
 import { tenantStore } from '../src/tenant-store.js';
-import { listComputers } from './machines.js';
+import { giveWork, listComputers } from './machines.js';
 
 async function fixture() {
   const userId = env.ACCOUNT_ID;
@@ -18,6 +18,7 @@ async function fixture() {
   const projectId = crypto.randomUUID();
   const authority = env.PROJECT_AUTHORITY.getByName(`${userId}:${projectId}`);
   await authority.bootstrap({ id: projectId, name: 'LFS control', repositoryReference: 'https://origin.invalid/repo.git', baseBranch: 'main', createdBy: 'writer' });
+  await giveWork('writer', projectId);
   const request = (machineId: string, operation: 'lfs.pin' | 'lfs.release', payload: Record<string, unknown>) => SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId, machineId, operation, payload, signingPrivateKey })) });
   return { userId, signingPrivateKey, projectId, authority, request };
 }

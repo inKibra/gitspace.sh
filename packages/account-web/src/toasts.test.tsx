@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PaneContext } from './pane.js';
 import { TOAST_HIDE_MS, Toasts, useToasts, type Toast } from './toasts.js';
 
 let root: Root;
@@ -34,6 +35,25 @@ function shown(): string[] {
 }
 
 const standing = (name: string): Toast => ({ key: name, tone: 'warning', persistent: true, message: name });
+
+it('dismisses a failure only in the pane on screen: another pane’s same words wait for it, and a new failure shows', async () => {
+  const here = { search: '', root: { current: null } };
+  const hidden = { search: null, root: { current: null } };
+  const failure = (id: string): Toast => ({ key: `failure:${id}`, tone: 'error', persistent: true, message: 'HTTP 401' });
+  const panes = (onScreen: 'oven' | 'till', oven: string) => act(() => root.render(<Toasts>
+    <PaneContext.Provider value={onScreen === 'oven' ? here : hidden}><Report toasts={[failure(oven)]} /></PaneContext.Provider>
+    <PaneContext.Provider value={onScreen === 'till' ? here : hidden}><Report toasts={[failure('first')]} /></PaneContext.Provider>
+  </Toasts>));
+  await panes('oven', 'first');
+  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click());
+  expect(shown()).toEqual([]);
+  await panes('till', 'first');
+  expect(shown()).toHaveLength(1);
+  await panes('oven', 'first');
+  expect(shown()).toEqual([]);
+  await panes('oven', 'second');
+  expect(shown()).toHaveLength(1);
+});
 
 it('stacks the newest on top, shows three, and counts the rest', async () => {
   await show(standing('first'));

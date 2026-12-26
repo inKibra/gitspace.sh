@@ -72,6 +72,13 @@ export function workspacePathOf(repo: WorkspaceRepository, repoPath: string): st
   return parts.length ? parts.join('/') : '.';
 }
 
+/** The workspace path of a path Git listed in a repository, for showing it. Unlike `workspacePathOf` it checks nothing:
+ * Git also lists folders ending in `/` and names no workspace path may have (`a\b`), and one of them never stops a
+ * report of the others. Not for deciding which file a request reaches. */
+export function listedPathOf(repo: WorkspaceRepository, listed: string): string {
+  return repo.path === '.' ? listed : `${repo.path}/${listed}`;
+}
+
 /** The folder a repository is checked out at, under the workspace's root folder. */
 export function checkoutRootOf(list: readonly WorkspaceRepository[], root: string, repoId: string): string {
   const repo = list.find(entry => entry.repoId === repoId);

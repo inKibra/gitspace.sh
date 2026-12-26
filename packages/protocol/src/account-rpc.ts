@@ -28,6 +28,7 @@ export const ACCOUNT_RPC_AUTHORITY = {
   'machine.updateNotes': 'cloud',
   'machine.updateAgentAttach': 'cloud',
   'machine.updateCommandSandbox': 'cloud',
+  'machine.endEarlierPrograms': 'cloud',
   'machine.createSandbox': 'cloud',
   'machine.sleep': 'cloud',
   'machine.resume': 'cloud',

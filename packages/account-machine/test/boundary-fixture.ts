@@ -64,7 +64,7 @@ export function boundaryFixture(name: string, applied: SandboxMeasurement, engin
   });
   const temporaryFolder = async (workspaceId: string) => { const folder = join(root, 't', workspaceId); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; };
   const sandbox = new CommandSandbox({
-    environmentRoot: state, launchers, measured: applied, setting: 'on', shared,
+    environmentRoot: state, launchers, measured: applied, setting: 'on', shared, checkoutRoots: () => [join(root, 'spaces')],
     workspaceOf: path => {
       const local = checkouts.find(entry => path === entry.rootPath || path.startsWith(`${entry.rootPath}/`));
       return local ? { workspaceId: local.attachment.workspaceId, rootPath: local.rootPath, repositories: [local.rootPath], objects: [join(root, 'spaces/.gitspace-objects', local.attachment.projectId)], containers: engines?.of(local.attachment.projectId) } : null;

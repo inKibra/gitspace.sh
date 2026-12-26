@@ -73,6 +73,36 @@ const MACHINE_SWEEP_RETRY_MS = 10 * 60_000;
 /** Passes over the failed workspaces before a sweep stops retrying them and logs them. */
 const MACHINE_SWEEP_PASSES = 6;
 const SANDBOX_ABANDONED = `Sandbox provisioning failed after ${SANDBOX_PROVISIONING_ATTEMPTS} attempts and its cloud machine was destroyed so it cannot keep billing. Destroy this entry and create a new machine.`;
+/** What GitSpace asked a machine to do for someone where the machine may hold no attachment (`machine_tasks`), with how
+ * long the request stands when nothing ends it sooner:
+ *
+ * - `launch`: build and launch a release (`deployment.launch`). `ref` is the launch's id once the machine answered it, and
+ *   `release` the one release it may stage and launch. Its last progress report ends it.
+ * - `copy`: copy a project's repository in (`project.seed`). `ref` is the copy's id once the machine answered it. A read
+ *   of the copy that finds it over ends it.
+ * - `origin`: read a project's origin (`project.remote.branches`). Its answer ends it.
+ * - `mcp`: run one call to an MCP server the machine hosts (`dispatchRuntimeMcp`). The call's end ends it. */
+const MACHINE_TASK_MS = { launch: 3 * 60 * 60_000, copy: 6 * 60 * 60_000, origin: 5 * 60_000, mcp: 30 * 60_000 } as const;
+export type MachineTaskKind = keyof typeof MACHINE_TASK_MS;
+export interface MachineTask {
+  readonly kind: MachineTaskKind;
+  /** The one project it is for; null for a launch. */
+  readonly projectId: string | null;
+  readonly ref: string;
+}
+/** How long a machine reads what it needs to clean up a checkout it asked about (`beginMachineCleanups`): as long as it
+ * waits before it asks about one it kept again. */
+const MACHINE_CLEANUP_MS = 60 * 60_000;
+/** A machine as every signed request of its key is judged by (`machine-access.ts`). `workspaces`: those it has work from,
+ * an attachment that is not detached, or one being made. `tasks`: what it was asked to do now; null where the catalog
+ * runs a release that does not record it (`readMachine`). */
+export interface MachineAdmission {
+  readonly label: string;
+  /** Whose own computer it is; null for a team machine. */
+  readonly owner: string | null;
+  readonly workspaces: readonly MachineWorkspace[];
+  readonly tasks: readonly MachineTask[] | null;
+}
 
 export interface PortableSpaceDefinition {
   projectId: string;
@@ -151,6 +181,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
         CREATE TABLE IF NOT EXISTS machine_assignments(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,revision INTEGER NOT NULL,record_json TEXT,PRIMARY KEY(machine_id,workspace_id));
         CREATE TABLE IF NOT EXISTS machine_sweeps(machine_id TEXT PRIMARY KEY,reason TEXT NOT NULL,pending_json TEXT,failed_json TEXT NOT NULL,passes INTEGER NOT NULL,due_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS machine_placements(machine_id TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(machine_id,workspace_id));
+        CREATE TABLE IF NOT EXISTS machine_tasks(machine_id TEXT NOT NULL,kind TEXT NOT NULL,project_id TEXT NOT NULL,ref TEXT NOT NULL,asked_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,release_sha TEXT,PRIMARY KEY(machine_id,kind,project_id,ref));
         CREATE TABLE IF NOT EXISTS machine_placement_reads(workspace_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,failures INTEGER NOT NULL);
       `);
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS machine_operations(machine_id TEXT PRIMARY KEY,operation_id TEXT NOT NULL,deadline_at INTEGER NOT NULL)');
@@ -776,8 +807,15 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return { connected: this.presenceConnected(machineId) };
   }
 
-  detachMachineWorkspace(machineId: string, workspaceId: string): void {
-    const deleted = this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId).rowsWritten;
+  /** Takes the workspace off the machine's list, unless the workspace last wrote that the machine is attached
+   * (`putMachineAssignments`): the detach of an older attachment, repeated late, leaves the one that replaced it.
+   * `gone`: the workspace is archived or erased without writing its assignments again, so nothing is attached. */
+  detachMachineWorkspace(machineId: string, workspaceId: string, gone = false): void {
+    const deleted = this.ctx.storage.sql.exec(
+      `DELETE FROM machine_workspaces WHERE machine_id=?1 AND workspace_id=?2 AND (?3 OR NOT EXISTS (
+        SELECT 1 FROM machine_assignments WHERE machine_id=?1 AND workspace_id=?2 AND (record_json IS NULL OR json_array_length(record_json,'$.attachments')>0)))`,
+      machineId, workspaceId, gone ? 1 : 0,
+    ).rowsWritten;
     if (deleted > 0) this.publishFleetDirectory();
   }
 
@@ -823,16 +861,76 @@ export class FleetCatalogDO extends BudgetedDurableObject {
 
   /** A workspace's assignments of each machine it holds attachments of (`MachineWorkspaceAssignments`); `null` when it
    * could not compute them, which machine-wide reads report unavailable. A write carrying a lower workspace revision
-   * than the stored one changes nothing. */
+   * than the stored one changes nothing. The machine's list (`machine_workspaces`) follows what is written: an attach and
+   * a detach whose calls crossed leave it as the workspace is. */
   putMachineAssignments(workspace: MachineWorkspace, revision: number, machines: Record<string, MachineWorkspaceAssignments | null>): void {
+    let relisted = 0;
     this.ctx.storage.transactionSync(() => {
       for (const [machineId, record] of Object.entries(machines)) {
-        this.ctx.storage.sql.exec(
+        const written = this.ctx.storage.sql.exec(
           'INSERT INTO machine_assignments(machine_id,workspace_id,project_id,revision,record_json) VALUES(?,?,?,?,?) ON CONFLICT(machine_id,workspace_id) DO UPDATE SET project_id=excluded.project_id,revision=excluded.revision,record_json=excluded.record_json WHERE excluded.revision>revision',
           machineId, workspace.workspaceId, workspace.projectId, revision, record === null ? null : JSON.stringify(record),
-        );
+        ).rowsWritten;
+        if (written === 0) continue;
+        relisted += record?.attachments.length === 0
+          ? this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspace.workspaceId).rowsWritten
+          : this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) SELECT machine_id,?,? FROM fleet_machines WHERE machine_id=?', workspace.workspaceId, workspace.projectId, machineId).rowsWritten;
       }
     });
+    if (relisted > 0) this.publishFleetDirectory();
+  }
+
+  /** Records what someone asked this machine to do, before the machine hears of it. `release`: the only release a launch
+   * may be for, when it is known already. */
+  beginMachineTask(machineId: string, task: MachineTask, release: string | null = null): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec('DELETE FROM machine_tasks WHERE expires_at<=?', now);
+    this.ctx.storage.sql.exec(
+      'INSERT INTO machine_tasks(machine_id,kind,project_id,ref,asked_at,expires_at,release_sha) VALUES(?,?,?,?,?,?,?) ON CONFLICT(machine_id,kind,project_id,ref) DO UPDATE SET expires_at=excluded.expires_at',
+      machineId, task.kind, task.projectId ?? '', task.ref, now, now + MACHINE_TASK_MS[task.kind], release,
+    );
+  }
+
+  endMachineTask(machineId: string, task: MachineTask): void {
+    this.ctx.storage.sql.exec('DELETE FROM machine_tasks WHERE machine_id=? AND kind=? AND project_id=? AND ref=?', machineId, task.kind, task.projectId ?? '', task.ref);
+  }
+
+  /** Gives a request the id its machine answered it with, which later reports and reads of the work name. */
+  nameMachineTask(machineId: string, task: MachineTask, ref: string): void {
+    this.ctx.storage.sql.exec('UPDATE OR REPLACE machine_tasks SET ref=? WHERE machine_id=? AND kind=? AND project_id=? AND ref=?', ref, machineId, task.kind, task.projectId ?? '', task.ref);
+  }
+
+  /** Whether the machine was asked for a launch that may be of `sha`. The first release named takes the request: it is
+   * for no other after that. */
+  claimMachineLaunch(machineId: string, sha: string): boolean {
+    return this.ctx.storage.sql.exec(
+      `UPDATE machine_tasks SET release_sha=?1 WHERE rowid=(
+        SELECT rowid FROM machine_tasks WHERE machine_id=?2 AND kind='launch' AND expires_at>?3 AND (release_sha IS NULL OR release_sha=?1) ORDER BY release_sha IS NULL, asked_at LIMIT 1) RETURNING ref`,
+      sha, machineId, Date.now(),
+    ).toArray().length > 0;
+  }
+
+  /** Ends the launches asked of the machine before its process that started at `startedAt`: they ended with the old one. */
+  endMachineLaunchesBefore(machineId: string, startedAt: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM machine_tasks WHERE machine_id=? AND kind='launch' AND asked_at<?", machineId, startedAt);
+  }
+
+  /** The retired checkouts the machine just asked about, whose cleaning up reads their environment
+   * (`SpaceAuthorityDO.releasedLifecycleState`). They replace those of its last ask: it asks about every checkout it still
+   * has, so one it removed ends here. */
+  beginMachineCleanups(machineId: string, checkouts: readonly MachineWorkspace[]): void {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM machine_tasks WHERE machine_id=? AND kind='cleanup'", machineId);
+      for (const { projectId, workspaceId } of checkouts) {
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO machine_tasks(machine_id,kind,project_id,ref,asked_at,expires_at) VALUES(?,'cleanup',?,?,?,?)", machineId, projectId, workspaceId, now, now + MACHINE_CLEANUP_MS);
+      }
+    });
+  }
+
+  /** Whether the machine is cleaning up a checkout of the project, or of its `workspaceId` when one is named. */
+  machineCleaning(machineId: string, projectId: string, workspaceId: string | null): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM machine_tasks WHERE machine_id=?1 AND kind='cleanup' AND project_id=?2 AND (?3 IS NULL OR ref=?3) AND expires_at>?4 LIMIT 1", machineId, projectId, workspaceId, Date.now()).toArray().length > 0;
   }
 
   /** The machine-wide assignments: every attachment of the machine in the workspaces the index holds for it, answered
@@ -1146,7 +1244,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     if (current && current.label === input.label && current.state === input.state && current.rpcEndpoint === input.rpcEndpoint
       && current.kind === input.kind && current.notes === input.notes && current.provider === input.provider
       && current.desiredState === input.desiredState && current.lifecycleRevision === input.lifecycleRevision
-      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true) && (current.commandSandbox ?? 'on') === (input.commandSandbox ?? 'on')
+      && current.operationId === input.operationId && current.error === input.error && (current.agentsMayAttach ?? true) === (input.agentsMayAttach ?? true) && (current.commandSandbox ?? 'on') === (input.commandSandbox ?? 'on') && current.endEarlierAt === input.endEarlierAt
       && current.owner === input.owner) return current;
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`
@@ -1192,6 +1290,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_presence WHERE machine_id=?', machineId);
       this.ctx.storage.sql.exec('DELETE FROM machine_assignments WHERE machine_id=?', machineId);
+      this.ctx.storage.sql.exec('DELETE FROM machine_tasks WHERE machine_id=?', machineId);
       this.profiles.forgetMachine(machineId);
       const removed = this.ctx.storage.sql.exec('DELETE FROM fleet_machines WHERE machine_id = ?', machineId).rowsWritten > 0;
       if (removed) {
@@ -1268,11 +1367,22 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return machine ? { label: machine.label, personal: (machine.owner ?? null) !== null } : null;
   }
 
-  /** Whose machine this is, read for every signed request (`machine-access.ts`), so without asking the relay for its
-   * presence as `getMachine` does; `owner` is null for a team machine. Null for a machine the fleet lacks. */
-  machineEntry(machineId: string): { label: string; owner: string | null } | null {
+  /** Whose machine this is, without asking the relay for its presence. Releases before `machineAdmission` ask it for
+   * every signed request, and a team can go back to one; `readMachine` asks it of a catalog that runs one. */
+  machineEntry(machineId: string): Pick<MachineAdmission, 'label' | 'owner'> | null {
     const machine = this.storedMachine(machineId);
     return machine ? { label: machine.label, owner: machine.owner ?? null } : null;
+  }
+
+  /** What every signed request of the machine's key is judged by (`machine-access.ts`), read without asking the relay for
+   * its presence as `getMachine` does. Null for a machine the fleet lacks. */
+  async machineAdmission(machineId: string): Promise<MachineAdmission | null> {
+    const workspaces = await this.machineWorkspaces(machineId);
+    const machine = this.storedMachine(machineId);
+    if (!machine) return null;
+    const tasks = this.ctx.storage.sql.exec<{ kind: MachineTaskKind; project_id: string; ref: string }>("SELECT kind,project_id,ref FROM machine_tasks WHERE machine_id=? AND kind<>'cleanup' AND expires_at>?", machineId, Date.now()).toArray()
+      .map(row => ({ kind: row.kind, projectId: row.project_id === '' ? null : row.project_id, ref: row.ref }));
+    return { label: machine.label, owner: machine.owner ?? null, workspaces, tasks };
   }
 
   /** The enrolled team machines: a team approval approves a version on these. */

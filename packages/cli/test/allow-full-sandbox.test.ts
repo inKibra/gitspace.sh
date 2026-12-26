@@ -20,6 +20,8 @@ test('it loads one profile that names the launcher’s folder and allows nothing
   expect(profile).toContain(`"${folder}/launcher-*" flags=(unconfined) {\n  userns,\n`);
   expect(profile.match(/^ {2}\S.*$/gmu)).toEqual(['  userns,', expect.stringContaining('  include if exists <local/')]);
   expect(text).toContain(`sudo apparmor_parser -R ${path} && sudo rm ${path}`);
+  // Said before the administrator's password is asked for.
+  expect(say.mock.calls.flat().join('\n')).toContain('ends the commands, terminals and other processes it started for workspaces');
 });
 
 test('it asks for no administrator where there is nothing to allow, or to print', async () => {

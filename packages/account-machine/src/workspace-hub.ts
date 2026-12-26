@@ -41,6 +41,8 @@ export interface WorkspaceTerminalView {
   createdAt: Date;
   exitCode: number | null;
   protected?: boolean;
+  /** Why GitSpace is about to end this terminal, or did. */
+  notice?: string;
 }
 
 export interface WorkspaceTerminalOutput {
@@ -105,7 +107,7 @@ interface HubScope {
 }
 /** An observer runs from a tab's first read until the relay reports nobody watches it; `lastRead` is the cursor a read
  * last returned. */
-interface TerminalObserver { spaceId: string; controller: AbortController; ready: Promise<void>; failure: Error | null; lastRead: number }
+interface TerminalObserver { spaceId: string; controller: AbortController; ready: Promise<void>; failure: Error | null; lastRead: number; refresh(): void }
 /** `opened` settles at the attachment's first event, its failure or its end. */
 interface ProtectedObserver { spaceId: string; controller: AbortController; tail: ProtectedTerminalTail; ended: boolean; failure: Error | null; lastRead: number; opened: Promise<void> }
 /** Ended protected attachments kept for tabs still to read their completion; older ones are dropped. */
@@ -135,6 +137,8 @@ function displayCommand(spec: DaemonSpec): string {
   return [spec.application, ...spec.args].join(' ');
 }
 
+const endingKey = (spaceId: string, name: string) => JSON.stringify([spaceId, name]);
+
 export class WorkspaceHubTerminalCoordinator {
   private readonly terminalJournal = new TerminalSnapshotJournal((resource, cursor) => {
     const observer = this.terminalObservers.get(resource);
@@ -145,6 +149,8 @@ export class WorkspaceHubTerminalCoordinator {
   private protectedRevision = 0;
   /** The folder of each protected terminal's socket, by terminal name. */
   private readonly protectedSockets = new Map<string, ContainedFiles>();
+  /** Terminals GitSpace itself ends: why, and once they ended, what they showed last. */
+  private readonly ending = new Map<string, { notice: string; last: { view: WorkspaceTerminalView; output: WorkspaceTerminalOutput } | null }>();
   constructor(
     private readonly machineId: string,
     private readonly checkouts: WorkspaceCheckouts,
@@ -165,7 +171,8 @@ export class WorkspaceHubTerminalCoordinator {
         ? this.view(spaceId, described.daemon, described.spec)
         : null;
     }));
-    return terminals.filter((terminal): terminal is WorkspaceTerminalView => terminal !== null)
+    const last = [...this.ending.values()].flatMap(entry => entry.last?.view.spaceId === spaceId ? [entry.last.view] : []);
+    return [...terminals.filter((terminal): terminal is WorkspaceTerminalView => terminal !== null && !last.some(({ name }) => name === terminal.name)), ...last]
       .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
   }
 
@@ -203,9 +210,9 @@ export class WorkspaceHubTerminalCoordinator {
   /** `ready` settles once the first observation is committed or the observer stops. */
   private observe(spaceId: string, name: string | null, resource: string, scope: HubScope): TerminalObserver {
     const ready = Promise.withResolvers<void>();
-    const observer: TerminalObserver = { spaceId, controller: new AbortController(), ready: ready.promise, failure: null, lastRead: 0 };
+    const observer: TerminalObserver = { spaceId, controller: new AbortController(), ready: ready.promise, failure: null, lastRead: 0, refresh: () => {} };
     this.terminalObservers.set(resource, observer);
-    void this.observeTerminals(spaceId, name, resource, scope, observer.controller.signal, ready.resolve).catch((error: unknown) => {
+    void this.observeTerminals(spaceId, name, resource, scope, observer.controller.signal, ready.resolve, refresh => { observer.refresh = refresh; }).catch((error: unknown) => {
       if (observer.controller.signal.aborted) return;
       observer.failure = error instanceof Error ? error : new Error(String(error));
       // Watching tabs read again and see the failure; their next read starts a new observer.
@@ -214,11 +221,13 @@ export class WorkspaceHubTerminalCoordinator {
     return observer;
   }
 
-  private async observeTerminals(spaceId: string, name: string | null, resource: string, scope: HubScope, signal: AbortSignal, observed: () => void): Promise<void> {
+  /** `refreshed` is given what makes it look again without a change at the supervisor. */
+  private async observeTerminals(spaceId: string, name: string | null, resource: string, scope: HubScope, signal: AbortSignal, observed: () => void, refreshed: (refresh: () => void) => void): Promise<void> {
     let dirty = true;
     let failure: Error | null = null;
     let wake: (() => void) | undefined;
     const notify = () => { wake?.(); wake = undefined; };
+    refreshed(() => { dirty = true; notify(); });
     signal.addEventListener('abort', notify, { once: true });
     // The supervisor confirms every start, state transition, and the selected terminal's output.
     // Transient shells keep no runtime files, so file notifications cannot observe them.
@@ -561,7 +570,13 @@ export class WorkspaceHubTerminalCoordinator {
   }
 
   async read(spaceId: string, name: string, cursor: number | null): Promise<WorkspaceTerminalOutput> {
+    const last = this.ending.get(endingKey(spaceId, name))?.last;
+    if (last) return last.output;
     const { client } = await this.terminal(spaceId, name);
+    return this.outputOf(client, spaceId, name, cursor);
+  }
+
+  private async outputOf(client: DaemonBrokerClient, spaceId: string, name: string, cursor: number | null): Promise<WorkspaceTerminalOutput> {
     const result = await client.request({
       op: 'logs',
       name,
@@ -637,6 +652,8 @@ export class WorkspaceHubTerminalCoordinator {
   }
 
   async send(spaceId: string, name: string, data: string): Promise<WorkspaceTerminalView> {
+    const ending = this.ending.get(endingKey(spaceId, name));
+    if (ending?.last) throw new Error(`${ending.notice} What you typed was not sent.`);
     const { client, spec } = await this.terminal(spaceId, name);
     const socket = this.protectedSockets.get(name);
     if (spec.envNames.includes(PROTECTED_LIFECYCLE_SOCKET)) {
@@ -651,8 +668,35 @@ export class WorkspaceHubTerminalCoordinator {
     return this.view(spaceId, result.daemon, spec);
   }
 
+  /** Says on the terminals `names` that GitSpace is about to end them, and why. */
+  announceEnding(spaceId: string, names: readonly string[], notice: string): void {
+    for (const name of names) if (!this.ending.get(endingKey(spaceId, name))?.last) this.ending.set(endingKey(spaceId, name), { notice, last: null });
+    if (names.length) this.refresh(spaceId);
+  }
+
+  /** Keeps what the terminal `name` shows, for people to read after GitSpace ended it: until someone closes it here or
+   * the machine restarts. */
+  async keepLast(spaceId: string, client: DaemonBrokerClient, name: string, notice: string): Promise<void> {
+    this.announceEnding(spaceId, [name], notice);
+    const [described, output] = await Promise.all([client.request({ op: 'describe', name }), this.outputOf(client, spaceId, name, null)]);
+    if (described.op !== 'describe') throw new Error(`Supervisor returned an invalid describe response for ${name}`);
+    const view: WorkspaceTerminalView = { ...this.view(spaceId, described.daemon, described.spec), state: 'exited' };
+    this.ending.set(endingKey(spaceId, name), { notice, last: { view, output: { ...output, state: 'exited' } } });
+    this.refresh(spaceId);
+  }
+
+  /** Has every tab watching this workspace's terminals see them as they are now. */
+  private refresh(spaceId: string): void {
+    for (const observer of this.terminalObservers.values()) if (observer.spaceId === spaceId) observer.refresh();
+  }
 
   async stop(spaceId: string, name: string): Promise<WorkspaceTerminalView> {
+    const last = this.ending.get(endingKey(spaceId, name))?.last;
+    if (last) {
+      this.ending.delete(endingKey(spaceId, name));
+      this.refresh(spaceId);
+      return last.view;
+    }
     const { client, spec } = await this.terminal(spaceId, name);
     const described = await client.request({ op: 'describe', name });
     if (described.op !== 'describe') throw new Error('Unable to confirm terminal ownership');
@@ -683,6 +727,7 @@ export class WorkspaceHubTerminalCoordinator {
   }
 
   private view(spaceId: string, daemon: DaemonSnapshot, spec: DaemonSpec): WorkspaceTerminalView {
+    const notice = this.ending.get(endingKey(spaceId, daemon.name))?.notice;
     return {
       spaceId,
       name: daemon.name,
@@ -696,6 +741,7 @@ export class WorkspaceHubTerminalCoordinator {
       createdAt: new Date(daemon.createdAt),
       exitCode: daemon.exitCode ?? null,
       ...(spec.envNames.includes(PROTECTED_LIFECYCLE_SOCKET) ? { protected: true } : {}),
+      ...(notice === undefined ? {} : { notice }),
     };
   }
 }

@@ -15,6 +15,8 @@ const PRUNE_EVERY_MS = 24 * 60 * 60_000;
 const PRUNE_AGAIN_MS = 60_000;
 /** How long a pending row stays unread: longer than any RPC call runs. After it, the row reads as `unknown`. */
 export const AUDIT_PENDING_UNKNOWN_MS = 5 * 60_000;
+/** The refusals of one machine's key the log keeps for one operation in one day. */
+export const MACHINE_REFUSALS_A_DAY = 20;
 
 /** What a reader may see: every row, or (an Admin) account-wide rows and those of `projectIds`; other projects' rows
  * are redacted, and filters on who or what never match them. */
@@ -99,6 +101,16 @@ export class AccountAuditDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE audit SET outcome = 'done' WHERE outcome = 'pending' AND uid IN (SELECT value FROM json_each(?))", JSON.stringify(input.done));
       this.ctx.storage.sql.exec("DELETE FROM audit WHERE outcome = 'pending' AND uid IN (SELECT value FROM json_each(?))", JSON.stringify(input.failed));
     });
+  }
+
+  /** Appends a refusal of a machine's key unless `series`, the start of the `uid` of every such refusal of one operation
+   * in one day, holds `MACHINE_REFUSALS_A_DAY`. The row that fills it says so (`detail.last`). False once it is full. */
+  appendMachineRefusal(entry: AuditEntry, series: string): boolean {
+    const { count, known } = this.ctx.storage.sql.exec<{ count: number; known: number }>('SELECT COUNT(*) AS count, COALESCE(MAX(uid=?1),0) AS known FROM audit WHERE uid>=?2 AND uid<?3', entry.uid, series, `${series}~`).one();
+    if (known === 1) return true;
+    if (count >= MACHINE_REFUSALS_A_DAY) return false;
+    this.append([count === MACHINE_REFUSALS_A_DAY - 1 ? { ...entry, detail: { ...entry.detail, last: 'true' } } : entry]);
+    return true;
   }
 
   /** The rows matching `filter` in `scope`, newest first, after row `cursor`; `cursor` continues when the page is full. */

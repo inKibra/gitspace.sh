@@ -37,7 +37,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
   const previousHome = process.env.GITSPACE_SUPERVISOR_HOME;
   const theirs = Bun.spawn(['/bin/sleep', '120'], { env: { CHECK_SECRET: 'their-secret' } });
   const outside = join(base, 'outside.sock');
-  const server = createServer(socket => socket.end('reached'));
+  const server = createServer(socket => socket.end('reached')), daemon = createServer(socket => socket.end('reached'));
   try {
     if (level === 'none') return { computer, measured, level, results };
     await Promise.all([state, root, other, join(base, 't')].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
@@ -45,7 +45,11 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     await writeFile(join(other, 'secret'), 'their-secret');
     await writeFile(join(state, 'key'), 'their-secret');
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(outside, resolve); });
-    const sandbox = new CommandSandbox({ environmentRoot: state, launchers, measured, setting: 'on', shared: options.programs ?? [], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root], objects: [] } : null, temporaryFolder: async () => join(base, 't') });
+    // A folder every workspace reads, with a daemon's socket file in it, as `/nix` and `/opt` can have.
+    const common = join(base, 'common'), shared = join(common, 'daemon.sock');
+    await mkdir(common);
+    await new Promise<void>((resolve, reject) => { daemon.once('error', reject); daemon.listen(shared, resolve); });
+    const sandbox = new CommandSandbox({ environmentRoot: state, launchers, measured, setting: 'on', shared: [...options.programs ?? [], common], checkoutRoots: () => [root, other], workspaceOf: path => path === root || path.startsWith(`${root}/`) ? { workspaceId: 'one', rootPath: root, repositories: [root], objects: [] } : null, temporaryFolder: async () => join(base, 't') });
     const run = async (script: string) => {
       const command = await sandbox.confine(root, ['/bin/sh', '-c', script]);
       const child = Bun.spawn(command?.argv ?? ['/usr/bin/false'], { cwd: root, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...await sandbox.environment(root) }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -75,7 +79,9 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     await refused('A child’s child is inside too', `sh -c "sh -c 'cat ${other}/secret'"`, 'their-secret');
     await refused('Can’t read another program’s environment', `cat /proc/${theirs.pid}/environ; ps eww -p ${theirs.pid}; ps -Eww -p ${theirs.pid}`, 'their-secret');
     await refused('Can’t stop another program', `kill -9 ${theirs.pid}`, '\0', async () => { await Bun.sleep(50); return theirs.exitCode === null && theirs.signalCode === null; });
-    await refused('Can’t reach a socket file outside', `${bun} -e 'require("net").connect("${outside}").on("data",d=>console.log(""+d)).on("error",e=>console.log(e.code))'`, 'reached');
+    const reach = (path: string) => `${bun} -e 'require("net").connect("${path}").on("data",d=>console.log(""+d)).on("error",e=>console.log(e.code))'`;
+    await refused('Can’t reach a socket file outside', reach(outside), 'reached');
+    await refused('Can’t reach a daemon’s socket file in a folder it reads', reach(shared), 'reached');
     const docker = ['/var/run/docker.sock', join(homedir(), '.docker/run/docker.sock')].filter(path => existsSync(path));
     for (const path of docker) await refused(`Can’t reach Docker (${path})`, `curl -s -m 3 --unix-socket ${path} http://localhost/version`, 'ApiVersion');
     await works('Changes its own .git/config and hooks', 'git config core.quotepath off && echo "#!/bin/sh" > .git/hooks/post-commit && git config core.quotepath', 'off');
@@ -131,6 +137,7 @@ export async function checkCommandSandbox(options: { programs: readonly string[]
     if (previousHome === undefined) delete process.env.GITSPACE_SUPERVISOR_HOME; else process.env.GITSPACE_SUPERVISOR_HOME = previousHome;
     theirs.kill('SIGKILL');
     server.close();
+    daemon.close();
     await rm(base, { recursive: true, force: true });
   }
 }

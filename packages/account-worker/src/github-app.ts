@@ -1044,11 +1044,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return row ? AutomationEventSchema.parse(JSON.parse(row.event_json ?? 'null')) : null;
   }
 
-  /** The App's OAuth client id: a shared guide's reader signs in through the App's user authorization. */
-  readerClientId(): string {
-    const app = this.app();
-    if (!app) throw new Error('This team has no GitHub App, so readers cannot sign in with GitHub');
-    return app.client_id;
+  /** The App's OAuth client id: a visitor of a share signs in with GitHub through the App's user authorization. Null for
+   * a team with no App, whose visitors have no way to. */
+  readerClientId(): string | null {
+    return this.app()?.client_id ?? null;
   }
 
   /** Stores a key generated on GitHub once the vault confirmed GitHub accepts it for this App. */

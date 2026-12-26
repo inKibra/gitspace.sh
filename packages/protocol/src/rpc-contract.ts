@@ -402,6 +402,8 @@ export const FleetMachineViewCodec = wire.object({
   agentsMayAttach: wire.optional(wire.boolean),
   /** Whether workspaces' commands run in a sandbox here (`CommandSandboxSetting`); absent means `on`. */
   commandSandbox: wire.optional(wire.enum(['on', 'required', 'off'])),
+  /** When someone last asked it to end at once what it started before its sandbox applied (`machine.endEarlierPrograms`). */
+  endEarlierAt: wire.optional(wire.string),
   /** The principal whose machine this is (TEAMS-DESIGN §7, P5): it joins a workspace only while they hold it and uses
    * their SSH key. Absent means the team's. */
   owner: wire.optional(wire.string),
@@ -730,6 +732,8 @@ export const WorkspaceTerminalViewCodec = wire.object({
   createdAt: wire.date,
   exitCode: wire.nullable(wire.number),
   protected: wire.optional(wire.boolean),
+  /** Why GitSpace is about to end this terminal, or did: a person reads it above the terminal. */
+  notice: wire.optional(wire.string),
 });
 export const WorkspaceTerminalOutputCodec = wire.object({
   spaceId: wire.string,
@@ -1206,6 +1210,15 @@ export const updateMachineAgentAttachContract = gitspaceRpc
 export const updateMachineCommandSandboxContract = gitspaceRpc
   .procedure()
   .input(wire.object({ machineId: wire.string, commandSandbox: wire.enum(['on', 'required', 'off']) }))
+  .output(FleetMachineViewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Has a machine end at once what it started before its sandbox applied and still gives a moment
+ * (`command-sandbox:earlier`). */
+export const endEarlierProgramsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ machineId: wire.string }))
   .output(FleetMachineViewCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4524,6 +4537,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     updateNotes: updateMachineNotesContract,
     updateAgentAttach: updateMachineAgentAttachContract,
     updateCommandSandbox: updateMachineCommandSandboxContract,
+    endEarlierPrograms: endEarlierProgramsContract,
     createSandbox: createSandboxMachineContract,
     sleep: sleepMachineContract,
     resume: resumeMachineContract,

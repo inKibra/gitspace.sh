@@ -6,7 +6,7 @@ import { createSignedControlRequest, credentialProtocolBase64, signCredentialAut
 import { deploymentStatusSchema, releaseRecordSchema, type StageReleaseInput } from '@gitspace/protocol/deployment';
 import { NATIVE_UPSTREAMS, PORTABLE_ENTRYPOINTS, portableFileKey, type MachineNativeFile, type MachineNativeName, type PortableManifest } from '@gitspace/protocol/machine-release';
 import { network } from './network.js';
-import { listComputers } from './machines.js';
+import { askLaunch, listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 
 const machineSigningPrivateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 71);
@@ -23,6 +23,8 @@ async function account() {
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(Uint8Array.from({ length: 32 }, (_, index) => 90 + index))),
   }, tenantRootPrivateKey));
   await listComputers(['builder']);
+  // Each stage here is of another release: a launch of its own.
+  for (let launches = 0; launches < 4; launches++) await askLaunch('builder');
   const control = async (operation: 'deploy.stage' | 'deploy.status', payload: Record<string, unknown>) => {
     const response = await SELF.fetch(new Request('https://tenant.test/v1/control', {
       method: 'POST', headers: { 'content-type': 'application/json' },

@@ -26,6 +26,7 @@ import { botSignInRefusal } from '@gitspace/protocol/bots';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { AccountAuthorization, AccountRecord } from './account-state.js';
 import type { CredentialVaultResult } from './application.js';
+import { repeatedRead } from './release-worker.js';
 
 /**
  * Per-request authentication runs in the isolate against one cached copy of the
@@ -468,11 +469,10 @@ export class DeviceAuthorityCache {
 }
 
 async function loadDeviceAuthority(env: Env): Promise<DeviceAuthoritySnapshot> {
-  const state = accountObject(env.ACCOUNT_STATE, 'account');
   const [registry, authorization, record] = await Promise.all([
-    accountObject(env.CREDENTIALS, env.ACCOUNT_ID).deviceRegistrySnapshot(),
-    state.authorization(env.ACCOUNT_ID),
-    state.get(env.ACCOUNT_ID),
+    repeatedRead(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID).deviceRegistrySnapshot()),
+    repeatedRead<AccountAuthorization>(async () => accountObject(env.ACCOUNT_STATE, 'account').authorization(env.ACCOUNT_ID)),
+    repeatedRead(() => accountObject(env.ACCOUNT_STATE, 'account').get(env.ACCOUNT_ID)),
   ]);
   // A vault that does not own this tenant authorizes nothing here.
   const owned = registry?.userId === env.ACCOUNT_ID && registry.rootPublicKey === env.AUTH_PUBLIC_KEY;

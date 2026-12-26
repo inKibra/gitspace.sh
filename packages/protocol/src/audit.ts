@@ -44,7 +44,7 @@ const DIRECT_ACTIONS = {
   'browser-invite.create': 'team',
   /** A paired Chrome unpaired: `subject` its owner (null for a team Chrome), `name` and `pairingId` the Chrome's. */
   'chrome.unpair': 'team',
-  /** A refused passkey step-up: the only refused attempt the log keeps (TEAMS-DESIGN step 4, Q-A7). */
+  /** A refused passkey step-up. With `machine.refused`, the only refused attempts the log keeps (TEAMS-DESIGN step 4, Q-A7). */
   'step-up.failed': 'team',
   'prompt.submit': 'prompt',
   'prompt.steer': 'prompt',
@@ -129,6 +129,9 @@ const DIRECT_ACTIONS = {
    * the use in words (`sponsorUseLine`), `requestId`; a denial's `reason`. Never the value. */
   'secret.sponsor.approve': 'bot',
   'secret.sponsor.deny': 'bot',
+  /** A request a machine made with its own key and was refused, at most once a day for each `operation` and project:
+   * `machine` its name, `machineId`, `why` in the words the machine was answered. */
+  'machine.refused': 'resource',
   /** A person linked a Slack user to themselves, or unlinked one: `slackUserId`, its `name` and the Slack `team`. */
   'slack.link': 'resource',
   'slack.unlink': 'resource',
@@ -168,14 +171,16 @@ export const PROCEDURE_AUDIT = {
   'runtime.browserTrust': null,
   'runtime.watch': null,
   'runtime.session': handler('prompt'),
+  // Listing services and reading their logs write no row (`recordedCall`).
   'runtime.services': resource,
   'runtime.sync': unrecorded('Copies the workspace between its caches; the agent’s work is recorded where it happens'),
-  'runtime.attachment.cache.request': unrecorded('Asks a cache for bytes the caller may already read'),
+  'runtime.attachment.cache.request': resource,
   'runtime.attachment.detach': resource,
   'machines': null,
   'machine.updateNotes': resource,
   'machine.updateAgentAttach': resource,
   'machine.updateCommandSandbox': resource,
+  'machine.endEarlierPrograms': resource,
   'machine.createSandbox': resource,
   'machine.sleep': resource,
   'machine.resume': resource,
@@ -584,6 +589,18 @@ export const PROCEDURE_AUDIT = {
   'mail.blocked.dismiss': unrecorded('Dismissing a blocked-sender entry in one workspace mailbox'),
 } as const satisfies Readonly<Record<GitSpaceProcedurePath, AuditSpec | null>>;
 
+const AttachmentCall = z.object({ machineId: z.string().min(1) });
+const ServicesCall = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional(), name: z.string().optional() }) });
+/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`; null
+ * when the call only reads. */
+export function recordedCall(path: string, input: unknown): { machineId: string | null; detail: Readonly<Record<string, string>> } | null {
+  if (path === 'runtime.attachment.cache.request' || path === 'runtime.attachment.detach') return { machineId: AttachmentCall.safeParse(input).data?.machineId ?? null, detail: {} };
+  const command = path === 'runtime.services' ? ServicesCall.safeParse(input).data?.command : undefined;
+  if (command === undefined) return { machineId: null, detail: {} };
+  if (command.op === 'list' || command.op === 'logs') return null;
+  return { machineId: command.machineId ?? null, detail: { op: command.op, ...(command.name === undefined ? {} : { service: command.name }) } };
+}
+
 /** The log keeps a row a year (Q-A2): the teams mock's “Kept for a year”. */
 export const AUDIT_RETENTION_MS = 365 * 24 * 60 * 60_000;
 /** An export holds at most this many rows (Q-A15). */
@@ -739,6 +756,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'browser-invite.create': said = 'Created a browser invitation'; break;
     case 'chrome.unpair': said = entry.subject === null ? `Unpaired the team Chrome ${text(detail, 'name')}` : entry.subject === entry.actor ? `Unpaired their Chrome ${text(detail, 'name')}` : `Unpaired ${possessive(subject)} Chrome ${text(detail, 'name')}`; break;
     case 'step-up.failed': said = `A passkey confirmation failed for ${text(detail, 'purpose')}`; break;
+    case 'machine.refused':
+      said = `Refused ${text(detail, 'machine')} (${text(detail, 'operation')})${inProject}${typeof detail.workspace === 'string' ? `, workspace ${detail.workspace}` : ''}: ${text(detail, 'why')}${detail.last === undefined ? '' : ' Its further refusals of this operation today are not listed.'}`;
+      namesProject = true;
+      break;
     case 'prompt.submit': said = `Prompted ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.steer': said = `Steered ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
     case 'prompt.cancel': said = `Stopped the turn in ${text(detail, 'workspace') || 'a workspace'}`; break;
@@ -823,6 +844,14 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'workspace.handle.assign': said = `Gave ${subject || 'someone'} the handle of a workspace`; break;
     case 'note.delete': said = `Deleted ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'} as ${text(detail, 'as') === 'holder' ? 'a holder' : 'Lead'}: “${text(detail, 'excerpt')}”`; break;
     case 'note.dismiss': said = `Dismissed ${possessive(subject)} note in ${text(detail, 'workspace') || 'a workspace'}: “${text(detail, 'excerpt')}”`; break;
+    case 'runtime.attachment.cache.request': said = `Attached ${text(detail, 'machine') || 'a machine'} to ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'runtime.attachment.detach': said = `Detached ${text(detail, 'machine') || 'a machine'} from ${text(detail, 'workspace') || 'a workspace'}`; break;
+    case 'runtime.services': {
+      const op = text(detail, 'op');
+      const verb = op.startsWith('start') ? 'Started' : op.startsWith('stop') ? 'Stopped' : op === 'restart' ? 'Restarted' : 'Changed';
+      said = `${verb} ${text(detail, 'service') ? `service ${text(detail, 'service')}` : 'services'} on ${text(detail, 'machine') || 'a machine'} for ${text(detail, 'workspace') || 'a workspace'}`;
+      break;
+    }
     case 'phase.move': {
       const phase = WorkspacePhaseSchema.safeParse(detail.to);
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;

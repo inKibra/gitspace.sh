@@ -50,14 +50,22 @@ export type SandboxSetting = 'on' | 'required' | 'off';
  * folders. The private file view covers the first alone; the second makes Landlock unusable. */
 const PARTIAL_LANDLOCK = 3;
 const USABLE_LANDLOCK = 2;
-/** From this version Landlock itself keeps signals and abstract sockets inside. */
-const SCOPING_LANDLOCK = 6;
 
 export function sandboxLevel(measured: SandboxMeasurement): SandboxLevel {
   if (measured.seatbelt) return measured.gaps ? 'partial' : 'full';
-  if (measured.namespaces && (measured.landlock >= SCOPING_LANDLOCK || measured.sockets)) return 'full';
-  if (!measured.namespaces && measured.landlock >= PARTIAL_LANDLOCK && measured.sockets) return 'partial';
-  return 'none';
+  // A connection has to be looked at in every boundary: folders all workspaces read can hold a daemon's socket file.
+  if (!measured.sockets) return 'none';
+  return measured.namespaces ? 'full' : measured.landlock >= PARTIAL_LANDLOCK ? 'partial' : 'none';
+}
+
+/** Raised when a boundary keeps in what one of the same level didn't before: a machine then ends what runs in an older
+ * one (`programsBehind`). */
+const SANDBOX_RULES = 1;
+export const BoundaryStrengthSchema = z.object({ level: z.enum(['partial', 'full']), rules: z.number().int() });
+export type BoundaryStrength = z.infer<typeof BoundaryStrengthSchema>;
+/** Whether a boundary of strength `held` (null: none) keeps in less than one of strength `wanted`. */
+export function isBehind(held: BoundaryStrength | null, wanted: BoundaryStrength): boolean {
+  return held === null || held.rules < wanted.rules || (held.level === 'partial' && wanted.level === 'full');
 }
 
 const NOTHING: SandboxMeasurement = { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
@@ -106,8 +114,9 @@ export interface SandboxWorkspace {
   readonly containers?: 'setup' | { readonly socket: string; readonly client: string; readonly plugins: string };
 }
 
-/** One path a program inside may use. `pin`: it stays where it is, where the boundary can express it. */
-export interface SandboxGrant { readonly kind: 'read' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
+/** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
+ * stays where it is, where the boundary can express it. */
+export interface SandboxGrant { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
 
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
@@ -117,6 +126,8 @@ export interface CommandSandboxOptions {
   readonly launchers?: string;
   /** The checkout `path` lies in, or null when it lies in none. */
   readonly workspaceOf: (path: string) => SandboxWorkspace | null;
+  /** The folders this machine keeps checkouts in or has one at. Nothing in or around them is shared as a tool. */
+  readonly checkoutRoots: () => readonly string[];
   /** The temporary folder a workspace's commands use, made if absent. */
   readonly temporaryFolder: (workspaceId: string) => Promise<string>;
   /** GitSpace's own files every workspace reads: its programs, its commit hooks. */
@@ -208,6 +219,8 @@ export class CommandSandbox {
   get refuses(): boolean { return this.options.setting === 'required' && this.level !== 'full'; }
   /** Whether this computer can apply a boundary though it can't now: commands are refused, never run without one. */
   get lost(): boolean { return this.level === 'none' && (this.options.expected === true || this.options.measured.watched === true); }
+  /** How much of a boundary programs started now are in; null where they start in none. */
+  get strength(): BoundaryStrength | null { return this.applies && this.level !== 'none' ? { level: this.level, rules: SANDBOX_RULES } : null; }
   /** Whether a workspace's programs can write at `path`: in a checkout here, or a workspace's private folders. */
   reaches(path: string): boolean { return this.holds(path) || inside(join(this.options.environmentRoot, 'workspaces'), resolve(path)); }
 
@@ -264,21 +277,20 @@ export class CommandSandbox {
   }
 
   /** `argv` for an MCP server that belongs to no checkout (one pinned to this machine, or one being tried): its own
-   * boundary and home, named for `id`, with the folder it starts in readable where that holds nobody's files. Null
-   * where commands run unconfined. */
-  async confineServer(id: string, argv: readonly string[], cwd: string): Promise<{ argv: string[]; env: Record<string, string>; cwd: string } | null> {
+   * boundary and home, named for `id`. It starts in a folder of its own. A person who chose another one gets that,
+   * readable, unless other workspaces' files, GitSpace's or somebody's logins lie in it or around it. Null where commands
+   * run unconfined. */
+  async confineServer(id: string, argv: readonly string[], cwd: string | null): Promise<{ argv: string[]; env: Record<string, string>; cwd: string } | null> {
     if (this.options.setting === 'off') return null;
-    if (this.level === 'none') { this.workspace(cwd); return null; }
     const rootPath = join(this.folders(`server:${id}`).root, 'server');
+    if (this.level === 'none') { this.workspace(rootPath); return null; }
     await mkdir(rootPath, { recursive: true, mode: 0o700 });
     const own: SandboxWorkspace = { workspaceId: `server:${id}`, rootPath, repositories: [], objects: [] };
-    const home = await realpath(homedir());
-    const folder = await realpath(cwd).catch(() => cwd);
-    const shared = folder !== home && !this.isPrivate(folder, home);
-    if (folder !== home && !shared) throw new CommandSandboxRefusal(`An MCP server on this machine can’t start in ${cwd}: that folder holds other workspaces’ files, GitSpace’s or somebody’s logins.`);
+    const folder = cwd === null ? null : await realpath(cwd).catch(() => cwd);
+    if (folder !== null && this.isPrivate(folder, await realpath(homedir()))) throw new CommandSandboxRefusal(`An MCP server on this machine can’t start in ${cwd}: workspaces’ files, GitSpace’s or somebody’s logins are in or around that folder. Leave the folder empty, and it starts in one of its own.`);
     const server = new CommandSandbox({ ...this.options, workspaceOf: path => inside(rootPath, path) ? own : this.options.workspaceOf(path) });
-    const command = await server.confine(rootPath, argv, { extra: shared ? [{ kind: 'read', path: folder }] : [] });
-    return command && { argv: command.argv, env: await server.environment(rootPath), cwd: shared ? folder : rootPath };
+    const command = await server.confine(rootPath, argv, { extra: folder === null ? [] : [{ kind: 'read', path: folder }] });
+    return command && { argv: command.argv, env: await server.environment(rootPath), cwd: folder ?? rootPath };
   }
 
   /** The environment a workspace's commands need inside the boundary: a home and temporary folder of their own. Empty where commands run
@@ -431,7 +443,7 @@ export class CommandSandbox {
   private isPrivate(path: string, home: string): boolean {
     const hidden = [this.options.environmentRoot, ...['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config', '.gitspace', '.password-store', '.local/share/keyrings', '.mozilla', 'gitspace', 'Library/Keychains', 'Library/Application Support'].map(name => join(home, name))];
     return path === '/' || inside(path, home) || inside(path, '/mnt') || inside('/mnt', path) || inside(tmpdir(), path) || inside(path, tmpdir())
-      || hidden.some(folder => inside(folder, path) || inside(path, folder)) || this.options.workspaceOf(path) !== null;
+      || hidden.some(folder => inside(folder, path) || inside(path, folder)) || this.options.checkoutRoots().some(root => inside(root, path) || inside(path, root)) || this.options.workspaceOf(path) !== null;
   }
 
   /** Everything `workspace`'s programs may use, in the order it is applied. */
@@ -456,8 +468,12 @@ export class CommandSandbox {
       const real = await realpath(path).catch(() => null);
       if (real !== null) grants.push({ kind: 'read', path: real });
     }
-    grants.push({ kind: 'read', path: await realpath(handoff) });
-    if (typeof workspace.containers === 'object') for (const path of [workspace.containers.socket, workspace.containers.client, workspace.containers.plugins]) grants.push({ kind: 'read', path, optional: true });
+    // The machine's own answers to this workspace (`WorkspaceGateway`) come through a socket file there.
+    grants.push({ kind: 'lend', path: await realpath(handoff) });
+    if (typeof workspace.containers === 'object') {
+      grants.push({ kind: 'lend', path: workspace.containers.socket, optional: true });
+      for (const path of [workspace.containers.client, workspace.containers.plugins]) grants.push({ kind: 'read', path, optional: true });
+    }
     for (const path of [home, tools]) grants.push({ kind: 'write', path: await realpath(path) });
     grants.push({ kind: 'write', path: temporary }, { kind: 'write', path: root }, ...extra);
     for (const store of workspace.objects) {
@@ -541,7 +557,7 @@ export class CommandSandbox {
     const policy = measured.seatbelt ? seatbeltProfile(grants, { listen: options.listen, home: await realpath(homedir()) }) : [
       `namespaces\t${measured.namespaces ? 1 : 0}`,
       `landlock\t${measured.landlock >= USABLE_LANDLOCK ? 1 : 0}`,
-      `sockets\t${measured.namespaces && measured.landlock >= SCOPING_LANDLOCK ? 0 : 1}`,
+      'sockets\t1',
       `scratch\t${this.gitScratch()}`,
       ...lines,
     ].map(line => `${line}\n`).join('');
@@ -572,7 +588,7 @@ export class CommandSandbox {
         // As written: whether it is there, or where a link leads, is not told.
         const target = resolve(found);
         const grant = allowed.filter(entry => inside(entry.path, target)).at(-1);
-        if (grant?.kind === 'read') { if (/Read-only|EROFS|Permission denied|EACCES|not permitted|EPERM|busy|EBUSY/u.test(line)) readOnly.add(target); }
+        if (grant?.kind === 'read' || grant?.kind === 'lend') { if (/Read-only|EROFS|Permission denied|EACCES|not permitted|EPERM|busy|EBUSY/u.test(line)) readOnly.add(target); }
         else if (!grant && (inside(real, target) || ['/home', '/root', '/Users', '/mnt', '/media', '/srv', '/var', '/run', '/tmp', '/private', '/Volumes', this.options.environmentRoot].some(area => inside(area, target))) && !(this.options.measured.namespaces && inside('/tmp', target))) named.add(target);
       }
     }

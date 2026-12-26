@@ -174,8 +174,10 @@ it('opens an old Plugins → Browsers link as You › Browsers, a full page in p
   // Browsers reads `manage` as it opens, then takes it out of the address.
   const opened = new URL(window.location.href);
   expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('tab')]).toEqual(['/settings', 'my-browsers', null]);
-  expect(container.querySelector('nav[aria-label="Navigate"]')).toBeNull();
+  // Settings covers the frame: it stays mounted under the page, out of sight and reach.
+  const frame = () => container.querySelector('nav[aria-label="Navigate"]')?.closest<HTMLElement>('[data-slot="sidebar-wrapper"]');
+  expect([frame()?.inert, frame()?.classList.contains('hidden')]).toEqual([true, true]);
   await act(async () => { container.querySelector<HTMLElement>('[data-back]')?.click(); });
-  await vi.waitFor(() => expect(container.querySelector('nav[aria-label="Navigate"]')).not.toBeNull(), { timeout: PAGE_LOAD_MS });
+  await vi.waitFor(() => expect(frame()?.inert).toBe(false), { timeout: PAGE_LOAD_MS });
   expect(window.location.pathname).toBe('/board');
 });

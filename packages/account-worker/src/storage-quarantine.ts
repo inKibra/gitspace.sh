@@ -6,7 +6,7 @@ import type { GitSpaceRpcContext } from '@gitspace/protocol';
 import { storageIncidentsInspectContract, storageIncidentsListContract, storageIncidentsPauseContract, storageIncidentsResumeContract, type StorageInspectionView } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, RELEASE_RESTART } from './release-worker.js';
 import type { ProjectViewer } from './project-authority.js';
 import { whyAccount } from '@gitspace/protocol/teams';
 
@@ -91,7 +91,7 @@ export abstract class BudgetedDurableObject extends DurableObject<Env> {
    * written storage: one right after a write loses it. */
   protected abortForRelease(version: string, waitedMs: number): void {
     console.info(JSON.stringify({ event: 'release_restart', ...this.#identity, from: WORKER_VERSION, to: version, waitedMs }));
-    setTimeout(() => { void this.ctx.storage.sync().catch(() => {}).then(() => this.ctx.abort(`Restarting on release ${version}`)); }, 0);
+    setTimeout(() => { void this.ctx.storage.sync().catch(() => {}).then(() => this.ctx.abort(`${RELEASE_RESTART} ${version}`)); }, 0);
   }
 
   /** Pauses this object and lists it on the account's Monitoring page: the object's own decision, or an operator's. */

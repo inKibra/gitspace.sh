@@ -61,8 +61,9 @@ interface ParkedWorkspace {
 
 /** A workspace of a project whose revision names `profileId`, attached to `machineId`, whose setup parked
  * `machine/prepare` and `checks` waiting for approval. Its machine's lifecycle tool claims each run it is sent on the
- * attachment, as the machine's own setup did. */
-async function parkedWorkspace(machineId: string, profileId: string): Promise<ParkedWorkspace> {
+ * attachment, as the machine's own setup did. `holder`: who holds the workspace, which a personal machine's owner does
+ * for anything to start on it. */
+async function parkedWorkspace(machineId: string, profileId: string, holder: string | null = null): Promise<ParkedWorkspace> {
   const projectId = `project-${crypto.randomUUID()}`;
   const workspaceId = `space-${crypto.randomUUID()}`;
   const identity = { projectId, workspaceId };
@@ -73,6 +74,11 @@ async function parkedWorkspace(machineId: string, profileId: string): Promise<Pa
   for (const [id, kind] of workspaces) {
     await authority.putWorkspace({ id, projectId, kind, name: kind === 'base' ? 'Project' : 'Oven', branch: kind === 'base' ? 'main' : 'review', phase: kind === 'base' ? null : 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
     await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(id, projectId);
+  }
+  if (holder !== null) {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await index.putProjectMember({ projectId, principalId: holder, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await index.claimHandle({ workspaceId, principalId: holder, via: 'claim' });
   }
   await authority.putArtifactScope({ id: `artifacts-${workspaceId}`, workspaceId, expectedGeneration: 0, generation: 0, manifestHash: null, committedAt: new Date().toISOString() });
   await authority.saveEnvironmentRevision({ expected: null, snapshot: { instructions: '# Bakery', profiles: [profileId], browser: { origins: [] } }, summary: 'Bakery', by: env.ACCOUNT_ID, via: null });
@@ -150,7 +156,7 @@ it('the owner\'s approval of a profile on their personal machine runs the setup 
   const saved = await catalog().saveMachineProfile({ name, summary: '', image: null, note: '', ...content(name) }, admin.principalId, admin.principalId);
   const machineId = `darktop-${saved.id}`;
   await machine(machineId, ada.principalId);
-  const parked = await parkedWorkspace(machineId, saved.id);
+  const parked = await parkedWorkspace(machineId, saved.id, ada.principalId);
   // Before the owner decides, a pass runs nothing: the claim is refused and the steps stay waiting.
   await parked.runParked();
   expect(parked.sent().map(([, phase]) => phase)).toEqual(['machine/prepare', 'checks']);

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { checkoutGit, daemonClientForProject, gitOutput, SupervisorRequestError, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
+import { checkoutGit, daemonClientForProject, gitOutput, SupervisorRequestError, whyEnded, type DaemonBrokerClient, type DaemonRequest, type DaemonStartSpec } from '@gitspace/supervisor';
 import type { DaemonSnapshot } from '@gitspace/supervisor/protocol';
 import { checkoutPath, checkpointRepositories, checkpointRepository, extraRepoId, runBashCommand, runSupervisorCommand, workspaceCommandEnvironment, type CheckoutRepository, type ExecutorOperationHandler, type LocalAttachment } from '@gitspace/runtime-machine';
 import type { WorkspaceEnvironmentManager } from './workspace-environment.js';
@@ -159,7 +159,8 @@ function reportExits(client: DaemonBrokerClient, started: DaemonSnapshot, identi
       const daemon = waited.daemon;
       if (waited.timedOut || (daemon.state !== 'exited' && daemon.state !== 'failed')) continue;
       if (daemon.restartCount > reported) {
-        const input = RuntimeProcessExitedInputSchema.parse({ ...identity, daemon });
+        const why = whyEnded(daemon.id);
+        const input = RuntimeProcessExitedInputSchema.parse({ ...identity, daemon: why === undefined ? daemon : { ...daemon, failure: why } });
         for (let attempt = 0; ; attempt++) {
           try { await report(input); break; }
           catch (error) { if (attempt >= 4) throw error; await Bun.sleep(1_000 * 2 ** attempt); }

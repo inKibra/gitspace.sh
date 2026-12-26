@@ -17,7 +17,7 @@ test('the ops client lists stored filed issues newest first and resolves one', a
     version: 1, userId: env.ACCOUNT_ID, machineId: 'machine-a', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(machineKey)),
     exchangePublicKey: credentialProtocolBase64.encode(x25519.getPublicKey(new Uint8Array(32).fill(5))), capabilities: ['space.control'], generation: 1,
   }, rootPrivateKey));
-  await listComputers(['machine-a']);
+  await listComputers(['machine-a'], env.ACCOUNT_ID);
   const control = async (operation: ControlOperation, payload: Record<string, unknown>) => {
     const response = await SELF.fetch('https://auth.test/v1/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(createSignedControlRequest({ userId: env.ACCOUNT_ID, machineId: 'machine-a', operation, payload, signingPrivateKey: machineKey })) });
     expect(response.status).toBe(200);

@@ -16,6 +16,7 @@ import {
 import { installDefaultGitSpaceSkills } from './default-skills.js';
 import { WorkspaceServiceManager } from './workspace-services.js';
 import { rehydrateServiceRoutes } from './cache-services.js';
+import { BoundaryRenewal } from './boundary-renewal.js';
 import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, sourcePrograms, startCommandSandbox } from './command-sandbox.js';
 import { ContainerEngines } from './container-engines.js';
 import { WorkspaceGateway } from './workspace-gateway.js';
@@ -25,6 +26,7 @@ import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { ProjectHomes } from './project-home.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
 import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { untilAnswered } from './account-wait.js';
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
 import { appendFileSync, existsSync } from 'node:fs';
@@ -109,6 +111,7 @@ export async function startMachineRuntime() {
         containers: engines.of(local.attachment.projectId),
       } : null;
     },
+    checkoutRoots: () => [managedSpaceRoot, ...machineCheckouts().map(entry => entry.rootPath)],
     temporaryFolder: async workspaceId => {
       const folder = await prepareWorkspaceTempDir(workspaceId);
       if (folder === null) throw new Error('This workspace’s temporary folder belongs to another user of the computer');
@@ -218,7 +221,7 @@ export async function startMachineRuntime() {
     github,
     workspaceSsh,
   );
-  await gitIdentity.refresh();
+  await untilAnswered('the Git identity', () => gitIdentity.refresh());
   const commitHooks = await CommitHooks.install(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
@@ -249,7 +252,7 @@ export async function startMachineRuntime() {
     authority,
     (userSettings) => gitIdentity.apply(userSettings),
   );
-  const existingMachine = (await authority.listMachineDefinitions()).find((machine) => machine.id === machineId);
+  const existingMachine = (await untilAnswered('its own definition', () => authority.listMachineDefinitions())).find((machine) => machine.id === machineId);
   if (existingMachine) await applyCommandSandboxSetting(existingMachine.commandSandbox ?? 'on');
   startup('machine-definition');
   const browserEnabled = existingMachine?.kind === 'physical' && existingMachine.provider === 'physical';
@@ -324,10 +327,26 @@ export async function startMachineRuntime() {
     stateRoot: join(environmentRoot, 'lifecycle-runs'),
     services: serviceManager,
   });
-  /** Applies what an Owner or Admin set for commands on this machine, and tells the account what applies now. */
+  const renewal = new BoundaryRenewal({
+    environmentRoot, terminals, services: serviceManager,
+    checkouts: () => machineCheckouts().map(({ attachment, rootPath }) => ({ workspaceId: attachment.workspaceId, rootPath })),
+    endBrowsers: async wanted => { await executorRuntime?.endBrowsers(wanted); },
+    changed: () => { void releases.nudge(); },
+  });
+  let startupCommitted = !process.env.GITSPACE_UPDATE_OWNER;
+  /** Tells the account what applies now, and ends what ran in less. */
+  const sandboxChanged = async () => {
+    if (startupCommitted) void renewal.run();
+    await releases.nudge();
+  };
+  let endEarlierAt = existingMachine?.endEarlierAt;
+  /** Applies what an Owner or Admin set for commands on this machine. */
   const readSandboxSetting = async () => {
     const definition = (await authority.listMachineDefinitions()).find((machine) => machine.id === machineId);
-    if (definition && await applyCommandSandboxSetting(definition.commandSandbox ?? 'on')) await releases.nudge();
+    if (!definition) return;
+    if (await applyCommandSandboxSetting(definition.commandSandbox ?? 'on')) await sandboxChanged();
+    if (definition.endEarlierAt !== endEarlierAt) renewal.endNow();
+    endEarlierAt = definition.endEarlierAt;
   };
   /** Re-leases routes after a restart: the attachments' running services, workspace URLs as their stored pointers say. */
   const rehydrateServices = async () => {
@@ -337,7 +356,6 @@ export async function startMachineRuntime() {
       await rehydrateServiceRoutes(serviceManager, local).catch((error: unknown) => console.error('[gitspace-services]', local.attachment.workspaceId, error));
     }
   };
-  let startupCommitted = !process.env.GITSPACE_UPDATE_OWNER;
   // Pinned at enrollment, never fetched from the worker: every device grant is
   // verified against this key locally, so the control plane cannot mint callers.
   const devices = new DeviceRegistry({
@@ -564,10 +582,10 @@ export async function startMachineRuntime() {
   // (a new release may configure them differently, e.g. a repository that became reachable through the GitHub App).
   // It reads each checkout's origin access from the account, so it runs after startup instead of holding readiness:
   // a release's readiness limit (120 s) was spent on it on 2026-11-02.
-  void settings.start().then(() => startup('settings'));
+  void settings.refresh().then(() => startup('settings'), (error: unknown) => noticeTargets.failed('settings', error));
   // An administrator of the computer can allow the whole sandbox while the machine runs (`gitspace machine allow-full-sandbox`).
   const allowed = setInterval(() => {
-    void allowedCommandSandbox().then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error))
+    void allowedCommandSandbox().then(changed => changed ? sandboxChanged() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error))
       // The same for `gitspace machine allow-docker`.
       .then(() => engines.look()).then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-containers]', error));
   }, 60_000);
@@ -588,6 +606,7 @@ export async function startMachineRuntime() {
       await Bun.sleep(150);
     }
     clearInterval(allowed);
+    renewal.stop();
     releases.stop();
     await Promise.all([projectCopies.stop(), homes.stop()]);
     await serviceManager.dispose();
@@ -629,6 +648,8 @@ export async function startMachineRuntime() {
     preparingReplacement = false;
   }
   void homes.start().catch((error: unknown) => console.error('[gitspace-project-home]', error));
+  // Only now: a release that isn't kept goes back to the one before, whose programs then still run.
+  void renewal.run();
   // Observers of an earlier generation are gone: tabs showing this machine's terminals read them again.
   announceLive({ workspace: null, resource: machineLiveResource(machineId), cursor: Date.now() });
   await releases.start();

@@ -1,8 +1,9 @@
 import { testGateway } from './gateway-support.js';
 import { afterEach, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import type { ControlOperation } from '@gitspace/protocol';
 import { RuntimeAttachmentSchema, type RuntimeAttachment } from '@gitspace/protocol-runtime';
@@ -88,7 +89,7 @@ async function fleet(workspaceDeadlineMs = 60_000) {
         heartbeat = Promise.withResolvers();
         return schema.parse({ attachment: byAttachment(payload) });
       }
-      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [] });
+      if (operation === 'runtime.checkouts.retired') return schema.parse({ retired: [...archived] });
       throw new Error(`Unexpected operation: ${operation}`);
     }
   }
@@ -98,6 +99,8 @@ async function fleet(workspaceDeadlineMs = 60_000) {
   }
   /** What each attach did, in order: a copy of the project's home is asked for, waited for and followed by its setup. */
   const steps: string[] = [];
+  /** What the project's container engine was told, in order. */
+  const engineSteps: string[] = [], engineRemoved = Promise.withResolvers<void>(), archived = new Set<string>();
   const clock = new ManualWorktreeClock();
   const runtime: MachineExecutorRuntime = await createMachineExecutor({ gateway: testGateway, environmentRevision: async () => null,
     environmentRoot: join(root, 'runtime'), managedSpaceRoot: spaces, machineId: 'machine',
@@ -114,6 +117,15 @@ async function fleet(workspaceDeadlineMs = 60_000) {
     submoduleEnvironments: async () => [],
     checkpointClock: clock, checkpointEvents: () => () => {},
     assignmentsReadDeadlines: { machine: 60_000, workspace: workspaceDeadlineMs },
+    forceRetireArchived: true,
+    engines: {
+      settle: async () => {
+        const closed = runtime.journal.attachments().filter(item => item.attachment.state === 'detached').map(item => item.attachment.workspaceId);
+        engineSteps.push(`settle without ${closed.join(', ')}`);
+      },
+      leave: async (_project, rootPath) => { engineSteps.push(`leave ${basename(rootPath)}, ${existsSync(rootPath) ? 'still there' : 'gone'}`); },
+      remove: async project => { engineSteps.push(`remove ${project}`); engineRemoved.resolve(); },
+    },
   });
   cleanups.push(async () => { await runtime.close(); await rm(root, { recursive: true, force: true }); });
   return {
@@ -134,6 +146,13 @@ async function fleet(workspaceDeadlineMs = 60_000) {
     /** The machine's own record of the workspace's attachment. */
     local: (workspaceId: string) => runtime.journal.attachments().find(item => item.attachment.workspaceId === workspaceId)?.attachment.state ?? null,
     cloudState: (workspaceId: string) => attachments.get(workspaceId)?.state,
+    engineSteps, engineRemoved: engineRemoved.promise,
+    /** The workspace is archived: its attachment ends and the cloud calls its checkout retired. */
+    archive: (workspaceId: string) => {
+      const attachment = attachments.get(workspaceId);
+      if (attachment) attachments.set(workspaceId, { ...attachment, state: 'detached' });
+      archived.add(workspaceId);
+    },
   };
 }
 
@@ -164,6 +183,24 @@ test('an attach asks for its copy of the project home first, waits for it before
   expect(steps).toEqual(['open project workspace-5', 'settle copying', 'setup', 'keep project']);
   expect(runtime.journal.attachments().find(item => item.attachment.workspaceId === 'workspace-5')?.attachment.cache?.home).toEqual({ state: 'copied', madeAt: '2026-12-25T10:00:00.000Z' });
 }, 15_000);
+
+test('an archived workspace’s containers go before its checkout does, and all the project’s engine kept only with its last checkout', async () => {
+  const { runtime, clock, checkout, archive, engineSteps, engineRemoved, spaces } = await fleet();
+  for (const workspaceId of ['workspace-1', 'workspace-2']) {
+    await checkout(workspaceId);
+    await clock.until(runtime.sync({ projectId, workspaceId }), 8_000);
+  }
+  engineSteps.length = 0;
+  archive('workspace-1');
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-1' }), 8_000);
+  archive('workspace-2');
+  await clock.until(runtime.sync({ projectId, workspaceId: 'workspace-2' }), 8_000);
+  await engineRemoved;
+  expect(engineSteps.filter(step => !step.startsWith('settle'))).toEqual(['leave workspace-1, still there', 'leave workspace-2, still there', `remove ${projectId}`]);
+  // Told each time a workspace closed, before anything of it was deleted.
+  expect(engineSteps[0]).toBe('settle without workspace-1');
+  expect(existsSync(join(spaces, projectId))).toBe(false);
+}, 20_000);
 
 test('a workspace read never releases another workspace\'s checkout', async () => {
   const { runtime, clock, reads, checkout, local } = await fleet();

@@ -6,6 +6,7 @@ import { useEffect, useState, type ComponentPropsWithoutRef, type ReactNode } fr
 import { badgeColors } from '@gitspace/ui';
 import type { GitSpaceMarkdownProps } from './GitSpaceMarkdown.js';
 import { BLOCK_RENDERERS } from './blocks/MarkdownBlocks.js';
+import { PartMissing } from './on-demand.js';
 import { rehypeResourceAnchors, rehypeResourceLinks } from './ResourceNavigation.js';
 import { MarkdownResourceAnchor, MarkdownResourceMedia, rehypeResourceAddresses, rehypeResourceMedia, rehypeResourceMediaMarkers } from './resource-media.js';
 
@@ -99,23 +100,30 @@ export function GitSpaceMarkdownRenderer({ children, streaming = false, classNam
   const needsCjk = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff]/u.test(children);
   // ```gitspace-ui, ```svg and ```mermaid fences draw as blocks.
   const [plugins, setPlugins] = useState<PluginConfig>({ renderers: BLOCK_RENDERERS });
+  const [mathMissing, setMathMissing] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    // Runtime-selected plugin loading keeps Shiki, KaTeX, and CJK code off Markdown surfaces that do not use them.
+    // Runtime-selected plugin loading keeps Shiki, KaTeX, and CJK code off Markdown surfaces that do not use them. One
+    // that does not load leaves the others: code shows without colours, but a formula is unreadable and says so.
     void (async () => {
-      const next: PluginConfig = { renderers: BLOCK_RENDERERS };
-      if (needsCode) next.code = (await import('@streamdown/code')).code;
-      if (needsMath) {
-        next.math = (await import('@streamdown/math')).math;
-        await import('katex/dist/katex.min.css');
-      }
-      if (needsCjk) next.cjk = (await import('@streamdown/cjk')).cjk;
-      if (!cancelled) setPlugins(next);
+      const [code, math, cjk] = await Promise.allSettled([
+        needsCode ? import('@streamdown/code') : null,
+        needsMath ? Promise.all([import('@streamdown/math'), import('katex/dist/katex.min.css')]) : null,
+        needsCjk ? import('@streamdown/cjk') : null,
+      ]);
+      if (cancelled) return;
+      setPlugins({
+        renderers: BLOCK_RENDERERS,
+        ...(code.status === 'fulfilled' && code.value ? { code: code.value.code } : {}),
+        ...(math.status === 'fulfilled' && math.value ? { math: math.value[0].math } : {}),
+        ...(cjk.status === 'fulfilled' && cjk.value ? { cjk: cjk.value.cjk } : {}),
+      });
+      setMathMissing(math.status === 'rejected');
     })();
     return () => { cancelled = true; };
   }, [needsCode, needsMath, needsCjk]);
   const origin = typeof window === 'undefined' ? 'https://gitspace.local' : window.location.origin;
-  return <Streamdown
+  const markdown = <Streamdown
     className={className ? `${PROSE} ${className}` : PROSE}
     mode={streaming ? 'streaming' : 'static'}
     isAnimating={streaming}
@@ -147,4 +155,5 @@ export function GitSpaceMarkdownRenderer({ children, streaming = false, classNam
       rehypeInlineCodeHighlight,
     ]}
   >{children}</Streamdown>;
+  return needsMath && mathMissing ? <>{markdown}<PartMissing what="A formula here" /></> : markdown;
 }

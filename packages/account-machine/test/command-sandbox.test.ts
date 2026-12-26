@@ -2,9 +2,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies } from '@gitspace/protocol/deployment';
+import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies, reportedOutside } from '@gitspace/protocol/deployment';
 import { checkoutGit, CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
-import { allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, sourcePrograms, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
+import { allInside, allowedCommandSandbox, applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, showOutside, sourcePrograms, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
 import { clonesFiles } from '../src/project-home-files.js';
 import { startGitSpaceRpcHttpServer } from '../src/rpc-http-server.js';
 
@@ -12,17 +12,20 @@ const folders: string[] = [];
 async function machine(): Promise<MachineSandboxOptions> {
   const environmentRoot = await mkdtemp(join(tmpdir(), 'gitspace-sandbox-setting-'));
   folders.push(environmentRoot);
-  return { environmentRoot, workspaceOf: () => null, temporaryFolder: async () => environmentRoot, shared: [] };
+  return { environmentRoot, workspaceOf: () => null, checkoutRoots: () => [], temporaryFolder: async () => environmentRoot, shared: [] };
 }
 afterEach(async () => {
   configureCommandSandbox(null);
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
 });
+/** As `BoundaryRenewal` does once nothing from before runs. */
+const makeSure = async () => { const strength = commandSandbox()?.strength; if (strength) await allInside(strength); };
 
 test('a machine reports what it applies, to the relay, its health answer and the host that started it', async () => {
   const options = await machine();
   await startCommandSandbox(options);
   const level = sandboxLevel(await measureCommandSandbox(join(options.environmentRoot, 'sandbox')));
+  await makeSure();
   expect(commandSandboxReport()).toBe(level);
   expect(hostCommandSandboxReport(options.environmentRoot)).toBe(level);
   // One with a sandbox says how it copies project homes, as the folders themselves answer; the host says the same.
@@ -47,6 +50,28 @@ test('the setting applies at once, stays for a start that can’t read the accou
   configureCommandSandbox(null);
   await startCommandSandbox(options);
   expect(commandSandboxReport()).toBe('off');
+});
+
+test('a machine says what still runs outside until nothing does, and a start remembers that', async () => {
+  const options = await machine(), full: SandboxMeasurement = { namespaces: true, landlock: 7, sockets: true, seatbelt: false };
+  const start = () => startCommandSandbox(options, async () => full);
+  const told = () => { const features = reportedMachineFeatures(hostCommandSandboxReport(options.environmentRoot), options.environmentRoot); return [reportedCommandSandbox(features), reportedOutside(features)]; };
+  await start();
+  expect(told()).toEqual(['earlier', []]);
+  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }, { workspaceId: 'x'.repeat(80), programs: 1 }])).toBe(true);
+  expect(await showOutside([{ workspaceId: 'storefront', programs: 2 }])).toBe(false);
+  expect(told()).toEqual(['earlier', [{ workspaceId: 'storefront', programs: 2 }]]);
+  await start();
+  expect(told()).toEqual(['earlier', [{ workspaceId: 'storefront', programs: 2 }]]);
+  await makeSure();
+  expect(told()).toEqual(['full', []]);
+  await start();
+  expect(told()).toEqual(['full', []]);
+  // Whatever starts while it is off is outside when it is on again, after a restart too.
+  await applyCommandSandboxSetting('off');
+  await applyCommandSandboxSetting('on');
+  await start();
+  expect(told()).toEqual(['earlier', []]);
 });
 
 test('a computer that can apply none says so, and one set to require the whole sandbox refuses commands without it', async () => {
@@ -74,11 +99,15 @@ test('a computer that keeps part of the sandbox from GitSpace says so, and appli
   const options = await machine();
   const partial: SandboxMeasurement = { namespaces: false, landlock: 4, sockets: true, seatbelt: false, restricted: true };
   await startCommandSandbox(options, async () => partial);
+  await makeSure();
   expect([commandSandboxReport(), hostCommandSandboxReport(options.environmentRoot)]).toEqual(['restricted', 'restricted']);
   expect(reportedHomeCopies(reportedMachineFeatures())).not.toBeNull();
   expect(await allowedCommandSandbox(async () => partial)).toBe(false);
   await applyCommandSandboxSetting('required');
   expect(await allowedCommandSandbox(async () => ({ namespaces: true, landlock: 4, sockets: true, seatbelt: false }))).toBe(true);
+  // What ran in part of it is not in the whole.
+  expect(commandSandboxReport()).toBe('earlier');
+  await makeSure();
   expect([commandSandboxReport(), commandSandbox()?.options.setting]).toEqual(['full', 'required']);
   // Nothing more to look for.
   expect(await allowedCommandSandbox(async () => { throw new Error('measured again'); })).toBe(false);
@@ -93,8 +122,8 @@ test('a computer that could sandbox commands before, or could from elsewhere, ru
   await start(never, none);
   expect([commandSandboxReport(), commandSandbox()?.workspace(never.environmentRoot)]).toEqual(['none', null]);
   const before = await machine();
-  await start(before, { ...none, namespaces: true, landlock: 7 });
-  expect(commandSandboxReport()).toBe('full');
+  await start(before, { ...none, namespaces: true, landlock: 7, sockets: true });
+  expect(commandSandbox()?.level).toBe('full');
   await start(before, none);
   expect([commandSandboxReport(), hostCommandSandboxReport(before.environmentRoot)]).toEqual(['lost', 'lost']);
   expect(() => commandSandbox()?.workspace(before.environmentRoot)).toThrow('restart GitSpace from an ordinary terminal');
@@ -103,7 +132,7 @@ test('a computer that could sandbox commands before, or could from elsewhere, ru
   await applyCommandSandboxSetting('off');
   expect([commandSandboxReport(), commandSandbox()?.workspace(before.environmentRoot)]).toEqual(['off', null]);
   // Something that watches this process already, as another sandbox does.
-  await start(await machine(), { ...none, landlock: 7, watched: true });
+  await start(await machine(), { ...none, namespaces: true, landlock: 7, watched: true });
   expect(commandSandboxReport()).toBe('lost');
   expect(() => commandSandbox()?.workspace('/')).toThrow('started from inside another sandbox');
 });
@@ -117,4 +146,6 @@ test('labels say what applies, and a release that only named a kernel feature ap
   expect(['none', 'off'].every(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(true);
   // Where any project's work can run, part of it is not enough.
   expect((['full', 'partial', 'restricted'] as const).map(value => [commandSandboxLabel(value, true), commandSandboxWarns(value, true)])).toEqual([['Full', false], ['Not enough for several projects', true], ['Not enough for several projects', true]]);
+  // Whatever the sandbox keeps in, a program outside it doesn't.
+  expect([commandSandboxLabel('earlier'), commandSandboxWarns('earlier')]).toEqual(['Not everything is inside yet', true]);
 });

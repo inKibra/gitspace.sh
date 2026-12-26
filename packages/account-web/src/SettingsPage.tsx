@@ -1110,6 +1110,7 @@ export function MachineSettings({ whose, machines, onUpdateMachine, onSetMachine
             {manager ? <Select value={machine.commandSandbox ?? 'on'} disabled={busy} onValueChange={(value) => {
               const next = commandSandboxSettingSchema.parse(value);
               if (next === 'off' && !window.confirm(`Turn the command sandbox off on ${machine.label}?\n\nCommands in any workspace there could then read and change every project, login and key on it.`)) return;
+              if (machine.commandSandbox === 'off' && next !== 'off' && !window.confirm(`Turn the command sandbox on on ${machine.label}?\n\nWhat GitSpace runs there now is outside it and is ended: commands and terminals get up to a minute, so save open work first. Declared services start again inside. Other processes people or agents started have to be started again.`)) return;
               void run(machine.id, () => onSetMachineCommandSandbox(machine.id, next));
             }}><SelectTrigger aria-label={`Command sandbox on ${machine.label}`} />{selectOptions([{ value: 'on', label: 'Sandbox: on' }, { value: 'required', label: 'Sandbox: required' }, { value: 'off', label: 'Sandbox: off' }])}</Select> : null}
             {manager && machine.kind === 'sandbox' ? <Button variant="ghost" disabled={active || busy || pending.has('image') || machine.state !== 'online'} onClick={() => { setImageTarget(machine.id); setImageRecovery(null); setSelection({ kind: 'platform-default' }); }}>Change image</Button> : null}

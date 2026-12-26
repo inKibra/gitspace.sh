@@ -17,6 +17,8 @@ import {
   handleSeed,
   isAccountRole,
   lastOwnerRefusal,
+  letsGoOf,
+  machinesRefusal,
   projectActionsFor,
   procedurePolicyFor,
   whyAccount,
@@ -158,6 +160,26 @@ describe('project roles', () => {
     expect(procedurePolicyFor('mcp.connections.list', {})).toEqual({});
     expect(procedurePolicyFor('mcp.connections.status', team)).toEqual({});
     expect(procedurePolicyFor('mcp.grants.put', { projectId: 'crumb', connectionId: 'ledger' })).toEqual({ project: 'connections.edit' });
+  });
+
+  it('changing what machines do in a workspace takes its handle, and reading it only the project', () => {
+    const place = { projectId: 'crumb', workspaceId: 'w-1' };
+    const machines = { project: 'workspace.claim', drive: 'machines' } as const, visible = { project: 'visible' } as const;
+    const service = (op: string) => procedurePolicyFor('runtime.services', { ...place, command: { op } });
+    const sync = (method: string) => procedurePolicyFor('runtime.sync', { ...place, args: { method } });
+    for (const op of ['start', 'stop', 'restart', 'startAll', 'stopAll', 'one added later']) expect(service(op), op).toEqual(machines);
+    for (const op of ['list', 'logs']) expect(service(op), op).toEqual(visible);
+    for (const method of ['discard', 'restore', 'resolve', 'one added later']) expect(sync(method), method).toEqual(machines);
+    for (const method of ['status', 'diff', 'backups', 'now']) expect(sync(method), method).toEqual(visible);
+    for (const path of ['runtime.attachment.cache.request', 'runtime.attachment.detach'] as const) expect(procedurePolicyFor(path, { ...place, machineId: 'studio' }), path).toEqual(machines);
+  });
+
+  it('names the computer a call lets go of a workspace on: a detach, or a stop of its services there', () => {
+    const service = (command: object) => letsGoOf('runtime.services', { projectId: 'crumb', workspaceId: 'w-1', command });
+    expect(letsGoOf('runtime.attachment.detach', { machineId: 'mina-laptop' })).toBe('mina-laptop');
+    expect(letsGoOf('runtime.attachment.cache.request', { machineId: 'mina-laptop' })).toBeNull();
+    expect([service({ op: 'stop', machineId: 'mina-laptop', name: 'web' }), service({ op: 'stopAll', machineId: 'mina-laptop' })]).toEqual(['mina-laptop', 'mina-laptop']);
+    for (const op of ['start', 'startAll', 'restart', 'list']) expect(service({ op, machineId: 'mina-laptop' }), op).toBeNull();
   });
 });
 
@@ -373,6 +395,20 @@ describe('the handle', () => {
   ];
   it.each(drives)('a %s drives with holders %j: %p', (role, holders, refusal) => {
     expect(driveRefusal({ actor: { principalId: 'maya', role: role === null ? null : DEFAULT_PROJECT_ROLES[role] }, project: 'Crumb', workspace: 'slot-holds', holders })).toBe(refusal);
+  });
+
+  const machineDrives: ReadonlyArray<readonly [Role, readonly HandleHolder[], boolean, string | null]> = [
+    ['engineer', [maya], false, null],
+    ['lead', [rina], false, 'Rina holds slot-holds: ask for the handle'],
+    ['lead', [], false, 'slot-holds is free: claim it first'],
+    ['viewer', [], false, "Your project role in Crumb (Viewer) can't claim workspaces"],
+    // A project's own space, while nobody holds it, is for whoever edits the project's settings.
+    ['lead', [], true, null],
+    ['engineer', [], true, 'slot-holds is free: claim it first'],
+    ['lead', [rina], true, 'Rina holds slot-holds: ask for the handle'],
+  ];
+  it.each(machineDrives)('a %s changes what machines do with holders %j, in the project’s own space %p: %p', (role, holders, base, refusal) => {
+    expect(machinesRefusal({ actor: { principalId: 'maya', role: role === null ? null : DEFAULT_PROJECT_ROLES[role] }, project: 'Crumb', workspace: 'slot-holds', holders, base })).toBe(refusal);
   });
 
   const now = Date.parse('2026-12-01T12:00:00Z');

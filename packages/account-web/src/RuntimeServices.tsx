@@ -4,6 +4,7 @@ import type { RuntimeService, RuntimeServiceCommand, RuntimeServiceResult } from
 import { Badge, Button } from '@gitspace/ui';
 import { rpcClient } from './rpc-client.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
+import { useMachineRefusals } from './machine-refusals.js';
 import { ServiceShareControls } from './ServiceShareControls.js';
 
 type Inventory = Extract<RuntimeServiceResult, { op: 'list' }>['machines'];
@@ -59,6 +60,7 @@ export function useRuntimeServices(snapshot: RuntimeSnapshot) {
 
 export function RuntimeServices({ snapshot, machines: names }: { snapshot: RuntimeSnapshot; machines: readonly { id: string; label: string }[] }) {
   const state = useRuntimeServices(snapshot);
+  const refusals = useMachineRefusals()(snapshot.workspaceId);
   return <section className="space-y-3 p-3" aria-label="Workspace services">
     <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-medium">Services</h3><Button variant="secondary" size="sm" disabled={state.pending} onClick={() => void state.refresh()}>Refresh</Button></div>
     <p className="text-xs text-muted-foreground">Declared services and agent processes on each machine. A workspace URL stays the same wherever the service runs; a machine URL always reaches this machine's copy. Private links use GitSpace service login.</p>
@@ -72,15 +74,17 @@ export function RuntimeServices({ snapshot, machines: names }: { snapshot: Runti
       const declared = machine.services.filter(service => service.source === 'declared');
       const canStartAll = declared.some(service => serviceControls[service.state].start);
       const canStopAll = declared.some(service => serviceControls[service.state].stop);
+      const startRefusal = refusals.start(machine.machineId), stopRefusal = refusals.letGo(machine.machineId);
       return <section key={`${machine.attachmentId}:${machine.generation}`} className="space-y-2 rounded-lg border border-border p-3" aria-label={`Services on ${label}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2"><h4 className="text-sm font-medium">{label}</h4><Badge>{machine.available ? 'Available' : 'Unavailable'}</Badge></div>
           {declared.length > 0 && <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || !canStartAll} onClick={() => void state.act({ op: 'startAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Start all</Button>
-            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || !canStopAll} onClick={() => void state.act({ op: 'stopAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Stop all</Button>
+            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || startRefusal !== null || !canStartAll} onClick={() => void state.act({ op: 'startAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Start all</Button>
+            <Button variant="secondary" size="sm" disabled={!machine.available || state.pending || stopRefusal !== null || !canStopAll} onClick={() => void state.act({ op: 'stopAll', machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>Stop all</Button>
           </div>}
         </div>
         {(machine.error || !machine.available) && <p className="text-xs text-muted-foreground">{machine.error || 'Machine offline. Service controls are unavailable.'}</p>}
+        {startRefusal !== null && machine.services.length > 0 && <p className="text-xs text-muted-foreground">{startRefusal}</p>}
         {machine.available && machine.services.length === 0 && <p className="text-xs text-muted-foreground">No declared services or agent processes.</p>}
         {machine.services.map(service => <div key={`${service.source}:${service.name}`} className="space-y-2 rounded-md bg-muted/30 p-2">
           <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium">{service.name}</span><Badge>{service.state}</Badge><span className="text-xs text-muted-foreground">{service.source === 'declared' ? 'Environment service' : 'Agent process'}</span></div>
@@ -94,7 +98,7 @@ export function RuntimeServices({ snapshot, machines: names }: { snapshot: Runti
             {port.servedBy && <p className="text-muted-foreground">Workspace URL served by {port.servedBy}</p>}
             {port.machineUrl && <a className="block break-all underline" href={port.machineUrl} target="_blank" rel="noopener noreferrer">{port.machineUrl} · This machine · Private</a>}
           </div>)}
-          <div className="flex flex-wrap gap-2">{(['start', 'stop', 'restart', 'logs'] as const).map(op => <Button key={op} variant="secondary" size="sm" className="min-h-10" disabled={!machine.available || (op === 'logs' ? state.loadingLogs : state.pending || (op === 'start' ? !serviceControls[service.state].start : !serviceControls[service.state].stop))} onClick={() => void state.act({ op, name: service.name, source: service.source, machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>{op === 'start' ? 'Start' : op === 'stop' ? 'Stop' : op === 'restart' ? 'Restart' : 'Logs'}</Button>)}</div>
+          <div className="flex flex-wrap gap-2">{(['start', 'stop', 'restart', 'logs'] as const).map(op => <Button key={op} variant="secondary" size="sm" className="min-h-10" disabled={!machine.available || (op === 'logs' ? state.loadingLogs : state.pending || (op === 'stop' ? stopRefusal : startRefusal) !== null || (op === 'start' ? !serviceControls[service.state].start : !serviceControls[service.state].stop))} onClick={() => void state.act({ op, name: service.name, source: service.source, machineId: machine.machineId, attachmentId: machine.attachmentId, generation: machine.generation }, label)}>{op === 'start' ? 'Start' : op === 'stop' ? 'Stop' : op === 'restart' ? 'Restart' : 'Logs'}</Button>)}</div>
         </div>)}
       </section>;
     })}

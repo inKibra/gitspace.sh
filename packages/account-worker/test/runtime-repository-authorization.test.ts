@@ -173,10 +173,12 @@ describe('signed repository credential authority', () => {
     expect(ArtifactsCodeStore.prototype.forkWorkspace).not.toHaveBeenCalled();
   });
 
-  it('lets any machine of the account write the project repository only while it waits for a machine to copy it in', async () => {
+  it('lets a machine write the project repository when someone asked it to copy the project in, while it waits for that', async () => {
     const f = await fixture(['storage.access'], 'https://github.com/acme-labs/widgets.git', false);
     const copy = { workspaceId: undefined, generation: undefined, repository: `project-${projectId}`, scope: 'write' };
     const awaits = vi.spyOn(ArtifactsCodeStore.prototype, 'awaitsMachineSeed').mockResolvedValue(true);
+    expect((await f.request(copy, 'unassigned')).status).toBe(403);
+    await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).beginMachineTask('unassigned', { kind: 'copy', projectId, ref: 'copy-1' });
     const copied = await f.request(copy, 'unassigned');
     expect({ status: copied.status, body: await copied.json() }).toEqual({ status: 200, body: { status: 'ok', value: lease } });
     expect(ArtifactsCodeStore.prototype.credentials).toHaveBeenCalledWith(`project-${projectId}`, 'write');
@@ -200,7 +202,7 @@ describe('signed repository credential authority', () => {
       const routed = { ...env, SPACE_AUTHORITY: new Proxy(env.SPACE_AUTHORITY, { get: (target, key) => key === 'get' ? () => cold : key === 'idFromName' ? (name: string) => target.idFromName(name) : Reflect.get(target, key) }) };
       const request = (machineId: string, payload: Record<string, unknown>) => runtimeMachineControl(routed, createSignedControlRequest({
         userId: env.ACCOUNT_ID, machineId, operation: 'runtime.repository.credentials', payload: { projectId, scope: 'read', ...payload }, signingPrivateKey: signingKey,
-      }), { id: machineId, label: machineId, owner: null });
+      }), { id: machineId, label: machineId, owner: null, workspaces: [], tasks: [] });
       // A checkout's lease at its generation, and a git remote's, which names only the repository.
       await expect(request('assigned', { workspaceId, generation: 1 })).resolves.toEqual(lease);
       await expect(request('assigned', { repository: `workspace-${workspaceId}` })).resolves.toEqual(lease);

@@ -1,4 +1,3 @@
-import { homedir } from 'node:os';
 import { machineMcpEnvRoot, readMachineMcpEnv } from './machine-mcp-env.js';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
@@ -83,14 +82,18 @@ export class MachineMcpCoordinator {
     };
     let run: () => Promise<McpStdioResult>;
     if (transport.type === 'stdio') {
-      // A pinned server's cwd is absolute; a workspace's is inside its checkout. A hosted call has no checkout here.
-      const root = input.workspacePath ?? homedir();
-      const configured = transport.cwd ?? '.';
-      if (connection.target.kind !== 'machine' && isAbsolute(configured)) throw new Error('Workspace MCP cwd must be relative');
-      const cwd = resolve(root, configured);
-      const relativeCwd = relative(root, cwd);
-      if (connection.target.kind !== 'machine' && (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd))) throw new Error('MCP cwd escapes its assigned checkout');
-      run = () => executeMcpStdio({ ...operation, command: transport.command, args: transport.args, cwd, env: bound, ...input.workspacePath === null || connection.target.kind === 'machine' ? { server: connection.id } : {} });
+      const stdio = { ...operation, command: transport.command, args: transport.args, env: bound };
+      if (input.workspacePath === null || connection.target.kind === 'machine') {
+        // One for each project it is turned on in: what a server keeps of one project's work, another's never sees.
+        run = () => executeMcpStdio({ ...stdio, cwd: transport.cwd, server: JSON.stringify([connection.principalId, connection.id, input.projectId]) });
+      } else {
+        const root = input.workspacePath, configured = transport.cwd ?? '.';
+        if (isAbsolute(configured)) throw new Error('Workspace MCP cwd must be relative');
+        const cwd = resolve(root, configured);
+        const relativeCwd = relative(root, cwd);
+        if (relativeCwd === '..' || relativeCwd.startsWith('../') || isAbsolute(relativeCwd)) throw new Error('MCP cwd escapes its assigned checkout');
+        run = () => executeMcpStdio({ ...stdio, cwd });
+      }
     } else {
       run = () => executeMcpNetwork({ ...operation, type: transport.type, url: transport.url, headers: bound });
     }
@@ -190,7 +193,7 @@ export async function testMcpCall(request: Request, options: { machineId: string
     const { start, timeoutMs } = await options.claim({ ...parsed.data, machineId: options.machineId });
     const operation = { timeoutMs, operation: 'discover' as const, signal: request.signal, authorize: async () => {} };
     const { value } = start.type === 'stdio'
-      ? await executeMcpStdio({ ...operation, command: start.command, args: start.args, cwd: start.cwd ?? homedir(), env: {}, server: `test:${crypto.randomUUID()}` })
+      ? await executeMcpStdio({ ...operation, command: start.command, args: start.args, cwd: start.cwd, env: {}, server: `test:${crypto.randomUUID()}` })
       : await executeMcpNetwork({ ...operation, type: start.type, url: start.url, headers: {} });
     return Response.json({ value: discoveredMcpTools(z.array(z.object({ name: z.string() }).passthrough()).parse(value), undefined) });
   } catch (error) {
