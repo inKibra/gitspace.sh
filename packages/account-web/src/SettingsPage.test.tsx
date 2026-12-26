@@ -34,7 +34,7 @@ describe('Settings as a full page', () => {
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onBackToDefault: noop, onCheckCanonical: noop,
     github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
   };
-  const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, inference: <p>Inference surface</p>, browsers: <p>Browsers surface</p>, secrets: <p>Secrets surface</p> };
+  const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, inference: <p>Inference surface</p>, browsers: <p>Browsers surface</p> };
   const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
   const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Mail & Contacts', 'Approved scripts', 'Machines', 'Machine profiles', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };

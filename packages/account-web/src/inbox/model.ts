@@ -3,7 +3,7 @@
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
-import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
+import type { NeedsYouItem, PrincipalNotice, SecretAskTold, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 
@@ -37,7 +37,8 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * forwarded to the viewer; `machine-profile`: a Lead's machine profile proposal to decide, about no project;
  * `profile-machine`: a profile version to decide on the viewer's own machine, about no project;
  * `script-prompt`: a running approved script asks the viewer something on its prompt page; `bot-secret`: a bot the
- * viewer sponsors asks to use its own secret once; the server has already chosen who sees each). An alert whose newest
+ * viewer sponsors asks to use its own secret once; the server has already chosen who sees each), or somebody who told
+ * the viewer they have none of a secret their project asks for (`secret-ask`). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
   | { key: string; kind: 'inference'; projectId: null; stale: false }
@@ -52,7 +53,8 @@ export type AccountItem =
   | { key: string; kind: 'machine-profile'; projectId: null; item: Extract<NeedsYouItem, { kind: 'machine-profile' }>; stale: false }
   | { key: string; kind: 'profile-machine'; projectId: null; item: Extract<NeedsYouItem, { kind: 'profile-machine' }>; stale: false }
   | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false }
-  | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false };
+  | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false }
+  | { key: string; kind: 'secret-ask'; projectId: string; told: SecretAskTold; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -87,6 +89,8 @@ export interface InboxSources {
   /** Whether the Default inference profile or the viewer's own accounts have a provider signed in; null until read, or
    * when the read failed. */
   providerConnected: boolean | null;
+  /** Who has none of a secret a project asks for, and waits for the viewer to say what to do. */
+  secretAsks: readonly SecretAskTold[];
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -214,7 +218,9 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
   const inference: AccountItem[] = sources.providerConnected === false ? [{ key: 'inference:provider', kind: 'inference', projectId: null, stale: false }] : [];
-  return [...incidents.filter(item => item.paused), ...inference, ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  const secretAsks = sources.secretAsks.filter(told => inScope(scope, told.projectId))
+    .map((told): AccountItem => ({ key: `secret-ask:${told.projectId}:${told.name}:${told.person.principalId}`, kind: 'secret-ask', projectId: told.projectId, told, stale: false }));
+  return [...incidents.filter(item => item.paused), ...inference, ...machines, ...serverRows, ...secretAsks, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }
 
 /** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its

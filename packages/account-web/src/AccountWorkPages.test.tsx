@@ -87,7 +87,7 @@ async function click(label: string) {
   if (!element) throw new Error(`Missing action: ${label}`);
   await act(() => element.click());
 }
-const surfaces: ProjectSettingsPageProps['surfaces'] = { secrets: <p>secrets surface</p>, contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
+const surfaces: ProjectSettingsPageProps['surfaces'] = { contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
 /** Renders `page` of `projectId`'s settings beside the account's `projectList`. */
 function settings(projectId: string, page: ProjectSettingsPageProps['page'], projectList: readonly ProjectLifecycleView[], overrides: Partial<ProjectSettingsPageProps> = {}) {
   return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
@@ -442,15 +442,15 @@ it('opens a project\'s settings page from its Settings on the Projects page', as
 it('lists the project\'s settings pages beside the page the address names, each its own component', async () => {
   rpc.repositoryAccess.mockResolvedValue(reach('https://github.com/acme/alpha.git'));
   await settings('alpha', 'repositories', projects);
-  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Members', 'Repositories', 'Inference', 'Secrets', 'Contacts', 'Environment', 'Automations']);
+  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Members', 'Repositories', 'Inference', 'Contacts', 'Environment', 'Automations']);
   expect(document.body.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('repositories');
-  expect(document.body.querySelector('[data-settings-nav="secrets"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=secrets');
+  expect(document.body.querySelector('[data-settings-nav="contacts"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=contacts');
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
   await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
   const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
   await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
   expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
-  const shown: readonly ProjectSurfaceId[] = ['secrets', 'contacts', 'environment', 'automations'];
+  const shown: readonly ProjectSurfaceId[] = ['contacts', 'environment', 'automations'];
   for (const page of shown) {
     await settings('alpha', page, projects);
     expect(document.body.querySelector(`[data-settings-page="${page}"]`)?.textContent).toContain(`${page} surface`);
@@ -460,12 +460,12 @@ it('lists the project\'s settings pages beside the page the address names, each 
 it('opens another page of the same project from the nav, the same page of another project from the picker, and leaves through Back', async () => {
   const onOpen = vi.fn();
   const onBack = vi.fn();
-  await settings('alpha', 'secrets', projects, { onOpen, onBack });
+  await settings('alpha', 'contacts', projects, { onOpen, onBack });
   await act(() => document.body.querySelector<HTMLElement>('[data-settings-nav="environment"]')!.click());
   expect(onOpen).toHaveBeenLastCalledWith('alpha', 'environment');
   await click('Project');
   await act(() => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Beta')!.click());
-  expect(onOpen).toHaveBeenLastCalledWith('beta', 'secrets');
+  expect(onOpen).toHaveBeenLastCalledWith('beta', 'contacts');
   await act(() => document.body.querySelector<HTMLElement>('[data-back]')!.click());
   expect(onBack).toHaveBeenCalledTimes(1);
 });

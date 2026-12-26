@@ -191,14 +191,27 @@ describe('Project settings', () => {
 
   it('addresses a project\'s page in Settings by query, Repositories for an unknown page, and keeps that address as it is', () => {
     window.history.replaceState(null, '', '/board?project=project-a&workspace=space-a&group=phase');
-    const url = projectSettingsUrl('project-a', 'secrets');
-    expect(`${url.pathname}${url.search}`).toBe('/settings?project=project-a&page=secrets');
-    expect(projectSettingsFromLocation(url)).toEqual({ projectId: 'project-a', page: 'secrets' });
+    const url = projectSettingsUrl('project-a', 'contacts');
+    expect(`${url.pathname}${url.search}`).toBe('/settings?project=project-a&page=contacts');
+    expect(projectSettingsFromLocation(url)).toEqual({ projectId: 'project-a', page: 'contacts' });
     expect(projectSettingsFromLocation(new URL('/settings?project=project-a&page=profile', window.location.origin))).toEqual({ projectId: 'project-a', page: 'repositories' });
     expect(projectSettingsFromLocation(new URL('/settings?page=profile', window.location.origin))).toBeNull();
     expect(canonicalSettingsUrl(projectSettingsUrl('project-a', 'repositories'))).toBeNull();
     // Account Settings leaves the project behind.
     expect(settingsUrl('profile', url).searchParams.has('project')).toBe(false);
+  });
+
+  it('opens a project’s former Secrets page on Secrets & values with the project picked, a Member’s on their own', () => {
+    const former = new URL('https://gitspace.test/settings?project=project-a&page=secrets');
+    expect(projectSettingsFromLocation(former)).toBeNull();
+    const now = canonicalSettingsUrl(former);
+    expect(`${now?.pathname}${now?.search}`).toBe('/settings?page=secrets&for=project-a');
+    expect(now && canonicalSettingsUrl(now)).toBeNull();
+    expect(now && ownPageUrl(now)?.search).toBe('?page=my-secrets&for=project-a');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=secrets&item=secret%3ADEPLOY_KEY'))?.search).toBe('?page=my-secrets&item=secret%3ADEPLOY_KEY');
+    // A plain address of the team's page, and a page a Member has none of, say who manages it.
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=secrets'))).toBeNull();
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=audit&for=project-a'))).toBeNull();
   });
 
   it('returns to the project\'s exact prior address across its pages, scrolled as it was', async () => {
@@ -223,8 +236,8 @@ describe('Project settings', () => {
 
   it('opens the project the picker switched to, or the project opened directly, at its own view', () => {
     window.history.replaceState(null, '', '/?project=project-a&workspace=space-a');
-    navigateProductUrl(projectSettingsUrl('project-a', 'secrets'));
-    navigateProductUrl(projectSettingsUrl('project-b', 'secrets'));
+    navigateProductUrl(projectSettingsUrl('project-a', 'contacts'));
+    navigateProductUrl(projectSettingsUrl('project-b', 'contacts'));
     leaveProjectSettings('project-b');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-b');
     window.history.replaceState(null, '', '/settings?project=project-c&page=secrets');

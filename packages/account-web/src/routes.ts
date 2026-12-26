@@ -102,20 +102,19 @@ const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'p
 const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'secrets', 'contacts', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'contacts', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
   members: 'Members',
   repositories: 'Repositories',
   inference: 'Inference',
-  secrets: 'Secrets',
   contacts: 'Contacts',
   environment: 'Environment',
   automations: 'Automations',
 };
 /** The pages a project's settings had that Settings shows for every project now, by the id their addresses still name.
  * They open that page with the project picked. */
-const FORMER_PROJECT_PAGES: Readonly<Record<string, SettingsPageId>> = { plugins: 'plugins' };
+const FORMER_PROJECT_PAGES: Readonly<Record<string, SettingsPageId>> = { plugins: 'plugins', secrets: 'secrets' };
 
 /** The project chosen on the Automations page; absent, it shows every project. */
 export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;

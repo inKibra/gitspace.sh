@@ -24,7 +24,7 @@ import { MachinesSettings } from './machines.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, useAddressParam, type SettingsHeading } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
-import { MySecretsSettings } from './my-secrets.js';
+import { SecretsPage } from './secrets.js';
 import { useRefreshProviderConnected } from '../inbox/data.js';
 import { MyAgentPreferences } from './agent-preferences.js';
 import { ProfilePage } from './profile.js';
@@ -36,7 +36,7 @@ import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
 import { personName } from './team-flows.js';
 
 /** The pages the app renders with their own data, canvas and header (their group's title as its kicker). */
-export type SettingsSurfaceId = 'my-browsers' | 'inference' | 'browsers' | 'secrets';
+export type SettingsSurfaceId = 'my-browsers' | 'inference' | 'browsers';
 
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
@@ -94,7 +94,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-plugins': { group: 'you', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps your agents can use. If you and the team connect the same one, yours is used.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="yours" /> },
   'my-browsers': { group: 'you', icon: glyph(Monitor01), surface: 'my-browsers' },
   'my-skills': { group: 'you', noun: 'skills', icon: glyph(BookOpen01), description: <>Instructions your agents follow. Your own apply only to work you start or are {DRIVING}.</>, learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="yours" /> },
-  'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Page: ({ projects }) => <MySecretsSettings projects={projects} />, Actions: NoActions },
+  'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="yours" /> },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
@@ -104,7 +104,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
   skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },
-  secrets: { group: 'team', icon: glyph(Lock01), surface: 'secrets' },
+  secrets: { group: 'team', noun: 'secrets & values', icon: glyph(Lock01), description: 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="team" /> },
   mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
   'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
   machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where <Term of="workspace">workspaces</Term> run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="team" /> },

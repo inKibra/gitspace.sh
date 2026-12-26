@@ -39,7 +39,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, secretAsks: [], ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -321,6 +321,20 @@ it('shows a bot’s request to use its own secret once, naming the workspace and
   await act(async () => { deny?.click(); });
   expect(rpc.decide).toHaveBeenCalledExactlyOnceWith({ requestId: 'req-1', decision: 'denied', reason: 'not before the freeze lifts' });
   expect(document.body.textContent).toContain('Release bot’s next try of this use fails with your reason.');
+});
+
+it('shows the viewer who has none of a secret they asked for, counted, and Answer opens that ask in Settings', () => {
+  const told = { projectId: 'crumb', name: 'NPM_TOKEN', description: 'Your npm token', person: { principalId: 'p-mina', name: 'Mina' }, note: 'I have no npm account', at: minutesAgo(12) };
+  const value = sources([], { viewer: 'p-theo', secretAsks: [told] });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const card = container.querySelector('[data-account-row="secret-ask"]')?.textContent;
+  expect(card).toContain('Mina has no NPM_TOKEN');
+  expect(card).toContain('Crumb · secrets · “I have no npm account”');
+  expect(inboxCount(value, null, () => false, NOW)).toBe(1);
+  act(() => button('Answer').click());
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&for=crumb&item=ask%3Acrumb%3ANPM_TOKEN');
+  render(value, <AccountRows scope={new Set(['other'])} onOpen={() => {}} />);
+  expect(container.querySelector('[data-account-row="secret-ask"]')).toBeNull();
 });
 
 it('shows the legacy API clients revoked soon in every project’s scope, each with who it acts as, and opens them in Settings', () => {

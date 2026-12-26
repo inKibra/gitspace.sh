@@ -58,7 +58,6 @@ import { MCP_OAUTH_CONSENT_PAGE } from '@gitspace/protocol/mcp-authorization';
 import { OAuthConsentPage, type OAuthConsentProjects } from './OAuthConsentPage.js';
 import { DEFAULT_PROJECT_ROLES, whyAccount, whyPhaseMove, type ProjectAction } from '@gitspace/protocol/teams';
 import { ProjectPermissionContext } from './project-permission.js';
-import { ProjectSecretsPage, type ProjectSecretsProps } from './ProjectSecretsPage.js';
 import { AUTOMATIONS_OVERVIEW_INPUT, AutomationsPage } from './automations/AutomationsPage.js';
 import { MonitoringPage } from './MonitoringPage.js';
 import { MachinesPage } from './MachinesPage.js';
@@ -1345,10 +1344,9 @@ function GitSpaceProduct() {
   };
   if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
   const surfaces = {
-    'my-browsers': <AccountConfiguration view="browsers" whose="yours" />,
+    'my-browsers': <SettingsBrowsers whose="yours" />,
     inference: inferencePage(),
-    browsers: <AccountConfiguration view="browsers" whose="team" />,
-    secrets: <AccountConfiguration view="secrets" whose="team" />,
+    browsers: <SettingsBrowsers whose="team" />,
   };
   return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
 }
@@ -1490,44 +1488,10 @@ function DeviceGate({ children }: { children: ReactNode }) {
   return <AccountConnectPage error={state.error} onRecover={(handle, key) => { void recover(handle, key); }} onEnroll={value => { void redeem(value); }} onPasskeySignIn={device => { void signedIn(device); }} />;
 }
 
-type ConfigurationView = 'browsers' | 'secrets';
-type ConfigurationProject = { id: string; name: string; lifecycle: string };
-
 async function configurationResult<T>(request: Promise<{ status: 'ok'; value: T } | { status: 'error'; error: Error }>): Promise<T> {
   const result = await request;
   if (result.status === 'error') throw result.error;
   return result.value;
-}
-
-const accountSecretsApi: Omit<ProjectSecretsProps, 'projects' | 'access' | 'kicker' | 'own'> = {
-  listAccount: () => configurationResult(rpcClient.secrets.account.list({})),
-  putAccount: (name, value) => configurationResult(rpcClient.secrets.account.put({ name, value })),
-  deleteAccount: async (name) => { await configurationResult(rpcClient.secrets.account.delete({ name })); },
-  grant: (name, projectId, projectSpaceEnabled, workspacesEnabled) => configurationResult(rpcClient.secrets.account.grant({ name, projectId, projectSpaceEnabled, workspacesEnabled })),
-  revoke: (name, projectId) => configurationResult(rpcClient.secrets.account.revoke({ name, projectId })),
-  list: (projectId) => configurationResult(rpcClient.secrets.list({ projectId })),
-  put: (projectId, name, value) => configurationResult(rpcClient.secrets.put({ projectId, name, value })),
-  delete: async (projectId, name) => { await configurationResult(rpcClient.secrets.delete({ projectId, name })); },
-  listValues: (projectId) => configurationResult(rpcClient.configuration.values.get(projectId ? { projectId } : {})),
-  putValue: async (target, name, value) => { await configurationResult(rpcClient.configuration.values.put({ ...target, name, value })); },
-  deleteValue: async (target, name) => { await configurationResult(rpcClient.configuration.values.delete({ ...target, name })); },
-  listProjectRoles: () => configurationResult(rpcClient.projectRoles.list({})),
-  setRule: (target, change, proof) => configurationResult((proof ? stepUpRpcClient(proof) : rpcClient).secrets.rule.set({ ...target, change })),
-  asks: {
-    list: (projectId) => configurationResult(rpcClient.secrets.asks.list({ projectId })),
-    set: (projectId, name, description) => configurationResult(rpcClient.secrets.asks.set({ projectId, name, description })),
-    remove: async (projectId, name) => { await configurationResult(rpcClient.secrets.asks.delete({ projectId, name })); },
-    setRule: (projectId, name, rule, proof) => configurationResult((proof ? stepUpRpcClient(proof) : rpcClient).secrets.asks.rule.set({ projectId, name, rule })),
-  },
-};
-
-/** Who looks at a Secrets page: their account role (none known yet reads as a Member's), and the projects whose role,
- * from the directory, edits secret rules; an Owner leads every project. */
-function useSecretRuleAccess(): ProjectSecretsProps['access'] {
-  const viewer = useViewer();
-  const projects = useAccountDirectorySnapshot().value?.projects;
-  const accountRole = viewer?.accountRole ?? 'member';
-  return { accountRole, editsRulesIn: (projectId) => accountRole === 'owner' || (projects?.find((project) => project.id === projectId)?.viewerRole?.allowed.includes('secrets.rules') ?? false) };
 }
 
 const projectMembersApi: ProjectMembersApi = {
@@ -1683,7 +1647,6 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
   const directory = useAccountDirectorySnapshot().value;
   const joinable = directory?.joinable ?? [];
   const viewerRole = directory?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
-  const secretAccess = useSecretRuleAccess();
   if (!account || !actions) throw new Error('Project settings require the account directory and actions');
   const project = account.projects.find((candidate) => candidate.id === projectId);
   const outside = project ? undefined : joinable.find((candidate) => candidate.projectId === projectId);
@@ -1691,7 +1654,6 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
   const scoped = project ? [{ id: project.id, name: project.name, lifecycle: project.lifecycle }] : [];
   const canEditContacts = viewer?.accountRole === 'owner' || viewer?.accountRole === 'admin' || viewerRole?.allowed.includes('project.settings') === true;
   const surfaces = {
-    secrets: <ProjectSecretsPage {...accountSecretsApi} kicker={`${name} · Project settings`} access={secretAccess} projects={scoped} />,
     contacts: <ProjectContactsPage projectId={projectId} projectName={name} canEdit={canEditContacts} />,
     environment: <ProjectEnvironment projectId={projectId} projectName={name}
       access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
@@ -1709,13 +1671,13 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 
-/** Browsers or Secrets in Settings: the viewer's own (`yours`, under You) or the team's (`team`, under Team). */
-function AccountConfiguration({ view, whose }: { view: ConfigurationView; whose: 'team' | 'yours' }) {
+/** Settings › Browsers: the Chromes the viewer sees, their own (`yours`, under You) or the team's (`team`, under Team),
+ * with each project's approvals of them. */
+function SettingsBrowsers({ whose }: { whose: 'team' | 'yours' }) {
   const projects = useAccountProjects();
   const read = useRetainedRead(projects, 'projects');
   const values = read.value ?? [];
   const readError = read.error ? rpcErrorMessage(read.error, 'project.list') : null;
-  const secretAccess = useSecretRuleAccess();
   const teamTitle = useTeamTitle();
   const youTitle = useYouTitle();
   const kicker = whose === 'yours' ? youTitle : teamTitle;
@@ -1723,16 +1685,7 @@ function AccountConfiguration({ view, whose }: { view: ConfigurationView; whose:
     read.initialLoading ? { key: 'configuration-projects-loading', tone: 'info', persistent: true, message: 'Loading projects for assignments…' } : null,
     readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,
   ]);
-  return <>
-    {view === 'browsers' ? <SettingsBrowsers projects={values} kicker={kicker} whose={whose} />
-      : <ProjectSecretsPage {...accountSecretsApi} kicker={kicker} access={secretAccess} projects={values} />}
-  </>;
-}
-
-/** Settings › Browsers: the Chromes of `whose` the viewer sees, with each project's approvals of them. */
-function SettingsBrowsers({ projects, kicker, whose }: { projects: readonly ConfigurationProject[]; kicker: string; whose: 'team' | 'yours' }) {
-  const browsers = useBrowserPlugins(projects);
-  return <BrowsersSettings whose={whose} kicker={kicker} projects={projects} browsers={browsers} />;
+  return <BrowsersSettings whose={whose} kicker={kicker} projects={values} browsers={useBrowserPlugins(values)} />;
 }
 
 function AccountAutomations() {
