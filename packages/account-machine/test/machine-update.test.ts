@@ -304,7 +304,7 @@ it('waits past its readiness limit for a candidate the account does not answer y
 }, 60_000);
 
 it('goes back from a candidate that is never answered, and counts how often in a row', async () => {
-  const { root, initial, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); }, { readyMs: 1_500, waitMs: 100, againMs: 50 });
+  const { root, initial, next, ready } = await fixture(async (root) => { await writeFile(join(root, 'unanswered-next'), ''); }, { readyMs: 6_000, waitMs: 100, againMs: 50 });
   await request(ready, next.selection);
   const first = await wentBack(root, initial.selection, next.selection);
   expect(first.failure).toMatchObject({ unanswered: 1, error: 'GitSpace did not answer while the release started: GitSpace is finishing an update' });
