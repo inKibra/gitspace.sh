@@ -6,8 +6,6 @@ import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-r
 import { longRpcTimeoutMs } from '@gitspace/protocol/routed-transport';
 import type { DeviceScope } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
-import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
-import { SKILL_LIST_SCOPES } from '@gitspace/protocol/skills-contract';
 import { ASSISTANT_SKILL_INDEX, ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { buildToolCatalog, inputSecrets, toolAllowed, toolName, type CatalogEntry } from './catalog.js';
 import { normalizeToolInput } from './ergonomics.js';
@@ -265,21 +263,22 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
     });
     server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [
       ...Object.entries(resourceReaders).filter(([, reader]) => allowed(reader.path)).map(([name, reader]) => ({ name, description: reader.description, uriTemplate: `gitspace://${name}/{input}`, mimeType: 'application/json' })),
-      ...(allowed('skills.list') ? [{ name: 'skill-content', description: 'Read instructions for an enabled built-in GitSpace skill, identified by the id returned by gitspace_skills_list. These are the agent workflow instructions, not an executable MCP Skills extension; use named MCP tools instead of the injected space code-mode namespace.', uriTemplate: 'gitspace://skills/{id}', mimeType: 'text/markdown' }] : []),
+      ...(allowed('skills.library') ? [{ name: 'skill-content', description: 'Read the instructions of a skill offered to MCP clients, built into GitSpace or written by the team or you, identified by the id returned by gitspace_skills_list. These are the agent workflow instructions, not an executable MCP Skills extension; use named MCP tools instead of the injected space code-mode namespace.', uriTemplate: 'gitspace://skills/{id}', mimeType: 'text/markdown' }] : []),
       ...(assistantSkills.length > 0 ? [{ name: 'assistant-skill', description: 'Read a GitSpace assistant playbook by id, as listed by prompts/list: which read-only tools answer a kind of question and how to answer it.', uriTemplate: 'gitspace://assistant-skills/{id}', mimeType: 'text/markdown' }] : []),
     ] }));
-    /** The GitSpace skills on in the caller's own list or the team's, each once: those `gitspace://skills/{id}` reads. */
-    const skillsOn = async (signal: AbortSignal) => {
-      const lists = await Promise.all(SKILL_LIST_SCOPES.map((scope) => execute('skills.list', { scope }, signal)));
-      const on = lists.flatMap((list) => z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), enabled: z.boolean() })).parse(list.result))
-        .filter((skill) => skill.enabled && Object.hasOwn(DEFAULT_SKILLS, skill.id));
-      return on.filter((skill, index) => on.findIndex((other) => other.id === skill.id) === index);
+    /** The skills on in the caller's own list or the team's and offered to MCP clients, each once, the caller's first:
+     * those `gitspace://skills/{id}` reads. */
+    const skillsOffered = async (signal: AbortSignal) => {
+      const lists = await Promise.all((['personal', 'team'] as const).map(async (scope) =>
+        z.array(z.object({ id: z.string(), description: z.string(), enabled: z.boolean(), offered: z.boolean() })).parse((await execute('skills.library', { scope }, signal)).result).map((skill) => ({ ...skill, scope }))));
+      const offered = lists.flat().filter((skill) => skill.enabled && skill.offered);
+      return offered.filter((skill, index) => offered.findIndex((other) => other.id === skill.id) === index);
     };
     server.setRequestHandler('resources/list', async (_message, ctx) => {
       const playbooks = assistantSkills.map((skill) => ({ uri: `gitspace://assistant-skills/${encodeURIComponent(skill.id)}`, name: skill.id, description: skill.description, mimeType: 'text/markdown' }));
-      if (!allowed('skills.list')) return { resources: playbooks };
-      const skills = await skillsOn(AbortSignal.any([request.signal, ctx.mcpReq.signal]));
-      return { resources: [...skills.map((skill) => ({ uri: `gitspace://skills/${encodeURIComponent(skill.id)}`, name: skill.name, description: skill.description, mimeType: 'text/markdown' })), ...playbooks] };
+      if (!allowed('skills.library')) return { resources: playbooks };
+      const skills = await skillsOffered(AbortSignal.any([request.signal, ctx.mcpReq.signal]));
+      return { resources: [...skills.map((skill) => ({ uri: `gitspace://skills/${encodeURIComponent(skill.id)}`, name: skill.id, description: skill.description, mimeType: 'text/markdown' })), ...playbooks] };
     });
     server.setRequestHandler('resources/read', async (message, ctx) => {
       let uri: URL;
@@ -294,10 +293,12 @@ export function createGitSpaceMcpHandler(options: GitSpaceMcpOptions): { fetch(r
           return { contents: [{ uri: message.params.uri, mimeType: 'text/markdown', text: ASSISTANT_SKILLS[skill.id]! }] };
         }
         if (uri.hostname === 'skills') {
-          if (!allowed('skills.list')) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable resource');
+          if (!allowed('skills.library')) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable resource');
           const id = decodeURIComponent(uri.pathname.slice(1));
-          if (!(await skillsOn(signal)).some((skill) => skill.id === id)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable skill content');
-          return { contents: [{ uri: message.params.uri, mimeType: 'text/markdown', text: DEFAULT_SKILLS[id]! }] };
+          const skill = (await skillsOffered(signal)).find((candidate) => candidate.id === id);
+          if (!skill) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable skill content');
+          const read = z.object({ text: z.string() }).parse((await execute('skills.read', { scope: skill.scope, id }, signal)).result);
+          return { contents: [{ uri: message.params.uri, mimeType: 'text/markdown', text: read.text }] };
         }
         const reader = resourceReaders[uri.hostname];
         if (!reader || !allowed(reader.path)) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Unavailable resource');

@@ -129,6 +129,26 @@ test('the first Owner\'s own connection is not the team\'s: a Member\'s turn nei
   expect(await listed(startedBy(env.ACCOUNT_ID))).toEqual([ownersGrove, ownersOrchard]);
 });
 
+test('a plugin a person turned on themselves is on for their turns only, also where the team has another by the same id', async () => {
+  const { projectId, workspaceId } = await granted();
+  const mina = `p-mina-${crypto.randomUUID()}`, sam = `p-sam-${crypto.randomUUID()}`, id = `tracker-${crypto.randomUUID()}`;
+  for (const [owner, scope, label] of [[mina, 'personal', 'minas'], [sam, 'personal', 'sams'], [env.ACCOUNT_ID, 'team', 'teams']] as const) {
+    await principalObject(env.USER_MCP_CONNECTIONS, owner).create(owner, scope, { id, label, enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: `${URL_}/${label}`, headers: [] }, timeoutMs: 5_000 });
+  }
+  const project = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  const labels = async (actor: ActingPerson) => z.array(z.object({ label: z.string() })).parse(await createCloudRuntimeMcp(env, { projectId, workspaceId }, actor, new Set()).discover({})).map(entry => entry.label).filter(label => label !== 'Orchard');
+  const call = (actor: ActingPerson) => createCloudRuntimeMcp(env, { projectId, workspaceId }, actor, new Set()).invoke({ connectionId: id, name: 'pick', arguments: {} });
+  await project.putOwnMcpGrant({ principalId: mina, connectionId: id, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 });
+  expect([await labels(startedBy(mina)), await labels(startedBy(sam))]).toEqual([['minas'], []]);
+  expect(JSON.stringify((await call(startedBy(mina))).value)).toContain('picked');
+  await expect(call(startedBy(sam))).rejects.toThrow('MCP connection is not granted to this workspace');
+  // Off in Mina's own, the team's takes over for her once a Lead turns it on.
+  await project.putOwnMcpGrant({ principalId: mina, connectionId: id, projectSpaceEnabled: false, workspacesEnabled: false, expectedRevision: 1 });
+  await project.putMcpGrant({ connectionId: id, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, createdBy: env.ACCOUNT_ID });
+  expect(await labels(startedBy(mina))).toEqual(['teams']);
+  expect(JSON.stringify((await call(startedBy(mina))).value)).toContain('picked');
+});
+
 test('a tool call whose mcp.call row cannot be written still answers its result, and the failure is logged', async () => {
   const { projectId, workspaceId, connectionId } = await granted();
   vi.spyOn(CredentialVaultDO.prototype, 'appendAccountAudit').mockImplementation(() => { throw new Error('audit outbox unavailable'); });

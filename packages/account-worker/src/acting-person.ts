@@ -37,6 +37,16 @@ export async function lifecycleRequester(storage: DurableObjectStorage, requestI
   return actor.system ? null : actor.principalId;
 }
 
+/** The key that keeps who asked, through the account, which tools a plugin has (`mcp.discover`), a management request with
+ * id `requestId`, while it is dispatched. */
+export const discoveryAskerKey = (requestId: string) => `mcp-discovery-asker:${requestId}`;
+/** Whose plugin connections a call uses: who asked for it through the account (`discoveryAskerKey`), else the person
+ * `conversationId` acts as. */
+export async function connectionUser(storage: DurableObjectStorage, requestId: string, conversationId: string): Promise<ActingPerson> {
+  const asked = z.string().optional().parse(await storage.get<unknown>(discoveryAskerKey(requestId)));
+  return asked === undefined ? actingFor(storage, conversationId) : { principalId: asked, via: null, deviceId: null, turnId: null, system: false };
+}
+
 /** The actor of the prompt `requestId`: the starter of the turn it started or, as a steer, joined; null when no prompt
  * with that request id was recorded. */
 export function promptActor(storage: DurableObjectStorage, requestId: string): AdmissionActor | null {

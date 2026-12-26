@@ -153,13 +153,25 @@ describe('project roles', () => {
 
   it('a change to a team plugin is Owners’ and Admins’, to one’s own plugin anyone’s, and turning one on is the project’s', () => {
     const team = { scope: 'team', connectionId: 'ledger', expectedRevision: 1 };
-    for (const path of ['mcp.connections.create', 'mcp.connections.update', 'mcp.connections.delete', 'mcp.connections.signIn', 'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.composio.refresh', 'mcp.composio.updateTools', 'mcp.composio.disconnect'] as const) {
+    for (const path of ['mcp.connections.create', 'mcp.connections.update', 'mcp.connections.setEnabled', 'mcp.connections.delete', 'mcp.connections.signIn', 'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.composio.refresh', 'mcp.composio.updateTools', 'mcp.composio.disconnect'] as const) {
       expect(procedurePolicyFor(path, team), path).toEqual({ account: 'account.connections' });
       expect(procedurePolicyFor(path, { ...team, scope: 'personal' }), path).toEqual({});
     }
     expect(procedurePolicyFor('mcp.connections.list', {})).toEqual({});
     expect(procedurePolicyFor('mcp.connections.status', team)).toEqual({});
     expect(procedurePolicyFor('mcp.grants.put', { projectId: 'crumb', connectionId: 'ledger' })).toEqual({ project: 'connections.edit' });
+    expect(procedurePolicyFor('mcp.grants.put', { projectId: 'crumb', connectionId: 'ledger', scope: 'team' })).toEqual({ project: 'connections.edit' });
+    // One's own takes only being in the project.
+    expect(procedurePolicyFor('mcp.grants.put', { projectId: 'crumb', connectionId: 'ledger', scope: 'personal' })).toEqual({ project: 'visible' });
+  });
+
+  it('the team’s skills are read by anyone, written by Owners and Admins, and turned on in a project by who may there; one’s own are one’s own', () => {
+    for (const path of ['skills.update', 'skills.create', 'skills.edit', 'skills.configure', 'skills.delete'] as const) {
+      expect(procedurePolicyFor(path, { scope: 'team' }), path).toEqual({ account: 'account.connections' });
+      expect(procedurePolicyFor(path, { scope: 'personal' }), path).toEqual({});
+    }
+    for (const path of ['skills.list', 'skills.library', 'skills.read'] as const) expect(procedurePolicyFor(path, { scope: 'team' }), path).toEqual({ account: 'account.view' });
+    expect(projectActionsFor('skills.assign', { projectId: 'crumb', id: 'pricing' })).toEqual(['connections.edit']);
   });
 
   it('changing what machines do in a workspace takes its handle, and reading it only the project', () => {

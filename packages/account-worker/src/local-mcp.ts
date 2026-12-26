@@ -1,5 +1,5 @@
 import {
-  DEFAULT_COMPOSIO_TOOL_POLICY,
+  DEFAULT_COMPOSIO_TOOL_GROUPS,
   composioToolPolicySchema,
   mcpAuditEventSchema,
   mcpComposioTransportSchema,
@@ -96,10 +96,10 @@ export class McpConnectionValidationError extends Error {
 /** Stored before tool policies: an explicit allow-list where an empty list meant "nothing allowed yet". */
 const legacyComposioTransportSchema = mcpComposioTransportSchema.omit({ toolPolicy: true }).extend({ allowedTools: z.array(z.string()) });
 
-/** An untouched connection gets the new default; a curated list keeps exactly its access, with new tools denied. */
+/** An untouched connection had every tool, and keeps them; a curated list keeps exactly its access, with new tools denied. */
 function migratedToolPolicy(allowedTools: readonly string[]): ComposioToolPolicy {
-  if (allowedTools.length === 0) return DEFAULT_COMPOSIO_TOOL_POLICY;
-  return { groups: { readOnly: false, write: false, destructive: false }, allow: [...allowedTools], deny: [] };
+  const all = allowedTools.length === 0;
+  return { groups: { readOnly: all, write: all, destructive: all }, allow: [...allowedTools], deny: [] };
 }
 
 /** Exceptions must name tools Composio currently offers for the connection's toolkit. */
@@ -291,16 +291,17 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
     return this.get(principalId, draft.id)!;
   }
 
+  /** `groups`: the kinds of its tools agents may use, as whoever connects it chose. */
   createComposio(
     principalId: string,
     scope: McpConnectionScope,
-    input: { id: string; label: string; toolkit: string; connectedAccountId: string; state: string; expiresAt: string },
+    input: { id: string; label: string; toolkit: string; connectedAccountId: string; state: string; expiresAt: string; groups?: ComposioToolPolicy['groups'] },
   ): McpConnection {
     const transport: McpComposioTransport = mcpComposioTransportSchema.parse({
       type: 'composio',
       toolkit: input.toolkit,
       connectedAccountId: input.connectedAccountId,
-      toolPolicy: DEFAULT_COMPOSIO_TOOL_POLICY,
+      toolPolicy: { groups: input.groups ?? DEFAULT_COMPOSIO_TOOL_GROUPS, allow: [], deny: [] },
     });
     if (!input.id || !input.label.trim()) throw new McpConnectionValidationError('connection', 'Composio plugin id and label are required');
     if (this.get(principalId, input.id)) throw new McpConnectionRevisionConflictError(input.id, 0, 1);
@@ -436,6 +437,17 @@ export class UserMcpConnectionsDO extends BudgetedDurableObject {
       connectionId,
       expectedRevision,
     );
+    return this.get(principalId, connectionId)!;
+  }
+
+  /** Turns a connection of any kind off for every project, or on again where it was. What it signs in with is kept. */
+  setEnabled(principalId: string, connectionId: string, expectedRevision: number, enabled: boolean): McpConnection {
+    const current = this.get(principalId, connectionId);
+    if (!current) throw new McpConnectionNotFoundError(connectionId);
+    if (current.revision !== expectedRevision) throw new McpConnectionRevisionConflictError(connectionId, expectedRevision, current.revision);
+    // One turned off by `update` lost its status; it is not known again until it is used.
+    const [status, message] = enabled && current.status === 'disabled' ? ['offline', 'Not yet connected'] : [current.status, current.statusMessage];
+    this.ctx.storage.sql.exec('UPDATE mcp_connections SET enabled=?,status=?,status_message=?,revision=revision+1,updated_at=? WHERE principal_id=? AND connection_id=?', enabled ? 1 : 0, status, message, new Date().toISOString(), principalId, connectionId);
     return this.get(principalId, connectionId)!;
   }
 

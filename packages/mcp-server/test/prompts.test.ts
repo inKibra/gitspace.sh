@@ -3,8 +3,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { ASSISTANT_SKILLS } from '@gitspace/protocol/assistant-skills';
 import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
-import { gitspaceContract, listSkillsContract, type GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
-import { DEFAULT_GITSPACE_SKILLS } from '@gitspace/protocol/skills-contract';
+import { gitspaceContract, readSkillContract, skillLibraryContract, type GitSpaceRpcContext } from '@gitspace/protocol/rpc-contract';
 import { contractDigest, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { buildReadOnlyCatalog } from '../src/catalog.js';
@@ -18,10 +17,15 @@ const PROMPTING = ['rpc.read', 'rpc.write', 'session.prompt'];
 
 async function connect(capabilities: string[]) {
   const server = serverRpc.context<GitSpaceRpcContext>();
-  // The caller's own list has space-goal and space-review on; the team's space-goal and space-chain, and space-artifacts off.
-  const on = (id: string, enabled = true) => ({ ...DEFAULT_GITSPACE_SKILLS.find((skill) => skill.id === id)!, enabled, revision: 1 });
-  const list = server.implement(listSkillsContract).handler(async ({ input }) => ok(input.scope === 'personal' ? [on('space-goal'), on('space-review')] : [on('space-goal'), on('space-chain'), on('space-artifacts', false)]));
-  const rpc = createFetchHandler({ router: server.router({ skills: { list } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });
+  // The caller's own list has space-goal and commit-style on, and drafts written but not offered; the team's space-goal,
+  // space-chain and commit-style, with space-artifacts off.
+  const skill = (id: string, change: { enabled?: boolean; offered?: boolean } = {}) => ({
+    id, description: `When ${id}`, source: 'gitspace' as const, enabled: true, standard: { projectSpaceEnabled: true, workspacesEnabled: true }, assignments: [], offered: true, revision: 1, written: null, ...change,
+  });
+  const library = server.implement(skillLibraryContract).handler(async ({ input }) => ok(input.scope === 'personal'
+    ? [skill('space-goal'), skill('commit-style'), skill('drafts', { offered: false })] : [skill('space-goal'), skill('space-chain'), skill('commit-style'), skill('space-artifacts', { enabled: false })]));
+  const read = server.implement(readSkillContract).handler(async ({ input }) => ok({ id: input.id, text: DEFAULT_SKILLS[input.id] ?? `${input.scope} ${input.id}` }));
+  const rpc = createFetchHandler({ router: server.router({ skills: { library, read } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });
   const fetchMock = Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => rpc(new Request(input, init)), { preconnect: globalThis.fetch.preconnect });
   const handler = createGitSpaceMcpHandler({ key, capabilities, scope: { kind: 'user' }, fetch: fetchMock });
   const client = new Client({ name: 'gitspace-mcp-prompts', version: '1.0.0' });
@@ -65,15 +69,16 @@ describe('assistant skills over MCP', () => {
     } finally { await client.close(); }
   });
 
-  test('gitspace://skills/{id} lists and reads each skill on in the caller\'s own list or the team\'s, once', async () => {
+  test('gitspace://skills/{id} lists and reads each skill offered to MCP clients once, the caller\'s own before the team\'s', async () => {
     const client = await connect(PROMPTING);
     try {
-      expect((await client.listResources()).resources.filter((resource) => resource.uri.startsWith('gitspace://skills/')).map((resource) => resource.uri).sort()).toEqual(['gitspace://skills/space-chain', 'gitspace://skills/space-goal', 'gitspace://skills/space-review']);
-      for (const id of ['space-goal', 'space-review', 'space-chain']) {
+      expect((await client.listResources()).resources.filter((resource) => resource.uri.startsWith('gitspace://skills/')).map((resource) => resource.uri).sort())
+        .toEqual(['gitspace://skills/commit-style', 'gitspace://skills/space-chain', 'gitspace://skills/space-goal']);
+      for (const [id, text] of [['space-goal', DEFAULT_SKILLS['space-goal']!], ['commit-style', 'personal commit-style']] as const) {
         const read = await client.readResource({ uri: `gitspace://skills/${id}` });
-        expect(read.contents).toEqual([{ uri: `gitspace://skills/${id}`, mimeType: 'text/markdown', text: DEFAULT_SKILLS[id]! }]);
+        expect(read.contents).toEqual([{ uri: `gitspace://skills/${id}`, mimeType: 'text/markdown', text }]);
       }
-      await expect(client.readResource({ uri: 'gitspace://skills/space-artifacts' })).rejects.toThrow();
+      for (const id of ['space-artifacts', 'drafts']) await expect(client.readResource({ uri: `gitspace://skills/${id}` })).rejects.toThrow();
     } finally { await client.close(); }
   });
 

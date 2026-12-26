@@ -7033,7 +7033,7 @@ const worker = {
               value = await authority.listWorkspaces();
               break;
             case 'project.mcp.grants.list':
-              value = await authority.listMcpGrants();
+              value = await onEitherRelease(() => authority.machineMcpGrants(), () => authority.listMcpGrants());
               break;
             case 'project.routes.list':
               value = { routes: await authority.listHostedRoutes(), pointers: await authority.listHostedPointers() };

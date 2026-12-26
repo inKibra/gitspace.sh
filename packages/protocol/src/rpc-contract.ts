@@ -98,7 +98,7 @@ import {
   WorkflowViewCodec,
   GoalRecordViewCodec,
 } from './inspector-contract.js';
-import { SkillListScopeCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
+import { LibrarySkillCodec, SkillListScopeCodec, SkillPlaceCodec, SkillSwitchesCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
 import { CreditsViewSchema } from './credits.js';
 import { GhostAskResultSchema } from '@gitspace/protocol-runtime';
@@ -115,6 +115,7 @@ import {
   ComposioPluginCatalogViewCodec,
   ComposioPluginToolViewCodec,
   ComposioSetupViewCodec,
+  ComposioToolGroupsCodec,
   ComposioToolPolicyCodec,
   DiscoveredMcpToolViewCodec,
   McpConnectionDraftCodec,
@@ -191,6 +192,10 @@ export const rpcErrors = defineErrors('gitspace', {
   skillConflict: {
     data: wire.object({ skillId: wire.string, expected: wire.number, actual: wire.number }),
     httpStatus: 409,
+  },
+  skillInvalid: {
+    data: wire.object({ field: wire.string, message: wire.string }),
+    httpStatus: 400,
   },
   mcpRevisionConflict: {
     data: wire.object({ resource: wire.string, expected: wire.number, actual: wire.number }),
@@ -1603,6 +1608,14 @@ export const updateMcpConnectionContract = gitspaceRpc
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Turns a connection of any kind, a Composio plugin too, off for every project, or on again where it was. */
+export const setMcpConnectionEnabledContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number, enabled: wire.boolean }))
+  .output(McpConnectionViewCodec)
+  .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 export const deleteMcpConnectionContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number }))
@@ -2009,9 +2022,11 @@ export const listComposioPluginCatalogContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** Starts connecting an app. `groups`: which kinds of its tools agents may use from the start; absent, all but the
+ * destructive ones. */
 export const authorizeComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ scope: McpConnectionScopeCodec, toolkit: wire.string, label: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, toolkit: wire.string, label: wire.string, groups: wire.optional(ComposioToolGroupsCodec) }))
   .output(ComposioPluginAuthorizationViewCodec)
   .errors({ McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2071,6 +2086,7 @@ export const BrowserRelayStatusCodec = wire.object({
 export type BrowserRelayStatus = InputOf<typeof BrowserRelayStatusCodec>;
 
 
+/** A project's grants. One for the caller's own connection reads as they set it (`mcp.grants.own`). */
 export const listProjectMcpGrantsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string }))
@@ -2078,9 +2094,21 @@ export const listProjectMcpGrantsContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** Where the caller's own connections are on in a project, as they set it there. One not listed follows the project's
+ * grant of the same connection (`mcp.grants.list`), as people's own did before they could turn them on themselves. */
+export const listOwnMcpGrantsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.array(ProjectMcpGrantViewCodec))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Turns a connection on or off in a project. `scope` `personal`: the caller's own, for the work it reaches as theirs;
+ * anyone in the project may. `team`: the team's. Absent (a tab from before it): the caller's own if they have one by that
+ * id, else the team's. */
 export const putProjectMcpGrantContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number, confirmOffline: wire.optional(wire.boolean) }))
+  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number, confirmOffline: wire.optional(wire.boolean), scope: wire.optional(McpConnectionScopeCodec) }))
   .output(ProjectMcpGrantViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpHostOffline: rpcErrors.mcpHostOffline, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2092,9 +2120,10 @@ export const deleteProjectMcpGrantContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** The tools the project agent gets from the plugins on for it, asked of each now, or of the one `connectionId` names. */
 export const discoverProjectMcpToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, requestId: wire.string }))
+  .input(wire.object({ projectId: wire.string, requestId: wire.string, connectionId: wire.optional(wire.string) }))
   .output(wire.array(DiscoveredMcpToolViewCodec))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -3798,8 +3827,8 @@ const inspectorMutationErrors = {
   InspectorConflict: rpcErrors.inspectorConflict,
 };
 
-/** The team's skill list or the caller's own (`scope`). Anyone reads the team's and Owners and Admins change it; a
- * person's own is theirs alone (`procedurePolicyFor`). */
+/** The built-in skills of the team's list or the caller's own (`scope`), and a change of one, as tabs opened before
+ * `skills.library` read them. A skill whose standard is off reads as not enabled, and written ones are left out. */
 export const listSkillsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: SkillListScopeCodec }))
@@ -3811,6 +3840,63 @@ export const updateSkillContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: SkillListScopeCodec, update: SkillUpdateCodec }))
   .output(SkillViewCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** The team's skill list or the caller's own (`scope`), built-in and written. Anyone reads the team's and Owners and
+ * Admins change it; a person's own is theirs alone (`procedurePolicyFor`). */
+export const skillLibraryContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec }))
+  .output(wire.array(LibrarySkillCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** A skill's instructions, in Markdown. */
+export const readSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string }))
+  .output(wire.object({ id: wire.string, text: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** A new skill (`newSkillSchema`), and where it is on. */
+export const createSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, description: wire.string, text: wire.string, standard: SkillSwitchesCodec, assignments: wire.array(SkillPlaceCodec) }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillInvalid: rpcErrors.skillInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** A written skill's description and instructions (`skillTextSchema`). */
+export const editSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number, description: wire.string, text: wire.string }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, SkillInvalid: rpcErrors.skillInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Where a skill is on, and whether MCP clients are offered it. `assignments` replaces every project's setting. */
+export const configureSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number, enabled: wire.boolean, standard: SkillSwitchesCodec, assignments: wire.array(SkillPlaceCodec), offered: wire.boolean }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Where a team skill is on in one project; `place` null: as its standard says. */
+export const assignSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, id: wire.string, expectedRevision: wire.number, place: wire.nullable(SkillSwitchesCodec) }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Deletes a written skill. */
+export const deleteSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number }))
+  .output(wire.object({ id: wire.string }))
   .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -4667,6 +4753,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listMcpConnectionsContract,
       create: createMcpConnectionContract,
       update: updateMcpConnectionContract,
+      setEnabled: setMcpConnectionEnabledContract,
       delete: deleteMcpConnectionContract,
       status: getMcpConnectionStatusContract,
       signIn: signInMcpConnectionContract,
@@ -4688,6 +4775,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     },
     grants: {
       list: listProjectMcpGrantsContract,
+      own: listOwnMcpGrantsContract,
       put: putProjectMcpGrantContract,
       delete: deleteProjectMcpGrantContract,
     },
@@ -4732,7 +4820,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     watch: chatterWatchContract, post: chatterPostContract, topics: chatterTopicsContract, topicAct: chatterTopicActContract, issues: chatterIssuesContract, fileIssue: chatterFileIssueContract,
     volumes: chatterVolumesContract, setVolume: chatterSetVolumeContract, setProjectMute: chatterSetProjectMuteContract, hearings: chatterHearingsContract, digestPreview: chatterDigestPreviewContract,
   },
-  skills: { list: listSkillsContract, update: updateSkillContract },
+  skills: {
+    list: listSkillsContract, update: updateSkillContract, library: skillLibraryContract, read: readSkillContract, create: createSkillContract, edit: editSkillContract,
+    configure: configureSkillContract, assign: assignSkillContract, delete: deleteSkillContract,
+  },
   inspector: {
     view: inspectorViewContract,
     transcript: inspectorTranscriptContract,

@@ -9,6 +9,7 @@ import { vault } from './fixtures/passkeys.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { answerConfirmedCall } from '../src/account-cloud-rpc.js';
 import { runAssistantCalls } from '../src/assistant-caller.js';
+import { teamSkills } from '../src/user-skills.js';
 import { commentWindow, storedNote, storedNotes } from './fixtures/notes.js';
 
 // A project-scoped device (a Member's MCP client, a bot's sign-in) reaches the account procedures `scoped-device.ts`
@@ -159,6 +160,25 @@ it('lists only the projects a scoped client reaches', async () => {
   const listed = await send(device, single('project.list', { lifecycle: 'all' }));
   expect(listed.status).toBe(200);
   expect(z.array(z.object({ id: z.string() })).parse(Ok.parse(listed.answer).value).map((entry) => entry.id)).toEqual([own.projectId]);
+});
+
+it('gives a project-scoped client the skills offered to MCP clients that are on in its project, and their text, and no other', async () => {
+  const [own, other] = await Promise.all([project(), project()]);
+  const device = await memberClient(own.projectId, other.projectId);
+  const team = teamSkills(env, env.ACCOUNT_ID), off = { projectSpaceEnabled: false, workspacesEnabled: false }, on = { projectSpaceEnabled: false, workspacesEnabled: true };
+  const write = async (label: string, projectId: string, offered: boolean) => {
+    const id = `${label}-${crypto.randomUUID().slice(0, 8)}`, assignments = [{ projectId, ...on }];
+    await team.create({ id, description: 'When pricing.', text: `The text of ${label}` }, { standard: off, assignments }, env.ACCOUNT_ID);
+    if (offered) await team.configure(id, 1, { enabled: true, standard: off, assignments, offered });
+    return id;
+  };
+  const [offered, kept, elsewhere] = [await write('offered', own.projectId, true), await write('kept', own.projectId, false), await write('elsewhere', other.projectId, true)];
+  const listed = z.array(z.object({ id: z.string() })).parse(Ok.parse((await send(device, single('skills.library', { scope: 'team' }))).answer).value).map((skill) => skill.id);
+  expect([offered, kept, elsewhere].filter((id) => listed.includes(id))).toEqual([offered]);
+  const read = async (id: string) => (await send(device, single('skills.read', { scope: 'team', id }))).answer;
+  expect(await read(offered)).toMatchObject({ status: 'ok', value: { text: 'The text of offered' } });
+  for (const id of [kept, elsewhere]) expect(await read(id), id).toMatchObject({ status: 'error' });
+  expect((await send(device, single('skills.create', { scope: 'personal', id: 'mine', description: 'x', text: 'x', standard: on, assignments: [] }))).status).toBe(403);
 });
 
 it('lets a project-scoped Member client call Inspector and workspace reads in its project, and refuses them for another project', async () => {

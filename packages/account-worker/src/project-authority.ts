@@ -16,6 +16,7 @@ import type {
   CloudProjectSummary,
   CloudWorkspaceDefinition,
   HostedServiceRoute,
+  McpConnection,
   ProjectEvent,
   ProjectMcpGrant,
   ProjectLifecycle,
@@ -333,6 +334,24 @@ interface ProjectMcpGrantRow extends Record<string, SqlStorageValue> {
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+/** A person's own connection, turned on or off here by them (`own_mcp_grants`). */
+interface OwnMcpGrantRow extends Record<string, SqlStorageValue> {
+  principal_id: string;
+  connection_id: string;
+  project_space_enabled: number;
+  workspaces_enabled: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+/** What turns connections on in a project: its own grants, and what people set for their own connections (`createdBy`). */
+export interface ConnectionGrants { readonly project: readonly ProjectMcpGrant[]; readonly own: readonly ProjectMcpGrant[] }
+/** The grant that decides for `connection`. A person's own follows what they set for it here; one they never set, the
+ * project's grant of the same id, as every own connection did before people could set theirs. */
+export function connectionGrant({ project, own }: ConnectionGrants, connection: Pick<McpConnection, 'id' | 'principalId' | 'scope'>): ProjectMcpGrant | undefined {
+  const set = connection.scope === 'personal' ? own.find((grant) => grant.connectionId === connection.id && grant.createdBy === connection.principalId) : undefined;
+  return set ?? project.find((grant) => grant.connectionId === connection.id);
 }
 
 export class ProjectMcpGrantNotFoundError extends Error {
@@ -1990,6 +2009,16 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           updated_at TEXT NOT NULL,
           PRIMARY KEY(project_id, connection_id)
         );
+        CREATE TABLE IF NOT EXISTS own_mcp_grants(
+          principal_id TEXT NOT NULL,
+          connection_id TEXT NOT NULL,
+          project_space_enabled INTEGER NOT NULL,
+          workspaces_enabled INTEGER NOT NULL,
+          revision INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY(principal_id, connection_id)
+        );
       `);
       // One-time: operations no longer record target machines, a claim token or a lease.
       const operationColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(operations)').toArray().map(column => column.name);
@@ -2944,6 +2973,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM hosted_routes');
     this.ctx.storage.sql.exec('DELETE FROM workspaces');
     this.ctx.storage.sql.exec('DELETE FROM project_mcp_grants');
+    this.ctx.storage.sql.exec('DELETE FROM own_mcp_grants');
     this.ctx.storage.sql.exec('DELETE FROM environment_revisions');
     this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='pending',imported_commit=NULL,imported_at=NULL,lifecycle_retired_at=NULL`);
     this.ctx.storage.sql.exec(
@@ -3469,6 +3499,50 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       'SELECT * FROM project_mcp_grants WHERE project_id=? ORDER BY connection_id',
       project.id,
     ).toArray().map(projectMcpGrant);
+  }
+
+  private ownMcpGrant(row: OwnMcpGrantRow): ProjectMcpGrant {
+    const projectSpaceEnabled = row.project_space_enabled === 1, workspacesEnabled = row.workspaces_enabled === 1;
+    return {
+      projectId: this.requireProject().id, connectionId: row.connection_id, enabled: projectSpaceEnabled || workspacesEnabled, projectSpaceEnabled, workspacesEnabled,
+      revision: row.revision, createdBy: row.principal_id, createdAt: row.created_at, updatedAt: row.updated_at,
+    };
+  }
+
+  /** What turns connections on here, for `principals`' own connections and the team's (`connectionGrant`). */
+  connectionGrants(principals: readonly string[]): ConnectionGrants {
+    return {
+      project: this.listMcpGrants(),
+      own: principals.flatMap((principalId) => this.ctx.storage.sql.exec<OwnMcpGrantRow>('SELECT * FROM own_mcp_grants WHERE principal_id=? ORDER BY connection_id', principalId).toArray().map((row) => this.ownMcpGrant(row))),
+    };
+  }
+
+  /** Where `principalId` has their own connection on here. `expectedRevision`: of what decided before
+   * (`connectionGrant`), 0 for nothing. No project event names it: whose plugins a person uses is theirs to know. */
+  putOwnMcpGrant(input: { principalId: string; connectionId: string; projectSpaceEnabled: boolean; workspacesEnabled: boolean; expectedRevision: number }): ProjectMcpGrant {
+    const current = connectionGrant(this.connectionGrants([input.principalId]), { id: input.connectionId, principalId: input.principalId, scope: 'personal' });
+    const actual = current?.revision ?? 0;
+    if (actual !== input.expectedRevision) throw new ProjectMcpGrantRevisionConflictError(input.connectionId, input.expectedRevision, actual);
+    const now = new Date().toISOString();
+    const [row] = this.ctx.storage.sql.exec<OwnMcpGrantRow>(
+      `INSERT INTO own_mcp_grants(principal_id,connection_id,project_space_enabled,workspaces_enabled,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
+       ON CONFLICT(principal_id,connection_id) DO UPDATE SET project_space_enabled=excluded.project_space_enabled, workspaces_enabled=excluded.workspaces_enabled, revision=excluded.revision, updated_at=excluded.updated_at
+       RETURNING *`,
+      input.principalId, input.connectionId, input.projectSpaceEnabled ? 1 : 0, input.workspacesEnabled ? 1 : 0, actual + 1, now, now,
+    ).toArray();
+    if (!row) throw new Error(`The grant for ${input.connectionId} was not saved`);
+    return this.ownMcpGrant(row);
+  }
+
+  /** The grants as a machine reads them, which looks one up by its connection's id alone: each connection once, on where
+   * the project or anyone has it on. The cloud decided for the connection itself before the call reached the machine. */
+  machineMcpGrants(): ProjectMcpGrant[] {
+    const byId = new Map(this.listMcpGrants().map((grant) => [grant.connectionId, { ...grant, projectSpaceEnabled: grant.enabled && grant.projectSpaceEnabled, workspacesEnabled: grant.enabled && grant.workspacesEnabled }]));
+    for (const row of this.ctx.storage.sql.exec<OwnMcpGrantRow>('SELECT * FROM own_mcp_grants ORDER BY connection_id, principal_id').toArray()) {
+      const own = this.ownMcpGrant(row), other = byId.get(own.connectionId);
+      byId.set(own.connectionId, other === undefined ? own : { ...other, enabled: other.enabled || own.enabled, projectSpaceEnabled: other.projectSpaceEnabled || own.projectSpaceEnabled, workspacesEnabled: other.workspacesEnabled || own.workspacesEnabled });
+    }
+    return [...byId.values()];
   }
 
   putMcpGrant(input: {

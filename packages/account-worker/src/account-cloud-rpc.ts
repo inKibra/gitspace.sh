@@ -639,7 +639,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return err(errors.OperationFailed({ operation: 'ghost.ask', message: msg }));
     }
   });
-  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, confirmation);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, scope, origin, confirmation);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer, currentDevice),

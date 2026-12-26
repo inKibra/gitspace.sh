@@ -1,5 +1,5 @@
 import { accountObject, principalObject, spaceContextName } from './account-objects.js';
-import { environmentRunKey, workspaceHolders } from './acting-person.js';
+import { discoveryAskerKey, environmentRunKey, workspaceHolders } from './acting-person.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
@@ -2179,10 +2179,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
 
+  /** The tools a plugin has for `principalId`, whose own connections it may be one of, or for the team. */
   async runtimeDiscoverMcp(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), args: z.object({ connectionId: z.string().min(1) }) }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), principalId: z.string().min(1).optional(), args: z.object({ connectionId: z.string().min(1) }) }).parse(raw);
     await this.runtimeAccess(input, true);
-    return (await this.getRuntime(input)).manage({ tool: 'mcp_discover', requestId: input.requestId, args: input.args });
+    const runtime = await this.getRuntime(input);
+    const asker = discoveryAskerKey(input.requestId);
+    if (input.principalId !== undefined) await this.ctx.storage.put(asker, input.principalId);
+    return runtime.manage({ tool: 'mcp_discover', requestId: input.requestId, args: input.args }).finally(() => this.ctx.storage.delete(asker));
   }
 
   /** Machine-held workspace writes are refused once the workspace lives in the cloud. */

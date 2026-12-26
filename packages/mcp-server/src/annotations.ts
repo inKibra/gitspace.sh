@@ -704,6 +704,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": true
   },
+  "mcp.connections.setEnabled": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": true
+  },
   "mcp.connections.delete": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -763,6 +769,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": true
   },
   "mcp.grants.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "mcp.grants.own": {
     "readOnlyHint": true,
     "openWorldHint": false
   },
@@ -1008,11 +1018,39 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
-  "skills.list": {
+  "skills.library": {
     "readOnlyHint": true,
     "openWorldHint": false
   },
-  "skills.update": {
+  "skills.read": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "skills.create": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "skills.edit": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.configure": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.assign": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.delete": {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,

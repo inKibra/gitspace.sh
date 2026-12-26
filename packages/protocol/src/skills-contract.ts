@@ -1,4 +1,5 @@
 import { wire } from './json-wire.js'
+import type { InputOf } from 'result-rpc';
 import { z } from 'zod';
 import { UI_SKILL_DESCRIPTION } from './gitspace-ui.js';
 
@@ -43,16 +44,57 @@ export const skillListScopeSchema = z.enum(SKILL_LIST_SCOPES);
 export type SkillListScope = z.infer<typeof skillListScopeSchema>;
 export const SkillListScopeCodec = wire.enum(SKILL_LIST_SCOPES);
 
-/** The skills on for an agent of `projectId`, the project agent (`base`) or a workspace's: each skill on there, by its
- * project's assignment or else its scope, unless the project is an exception. `skills` lists preferred first, so of a
- * skill on in two lists (a person's own and the team's) the earlier one is kept. */
-export function skillsOnIn(skills: readonly SkillView[], projectId: string, base: boolean): SkillView[] {
-  const byId = new Map<string, SkillView>();
+/** Which of a project's agents something is on for: the project's own, its workspaces', both or neither. */
+const agentSwitches = { projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean };
+export const SkillSwitchesCodec = wire.object(agentSwitches);
+export type SkillSwitches = InputOf<typeof SkillSwitchesCodec>;
+export const SkillPlaceCodec = wire.object({ projectId: wire.string, ...agentSwitches });
+
+/** A skill of a list, as Settings › Skills draws it and agents find it: one GitSpace ships, or one written by the team or
+ * a person (`written`: who last changed its text, and when).
+ * - `enabled` false: off everywhere; in a person's own list, their agents follow the team's.
+ * - `standard`: where it is on in every project `assignments` doesn't name, new ones too.
+ * - `offered`: whether the MCP clients of whoever has it are given it. */
+export const LibrarySkillCodec = wire.object({
+  id: wire.string,
+  description: wire.string,
+  source: wire.enum(['gitspace', 'user']),
+  enabled: wire.boolean,
+  standard: SkillSwitchesCodec,
+  assignments: wire.array(SkillPlaceCodec),
+  offered: wire.boolean,
+  revision: wire.number,
+  written: wire.nullable(wire.object({ by: wire.string, at: wire.date })),
+});
+export type LibrarySkill = InputOf<typeof LibrarySkillCodec>;
+
+/** The most a written skill's parts may hold, in characters. Every agent it is on for is told its description on each
+ * turn; it reads the text when a task calls for it. */
+export const SKILL_LIMITS = { name: 64, description: 500, text: 50_000 } as const;
+const writtenParts = {
+  description: z.string().trim().min(1, 'Say when an agent should use it. That is how an agent finds it.').max(SKILL_LIMITS.description, `Keep it under ${SKILL_LIMITS.description} characters. The rest belongs in the instructions.`),
+  text: z.string().max(SKILL_LIMITS.text, `Keep the instructions under ${SKILL_LIMITS.text.toLocaleString('en')} characters.`).refine((text) => text.trim() !== '', 'Write the instructions.'),
+};
+/** What a person writes to change a skill's text. */
+export const skillTextSchema = z.object(writtenParts);
+export type SkillText = z.infer<typeof skillTextSchema>;
+/** What a person writes for a new skill. Its name is its id, which never changes: `skill://<name>`. */
+export const newSkillSchema = z.object({
+  id: z.string().min(1, 'Give it a name.').max(SKILL_LIMITS.name, `Keep the name under ${SKILL_LIMITS.name} characters.`).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u, 'Use small letters, digits and single hyphens.')
+    .refine((id) => !DEFAULT_GITSPACE_SKILLS.some((skill) => skill.id === id), 'GitSpace has a skill by this name. Choose another.'),
+  ...writtenParts,
+});
+export type NewSkill = z.infer<typeof newSkillSchema>;
+
+/** The skills on for an agent of `projectId`, the project agent (`base`) or a workspace's: each skill on there, by what
+ * its project sets or else its standard. `skills` lists preferred first, so of a skill on in two lists (a person's own and
+ * the team's) the earlier one is kept. */
+export function skillsOnIn<Skill extends LibrarySkill>(skills: readonly Skill[], projectId: string, base: boolean): Skill[] {
+  const byId = new Map<string, Skill>();
   for (const skill of skills) {
-    if (byId.has(skill.id) || !skill.enabled || skill.exceptions.includes(projectId)) continue;
-    const assignment = skill.assignments.find((item) => item.projectId === projectId);
-    const on = assignment ? (base ? assignment.projectSpaceEnabled : assignment.workspacesEnabled) : skill.scope === 'all' || skill.scope === (base ? 'project' : 'workspaces');
-    if (on) byId.set(skill.id, skill);
+    if (byId.has(skill.id) || !skill.enabled) continue;
+    const place = skill.assignments.find((item) => item.projectId === projectId) ?? skill.standard;
+    if (base ? place.projectSpaceEnabled : place.workspacesEnabled) byId.set(skill.id, skill);
   }
   return [...byId.values()];
 }

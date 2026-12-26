@@ -1,6 +1,10 @@
 import { accountObject, principalObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
-import { skillUpdateSchema, type GitSpaceRpcContext, type McpConnection, type McpConnectionDraft, type McpConnectionScope, type McpTransport, type ProjectMcpGrant, type SkillListScope } from '@gitspace/protocol';
+import {
+  newSkillSchema, scopeAllowsProject, skillsOnIn, skillTextSchema, skillUpdateSchema,
+  type DeviceScope, type GitSpaceRpcContext, type LibrarySkill, type McpConnection, type McpConnectionDraft, type McpConnectionScope, type McpTransport, type ProjectMcpGrant, type SkillListScope,
+} from '@gitspace/protocol';
+import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
 import {
   listProjectSecretsContract,
   putProjectSecretContract,
@@ -29,15 +33,24 @@ import {
   deleteConfigurationValueContract,
   listSkillsContract,
   updateSkillContract,
+  skillLibraryContract,
+  readSkillContract,
+  createSkillContract,
+  editSkillContract,
+  configureSkillContract,
+  assignSkillContract,
+  deleteSkillContract,
   listMcpConnectionsContract,
   discoverProjectMcpToolsContract,
   createMcpConnectionContract,
   updateMcpConnectionContract,
+  setMcpConnectionEnabledContract,
   deleteMcpConnectionContract,
   getMcpConnectionStatusContract,
   signInMcpConnectionContract,
   testMcpConnectionContract,
   listProjectMcpGrantsContract,
+  listOwnMcpGrantsContract,
   putProjectMcpGrantContract,
   deleteProjectMcpGrantContract,
   listComposioPluginCatalogContract,
@@ -88,7 +101,7 @@ import { appendAuditBestEffort } from './turn-starters.js';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import { ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
+import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionConflictError } from './project-authority.js';
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
@@ -109,6 +122,7 @@ function mcpConnectionView(connection: McpConnection) {
 function projectMcpGrantView(grant: ProjectMcpGrant) {
   return { ...grant, createdAt: new Date(grant.createdAt), updatedAt: new Date(grant.updatedAt) };
 }
+const noSkill = (id: string) => `There is no skill called ${id} here to read or change`;
 /** The project secret names a connection's environment or header bindings use; a value kept on the machine and a
  * Composio plugin bind none. */
 function boundSecrets(transport: McpTransport): string[] {
@@ -118,8 +132,9 @@ function boundSecrets(transport: McpTransport): string[] {
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
  * and automation exception changes name the principal the device acts as. A project the principal is not in reads as
- * absent. `confirmation`: the `secret.rule.set` step-up `handleAccountCloudRpc` spent for a rule change. */
-export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, origin: string, confirmation: AuditConfirmation | null) {
+ * absent. `scope`: what the device reaches. `confirmation`: the `secret.rule.set` step-up `handleAccountCloudRpc` spent
+ * for a rule change. */
+export function configurationCloudProcedures(env: Env, userId: string, deviceId: string, viewer: ProjectViewer, scope: DeviceScope, origin: string, confirmation: AuditConfirmation | null) {
   const { principalId } = viewer;
   const server = serverRpc.context<GitSpaceRpcContext>();
   const projects = accountObject(env.USER_PROJECTS, userId);
@@ -457,6 +472,88 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'updateSkill', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** The skills of a list, as this device may read them (`FILTERED_LISTS` in `scoped-device.ts`). */
+  const readableSkills = async (list: SkillListScope): Promise<LibrarySkill[]> => {
+    const all = await skills(list).library();
+    if (scope.kind === 'user') return all;
+    const reached = (await projects.visibleProjects(viewer, 'active')).filter(({ id }) => scopeAllowsProject(scope, id)).map(({ id }) => id);
+    return all.filter((skill) => skill.offered && reached.some((projectId) => [true, false].some((base) => skillsOnIn([skill], projectId, base).length > 0)))
+      .map((skill) => ({ ...skill, assignments: skill.assignments.filter(({ projectId }) => reached.includes(projectId)) }));
+  };
+  const skillLibrary = server.implement(skillLibraryContract).handler(async ({ input, errors }) => {
+    try {
+      return ok(await readableSkills(input.scope));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'readSkills', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const readSkill = server.implement(readSkillContract).handler(async ({ input, errors }) => {
+    try {
+      const readable = (await readableSkills(input.scope)).some((skill) => skill.id === input.id);
+      const text = readable ? DEFAULT_SKILLS[input.id] ?? await acrossRelease(() => skills(input.scope).writtenText(input.id)) : null;
+      return text === null ? err(errors.OperationFailed({ operation: 'readSkill', message: noSkill(input.id) })) : ok({ id: input.id, text });
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'readSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const createSkill = server.implement(createSkillContract).handler(async ({ input, errors }) => {
+    try {
+      const skill = newSkillSchema.safeParse({ id: input.id, description: input.description, text: input.text });
+      const [wrong] = skill.error?.issues ?? [];
+      if (!skill.success) return err(errors.SkillInvalid({ field: String(wrong?.path[0] ?? 'id'), message: wrong?.message ?? 'The skill is not valid' }));
+      const made = await acrossRelease(() => skills(input.scope).create(skill.data, { standard: input.standard, assignments: input.assignments }, principalId));
+      if (made.status === 'ok') return ok(made.skill);
+      return err(errors.SkillInvalid({ field: 'id', message: made.status === 'refused' ? made.message : noSkill(input.id) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'createSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const editSkill = server.implement(editSkillContract).handler(async ({ input, errors }) => {
+    try {
+      const text = skillTextSchema.safeParse({ description: input.description, text: input.text });
+      const [wrong] = text.error?.issues ?? [];
+      if (!text.success) return err(errors.SkillInvalid({ field: String(wrong?.path[0] ?? 'text'), message: wrong?.message ?? 'The skill is not valid' }));
+      const saved = await acrossRelease(() => skills(input.scope).edit(input.id, input.expectedRevision, text.data, principalId));
+      if (saved.status === 'ok') return ok(saved.skill);
+      if (saved.status === 'conflict') return err(errors.SkillConflict({ skillId: input.id, expected: input.expectedRevision, actual: saved.actual }));
+      return err(errors.OperationFailed({ operation: 'editSkill', message: saved.status === 'refused' ? saved.message : noSkill(input.id) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'editSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const configureSkill = server.implement(configureSkillContract).handler(async ({ input, errors }) => {
+    try {
+      const { enabled, standard, assignments, offered } = input;
+      const saved = await acrossRelease(() => skills(input.scope).configure(input.id, input.expectedRevision, { enabled, standard, assignments, offered }));
+      if (saved.status === 'ok') return ok(saved.skill);
+      if (saved.status === 'conflict') return err(errors.SkillConflict({ skillId: input.id, expected: input.expectedRevision, actual: saved.actual }));
+      return err(errors.OperationFailed({ operation: 'configureSkill', message: saved.status === 'refused' ? saved.message : noSkill(input.id) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'configureSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  /** The team's list belongs to no project, so the caller's place in this one is checked here (`project`). */
+  const assignSkill = server.implement(assignSkillContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const saved = await acrossRelease(() => teamSkills(env, userId).assign(input.id, input.expectedRevision, input.projectId, input.place));
+      if (saved.status === 'ok') return ok(saved.skill);
+      if (saved.status === 'conflict') return err(errors.SkillConflict({ skillId: input.id, expected: input.expectedRevision, actual: saved.actual }));
+      return err(errors.OperationFailed({ operation: 'assignSkill', message: saved.status === 'refused' ? saved.message : noSkill(input.id) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'assignSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const deleteSkill = server.implement(deleteSkillContract).handler(async ({ input, errors }) => {
+    try {
+      const deleted = await acrossRelease(() => skills(input.scope).remove(input.id, input.expectedRevision));
+      if (deleted.status === 'ok') return ok({ id: input.id });
+      if (deleted.status === 'conflict') return err(errors.SkillConflict({ skillId: input.id, expected: input.expectedRevision, actual: deleted.actual }));
+      return err(errors.OperationFailed({ operation: 'deleteSkill', message: deleted.status === 'refused' ? deleted.message : noSkill(input.id) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'deleteSkill', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
   /** The caller's own connections, then the team's. */
   const listOwnAndTeam = async () => {
     const [own, team] = await Promise.all([connections.list(principalId, 'personal'), teamConnections.list(userId, 'team')]);
@@ -503,6 +600,16 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
       if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
       return err(errors.OperationFailed({ operation: 'updateConnection', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  const setConnectionEnabled = server.implement(setMcpConnectionEnabledContract).handler(async ({ input, errors }) => {
+    try {
+      const current = await connection(input.scope, input.connectionId);
+      return ok(mcpConnectionView(await acrossRelease(() => owned(input.scope).store.setEnabled(current.principalId, input.connectionId, input.expectedRevision, input.enabled))));
+    } catch (error) {
+      if (error instanceof McpConnectionNotFoundError) return err(errors.McpNotFound({ resource: 'connection', id: error.connectionId }));
+      if (error instanceof McpConnectionRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
+      return err(errors.OperationFailed({ operation: 'setEnabled', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const deleteConnection = server.implement(deleteMcpConnectionContract).handler(async ({ input, errors }) => {
@@ -571,35 +678,62 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const listGrants = server.implement(listProjectMcpGrantsContract).handler(async ({ input, errors }) => {
     try {
-      return ok((await (await project(input.projectId)).listMcpGrants()).map(projectMcpGrantView));
+      const authority = await project(input.projectId);
+      const { project: granted, own } = await acrossRelease(() => authority.connectionGrants([principalId]));
+      if (own.length === 0) return ok(granted.map(projectMcpGrantView));
+      // The caller's own setting stands in for the project's grant of the same id, unless that one is a team connection's.
+      const team = new Set((await teamConnections.list(userId, 'team')).map(({ id }) => id));
+      const theirs = own.filter(({ connectionId }) => !team.has(connectionId));
+      return ok([...granted.filter(({ connectionId }) => !theirs.some((grant) => grant.connectionId === connectionId)), ...theirs].map(projectMcpGrantView));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'listGrants', message: error instanceof Error ? error.message : String(error) }));
     }
   });
-  /** A project's grant may name the caller's own connection or the team's: turning a team connection on in a project is
-   * `connections.edit` there, with no account action. Turning on a server pinned to a machine that is offline needs
-   * `confirmOffline`: until the machine is back its tools are listed and its calls refused. */
+  const listOwnGrants = server.implement(listOwnMcpGrantsContract).handler(async ({ input, errors }) => {
+    try {
+      const authority = await project(input.projectId);
+      return ok((await acrossRelease(() => authority.connectionGrants([principalId]))).own.map(projectMcpGrantView));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'listOwnGrants', message: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+  /** Turning a team connection on in a project is `connections.edit` there, with no account action; the caller's own takes
+   * only being in the project, so `scope` `personal` finds no connection but theirs (`procedurePolicyFor` asked nothing
+   * more). Turning on a server pinned to a machine that is offline needs `confirmOffline`: until the machine is back its
+   * tools are listed and its calls refused. */
   const putGrant = server.implement(putProjectMcpGrantContract).handler(async ({ input, errors }) => {
     try {
-      const { confirmOffline, ...grant } = input;
-      const [own, team] = await Promise.all([connections.get(principalId, input.connectionId), teamConnections.get(userId, input.connectionId)]);
+      const { connectionId, projectSpaceEnabled, workspacesEnabled, expectedRevision } = input;
+      const [own, team] = await Promise.all([input.scope === 'team' ? null : connections.get(principalId, connectionId), input.scope === 'personal' ? null : teamConnections.get(userId, connectionId)]);
       const found = own?.scope === 'personal' ? own : team?.scope === 'team' ? team : null;
-      if (!found) throw new McpConnectionNotFoundError(input.connectionId);
-      if (input.enabled && confirmOffline !== true && found.target.kind === 'machine') {
+      if (!found) throw new McpConnectionNotFoundError(connectionId);
+      if (input.enabled && input.confirmOffline !== true && found.target.kind === 'machine') {
         const machineId = found.target.machineId;
         const machine = await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(machineId);
         if (!machine || machine.state !== 'online' || machine.desiredState !== 'online') return err(errors.McpHostOffline({ connectionId: found.id, machineId, reason: `Unavailable: ${machine?.label ?? machineId} is offline` }));
       }
-      return ok(projectMcpGrantView(await (await project(input.projectId)).putMcpGrant({ ...grant, createdBy: principalId })));
+      const authority = await project(input.projectId);
+      return ok(projectMcpGrantView(found.scope === 'personal'
+        ? await acrossRelease(() => authority.putOwnMcpGrant({ principalId, connectionId, projectSpaceEnabled: input.enabled && projectSpaceEnabled, workspacesEnabled: input.enabled && workspacesEnabled, expectedRevision }))
+        : await authority.putMcpGrant({ connectionId, enabled: input.enabled, projectSpaceEnabled, workspacesEnabled, expectedRevision, createdBy: principalId })));
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
       return err(errors.OperationFailed({ operation: 'putGrant', message: error instanceof Error ? error.message : String(error) }));
     }
   });
+  /** Forgets a grant. The caller's own, once they set it here, is turned off instead: what the project says of it would
+   * decide again. */
   const deleteGrant = server.implement(deleteProjectMcpGrantContract).handler(async ({ input, errors }) => {
     try {
-      return ok({ projectId: input.projectId, connectionId: input.connectionId, deleted: await (await project(input.projectId)).deleteMcpGrant(input.connectionId, input.expectedRevision) });
+      const { projectId, connectionId, expectedRevision } = input;
+      const authority = await project(projectId);
+      const { own } = await acrossRelease(() => authority.connectionGrants([principalId]));
+      if (own.some((grant) => grant.connectionId === connectionId) && (await connections.get(principalId, connectionId))?.scope === 'personal') {
+        await authority.putOwnMcpGrant({ principalId, connectionId, projectSpaceEnabled: false, workspacesEnabled: false, expectedRevision });
+        return ok({ projectId, connectionId, deleted: true });
+      }
+      return ok({ projectId, connectionId, deleted: await authority.deleteMcpGrant(connectionId, expectedRevision) });
     } catch (error) {
       if (error instanceof McpConnectionNotFoundError || error instanceof ProjectMcpGrantNotFoundError) return err(errors.McpNotFound({ resource: error instanceof ProjectMcpGrantNotFoundError ? 'grant' : 'connection', id: error.connectionId }));
       if (error instanceof McpConnectionRevisionConflictError || error instanceof ProjectMcpGrantRevisionConflictError) return err(errors.McpRevisionConflict({ resource: error.connectionId, expected: error.expected, actual: error.actual }));
@@ -611,11 +745,12 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const canonical = await project(input.projectId);
       const identity = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
       const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, identity, 'rpc.write');
-      const [all, grants] = await Promise.all([listOwnAndTeam(), canonical.listMcpGrants()]);
-      const selected = all.filter((connection, index) => all.findIndex(other => other.id === connection.id) === index && connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
+      const [all, grants] = await Promise.all([listOwnAndTeam(), acrossRelease(() => canonical.connectionGrants([principalId]))]);
+      const on = all.filter((connection) => { const grant = connectionGrant(grants, connection); return connection.enabled && grant?.enabled === true && grant.projectSpaceEnabled; });
+      const chosen = on.filter((connection, index) => on.findIndex(other => other.id === connection.id) === index && (input.connectionId === undefined || connection.id === input.connectionId));
       const discovered = [];
-      for (const [index, connection] of selected.entries()) {
-        const result = RuntimeToolResultSchema.parse(await authority.runtimeDiscoverMcp({ ...identity, requestId: `${input.requestId}:${index}`, args: { connectionId: connection.id } }));
+      for (const [index, connection] of chosen.sort((left, right) => left.id.localeCompare(right.id)).entries()) {
+        const result = RuntimeToolResultSchema.parse(await authority.runtimeDiscoverMcp({ ...identity, requestId: `${input.requestId}:${index}`, principalId, args: { connectionId: connection.id } }));
         if (result.status === 'failed') throw new Error(result.error.message);
         if (result.status === 'interrupted') throw new Error('MCP discovery was interrupted; its effect outcome is uncertain');
         const text = result.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
@@ -651,7 +786,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const toolkit = input.toolkit.trim().toLowerCase(); const label = input.label.trim(); if (!toolkit || !label) throw new McpConnectionValidationError('toolkit', 'Choose a plugin and provide an account label');
       const { owner, store } = owned(input.scope);
       const authorization = await startComposioAuthorization(owner, toolkit);
-      const saved = await store.createComposio(owner, input.scope, { id: `composio-${toolkit.slice(0, 80)}-${crypto.randomUUID().slice(0, 8)}`, label, toolkit, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt });
+      const saved = await store.createComposio(owner, input.scope, { id: `composio-${toolkit.slice(0, 80)}-${crypto.randomUUID().slice(0, 8)}`, label, toolkit, connectedAccountId: authorization.connectedAccountId, state: authorization.state, expiresAt: authorization.expiresAt, ...(input.groups === undefined ? {} : { groups: input.groups }) });
       return ok({ connection: mcpConnectionView(saved), redirectUrl: authorization.redirectUrl });
     } catch (error) {
       if (error instanceof McpConnectionValidationError) return err(errors.McpInvalid({ field: error.field, message: error.message }));
@@ -1061,9 +1196,9 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk, rule: { set: setSecretAskRule } },
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
-    skills: { list: listSkills, update: updateSkill },
+    skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
     automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
     spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
-    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
+    mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };
 }

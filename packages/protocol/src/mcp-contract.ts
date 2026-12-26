@@ -95,7 +95,8 @@ export const composioToolPolicySchema = z.object({
   deny: uniqueToolSlugs,
 }).strict().refine((policy) => !policy.allow.some((slug) => policy.deny.includes(slug)), 'A Composio tool cannot be both allowed and denied');
 export type ComposioToolPolicy = z.infer<typeof composioToolPolicySchema>;
-export const DEFAULT_COMPOSIO_TOOL_POLICY: ComposioToolPolicy = { groups: { readOnly: true, write: true, destructive: true }, allow: [], deny: [] };
+/** What an app is connected with when nobody chose: deleting is the one thing that can't be taken back, so it starts off. */
+export const DEFAULT_COMPOSIO_TOOL_GROUPS: Readonly<ComposioToolPolicy['groups']> = { readOnly: true, write: true, destructive: false };
 export const mcpComposioTransportSchema = z.object({
   type: z.literal('composio'),
   toolkit: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,159}$/u),
@@ -314,8 +315,9 @@ const McpCustomTransportCodec = wire.union([
   wire.object({ type: wire.literal('http'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
   wire.object({ type: wire.literal('sse'), url: wire.string, headers: wire.array(HeaderBindingCodec), signIn: wire.optional(McpSignInCodec) }),
 ]);
+export const ComposioToolGroupsCodec = wire.object({ readOnly: wire.boolean, write: wire.boolean, destructive: wire.boolean });
 export const ComposioToolPolicyCodec = wire.object({
-  groups: wire.object({ readOnly: wire.boolean, write: wire.boolean, destructive: wire.boolean }),
+  groups: ComposioToolGroupsCodec,
   allow: wire.array(wire.string),
   deny: wire.array(wire.string),
 });

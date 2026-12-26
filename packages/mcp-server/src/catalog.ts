@@ -24,11 +24,12 @@ export const pagedStreams: Record<string, true> = {
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
 // confirming a Slack link from an @GitSpace reply, pairing a Chrome, and protected terminal bytes. Decisions the
-// person makes are tools for a connection granted `operator.decide` (`requiresOperatorDecision`).
+// person makes are tools for a connection granted `operator.decide` (`requiresOperatorDecision`). Also the two calls tabs
+// from before `skills.library` make, which say less than it does.
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm',
+  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'skills.list', 'skills.update',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
@@ -131,6 +132,7 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'inspector.artifacts.file': 'a file download link',
   'environment.runLog': 'lifecycle run output',
   'mcp.composio.catalog': 'a bulk third-party catalog',
+  'skills.read': 'a skill’s whole text',
   'mail.messages.read': 'untrusted full email body content',
 };
 /** Read-only tools reviewed for the assistant. A new read-only tool must be added here or to `ASSISTANT_DENY`. */
@@ -146,10 +148,10 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'storageIncidents.list',
   'github.state', 'github.person.get', 'github.person.email', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
   'slack.get', 'slack.links.get',
-  'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list',
+  'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list', 'mcp.grants.own',
   'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list', 'automations.codemodeChannels', 'automations.codemodeReceipts', 'spaceApi.get', 'spaceApi.test',
   'chatter.topics', 'chatter.issues', 'chatter.volumes', 'chatter.hearings', 'chatter.digestPreview',
-  'skills.list',
+  'skills.library',
   'ghost.ask',
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list', 'inspector.traces.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',

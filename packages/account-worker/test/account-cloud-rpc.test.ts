@@ -2597,6 +2597,56 @@ describe('project actions by project role', () => {
   const refusal = (message: string) => ({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message } }) });
   const name = (projectId: string) => `Saved inspection ${projectId}`;
 
+  it('lets anyone in a project turn their own plugin on there and nothing of the team’s, which is a Lead’s', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const [viewer, lead] = await Promise.all(['viewer', 'lead'].map((roleId) => member([[projectId, roleId]])));
+    const outsider = await member([]);
+    const value = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => parse((await call(fixture, path, input)).text);
+    const draft = (id: string) => ({ id, label: id, enabled: true, target: { kind: 'workspace' }, transport: { type: 'stdio', command: '/usr/local/bin/tracker-mcp', args: [], cwd: null, environment: [] }, timeoutMs: 5_000 });
+    await value(owner, 'mcp.connections.create', { scope: 'team', connection: draft('team-tracker') });
+    for (const person of [viewer, outsider]) await value(person, 'mcp.connections.create', { scope: 'personal', connection: draft('own-tracker') });
+    const put = (connectionId: string, scope?: 'personal' | 'team') => ({ projectId, connectionId, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0, ...(scope ? { scope } : {}) });
+    expect(await value(viewer, 'mcp.grants.put', put('own-tracker', 'personal'))).toMatchObject({ status: 'ok', value: { connectionId: 'own-tracker', workspacesEnabled: true, createdBy: viewer.principalId } });
+    expect(await value(viewer, 'mcp.grants.own', { projectId })).toMatchObject({ status: 'ok', value: [{ connectionId: 'own-tracker' }] });
+    // Saying it is their own finds no team plugin, and saying nothing or the team's takes the role.
+    expect(await value(viewer, 'mcp.grants.put', put('team-tracker', 'personal'))).toMatchObject({ status: 'error', error: { _tag: 'gitspace/mcp-not-found' } });
+    const refused = refusal(`Your project role in ${name(projectId)} (Viewer) can't turn the team’s plugins and skills on or off`);
+    for (const input of [put('team-tracker', 'team'), put('team-tracker')]) expect(await call(viewer, 'mcp.grants.put', input)).toEqual(refused);
+    expect(await value(outsider, 'mcp.grants.put', put('own-tracker', 'personal'))).toMatchObject({ status: 'error' });
+    expect(await value(lead, 'mcp.grants.put', put('team-tracker', 'team'))).toMatchObject({ status: 'ok' });
+    // Whose own plugins are on is told to nobody else.
+    expect(z.object({ value: z.array(z.object({ connectionId: z.string() })) }).parse(await value(lead, 'mcp.grants.list', { projectId })).value.map(({ connectionId }) => connectionId)).toEqual(['team-tracker']);
+  });
+
+  it('lets Owners and Admins write team skills, a Lead turn one on in their project only, and everyone write their own', async () => {
+    const owner = await account(capabilities);
+    const [{ projectId }, { projectId: elsewhere }] = [await inspectorWorkspace(owner.userId), await inspectorWorkspace(owner.userId)];
+    const [engineer, lead] = await Promise.all(['engineer', 'lead'].map((roleId) => member([[projectId, roleId]])));
+    const admin = await member([], 'admin');
+    const value = async (fixture: { request: (envelope: unknown) => Request }, path: string, input: unknown) => parse((await call(fixture, path, input)).text);
+    const id = `oven-${crypto.randomUUID().slice(0, 8)}`, off = { projectSpaceEnabled: false, workspacesEnabled: false }, both = { projectSpaceEnabled: true, workspacesEnabled: true };
+    const written = { id, description: 'When reading fault codes.', text: '# Fault codes', standard: off, assignments: [] };
+    const team = JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Member) can\'t manage team plugins and skills' } });
+    expect(await call(lead, 'skills.create', { scope: 'team', ...written })).toEqual({ status: 403, text: team });
+    expect(await value(admin, 'skills.create', { scope: 'team', ...written })).toMatchObject({ status: 'ok', value: { id, revision: 1, written: { by: admin.principalId } } });
+    for (const [path, more] of [['skills.edit', { description: 'x', text: 'x' }], ['skills.configure', { enabled: true, standard: both, assignments: [], offered: true }], ['skills.delete', {}]] as const) {
+      expect(await call(lead, path, { scope: 'team', id, expectedRevision: 1, ...more }), path).toEqual({ status: 403, text: team });
+    }
+    expect(await value(engineer, 'skills.read', { scope: 'team', id })).toMatchObject({ status: 'ok', value: { text: '# Fault codes' } });
+
+    const assign = (project: string) => ({ projectId: project, id, expectedRevision: 1, place: both });
+    expect(await call(engineer, 'skills.assign', assign(projectId))).toEqual(refusal(`Your project role in ${name(projectId)} (Engineer) can't turn the team’s plugins and skills on or off`));
+    expect(await value(lead, 'skills.assign', assign(elsewhere))).toMatchObject({ status: 'error' });
+    expect(await value(lead, 'skills.assign', assign(projectId))).toMatchObject({ status: 'ok', value: { standard: off, assignments: [{ projectId, ...both }], revision: 2 } });
+
+    // The same name in a person's own list is theirs, and nobody else's list shows it.
+    expect(await value(engineer, 'skills.create', { scope: 'personal', ...written, text: 'Mine' })).toMatchObject({ status: 'ok' });
+    expect(await value(engineer, 'skills.read', { scope: 'personal', id })).toMatchObject({ value: { text: 'Mine' } });
+    expect(await value(lead, 'skills.read', { scope: 'personal', id })).toMatchObject({ status: 'error' });
+    expect(await value(engineer, 'skills.create', { scope: 'personal', ...written, id: 'space-goal' })).toMatchObject({ status: 'error', error: { data: { field: 'id', message: 'GitSpace has a skill by this name. Choose another.' } } });
+  });
+
   it('lets a Viewer read but not submit or claim, keeps a Designer out of Work, lets an Engineer in, lets a Lead manage, and passes the Owner without a membership', async () => {
     const owner = await account(capabilities);
     const { projectId, spaceId } = await inspectorWorkspace(owner.userId);

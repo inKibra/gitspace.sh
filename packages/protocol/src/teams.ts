@@ -78,7 +78,7 @@ export const PROJECT_PERMISSIONS: readonly PermissionGroup<ProjectAction>[] = [
     { action: 'secrets.view', label: 'See project secrets and their rules', phrase: 'see project secrets' },
     { action: 'secrets.edit', label: 'Add, rotate and replace project secrets', phrase: 'edit project secrets' },
     { action: 'secrets.rules', label: 'Edit the rules of project secrets: who uses them and how they reach work', phrase: 'edit secret rules' },
-    { action: 'connections.edit', label: 'Edit project connections', phrase: 'edit project connections' },
+    { action: 'connections.edit', label: 'Turn the team’s plugins and skills on and off', phrase: 'turn the team’s plugins and skills on or off' },
   ] },
   { title: 'Automations', description: 'Agents can propose automations too; enabling one is a person’s call.', rows: [
     { action: 'automations.propose', label: 'Propose automations', phrase: 'propose automations' },
@@ -469,11 +469,12 @@ export const SCRIPT_SCOPE_POLICY = {
 
 /** Who reads and changes a skill list, by its scope (TEAMS-DESIGN §7): the team's is read by anyone and changed by
  * Owners and Admins (`account.connections`); a person's own by that person, the handler reading only theirs. The
- * `skills.*` procedures take their policy from here by their input's `scope`. */
+ * `skills.*` procedures take their policy from here by their input's `scope` (`SKILL_SCOPE_PROCEDURES`). A team skill is
+ * turned on or off in one project by who may there (`skills.assign`). */
 export const SKILL_SCOPE_POLICY = {
-  team: { list: view, update: { account: 'account.connections' } },
-  personal: { list: personal, update: personal },
-} as const satisfies Readonly<Record<SkillListScope, { list: ProcedurePolicy; update: ProcedurePolicy }>>;
+  team: { read: view, change: { account: 'account.connections' } },
+  personal: { read: personal, change: personal },
+} as const satisfies Readonly<Record<SkillListScope, { read: ProcedurePolicy; change: ProcedurePolicy }>>;
 
 /** Every public procedure has one policy; adding a contract requires a decision here. Machines, automations and the
  * project agent reach a workspace object directly, never through this policy, so the handle does not bind them. */
@@ -646,6 +647,7 @@ export const PROCEDURE_POLICY = {
   'mcp.connections.list': personal,
   'mcp.connections.create': personal,
   'mcp.connections.update': personal,
+  'mcp.connections.setEnabled': personal,
   'mcp.connections.delete': personal,
   'mcp.connections.status': personal,
   'mcp.connections.signIn': personal,
@@ -702,7 +704,10 @@ export const PROCEDURE_POLICY = {
   'slack.link.remove': personal,
   // The assistant answers as its asker: each tool it calls meets that call's own policy.
   'assistant.ask': personal,
+  // A team connection's grant, or the caller's own connection's (`scope: 'personal'`), which takes only being in the
+  // project (`procedurePolicyFor`).
   'mcp.grants.list': visible,
+  'mcp.grants.own': visible,
   'mcp.grants.put': { project: 'connections.edit' },
   'mcp.grants.delete': { project: 'connections.edit' },
   'mcp.discover': personal,
@@ -752,6 +757,13 @@ export const PROCEDURE_POLICY = {
   // The caller's own skills, or the team's by the input's `scope` (`procedurePolicyFor`, `SKILL_SCOPE_POLICY`).
   'skills.list': personal,
   'skills.update': personal,
+  'skills.library': personal,
+  'skills.read': personal,
+  'skills.create': personal,
+  'skills.edit': personal,
+  'skills.configure': personal,
+  'skills.delete': personal,
+  'skills.assign': { project: 'connections.edit' },
   'inspector.view': visible,
   'inspector.transcript': visible,
   'inspector.transcriptPage': visible,
@@ -971,6 +983,7 @@ export const BOT_MANAGED_PROCEDURES = {
   'mcp.connections.list': true,
   'mcp.connections.create': true,
   'mcp.connections.update': true,
+  'mcp.connections.setEnabled': true,
   'mcp.connections.delete': true,
   'mcp.connections.status': true,
   'mcp.connections.signIn': true,
@@ -985,6 +998,12 @@ export const BOT_MANAGED_PROCEDURES = {
   'mcp.discover': true,
   'skills.list': true,
   'skills.update': true,
+  'skills.library': true,
+  'skills.read': true,
+  'skills.create': true,
+  'skills.edit': true,
+  'skills.configure': true,
+  'skills.delete': true,
   'github.person.get': true,
   'github.person.token.set': true,
   'github.person.disconnect': true,
@@ -1008,6 +1027,7 @@ const SyncInput = z.object({ args: z.object({ method: z.string() }) });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
 const ScriptScopeInput = z.object({ scope: z.enum(['team', 'project', 'personal']) });
 const SkillScopeInput = z.object({ scope: skillListScopeSchema });
+const OwnGrantInput = z.object({ scope: z.literal('personal') });
 const TeamValueInput = z.object({ scope: z.literal('global') });
 /** The calls that change an environment value: a project's or a workspace's by the table's project action, the team's
  * (`scope: 'global'`), which every project inherits, by Owners and Admins (`account.credentials`). A team value names no
@@ -1019,13 +1039,18 @@ const VALUE_PROCEDURES: Readonly<Record<string, true>> = {
 const SCRIPT_SCOPE_PROCEDURES: Readonly<Record<string, true>> = {
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.revoke': true, 'scripts.edit': true,
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
+/** The skill procedures whose policy is their input scope's (`SKILL_SCOPE_POLICY`), and what each does to the list. */
+const SKILL_SCOPE_PROCEDURES: Readonly<Record<string, 'read' | 'change'>> = {
+  'skills.list': 'read', 'skills.library': 'read', 'skills.read': 'read',
+  'skills.update': 'change', 'skills.create': 'change', 'skills.edit': 'change', 'skills.configure': 'change', 'skills.delete': 'change',
+} satisfies Partial<Record<GitSpaceProcedurePath, 'read' | 'change'>>;
 
 /** The connection procedures that change a connection, start its sign-in or test one on a machine: on the caller's own
  * (`scope: 'personal'`) they need nothing more; on the team's (`scope: 'team'`) they are Owners' and Admins'
  * (`account.connections`). Reading either is anyone's, and a project's Lead turns a team connection on with
  * `mcp.grants.put`. */
 const TEAM_CONNECTION_PROCEDURES: Readonly<Record<string, true>> = {
-  'mcp.connections.create': true, 'mcp.connections.update': true, 'mcp.connections.delete': true, 'mcp.connections.signIn': true, 'mcp.connections.test': true,
+  'mcp.connections.create': true, 'mcp.connections.update': true, 'mcp.connections.setEnabled': true, 'mcp.connections.delete': true, 'mcp.connections.signIn': true, 'mcp.connections.test': true,
   'mcp.composio.authorize': true, 'mcp.composio.reconnect': true, 'mcp.composio.refresh': true, 'mcp.composio.updateTools': true, 'mcp.composio.disconnect': true,
 } satisfies Partial<Record<GitSpaceProcedurePath, true>>;
 
@@ -1060,7 +1085,8 @@ export function seesMachine(viewer: { principalId: string; accountRole: AccountR
 /** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
  * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. A
  * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`), and a skill list is read and changed
- * by its scope's policy (`SKILL_SCOPE_POLICY`). Listing services and reading their logs, and a sync that only reads or
+ * by its scope's policy (`SKILL_SCOPE_POLICY`). Turning the caller's own connection on in a project takes only being in it:
+ * the handler takes no other connection for that. Listing services and reading their logs, and a sync that only reads or
  * hurries what the machine does by itself, are any member's. A call on the caller's own machine (`ownMachine`: the
  * machine `ownedMachineOf` names is theirs) needs no account action. */
 export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, ownMachine = false): ProcedurePolicy {
@@ -1072,9 +1098,11 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
   }
   if (Object.hasOwn(TEAM_CONNECTION_PROCEDURES, path) && TeamConnectionInput.safeParse(input).success) return { account: 'account.connections' };
   if (Object.hasOwn(VALUE_PROCEDURES, path) && TeamValueInput.safeParse(input).success) return { account: 'account.credentials' };
-  if (path === 'skills.list' || path === 'skills.update') {
+  if (path === 'mcp.grants.put' && OwnGrantInput.safeParse(input).success) return visible;
+  const skill = Object.hasOwn(SKILL_SCOPE_PROCEDURES, path) ? SKILL_SCOPE_PROCEDURES[path] : undefined;
+  if (skill !== undefined) {
     const parsed = SkillScopeInput.safeParse(input);
-    if (parsed.success) return SKILL_SCOPE_POLICY[parsed.data.scope][path === 'skills.list' ? 'list' : 'update'];
+    if (parsed.success) return SKILL_SCOPE_POLICY[parsed.data.scope][skill];
   }
   if (Object.hasOwn(SCRIPT_SCOPE_PROCEDURES, path)) {
     const parsed = ScriptScopeInput.safeParse(input);

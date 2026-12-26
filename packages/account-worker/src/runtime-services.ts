@@ -56,7 +56,7 @@ import { appendAuditBestEffort, phaseRefusal, principalRefusal, turnCommitCredit
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
+import { actingFor, connectionUser, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
 import { machineWorkRefusal, ownComputerRefusal } from './machine-access.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
@@ -344,10 +344,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   /** The skills on in this workspace for a conversation (TEAMS-DESIGN §7): the own of the people it uses personal
    * resources of (`personalPrincipals`: its actor, then the other holders), then the team's; a skill on in two is the
-   * first's. A system turn (an automation's, the team's Slack bot's) has the team's only. */
+   * first's. A system turn (an automation's, the team's Slack bot's) has the team's only. `text` reads its instructions. */
   async function enabledSkills(conversationId: string) {
     const principals = await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId));
-    const lists = await Promise.all([...principals.map(principalId => personalSkills(env, env.ACCOUNT_ID, principalId).list()), teamSkills(env, env.ACCOUNT_ID).list()]);
+    const lists = await Promise.all([...principals.map(principalId => personalSkills(env, env.ACCOUNT_ID, principalId)), teamSkills(env, env.ACCOUNT_ID)].map(async list =>
+      (await list.library()).map(skill => ({ ...skill, text: async (): Promise<string | null> => skill.source === 'user' ? list.writtenText(skill.id) : DEFAULT_SKILLS[skill.id] ?? null }))));
     return skillsOnIn(lists.flat(), identity.projectId, identity.workspaceId === baseWorkspaceId);
   }
   // These are request envelopes, not a second lifecycle/job authority(). The executor and
@@ -1253,7 +1254,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
-        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost);
+        const mcp = createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input.requestId, input.conversationId), delivered, mcpHost);
         if (typeof args.connectionId === 'string' && await mcp.onAttachment(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
@@ -1264,10 +1265,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const args = RuntimeReadArgumentsSchema.parse(input.args);
         if (typeof args.path === 'string' && /^(?:skill|rule):\/\//u.test(args.path)) {
           const uri = new URL(args.path);
-          if (uri.protocol === 'skill:' && DEFAULT_SKILLS[uri.hostname] !== undefined) {
-            if (!(await enabledSkills(input.conversationId)).some(skill => skill.id === uri.hostname)) throw new Error('Skill is not enabled for this workspace');
-            if (uri.pathname && uri.pathname !== '/') throw new Error('Bundled skill has no resource at that path');
-            return completed(input, DEFAULT_SKILLS[uri.hostname]);
+          if (uri.protocol === 'skill:') {
+            const bundled = DEFAULT_SKILLS[uri.hostname] !== undefined;
+            const whole = !uri.pathname || uri.pathname === '/';
+            // A written skill comes before a repository's of the same name, whose files at a path stay readable.
+            const skill = bundled || whole ? (await enabledSkills(input.conversationId)).find(candidate => candidate.id === uri.hostname) : undefined;
+            if (bundled && !skill) throw new Error('Skill is not enabled for this workspace');
+            if (bundled && !whole) throw new Error('Bundled skill has no resource at that path');
+            const text = skill ? await skill.text() : null;
+            if (text !== null) return completed(input, text);
           }
           return completed(input, await options.instructionLoader.read(args.path));
         }
@@ -1741,7 +1747,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input.requestId, input.conversationId), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.

@@ -12,10 +12,13 @@ type JsonSchema = Record<string, unknown>;
 
 export const TOOL_NAME_OVERRIDES: Readonly<Record<string, string>> = {
   'runtime.submit': 'gitspace_workspace_prompt',
+  // What clients have called to list skills since before a person could write one.
+  'skills.library': 'gitspace_skills_list',
 };
 
 export const TOOL_TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   'runtime.submit': 'workspace prompt',
+  'skills.library': 'skills list',
 };
 
 /** Procedures whose nullable `workspaceId` selects the project base space when `null` / omitted. */
