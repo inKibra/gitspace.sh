@@ -4943,8 +4943,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return { status: 'ok', value: { credentialId: row.id, provider: credential.provider, expiresAt: credential.expires, revision: row.revision, envelope } };
   }
 
-  /** The 32-byte key that encrypts one storage scope's objects at rest (R2 SSE-C). Created on first use, stored only
-   * wrapped under this vault's root wrap key and bound to its scope; every caller gets the stored row's key. */
+  /** The 32-byte key one storage scope's objects are stored with (R2 encrypts them with it, SSE-C; `TenantStore`). Created
+   * on first use, stored only wrapped under this vault's root wrap key and bound to its scope; every caller gets the
+   * stored row's key. */
   async scopeKey(scope: string): Promise<Uint8Array> {
     if (!scope || scope.length > 256) throw new Error('Storage scope is invalid');
     if (!this.scopeKeyRow(scope)) {
@@ -4970,7 +4971,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return new Uint8Array(key);
   }
 
-  /** Deleting a workspace or project forgets its scopes' keys: whatever their objects still hold is unreadable. */
+  /** Deleting a workspace or project forgets its scopes' keys: on R2, whatever their objects still hold is unreadable. */
   forgetScope(scope: string): void {
     this.ctx.storage.sql.exec('DELETE FROM scope_keys WHERE scope = ?', scope);
   }

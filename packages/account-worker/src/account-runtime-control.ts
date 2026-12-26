@@ -20,13 +20,14 @@ import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.
 import { workspaceHolders } from './acting-person.js';
 import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
-import { MachineRefusal, refusedThere, type AdmittedMachine } from './machine-access.js';
+import { MachineRefusal, machineWorkRefusal, refusedThere, type AdmittedMachine } from './machine-access.js';
 
 /** Who may write `project-<projectId>`. While it is an empty copy target its base branch has not reached (the cloud's
- * import was refused), any of the account's machines copies the base branch in (`project.seed`); otherwise only a
- * machine attached to the project's base workspace seeds it, the repository created empty (no import, no initial
- * commit) for the machine to publish the base branch's history. */
-async function projectRepositoryCredentials(env: Env, userId: string, machine: string, input: RuntimeRepositoryCredentialsInput) {
+ * import was refused), any of the account's machines copies the base branch in (`project.seed`), someone's own computer
+ * only while its owner (`owner`) holds the project's space; otherwise only a machine attached to the project's base
+ * workspace seeds it, the repository created empty (no import, no initial commit) for the machine to publish the base
+ * branch's history. */
+async function projectRepositoryCredentials(env: Env, userId: string, machine: string, owner: string | null, input: RuntimeRepositoryCredentialsInput) {
   if (userId !== env.ACCOUNT_ID) throw new Error('Repository lease belongs to a different team');
   const base = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
   const access = await requireWorkspaceAccess(env, userId, base, input.scope === 'write');
@@ -36,10 +37,15 @@ async function projectRepositoryCredentials(env: Env, userId: string, machine: s
   if (project.repositoryReference === null) throw new Error('Only imported projects are seeded from a machine');
   const code = new ArtifactsCodeStore(env.ARTIFACTS);
   const target = projectCode(project.id);
-  if (await code.awaitsMachineSeed(target, project.baseBranch)) return code.credentials(target.repository, input.scope);
   const attachments = await access.authority.runtimeAttachmentRecords(base);
-  if (!attachments.some(item => item.machineId === machine && item.state !== 'detached'
-    && (input.generation === undefined || item.generation === input.generation))) throw new MachineRefusal('Project repository lease requires a checkout of the base workspace on this machine');
+  const attached = attachments.some(item => item.machineId === machine && item.state !== 'detached'
+    && (input.generation === undefined || item.generation === input.generation));
+  if (await code.awaitsMachineSeed(target, project.baseBranch)) {
+    const refusal = attached ? null : await machineWorkRefusal(env, machine, base, owner);
+    if (refusal !== null) throw new MachineRefusal(refusal);
+    return code.credentials(target.repository, input.scope);
+  }
+  if (!attached) throw new MachineRefusal('Project repository lease requires a checkout of the base workspace on this machine');
   await code.ensureMachineSeedTarget(target, project.baseBranch);
   return code.credentials(target.repository, input.scope);
 }
@@ -210,7 +216,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
   }
   if (operation === 'runtime.repository.credentials') {
     const input = RuntimeRepositoryCredentialsInputSchema.parse(payload);
-    if (input.repository?.startsWith('project-')) return projectRepositoryCredentials(env, userId, machine, input);
+    if (input.repository?.startsWith('project-')) return projectRepositoryCredentials(env, userId, machine, owner?.principalId ?? null, input);
     // Only `workspace-<id>` names its workspace (the schema refuses any other name without `workspaceId`); an extra
     // repository's `repo-` name is never parsed, only matched against the names of the named workspace's repositories.
     const workspaceId = input.workspaceId ?? (input.repository?.startsWith('workspace-') ? input.repository.slice('workspace-'.length) : undefined);

@@ -47,7 +47,7 @@ A project's settings hold its members, repositories, inference profile, plugins,
 
 A workspace is an isolated, durable unit of change. Its cloud Durable Object owns Pi conversations, task state, questions, workspace documents, and the canonical working tree. Opening it in the app does not require a machine. Attaching a machine materializes an equal checkout cache; releasing that cache does not close the cloud conversation.
 
-A completed checkout checkpoint saves supported Git state: the branch, commits, staged and unstaged tracked changes, and non-ignored untracked files. Cloudflare Artifacts stores code repositories. GitSpace's encrypted evidence manifests and blobs are a separate store, not repository branches or ArtifactFS mounts.
+A completed checkout checkpoint saves supported Git state: the branch, commits, staged and unstaged tracked changes, and non-ignored untracked files. Cloudflare Artifacts stores code repositories. GitSpace's evidence manifests and blobs are a separate store, not repository branches or ArtifactFS mounts.
 
 A checkpoint is not a backup of the whole machine. After unexpected disk loss, the last completed checkpoint limits checkout recovery; uncheckpointed files may be lost. Durable conversation state does not restore those files or prove that an interrupted machine effect finished. Automatic recovery from unclean disk loss and a returning-machine recovery ZIP are not implemented yet.
 
@@ -143,4 +143,4 @@ Opening Inspector does not open a checkout or start a machine. It can read cloud
 
 Cloud working-tree reads, edits, repository comparisons, and ordinary Git operations do not require a machine. Hooks, rebase or conflict work, LFS restoration, initial private or large imports, terminals, processes, and services require an explicitly selected machine. Unpublished local cache edits are not silently substituted for cloud state.
 
-Published encrypted `drive://` files can be previewed or paged through Inspector resource readers without their originating session or machine. Machine-session `artifact://` output spills are not retained cloud files; publish durable evidence to the drive before relying on a saved link. Resource reads preserve drive scope authorization and reject stale paging cursors when the content changes.
+Published `drive://` files can be previewed or paged through Inspector resource readers without their originating session or machine. Machine-session `artifact://` output spills are not retained cloud files; publish durable evidence to the drive before relying on a saved link. Resource reads preserve drive scope authorization and reject stale paging cursors when the content changes.

@@ -612,15 +612,20 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       const identity = RuntimeIdentitySchema.parse({ projectId: input.projectId, workspaceId: input.projectId });
       const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, identity, 'rpc.write');
       const [all, grants] = await Promise.all([listOwnAndTeam(), canonical.listMcpGrants()]);
-      const selected = all.filter((connection, index) => all.findIndex(other => other.id === connection.id) === index && connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
+      const enabled = all.filter((connection, index) => all.findIndex(other => other.id === connection.id) === index && connection.enabled && grants.some(grant => grant.connectionId === connection.id && grant.enabled && grant.projectSpaceEnabled)).sort((left, right) => left.id.localeCompare(right.id));
+      const one = input.tool;
+      const selected = one === undefined ? enabled : enabled.filter(connection => connection.id === one.connectionId);
+      if (one !== undefined && selected.length === 0) throw new Error(`Connection ${one.connectionId} is not turned on in this project's space`);
       const discovered = [];
       for (const [index, connection] of selected.entries()) {
-        const result = RuntimeToolResultSchema.parse(await authority.runtimeDiscoverMcp({ ...identity, requestId: `${input.requestId}:${index}`, args: { connectionId: connection.id } }));
+        const result = RuntimeToolResultSchema.parse(await authority.runtimeDiscoverMcp({ ...identity, requestId: `${input.requestId}:${index}`, args: one ?? { connectionId: connection.id } }));
         if (result.status === 'failed') throw new Error(result.error.message);
         if (result.status === 'interrupted') throw new Error('MCP discovery was interrupted; its effect outcome is uncertain');
-        const text = result.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
-        const tools = z.array(z.object({ name: z.string(), description: z.string().optional(), inputSchema: z.record(z.string(), RuntimeJsonSchema), outputSchema: z.record(z.string(), RuntimeJsonSchema).optional(), annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional(), idempotentHint: z.boolean().optional(), openWorldHint: z.boolean().optional() }).optional() })).parse(JSON.parse(text));
-        for (const tool of tools) discovered.push({ connectionId: connection.id, connectionLabel: connection.label, serverName: connection.id, name: tool.name, ompToolName: `${connection.id}.${tool.name}`, description: tool.description ?? null, inputSchema: tool.inputSchema, outputSchema: tool.outputSchema ?? null, readOnly: tool.annotations?.readOnlyHint ?? null, destructive: tool.annotations?.destructiveHint ?? null, idempotent: tool.annotations?.idempotentHint ?? null, openWorld: tool.annotations?.openWorldHint ?? null });
+        const answer = RuntimeJsonSchema.parse(JSON.parse(result.content.filter(part => part.type === 'text').map(part => part.text).join('\n')));
+        // A connection's listing is each tool's name and short description; one tool asked for by name is its whole
+        // descriptor (`discoveredMcpTools`).
+        const tools = z.array(z.object({ name: z.string(), description: z.string().nullish(), inputSchema: z.record(z.string(), RuntimeJsonSchema).optional(), outputSchema: z.record(z.string(), RuntimeJsonSchema).optional(), annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional(), idempotentHint: z.boolean().optional(), openWorldHint: z.boolean().optional() }).optional() })).parse(one === undefined ? answer : [answer]);
+        for (const tool of tools) discovered.push({ connectionId: connection.id, connectionLabel: connection.label, serverName: connection.id, name: tool.name, ompToolName: `${connection.id}.${tool.name}`, description: tool.description ?? null, inputSchema: tool.inputSchema ?? null, outputSchema: tool.outputSchema ?? null, readOnly: tool.annotations?.readOnlyHint ?? null, destructive: tool.annotations?.destructiveHint ?? null, idempotent: tool.annotations?.idempotentHint ?? null, openWorld: tool.annotations?.openWorldHint ?? null });
       }
       return ok(discovered);
     } catch (error) {

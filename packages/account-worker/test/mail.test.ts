@@ -74,6 +74,7 @@ describe('mail-contract helpers', () => {
     expect(proven('mx.cloudflare.net; dkim=pass header.d=notexample.com', 'noreply@example.com')).toBe(false);
     expect(proven('mx.cloudflare.net; spf=fail smtp.mailfrom=dev.example.com; dkim=none')).toBe(false);
     expect(proven(null)).toBe(false);
+    expect(proven('resend.com; dmarc=pass header.from=dev.example.com')).toBe(false);
   });
 });
 

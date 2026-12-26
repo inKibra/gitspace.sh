@@ -352,7 +352,8 @@ describe('what a team machine does without an attachment', () => {
     await expect(team.authority.getLifecycleState(OVEN, TIMERS)).rejects.toThrow(NO_WORK);
   });
 
-  it('copies a project in, and reads its origin, only while someone asked it to, and only that project', async () => {
+  it.each(['https://github.com/crumb-and-co/menu', 'git@git.crumb.example:kitchen/menu.git'])('copies %s in, and reads its origin, only while someone asked it to, and only that project', async (address) => {
+    await project(CRUMB).setRepository((await project(CRUMB).getProject())?.revision ?? 0, address);
     const copy = asked({ kind: 'copy', projectId: CRUMB }), origin = asked({ kind: 'origin', projectId: CRUMB });
     const push = () => team.call('runtime.repository.credentials', { projectId: CRUMB, repository: `project-${CRUMB}`, scope: 'write' });
     await catalog().beginMachineTask('team-mac', copy);

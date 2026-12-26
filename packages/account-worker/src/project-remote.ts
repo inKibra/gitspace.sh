@@ -3,7 +3,7 @@ import type { CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/pr
 import { ArtifactsCodeStore, artifactsProjectRepository, GitDiscoveryError, projectCode, readAdvertisedRefs } from '@gitspace/runtime-workspace-do';
 import { readBaseDivergence } from './base-rewrite.js';
 import { queueAutoBaseUpdate, queueBaseRewriteCheck } from './cloud-workspace-lifecycle.js';
-import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
+import { cloudRemote, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 
 /**
  * Reads the origin's branches now, as a push webhook would report them: the project's base branch and every workspace
@@ -13,10 +13,10 @@ import { CLOUD_READ_REMOTE, originAccess, OriginNeedsMachineError, originReadCre
 export async function readOriginHeads(env: Env, project: CloudProjectSummary, workspaces: CloudWorkspaceDefinition[]): Promise<Array<{ branch: string; head: string | null }>> {
   if (project.repositoryReference === null) return [];
   const access = await originAccess(env, project.repositoryReference);
-  if (!CLOUD_READ_REMOTE.test(access.remote)) throw new OriginNeedsMachineError(project.repositoryReference);
+  const remote = cloudRemote(access, project.repositoryReference);
   const credentials = access.kind === 'github-app' ? await access.auth('read') : null;
-  const refs = await readAdvertisedRefs({ remote: access.remote, auth: credentials, refPrefix: 'refs/heads/' }).catch((error: unknown) => {
-    if (error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public') throw new OriginNeedsMachineError(project.repositoryReference ?? access.remote);
+  const refs = await readAdvertisedRefs({ remote, auth: credentials, refPrefix: 'refs/heads/' }).catch((error: unknown) => {
+    if (error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public') throw new OriginNeedsMachineError(project.repositoryReference ?? remote);
     throw error;
   });
   return projectBranchHeads(project, workspaces, refs);

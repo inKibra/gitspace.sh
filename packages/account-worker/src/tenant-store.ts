@@ -4,12 +4,13 @@ import { TENANT_OBJECT_PART_BYTES } from '@gitspace/protocol';
 import { collectBytes, streamBytes } from '@gitspace/protocol-workspace';
 
 /**
- * The only code that touches DATA for tenant objects. Every object lives at `sse/users/<account>/<name>`, encrypted at
- * rest by R2 (SSE-C) with its scope's key from the credential vault, and records its scope and plaintext SHA-256 and size
- * at creation. An object streamed in parts before its digest was known (a drive file uploaded as it arrives) records only
- * its scope: whoever names it records the digest and size, and reads it with them as `expected`. A full read verifies
- * the digest and size before releasing its last bytes, unless its reader checks them itself (a machine's download); a
- * range read trusts R2.
+ * The only code that touches DATA for tenant objects. Every object lives at `sse/users/<account>/<name>`, sent with its
+ * scope's key from the credential vault, and records its scope and plaintext SHA-256 and size at creation. R2 encrypts it
+ * at rest with that key (SSE-C); a Cell install takes the key and does not apply it, so an object there has only its
+ * store's own encryption, and forgetting the key (`forgetTenantScope`) leaves it readable. An object streamed in parts
+ * before its digest was known (a drive file uploaded as it arrives) records only its scope: whoever names it records the
+ * digest and size, and reads it with them as `expected`. A full read verifies the digest and size before releasing its
+ * last bytes, unless its reader checks them itself (a machine's download); a range read trusts R2.
  */
 
 export type Sha256 = `sha256:${string}`;

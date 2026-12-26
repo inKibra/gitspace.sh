@@ -9,7 +9,7 @@ generation-fenced tool execution; `supervisor` owns their processes and PTYs.
 There is no active OMP runtime or machine inference fallback.
 
 Code repositories use Artifacts and Git LFS. Optional ArtifactFS attachments are
-distinct from encrypted `drive://` evidence. Runner tasks pin source snapshots;
+distinct from `drive://` evidence. Runner tasks pin source snapshots;
 delegated work uses separate branches and explicit integration tasks. Uncertain
 unsafe effects are not replayed automatically.
 
@@ -38,8 +38,9 @@ Seven primitives:
    deployment environment). Movement is explicit, never ambient.
 2. **Git** — code, declarations, goals, reviews, specs, and release refs live
    in repositories the user owns.
-3. **Encrypted blobs** — artifacts, session mirrors, reports, and large payloads
-   are client-sealed before R2. Cloud storage owns bytes, never plaintext.
+3. **Blobs** — artifacts, checkpoints, and large payloads go through the account
+   Worker into its bucket. Machines hold no storage key; how the bucket's
+   objects are encrypted depends on the install (section 10).
 4. **Transactional state** — one local SQLite database per machine; one
    coordination database per cloud atom (RelayDO SQLite, platform control DB).
    Mutable application state does not sprawl across JSON files.
@@ -257,7 +258,7 @@ before execution; there is no silent legacy alias.
   tokens, Cloudflare credentials, and delegated integration credentials remain
   in the OS keychain or provider-owned credential store.
 - Large bytes never enter SQLite: git owns source/history; local blob files or
-  encrypted R2 own artifacts, sessions, reports, and bundles. SQLite stores
+  the account's bucket own artifacts, sessions, reports, and bundles. SQLite stores
   manifests, hashes, offsets, and ownership.
 - Versioned repository declarations remain files because agents and humans must
   edit/review them through git: lifecycle code, bundle requirements, workflow
@@ -274,7 +275,7 @@ before execution; there is no silent legacy alias.
   boundary: the Worker necessarily decrypts a refresh credential while calling
   the provider; Cloudflare/GitSpace are not content-blind at that moment.
 - Root identity anchors machine enrollment, credential-device grants, signed
-  cloud deployments, promotion approvals, encrypted blob recipients, and
+  cloud deployments, promotion approvals, and
   user-owned subdomain reservations.
 
 ## 9. Checks, CI, placement
@@ -310,30 +311,33 @@ before execution; there is no silent legacy alias.
 - **Code replication** = git refs. Each machine writes only its own WIP
   namespace (`refs/gitspace/<machine>/<workspace>/wip`); tracked releases use
   user-owned refs and read-only machine deploy keys.
-- **Blob replication** = encrypted R2. Artifact packfiles, session JSONL
-  segments, and manifests are sealed on the machine. R2 sees ciphertext,
-  hashes, size, and timing; never keys or plaintext.
-- **Checkpoint upload size**: application objects have a 64 MiB limit. The
-  machine splits checkpoints larger than 32 MiB into 32 MiB plaintext chunks,
-  encrypts each chunk, and stores it at `<checkpoint-key>.chunks/<ciphertext-hash>`.
-  The final chunk may be shorter. Once every chunk is stored, the machine
-  publishes an encrypted inventory at the original checkpoint key. Envelope
-  byte `2` identifies this format; the encrypted version-1 inventory records
-  the total plaintext size and each chunk's ciphertext hash and plaintext size.
-  Restore verifies the inventory hash, chunk hashes, authentication tags, and
-  byte counts before returning the complete checkpoint. It never truncates
-  history or accepts missing chunks. Existing single-object version-1
-  checkpoints remain readable; chunked checkpoints require an updated machine
-  reader. Failed uploads leave the space open and retain its local files.
-  An oversized individual upload returns `413 OBJECT_TOO_LARGE` with its size
-  and the limit. The machine includes that reason in the close error.
-- **Storage key custody**: tenant objects are encrypted at rest by R2 (SSE-C)
-  with one random key per scope (`space:<workspace>`, `lfs:<project>`), created
-  and stored wrapped by `CredentialVaultDO`; the wrap key never leaves the vault.
-  Machines hold no storage key: they move plaintext over TLS through signed
+- **Blob replication** = the account's bucket. Drive files, LFS objects,
+  checkpoints and their manifests travel in plain text over TLS through signed
   `data.*` requests, which the account binds to the object's scope and plaintext
-  SHA-256. Deleting a workspace or project forgets its scope keys. The managed
-  vault is part of the trust boundary; this is not zero-knowledge hosting.
+  SHA-256. Machines hold no storage key and seal nothing.
+- **Object size**: a drive file, LFS object or checkpoint is one object whatever
+  its size; a machine sends a large one in multipart parts of 32 MiB. Release
+  objects have a 64 MiB limit; a larger one is refused with
+  `413 OBJECT_TOO_LARGE`, its size and the limit.
+- **Encryption at rest** depends on the install. `TenantStore` sends a key with
+  every tenant object: one random key per scope (`space:<workspace>`,
+  `lfs:<project>`), created and stored wrapped by `CredentialVaultDO`; the wrap
+  key never leaves the vault.
+  - On Cloudflare, GitSpace's own service and a direct install alike, R2 encrypts
+    the object with that key (SSE-C) and reads it only with it. Deleting a
+    workspace or project forgets its scope keys, which leaves what its objects
+    hold unreadable. An empty object has no key.
+  - On an inkibra Cell install the key is accepted and not applied. Objects have
+    only the encryption of the install's own store (S3, R2, Google Cloud Storage),
+    and whoever can read the bucket reads them. Forgetting a scope key changes
+    nothing there: what a deleted workspace or project leaves in the bucket, its
+    drive files and images for certain, stays readable until the operator deletes it.
+  - On every install, workspace mail and its attachments (`BLOBS`) and release
+    objects have the store's own encryption only. Mail is deleted with its
+    workspace. Secrets and provider credentials are not files: the account
+    encrypts them itself (AES-GCM) in its Durable Objects.
+  The account Worker and its vault are part of the trust boundary; this is not
+  zero-knowledge hosting.
 - **Per-request authentication** never calls `CredentialVaultDO` or
   `AccountStateDO`. Each isolate (Worker or Durable Object) caches one snapshot of
   the vault's device registry (machine keys, capabilities and generations;
@@ -356,7 +360,7 @@ before execution; there is no silent legacy alias.
 - **Upgrade-in-place is the same replacement engine**, target = same
   environment, next generation. A component survives only when its interface
   is external/stable enough to cross the generation boundary.
-- Survive: stable bootloader/promoter, OMP broker processes/PTYs, encrypted
+- Survive: stable bootloader/promoter, OMP broker processes/PTYs, stored
   blobs, immutable artifact manifests, and externally owned services.
 - Drain and replace: our daemon, agent worker, offload worker, web generation,
   relay Worker, RelayDO code, platform Worker, and schemas they own.
@@ -865,17 +869,16 @@ before execution; there is no silent legacy alias.
 - Hosted addresses are human-readable:
   `<project>.<workspace>@<user>.gssh.dev` (normalized like workspace names).
   Owning the platform zone makes routing and tenant attribution deterministic.
-- CF Email Routing → platform Email Worker → DKIM/SPF alignment → allowlist →
-  seal to user root key → encrypted MIME in R2 → envelope fact through the
-  user relay. Email is another inbox/tunnel channel.
+- CF Email Routing → account Worker → DKIM/SPF alignment → allowlist → the
+  message and its attachments in the account's bucket, with the store's own
+  encryption only (section 10). Email is another inbox/tunnel channel.
 - `.gitspace/email.jsonc` remains a versioned declaration with exact senders
   and `@domain` entries. Empty/missing = receive nothing. Effective policy is
   synced only from the project default branch so a workspace agent cannot
   widen its own ingress without review.
 - Email is inert untrusted data, never auto-injected into an agent turn.
-- Cloudflare sees plaintext at MX ingestion before sealing. This is an explicit
-  exception to blind storage. Outbound email needs a sending provider and is
-  outside receive-only 1.0.
+- The receiving service and the account Worker see mail in plain text.
+  Outbound email needs a sending provider and is outside receive-only 1.0.
 
 ## 16. GitSpace 1.0 monorepo and bootloader
 
@@ -1001,10 +1004,10 @@ hosted:     dispatch Worker → same relay artifact as WfP User Worker
   platform-acceptable externally enforceable reserve; or hosted mode constrains
   DO code behind a platform-owned state capability. Do not paper over this with
   delayed analytics.
-- R2 stores machine-sealed artifacts/session segments/reports and exposes
-  object sizes, hashes, access timing, and billing. In the managed beta, the
-  account credential vault can derive the encryption key and is trusted with
-  that capability. Do not describe this custody model as operator-blind.
+- The account's bucket holds artifacts/session segments/reports and exposes
+  object sizes, hashes, access timing, and billing. The account Worker reads
+  every object, and encryption at rest depends on the install (section 10). Do
+  not describe this custody model as operator-blind.
 - Normal HTTPS development tunnels terminate TLS at Cloudflare and are not
   content-blind; encrypted GitSpace protocol channels remain E2E. Document the
   distinction.
@@ -1107,7 +1110,7 @@ hosted:     dispatch Worker → same relay artifact as WfP User Worker
 10. Adopt OMP broker for processes/PTYS; delete tmux-lite process ownership.
 11. Rebuild mini-apps as `drive://` artifact trees backed by named broker
     processes and development-tunnel routes; remove inline `.gssh.html` state.
-12. Add encrypted R2 artifacts/session mirrors, shares, and move/resume.
+12. Add R2 artifacts/session mirrors, shares, and move/resume.
 13. Delete routine CLI, local relay/cloudflared architecture, scattered state
     files, old handlers, and compatibility shims.
 14. Add platform email, settings sync, checks/placement, and remaining fleet UX
@@ -1169,10 +1172,10 @@ Execute one by one; each ticket must name the package/replacement unit it owns.
     frontend replacement switches the stable asset generation and reloads the
     browser; the same OMP session survives. Stable bootloader promotion and
     wiring installed `gssh web` to the common current-environment host remain.
-15. IN PROGRESS “Encrypted R2 artifacts + session mirrors” — the first
+15. IN PROGRESS “R2 artifacts + session mirrors” — the first
     capability-scoped `drive://` projection now provides base/current/sibling
-    views, client encryption, lazy object fetch, local materialization,
-    generation-CAS manifests, and explicit re-encrypting workspace→base
+    views, lazy object fetch, local materialization,
+    generation-CAS manifests, and explicit workspace→base
     promotion. Shares, chunked large blobs, remote ref authority, eviction
     policy, and fleet move/resume remain.
 16. NEW “Workspace email on platform domain” — default-branch allowlist,
@@ -1234,7 +1237,7 @@ Execute one by one; each ticket must name the package/replacement unit it owns.
     temporary Git indexes to preserve HEAD, staged and unstaged trees, modes,
     symlinks, and policy-approved untracked files without touching visible
     history; a supervised per-project walgit process publishes immutable refs.
-    Encrypted application-data objects carry OMP, transcript, and artifact
+    Application-data objects carry OMP, transcript, and artifact
     manifests through the signed Worker API into the dedicated `DATA` R2
     binding. `SpaceAuthorityDO` generation-fences close/open. Git storage is a
     separate bucket: walgit uses S3 against RustFS in development and R2 in
@@ -1272,7 +1275,7 @@ Execute one by one; each ticket must name the package/replacement unit it owns.
     generation-checked space operations to `SpaceAuthorityDO`; the machine
     implements the same authority interface through `CloudSpaceCheckpointAuthority`.
     Managed Cloudflare image replacement now uses durable account-scoped
-    ciphertext objects, cloud restart markers, and generation-fenced recovery
+    objects, cloud restart markers, and generation-fenced recovery
     into an empty machine root. Artifact manifests are restored before agents
     start. Agent artifact synchronization applies changes against its mounted
     baseline; an older mount cannot erase newer Inspector additions or edits.

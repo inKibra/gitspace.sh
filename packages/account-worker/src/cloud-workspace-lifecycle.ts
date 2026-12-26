@@ -10,7 +10,8 @@ import { ArtifactsCodeStore, GitDiscoveryError, artifactsProjectRepository, arti
 import { ensureProjectCodeRepository } from './account-runtime-host.js';
 import { baseRewriteCounts, divergenceText, readBaseDivergence, resetNoticeText, resetProjectCopy } from './base-rewrite.js';
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
-import { originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
+import { notifyMachines } from './machine-notices.js';
+import { CLOUD_READ_REMOTE, cloudRemote, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
 import type { ProjectAuthorityDO } from './project-authority.js';
 import { readOriginHeads, refreshProjectRemote } from './project-remote.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
@@ -191,20 +192,22 @@ function singleFlightRefImport(key: string, run: () => Promise<string | null>): 
 }
 
 /** A ref the project repository lacks, brought in from the origin: read with an installation token when an installation
- * covers the origin, read anonymously when it is public, and only for a public origin that refuses (a private one the
- * App does not cover) through a machine holding the project's base checkout, which reads the origin with its own git
- * credentials. A covered origin never falls back to a machine. Either way the commit is read back from the project
- * repository. Null when the project has no origin. */
+ * covers the origin, read anonymously when it is public, and only for an origin the cloud cannot read (a private one the
+ * App does not cover, or an SSH one off GitHub) through a machine holding the project's base checkout, which reads the
+ * origin with its own git credentials. A covered origin never falls back to a machine. Either way the commit is read back
+ * from the project repository. Null when the project has no origin. */
 async function importOriginRef(env: Env, userId: string, code: ArtifactsCodeStore, project: CloudProjectSummary, ref: string): Promise<string | null> {
   const target = projectCode(project.id);
   if (!project.repositoryReference) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
     const access = await originAccess(env, project.repositoryReference!);
     if (access.kind === 'github-app') return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
-    try {
-      return await code.importSourceRef(target, access.remote, ref, null);
-    } catch (error) {
-      if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
+    if (CLOUD_READ_REMOTE.test(access.remote)) {
+      try {
+        return await code.importSourceRef(target, access.remote, ref, null);
+      } catch (error) {
+        if (!(error instanceof GitDiscoveryError) || !error.needsCredentials) throw error;
+      }
     }
     await accountObject(env.SPACE_AUTHORITY, `${userId}:${project.id}`).runtimeImportRef({ projectId: project.id, workspaceId: project.id }, ref);
     const commit = ref.startsWith('refs/heads/') ? await code.resolveRef(target.repository, ref) : await code.resolveAdvertisedRef(target.repository, ref);
@@ -220,6 +223,7 @@ async function importExtraRef(env: Env, code: ArtifactsCodeStore, target: Projec
   if (url === null) return null;
   return singleFlightRefImport(`${target.repository}\0${ref}`, async () => {
     const access = await originAccess(env, url);
+    if (!CLOUD_READ_REMOTE.test(access.remote)) throw new Error(`GitSpace can't read ${url} in the cloud; reading a repository through a machine is not supported for extra repositories yet.`);
     return code.importSourceRef(target, access.remote, ref, originReadCredentials(access));
   });
 }
@@ -611,12 +615,14 @@ export async function deleteCloudWorkspace(env: Env, userId: string, workspaceId
   return queueOperation(authority, { projectId: definition.projectId, workspaceId, kind: 'workspace.delete', steps: labelled(['Erase workspace runtime', 'Delete workspace repository', 'Delete workspace authority']), summary: definition.name });
 }
 
-/** The workspace object stops its runtime and erases its state before its project records it deleting. */
+/** The workspace object stops its runtime and erases its state before its project records it deleting. Every machine is
+ * then told to read its assignments: one that released a checkout of it removes it (`runtime.checkouts.retired`). */
 async function runWorkspaceDelete({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
   const workspaceId = operation.workspaceId ?? '';
   const definition = await authority.getWorkspace(workspaceId);
   // Already gone: a run cut off after removing the definition finishes the cleanup.
   if (definition) await accountObject(env.SPACE_AUTHORITY, `${userId}:${workspaceId}`).deleteWorkspace(definition);
+  await notifyMachines(env, 'all', ['assignments']);
   await advance();
   // Every repository of the workspace; one whose definition is gone was cut off after deleting them.
   const list = workspaceRepositories(definition ?? {});
@@ -625,7 +631,7 @@ async function runWorkspaceDelete({ env, userId, authority, operation, advance }
   await advance();
   if (definition) await authority.removeWorkspace(workspaceId);
   await accountObject(env.USER_PROJECTS, userId).removeWorkspaceLocation(workspaceId);
-  // Its drive and workspace objects become unreadable with their key.
+  // On R2 its drive and workspace objects become unreadable with their key (`TenantStore`).
   await forgetTenantScope(env, `space:${workspaceId}`);
 }
 
@@ -934,7 +940,7 @@ async function runProjectUpdateBase({ env, userId, authority, operation, request
     moved = copied.previous !== copied.commit;
   } else {
     const access = await originAccess(env, reference);
-    head = await code.fetchOriginBranch(projectCode(projectId), access.remote, branch, originReadCredentials(access)).catch((error: unknown) => {
+    head = await code.fetchOriginBranch(projectCode(projectId), cloudRemote(access, reference), branch, originReadCredentials(access)).catch((error: unknown) => {
       throw error instanceof GitDiscoveryError && error.needsCredentials && access.kind === 'public' ? new OriginNeedsMachineError(reference) : error;
     });
     const position: ForwardPosition = previous === null ? { kind: 'forward' } : await forwardPosition(code, [repository], previous, head);
@@ -1011,7 +1017,8 @@ export async function deleteCloudProject(env: Env, userId: string, projectId: st
 }
 
 /** Every workspace's runtime state and repository go, then the project's, then its directory entry. The tombstone
- * keeps the project's operations, so this one records its end. */
+ * keeps the project's operations, so this one records its end. The machines are told once it is recorded, as for a
+ * deleted workspace: asked before it, the project still counts as active. */
 async function runProjectDelete({ env, userId, authority, operation, advance }: QueuedRun): Promise<void> {
   const { projectId } = operation;
   const project = await authority.getProject();
@@ -1025,6 +1032,7 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
     for (const repo of list) await code.deleteRepository(artifactsRepositoryOf(list, workspace.id, repo.repoId));
   }
   await authority.deleteProject(project.revision);
+  await notifyMachines(env, 'all', ['assignments']);
   await advance();
   const available = projectRepositories(project);
   for (const entry of available) await code.deleteRepository(projectCode(projectId, { list: workspaceLayoutOf(available), repoId: entry.id }).repository);
@@ -1033,7 +1041,7 @@ async function runProjectDelete({ env, userId, authority, operation, advance }: 
   // Its Chatter goes with it: posts, topics and the expiry alarm.
   await accountObject(env.PROJECT_CHATTER, `${userId}:${projectId}`).erase();
   await accountObject(env.USER_PROJECTS, userId).remove(projectId);
-  // Every drive, workspace and LFS object of the project becomes unreadable with its scope's key.
+  // On R2 every drive, workspace and LFS object of the project becomes unreadable with its scope's key (`TenantStore`).
   for (const scope of [`lfs:${projectId}`, `space:${projectId}`, ...workspaces.map(workspace => `space:${workspace.id}`)]) await forgetTenantScope(env, scope);
 }
 

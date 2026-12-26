@@ -2,7 +2,7 @@
  * A workspace's images in conversation history are drive blobs in its own scope (`space:<workspaceId>`), named in each
  * image block by a reference (`gs-image:v1:…`, `@gitspace/runtime-core/image-requests`). Content-addressed: the same
  * image stored twice is one object. They are never collected while the workspace lives; deleting the workspace forgets
- * its scope's key (`forgetTenantScope`), which leaves them unreadable.
+ * its scope's key (`forgetTenantScope`), which leaves them unreadable on R2 (`TenantStore`).
  *
  * A workspace reads the images of every workspace of its own project (`readsImagesOf`): a conversation copied from
  * another workspace (`importWorkspaceContext`) keeps that workspace's references, and the images stay where they are.
