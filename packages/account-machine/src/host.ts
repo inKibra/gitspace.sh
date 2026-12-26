@@ -7,7 +7,7 @@ import { signedCredentialAuthorityGrantSchema } from '@gitspace/protocol/credent
 import { MachineRelayConnector } from './relay-connector.js';
 import { sampleMachineTelemetry } from './machine-telemetry.js';
 import { commandSandbox } from './command-sandbox.js';
-import { acquireMachineLock, alive, atomicJson, readJson, replaceGoneUpdater, verifyMachine } from './machine-update.js';
+import { acquireMachineLock, alive, atomicJson, readJson, replaceGoneUpdater, UPDATER_GONE_MS, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
 function requiredEnvironment(name: string): string {
@@ -170,10 +170,8 @@ if (process.env.GITSPACE_MACHINE_PID_PATH) await atomicJson(process.env.GITSPACE
 console.log(
   `GitSpace host ready pid=${process.pid} rpc=${environment.options.rpcHost}:${environment.options.rpcPort} control=${environment.hostUrl} release=${environment.status().machineReleaseSha ?? 'channel'} sandbox=${commandSandbox()}`,
 );
-/** This host refuses every request until the update that started it is finished. Its updater can be gone by then: a
- * former release's gives up after 150 s on a machine that waits for the account, and any can be killed. It is replaced
- * after this long: `gitspace machine stop` ends the updater first and this host right after. */
-const UPDATER_GONE_MS = 10_000;
+// This host refuses every request until the update that started it is finished. Its updater can be gone by then: a former
+// release's gives up after 150 s on a machine that waits for the account, and any can be killed.
 if (owner) void (async () => {
   while (existsSync(join(environmentRoot, 'machine-update.json'))) {
     await Bun.sleep(UPDATER_GONE_MS);

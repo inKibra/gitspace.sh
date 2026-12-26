@@ -65,7 +65,8 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
     import { runMachineUpdate } from ${JSON.stringify(source('machine-update.ts'))};
     export { runMachineUpdate };
     if (import.meta.main) {
-      // On Linux, what this updater writes to the disk is named in \`synced\`, in order with what stops and starts.
+      if (process.env.FIXTURE_UPDATER_ENDS) process.exit(1);
+      // On Linux, what this updater writes to the disk is named in \`lifecycle\`, in order with what stops and starts.
       const self = await open(import.meta.path, 'r');
       const files = Object.getPrototypeOf(self), sync = files.sync;
       await self.close();
@@ -112,6 +113,9 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
         }), 0);
         return Response.json({ accepted: true });
       }
+      // As the release follower asks its host.
+      if (path === '/fixture/launch') return fetch(process.env.GITSPACE_HOST_URL + '/__environment/launch', { method: 'POST', headers: { authorization: 'Bearer ' + process.env.GITSPACE_CONTROL_TOKEN, 'content-type': 'application/json' }, body: await request.text() });
+      if (path === '/__control/notice') { await appendFile(root + '/lifecycle', 'notice ' + await request.text() + '\\n'); return Response.json({ received: true }); }
       if (path === '/fixture/state') return Response.json({ label: ${JSON.stringify(label)}, pid: process.pid, value: db.query('SELECT value FROM retained').get().value });
       return new Response('health', { status: ${healthy ? 200 : 503} });
     }});
@@ -150,7 +154,7 @@ async function artifact(root: string, label: string, healthy = true, paused = fa
 
 /** A disposable machine: its environment root at `<base>/machine`, beside it the place of a computer's
  * `runtime-selection.json` and `runtimes/`. `limits`: its updaters'. */
-async function fixture(prepare?: (root: string) => Promise<void>, limits?: Parameters<typeof runMachineUpdate>[0]) {
+async function fixture(prepare?: (root: string) => Promise<void>, limits?: Parameters<typeof runMachineUpdate>[0], extra: Record<string, string> = {}) {
   const base = await mkdtemp(join(tmpdir(), 'gitspace-whole-update-'));
   const root = join(base, 'machine');
   await mkdir(root);
@@ -175,6 +179,7 @@ async function fixture(prepare?: (root: string) => Promise<void>, limits?: Param
     GITSPACE_RELAY_URL: '',
     GITSPACE_MACHINE_PID_PATH: join(root, 'machine.pid'),
     ...(limits ? { FIXTURE_UPDATE_LIMITS: JSON.stringify(limits) } : {}),
+    ...extra,
   };
   const child = Bun.spawn([process.execPath, join(initial.selection.path, 'host-runtime.js')], {
     cwd: root,
@@ -405,6 +410,59 @@ it('leaves alone the next update, which another updater is about to take', async
   await Bun.sleep(12_000);
   expect(await readJson<typeof following>(join(root, 'machine-update.json'))).toEqual(following);
   await rm(join(root, 'machine-update.json'));
+}, 60_000);
+
+/** Asks the host for `selection` as the follower does, then waits until the running machine answers again. */
+async function untouched(root: string, ready: Ready, selection: MachineSelection) {
+  const launch = await fetch(`${ready.url}/fixture/launch`, { method: 'POST', body: JSON.stringify({ entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path: selection.path, hash: selection.hash, sha: selection.releaseSha }) });
+  const answer: unknown = await launch.json();
+  expect((await fetch(`${ready.url}/fixture/state`)).status).toBe(503);
+  await eventually(async () => (await readFile(join(root, 'lifecycle'), 'utf8')).includes('notice {"notices":[{"topics":["release"]}]}'), 'the notice to report the update');
+  expect(await (await fetch(`${ready.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
+  expect(await readJson(join(root, 'machine-update.json'))).toBeNull();
+  expect(await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: selection.releaseSha });
+  expect(alive(ready.pid)).toBe(true);
+  return answer;
+}
+
+it('serves on when the updater ends before it stops anything', async () => {
+  const { root, next, ready } = await fixture(undefined, undefined, { FIXTURE_UPDATER_ENDS: '1' });
+  expect(await untouched(root, ready, next.selection)).toMatchObject({ status: 'pending' });
+}, 60_000);
+
+it('goes to a release, and back from it, with the updater of the release that runs', async () => {
+  const { root, initial, ready } = await fixture(undefined, { readyMs: 20_000, waitMs: 60_000, againMs: 50 });
+  const former = await artifact(root, 'former');
+  await writeFile(join(former.selection.path, 'machine-update.js'), 'process.exit(1);');
+  const { manifest } = await createExecutableArtifactManifest(former.selection.path, 'machine', nativeHostAbi());
+  const selection: MachineSelection = { ...former.selection, hash: manifest.treeHash };
+  await writeFile(join(root, 'ends-former'), '1');
+  await request(ready, selection);
+  const { current } = await wentBack(root, initial.selection, selection);
+  await request(current, selection);
+  await finished(root, selection);
+}, 60_000);
+
+it('stays alive until it knows that a process it started has ended', async () => {
+  // Nothing else keeps the script alive, as in an updater whose host is dead and whose exit event is late. The timer
+  // that ends the process is unreferenced, like the handle of a detached process.
+  const script = `
+    import { readFile } from 'node:fs/promises';
+    Bun.plugin({ name: 'private-wait', setup(build) {
+      build.onLoad({ filter: /machine-update\\.ts$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\\nexport { childEnded };', loader: 'ts' }));
+    }});
+    const { childEnded } = await import(${JSON.stringify(source('machine-update.ts'))});
+    const child = { exitCode: null, signalCode: null };
+    setTimeout(() => { child.exitCode = 1; }, 300).unref();
+    void childEnded(child).then(() => console.log('went on'));`;
+  const run = Bun.spawn([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'inherit' });
+  expect((await new Response(run.stdout).text()).trim()).toBe('went on');
+}, 60_000);
+
+it('serves on when the updater cannot be started', async () => {
+  // No updater can open this log.
+  const { root, next, ready } = await fixture(undefined, undefined, { GITSPACE_MACHINE_LOG_PATH: '/nowhere/machine.log' });
+  expect(await untouched(root, ready, next.selection)).toMatchObject({ status: 'failed' });
 }, 60_000);
 
 it('recovers an updater crash after the candidate starts without admitting two writers', async () => {

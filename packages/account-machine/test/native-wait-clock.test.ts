@@ -162,7 +162,7 @@ for (const category of ['owner', 'orphan'] as const) {
         process.env.GITSPACE_MACHINE_ID = 'clock-fixture';
         process.env.GITSPACE_UPDATE_OWNER = category === 'owner' ? '123' : '';
         mock.module(${JSON.stringify(source('machine-update.ts'))}, () => ({
-          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {},
+          verifyMachine: async () => {}, acquireMachineLock: () => () => {}, atomicJson: async () => {}, replaceGoneUpdater: async () => {}, UPDATER_GONE_MS: 10_000,
           alive: pid => pid === 123 || (pid === 456 && (timeout || sleeps < 3)),
           readJson: async path => {
             if (path.endsWith('machine-update.json'))

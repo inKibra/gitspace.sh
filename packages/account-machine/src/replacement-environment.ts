@@ -22,7 +22,7 @@ import { machineLiveNoticeSchema, type MachineLiveNotice } from '@gitspace/proto
 import { machineToolEnvironment, prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, parseExecutableArtifactManifest, validateExecutableArtifact } from '@gitspace/deployment/manifest';
 import { ACCOUNT_WAIT_EVENT } from './account-wait.js';
-import { atomicJson, readJson, requestMachineUpdate } from './machine-update.js';
+import { atomicJson, machineUpdatePending, readJson, requestMachineUpdate, UPDATER_GONE_MS } from './machine-update.js';
 import type { HostWaiting, MachineSelection } from './machine-update.js';
 import { pruneEnvironment, type EnvironmentPruneInput } from './environment-prune.js';
 
@@ -840,12 +840,32 @@ export class ReplacementEnvironment {
     return { changed };
   }
 
+  /** Hands this machine to an updater, which stops this host. Until then the host refuses every request, so when the
+   * updater ends before it stopped anything the update is dropped, and the machine told to report it. */
+  private async updateMachine(selection: MachineSelection): Promise<void> {
+    try {
+      await requestMachineUpdate(selection, this.hostUrl, this.options.controlToken);
+    } finally {
+      if (existsSync(join(this.options.root, 'machine-update.json'))) void this.updateEnds().catch((error: unknown) => console.error('[gitspace-host] the update was not watched to its end', error));
+    }
+  }
+
+  private async updateEnds(): Promise<void> {
+    do await Bun.sleep(UPDATER_GONE_MS); while (await machineUpdatePending(this.options.root, true));
+    const response = await fetch(`http://127.0.0.1:${this.machine.proxy.port}/__control/notice`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${this.options.controlToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ notices: [{ topics: ['release'] }] }),
+    });
+    if (!response.ok) throw new Error(`The machine answered HTTP ${response.status} to the end of its update`);
+  }
+
   /** A generation's request to swap to a release artifact it downloaded; failures roll back inside the engine and are reported, not thrown. */
   private async launch(input: EnvironmentLaunchRequest): Promise<EnvironmentLaunchResponse> {
     return withDeploymentSqliteContext({ releaseSha: input.sha, target: input.target }, async (): Promise<EnvironmentLaunchResponse> => {
       try {
         if (input.target === 'machine' && process.env.GITSPACE_HOST_PID === String(process.pid)) {
-          const update = this.queue.then(() => requestMachineUpdate({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha, ...(input.bun ? { bun: input.bun } : {}) }, this.hostUrl, this.options.controlToken));
+          const update = this.queue.then(() => this.updateMachine({ version: 1, path: input.path, hash: input.hash, releaseSha: input.sha, ...(input.bun ? { bun: input.bun } : {}) }));
           this.queue = update.catch(() => undefined);
           await update;
           return { status: 'pending', hash: input.hash, error: null };
@@ -881,7 +901,7 @@ export class ReplacementEnvironment {
       try {
         if (!retained) throw new Error(`No retained ${input.target} channel artifact is available`);
         if (input.target === 'machine' && process.env.GITSPACE_HOST_PID === String(process.pid)) {
-          await requestMachineUpdate({ version: 1, path: retained.path, hash: retained.hash, releaseSha: null }, this.hostUrl, this.options.controlToken);
+          await this.updateMachine({ version: 1, path: retained.path, hash: retained.hash, releaseSha: null });
           return { status: 'pending', hash: retained.hash, error: null };
         }
         await this.replace({

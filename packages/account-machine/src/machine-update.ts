@@ -230,8 +230,9 @@ async function parentEnvironment(pid: number): Promise<{ args: string[]; environ
 /** Whether a machine update is pending: running, or interrupted after it stopped anything, which bootstrap recovery
  * finishes when the host next starts. An update whose updater ended before it stopped anything left the running
  * machine as it was: its transaction is cleared, and its failure recorded for the release follower to report, so the
- * machine follows releases again instead of waiting for a host restart. */
-export async function machineUpdatePending(root: string): Promise<boolean> {
+ * machine follows releases again instead of waiting for a host restart. `byHost`: the host it is to replace asks, whose
+ * running says that nothing was stopped, and which the update names until its updater has started. */
+export async function machineUpdatePending(root: string, byHost = false): Promise<boolean> {
   const path = join(root, 'machine-update.json');
   if (!existsSync(path)) return false;
   let release: () => void;
@@ -243,7 +244,7 @@ export async function machineUpdatePending(root: string): Promise<boolean> {
   try {
     const transaction = await readJson<UpdateTransaction>(path);
     if (!transaction) return false;
-    if (alive(transaction.pid) || transaction.phase !== 'prepared' || transaction.stopRequested || transaction.migration) return true;
+    if ((alive(transaction.pid) && !(byHost && transaction.pid === process.pid)) || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
     await atomicJson(join(root, 'machine-update-failure.json'), {
       sha: transaction.candidate.releaseSha,
       hash: transaction.candidate.hash,
@@ -256,6 +257,10 @@ export async function machineUpdatePending(root: string): Promise<boolean> {
     release();
   }
 }
+
+/** How long a host leaves an update whose updater is gone. `gitspace machine stop` ends the updater first and the host
+ * right after. */
+export const UPDATER_GONE_MS = 10_000;
 
 /** For the host an update started: hands the update to a new updater, this generation's own, when the one that started
  * it is gone. It held the update lock, which ends with its process. The new one finishes the update when this host
@@ -378,7 +383,9 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
     };
     await atomicJson(join(root, 'machine-update.json'), transaction);
     try {
-      transaction.pid = await detached(join(candidate.path, 'machine-update.js'), {
+      // The updater of the release that runs here, not of the one it goes to: up to rc.130 it could end on the way back
+      // with nothing running. Which of the two is newer is not known here: a release's record says when the account got it.
+      transaction.pid = await detached(join((legacyHostEntry ? candidate : predecessor).path, 'machine-update.js'), {
         ...environment,
         GITSPACE_UPDATE_HOST_URL: hostUrl,
         GITSPACE_CONTROL_TOKEN: token,
@@ -410,6 +417,12 @@ function killProcessGroup(pid: number): void {
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
   }
 }
+/** Settles once a process this one started is known to have ended. Such a process does not keep this one alive, nor does
+ * waiting for its event: when the event came late the updater was left with nothing to do and ended, without a word and
+ * with no machine running. A timer keeps it alive. */
+async function childEnded(child: Pick<ChildProcess, 'exitCode' | 'signalCode'>): Promise<void> {
+  while (child.exitCode === null && child.signalCode === null) await Bun.sleep(20);
+}
 async function stopHost(root: string, pid: number, machinePid?: number, failed = false): Promise<void> {
   const machine = await readJson<HostMachine>(join(root, 'host-machine.json'));
   if (machine?.hostPid === pid) machinePid ??= machine.pid;
@@ -436,11 +449,7 @@ async function stopHost(root: string, pid: number, machinePid?: number, failed =
     if (machinePid) await waitDead(machinePid, 10_000);
   }
   const child = children.get(pid);
-  if (child && child.exitCode === null && child.signalCode === null) {
-    const exited = Promise.withResolvers<void>();
-    child.once('exit', () => exited.resolve());
-    await exited.promise;
-  }
+  if (child) await childEnded(child);
 }
 async function snapshot(root: string, checkpoint: string): Promise<void> {
   await mkdir(checkpoint, { recursive: true });
