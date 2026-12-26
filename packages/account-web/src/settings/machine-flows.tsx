@@ -2,7 +2,7 @@
 // finish a change that stopped partway, notes, giving a machine to someone, and creating one. One slow change blocks only
 // its own machine. A stop or destroy that would lose work the cloud couldn't save is refused with what it would lose, and
 // goes on only once the machine's name is typed.
-import { Button, InputCopy, Select, SelectContent, SelectItem, SelectTrigger, Switch, useShape } from '@gitspace/ui';
+import { InputCopy, Select, SelectContent, SelectItem, SelectTrigger, Switch, useShape } from '@gitspace/ui';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { cloudImageSelectionSchema, type CloudImageSelection } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
@@ -11,7 +11,7 @@ import type { MachineRun } from '../machine-runs.js';
 import { rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
 import { AddComputer } from './add-computer.js';
-import { Callout, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, RowField, Summary } from './team-kit.js';
+import { ActionDialog, Callout, ChoiceCards, Facts, Field, FlowError, Hint, refusalOf, Summary, TypedName } from './team-kit.js';
 
 /** The calls that change machines, and what their dialogs show. */
 export type MachineCalls = Pick<SettingsPageProps, 'machines' | 'onUpdateMachine' | 'onSetMachineAgentAttach' | 'onCreateSandbox' | 'onControlMachine' | 'onDestroyMachine' | 'onRemoveMachine' | 'cloudImages' | 'cloudImageDefault' | 'onChangeCloudImage' | 'onRecoverCloudImage' | 'onSetCloudImageDefault' | 'machineViewer' | 'machinePeople' | 'onSetMachineOwner'>;
@@ -32,28 +32,6 @@ export function shortImage(image: string): string {
 /** The type of machine people see. */
 export const machineKind = (machine: SettingsMachineView): string => machine.kind === 'sandbox' ? 'Cloud machine' : 'Computer';
 
-/** A change's dialog: `act` makes the change and answers why it was refused, or null once it closed the dialog. */
-function ActionDialog({ id, title, description, label, ready = true, act, close = 'Cancel', onClose, busyText, children }: {
-  id: string; title: string; description?: ReactNode; label: string; ready?: boolean; act(): Promise<string | null>; close?: string; onClose(): void; busyText?: string; children: ReactNode;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const go = async () => {
-    setBusy(true);
-    setRefusal(null);
-    setRefusal(await act());
-    setBusy(false);
-  };
-  return <FlowDialog id={id} title={title} description={description} onClose={onClose} footer={<>
-    <Button variant="ghost" onClick={onClose}>{busy ? 'Close' : close}</Button>
-    <Button variant="primary" loading={busy} disabled={busy || !ready} onClick={() => void go()}>{label}</Button>
-  </>}>
-    {children}
-    {busy && busyText ? <p role="status" className="text-caption text-muted-foreground">{busyText}</p> : null}
-    {refusal ? <FlowError>{refusal}</FlowError> : null}
-  </FlowDialog>;
-}
-
 /** The image a cloud machine starts from: the platform's, or one of the team's own by its digest. */
 function ImageChoice({ selection, onChange }: { selection: CloudImageSelection; onChange(selection: CloudImageSelection): void }) {
   return <>
@@ -73,13 +51,6 @@ function WorkspacesOn({ runs }: { runs: readonly NamedRun[] }) {
   return <Facts title={`${runs.length} ${runs.length === 1 ? 'workspace' : 'workspaces'} on it`} items={runs.length > named.length ? [...named, `and ${runs.length - named.length} more`] : named} />;
 }
 const NEW_DISK = <Summary rows={[['Its disk', 'Replaced by one from the new image. Installed packages are lost'], ['Its workspaces', 'They start again on the new disk, as GitSpace last saved them']]} />;
-/** The machine's name, typed to confirm what can't be undone. */
-function TypedName({ name, value, onChange }: { name: string; value: string; onChange(value: string): void }) {
-  return <div className="flex flex-col gap-1.5">
-    <p className="text-body text-foreground">Type <strong className="font-semibold">{name}</strong> to confirm.</p>
-    <RowField className="w-full" label={`Type ${name} to confirm`} value={value} onChange={onChange} />
-  </div>;
-}
 
 function StopDialog({ machine, runs, act, onClose }: { machine: SettingsMachineView; runs: readonly NamedRun[]; act(): Promise<string | null>; onClose(): void }) {
   return <ActionDialog id="stop-machine" title={`Stop ${machine.label}?`} label="Stop machine" act={act} onClose={onClose} busyText="Saving its workspaces. This can take a minute.">

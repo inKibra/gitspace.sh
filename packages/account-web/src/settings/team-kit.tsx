@@ -7,7 +7,7 @@ import {
   InputField, InputGroup, Tooltip, type IconComponent,
 } from '@gitspace/ui';
 import { Check, CheckCircle } from '@untitledui/icons';
-import type { ComponentProps, ComponentType, ReactNode } from 'react';
+import { useState, type ComponentProps, type ComponentType, type ReactNode } from 'react';
 import { isTaggedError } from 'result-rpc';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -89,6 +89,29 @@ export function FlowDialog({ id, title, description, steps, step = 0, done = fal
     </DialogContent>
   </Dialog>;
 }
+/** A dialog that makes one change. `act` makes it, and answers why it was refused, or null once it is made and the dialog
+ * closed; it never rejects. The dialog can be closed while the change runs, so whoever opened it also says how it went.
+ * `ready`: the change can be made as it is filled in. `busyText`: what it does meanwhile, for one that takes long. */
+export function ActionDialog({ id, title, description, label, ready = true, act, close = 'Cancel', onClose, busyText, children }: {
+  id: string; title: string; description?: ReactNode; label: string; ready?: boolean; act(): Promise<string | null>; close?: string; onClose(): void; busyText?: string; children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true);
+    setRefusal(null);
+    setRefusal(await act());
+    setBusy(false);
+  };
+  return <FlowDialog id={id} title={title} description={description} onClose={onClose} footer={<>
+    <Button variant="ghost" onClick={onClose}>{busy ? 'Close' : close}</Button>
+    <Button variant="primary" loading={busy} disabled={busy || !ready} onClick={() => void go()}>{label}</Button>
+  </>}>
+    {children}
+    {busy && busyText ? <p role="status" className="text-caption text-muted-foreground">{busyText}</p> : null}
+    {refusal ? <FlowError>{refusal}</FlowError> : null}
+  </FlowDialog>;
+}
 
 function StepIndicator({ steps, current, done }: { steps: readonly string[]; current: number; done: boolean }) {
   return <ol aria-label="Steps" className="-mt-1 mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption">
@@ -139,6 +162,13 @@ export function RowField({ label, value, onChange, error, className = 'w-60', ..
     <InputGroup className="w-full rounded-lg shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} labelHidden autoComplete="off" aria-invalid={error ? true : undefined} value={value} onChange={onChange} {...input} /></InputGroup>
     {error ? <FlowError>{error}</FlowError> : null}
   </span>;
+}
+/** The name of what a change can't bring back, typed to confirm it. */
+export function TypedName({ name, value, onChange }: { name: string; value: string; onChange(value: string): void }) {
+  return <div className="flex flex-col gap-1.5">
+    <p className="text-body text-foreground">Type <strong className="font-semibold">{name}</strong> to confirm.</p>
+    <RowField className="w-full" label={`Type ${name} to confirm`} value={value} onChange={onChange} />
+  </div>;
 }
 
 export interface Choice { id: string; title: string; detail: ReactNode; icon?: ComponentType<{ width?: number; height?: number; strokeWidth?: number; className?: string }>; disabled?: string | null }
