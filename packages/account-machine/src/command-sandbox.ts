@@ -17,11 +17,15 @@ export function hostCommandSandboxReport(environmentRoot: string): CommandSandbo
 /** The last setting read from the account, for a start that can't read it. Commands can't reach it. */
 const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-setting');
 
-/** Measures the computer and applies the sandbox to every command from here on. */
-export async function startCommandSandbox(options: Omit<CommandSandboxOptions, 'measured' | 'setting'>): Promise<void> {
+/** What this machine tells its sandbox; what the computer can apply and the setting are found here. */
+export type MachineSandboxOptions = Omit<CommandSandboxOptions, 'measured' | 'setting' | 'expected'>;
+
+/** Measures the computer and applies the sandbox to every command from here on. That it applied one is kept: a later
+ * start that can't refuses commands instead of running them with nothing around them. */
+export async function startCommandSandbox(options: MachineSandboxOptions, measure = measureCommandSandbox): Promise<void> {
   // What git operations of an earlier machine process left.
   await rm(join(options.environmentRoot, 'scratch'), { recursive: true, force: true });
-  const measured = await measureCommandSandbox(join(options.environmentRoot, 'sandbox'));
+  const measured = await measure(join(options.environmentRoot, 'sandbox'));
   // Seatbelt's rules differ between macOS releases, and rules one doesn't take would refuse every command. So this Mac
   // tries the whole boundary first. It says "Full" only when all of it held, "Partial" when no more than names or
   // terminals showed, and "Not sandboxed" when anything else got out or programs don't run in it.
@@ -35,7 +39,12 @@ export async function startCommandSandbox(options: Omit<CommandSandboxOptions, '
     }
   }
   const setting = commandSandboxSettingSchema.catch('on').parse(await readFile(settingFile(options.environmentRoot), 'utf8').catch(() => 'on'));
-  await configure(new CommandSandbox({ ...options, measured, setting }));
+  const applied = join(options.environmentRoot, 'command-sandbox-applied');
+  const expected = await readFile(applied).then(() => true, () => false);
+  const sandbox = new CommandSandbox({ ...options, measured, setting, expected });
+  if (sandbox.level !== 'none' && !expected) await replaceFile(applied, sandbox.level);
+  if (sandbox.lost) console.error(JSON.stringify({ event: 'command_sandbox_lost', measured }));
+  await configure(sandbox);
 }
 
 async function configure(sandbox: CommandSandbox): Promise<void> {
@@ -64,6 +73,7 @@ export function commandSandboxReport(): CommandSandboxReport {
   if (!sandbox) return 'none';
   if (sandbox.options.setting === 'off') return 'off';
   if (sandbox.level === 'none' && sandbox.options.setting === 'required') return 'refused';
+  if (sandbox.lost) return 'lost';
   return sandbox.level;
 }
 

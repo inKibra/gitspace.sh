@@ -336,9 +336,11 @@ export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRI
  * - `partial`: the same for files and services, with the gaps `commandSandboxDetail` names;
  * - `none`: the computer can apply no sandbox, and commands run as the machine's user;
  * - `off`: an Owner or Admin turned it off;
- * - `refused`: the computer can apply none, and the machine is set to refuse commands without one.
+ * - `refused`: the computer can apply none, and the machine is set to refuse commands without one;
+ * - `lost`: the computer applied one before, or could if GitSpace were started elsewhere, and can't now: commands are
+ *   refused until it can again or an Owner or Admin turns it off.
  * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
-export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'none', 'off', 'refused'] as const;
+export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'none', 'off', 'refused', 'lost'] as const;
 export type CommandSandboxReport = (typeof COMMAND_SANDBOX_REPORTS)[number];
 const COMMAND_SANDBOX_FEATURE = 'command-sandbox:';
 export function commandSandboxFeature(sandbox: CommandSandboxReport): string {
@@ -364,6 +366,7 @@ export function commandSandboxLabel(sandbox: CommandSandboxReport | null): strin
     case 'none': return 'Not sandboxed';
     case 'off': return 'Off';
     case 'refused': return 'Commands refused';
+    case 'lost': return 'Commands stopped';
   }
 }
 /** What the label means for the people whose work is on the machine. */
@@ -375,14 +378,15 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null): stri
     case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating its system may allow it.';
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
     case 'refused': return 'This computer can’t keep projects apart, and an Owner or Admin set it to run no commands without a sandbox.';
+    case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
   }
 }
-/** Whether people should be warned: commands here run with nothing around them. */
+/** Whether people should be warned: commands here run with nothing around them, or stopped running. */
 export function commandSandboxWarns(sandbox: CommandSandboxReport | null): boolean {
-  return sandbox === 'none' || sandbox === 'off' || sandbox === null;
+  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === null;
 }
 /** A machine's setting: `on` (the default) sandboxes commands where the computer can and runs them without where it
- * can't, `required` refuses them there, `off` never sandboxes. */
+ * never could, `required` refuses them there, `off` never sandboxes. */
 export const commandSandboxSettingSchema = z.enum(['on', 'required', 'off']);
 export type CommandSandboxSetting = z.infer<typeof commandSandboxSettingSchema>;
 /** How a machine with a command sandbox copies a project home for each new workspace (`project-home.ts`): `instant`, its

@@ -9,7 +9,7 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 afterEach(() => window.localStorage.clear());
 
 const machines = [{ id: 'desk', label: 'Studio desk' }, { id: 'laptop', label: 'Maya’s laptop' }, { id: 'old', label: 'Old desk' }];
-const features = { desk: ['command-sandbox:none'], laptop: ['command-sandbox:full'] };
+const features = { desk: ['command-sandbox:none'], laptop: ['command-sandbox:full'], old: ['command-sandbox:lost'] };
 
 async function warning(manager: boolean) {
   const root = createRoot(document.createElement('div'));
@@ -22,6 +22,7 @@ async function warning(manager: boolean) {
 it('tells an Owner or Admin once about a machine that can’t sandbox commands', async () => {
   const first = await warning(true);
   expect(first.seen.toast?.message).toContain('Not sandboxed: Studio desk.');
+  expect(first.seen.toast?.message).toContain('Commands stopped: Old desk.');
   await act(() => first.seen.toast?.onDismiss?.());
   expect(first.seen.toast).toBeNull();
   await first.close();

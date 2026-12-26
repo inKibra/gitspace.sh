@@ -3,13 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commandSandboxFeature, commandSandboxLabel, commandSandboxWarns, homeCopiesFeature, MACHINE_FEATURES, reportedCommandSandbox, reportedHomeCopies } from '@gitspace/protocol/deployment';
-import { CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel } from '@gitspace/supervisor';
-import { applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, startCommandSandbox } from '../src/command-sandbox.js';
+import { checkoutGit, CommandSandbox, commandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
+import { applyCommandSandboxSetting, commandSandboxReport, hostCommandSandboxReport, reportedMachineFeatures, startCommandSandbox, type MachineSandboxOptions } from '../src/command-sandbox.js';
 import { clonesFiles } from '../src/project-home-files.js';
 import { startGitSpaceRpcHttpServer } from '../src/rpc-http-server.js';
 
 const folders: string[] = [];
-async function machine() {
+async function machine(): Promise<MachineSandboxOptions> {
   const environmentRoot = await mkdtemp(join(tmpdir(), 'gitspace-sandbox-setting-'));
   folders.push(environmentRoot);
   return { environmentRoot, workspaceOf: () => null, temporaryFolder: async () => environmentRoot, shared: [] };
@@ -58,9 +58,33 @@ test('a computer that can apply none says so, or refuses commands when it is set
   expect(commandSandboxReport()).toBe('refused');
 });
 
+test('a computer that could sandbox commands before, or could from elsewhere, runs none without', async () => {
+  const none = { namespaces: false, landlock: 0, sockets: false, seatbelt: false };
+  const start = (options: MachineSandboxOptions, measured: SandboxMeasurement) => startCommandSandbox(options, async () => measured);
+  // One that never could runs them as before.
+  const never = await machine();
+  await start(never, none);
+  await start(never, none);
+  expect([commandSandboxReport(), commandSandbox()?.workspace(never.environmentRoot)]).toEqual(['none', null]);
+  const before = await machine();
+  await start(before, { ...none, namespaces: true, landlock: 7 });
+  expect(commandSandboxReport()).toBe('full');
+  await start(before, none);
+  expect([commandSandboxReport(), hostCommandSandboxReport(before.environmentRoot)]).toEqual(['lost', 'lost']);
+  expect(() => commandSandbox()?.workspace(before.environmentRoot)).toThrow('restart GitSpace from an ordinary terminal');
+  await expect(checkoutGit(before.environmentRoot, ['status'])).rejects.toThrow('the command did not run');
+  // A person's choice to do without one stands.
+  await applyCommandSandboxSetting('off');
+  expect([commandSandboxReport(), commandSandbox()?.workspace(before.environmentRoot)]).toEqual(['off', null]);
+  // Something that watches this process already, as another sandbox does.
+  await start(await machine(), { ...none, landlock: 7, watched: true });
+  expect(commandSandboxReport()).toBe('lost');
+  expect(() => commandSandbox()?.workspace('/')).toThrow('started from inside another sandbox');
+});
+
 test('labels say what applies, and a release that only named a kernel feature applied nothing', () => {
   const label = (feature: string) => commandSandboxLabel(reportedCommandSandbox(['repositories', feature]));
-  expect(['full', 'partial', 'none', 'off', 'refused'].map(value => label(`command-sandbox:${value}`))).toEqual(['Full', 'Partial', 'Not sandboxed', 'Off', 'Commands refused']);
+  expect(['full', 'partial', 'none', 'off', 'refused', 'lost'].map(value => label(`command-sandbox:${value}`))).toEqual(['Full', 'Partial', 'Not sandboxed', 'Off', 'Commands refused', 'Commands stopped']);
   expect(['landlock-abi-7', 'seatbelt', 'unavailable'].map(value => label(`command-sandbox:${value}`))).toEqual(['Not sandboxed', 'Not sandboxed', 'Not sandboxed']);
   expect(commandSandboxLabel(reportedCommandSandbox(['repositories']))).toBe('Unknown');
   expect(['full', 'partial', 'refused'].some(value => commandSandboxWarns(reportedCommandSandbox([`command-sandbox:${value}`])))).toBe(false);

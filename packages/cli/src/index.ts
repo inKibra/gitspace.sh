@@ -380,7 +380,7 @@ machine.command('status').description('Show local runtime, relay status, and the
     `Machine: ${config.machine.label}`,
     `Daemon: ${host ? `running (pid ${host.pid}${host.url ? `, rpc ${host.url}` : ''})` : 'stopped'}`,
     `Running release: ${!host ? 'none (daemon stopped)' : running?.release === undefined ? 'unknown (the daemon did not answer)' : releaseName(running.release, status)}`,
-    ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}. ${commandSandboxDetail(running.sandbox)}`, ...commandSandboxWarns(running.sandbox) ? ['Warning: this machine does not keep projects apart.'] : []] : []),
+    ...(running ? [`Command sandbox: ${commandSandboxLabel(running.sandbox)}. ${commandSandboxDetail(running.sandbox)}`, ...running.sandbox !== 'lost' && commandSandboxWarns(running.sandbox) ? ['Warning: this machine does not keep projects apart.'] : []] : []),
     `Desired release: ${!status ? `unknown (${deployment.error})` : desired === null ? 'none selected' : releaseName(desired, status)}`,
     ...(failed ? [`Release update failed: ${failed.machineErrors?.[config.machine.id] ?? 'no reason recorded'}`] : []),
     `Relay service: ${relay}`,

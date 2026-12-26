@@ -97,6 +97,7 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 | Not sandboxed | The computer can apply no sandbox. Commands run as the machine's user and can reach every project, login and key on it. |
 | Off | An Owner or Admin turned it off, with the same effect. |
 | Commands refused | The computer can apply no sandbox, and an Owner or Admin set the machine to require one. |
+| Commands stopped | The computer could sandbox commands before, or could if GitSpace were started elsewhere, and can't now. It runs none until it can again: restart GitSpace from an ordinary terminal, not from inside another sandbox. An Owner or Admin can turn the sandbox off instead. |
 
 Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to commands started afterwards.
 
