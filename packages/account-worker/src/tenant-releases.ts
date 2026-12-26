@@ -505,14 +505,14 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (status === 'applied') { this.workerLive(record); return record; }
     record.status.worker = status;
     record.error = swap.error;
-    const waiting = this.workerLaunch(), desired = this.desired();
+    const waiting = this.workerLaunch();
     if (waiting?.sha === sha) {
       const kept = waiting.targets.map(target => target === 'machine' ? 'the computers' : 'the web app');
       if (kept.length > 0) {
         const reason = (swap.error ?? 'The Worker was not replaced').slice(0, 3_900).replace(/[.\s]+$/, '');
         record.error = `${reason}. Nothing else changed. Still on the release from before: ${kept.join(' and ')}.`;
       }
-      if (desired.worker === sha) this.saveDesired({ ...desired, worker: waiting.previousWorker, updatedAt: new Date().toISOString() });
+      this.saveDesired({ ...this.desired(), worker: waiting.previousWorker, updatedAt: new Date().toISOString() });
       // Kept for `workerRuns`, unless the platform ran this Worker before too: then its running proves nothing.
       if (waiting.previousWorker === sha) this.ctx.storage.sql.exec('DELETE FROM worker_launch');
     }

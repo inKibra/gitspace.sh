@@ -462,7 +462,10 @@ describe('tenant releases', () => {
     await releases.adoptDeployed('trial');
     expect(await read()).toMatchObject({ defaultRelease: 'first-deploy', desired: { worker: null, machine: 'trial', frontend: 'trial' } });
 
+    // A launch still waiting for its Worker is over: the platform naming that Worker later selects nothing.
+    await releases.launch({ sha: 'next', targets: ['worker', 'machine'] });
     await releases.adoptDeployed(RUNNING);
+    await releases.status(userId, { sha: 'next', version: null, startupTimeMs: null });
     const adopted = await read();
     expect(adopted).toMatchObject({ defaultRelease: RUNNING, desired: { worker: null, machine: null, frontend: null } });
     expect(adopted.releases.find(release => release.sha === RUNNING)?.status).toMatchObject({ worker: 'applied', frontend: 'applied' });
