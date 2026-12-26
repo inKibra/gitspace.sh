@@ -212,6 +212,14 @@ async function tenant() {
   return { userId, handle, control, origin: `https://${handle}.gitspace.sh` };
 }
 
+/** What the machines are told from here on: after the release object has told them of its first start. */
+async function noticesFrom(releases: DurableObjectStub<TenantReleasesDO>) {
+  await vi.waitFor(() => runInDurableObject(releases, (_instance, state) => { state.storage.sql.exec('SELECT 1 FROM announced_version').one(); }));
+  const notices = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
+  onTestFinished(() => { notices.mockRestore(); });
+  return notices;
+}
+
 /** The account's status once its latest launch has ended, read from the release object, not through a browser. */
 async function launchEnded(userId: string) {
   const releases = env.TENANT_RELEASES.getByName(userId);
@@ -583,11 +591,12 @@ describe('tenant releases', () => {
     const staged = releaseRecordSchema.parse(await control('deploy.stage', stageInput('abc123')));
     expect(staged).toMatchObject({ sha: 'abc123', builtBy: 'machine-a', status: { worker: 'skipped', frontend: 'skipped', machines: {} }, error: null });
     await releases.stage(stageInput('running'), 'machine-a');
+    const notices = await noticesFrom(releases);
     await releases.launch({ sha: 'running', targets: ['machine'] });
+    await vi.waitFor(() => expect(notices).toHaveBeenCalledOnce());
+    notices.mockClear();
     const launching = { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine', 'frontend'], sha: 'abc123', phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' };
     await control('deploy.launchProgress', launching);
-    const notices = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
-    onTestFinished(() => { notices.mockRestore(); });
 
     const launched = z.object({ record: releaseRecordSchema, desired: tenantDesiredSchema }).parse(await control('deploy.launch', { sha: 'abc123', targets: ['worker', 'machine', 'frontend'] }));
     expect(launched.record.status).toEqual({ worker: 'failed', frontend: 'skipped', machines: {} });
@@ -611,8 +620,7 @@ describe('tenant releases', () => {
     const { userId } = await tenant();
     const releases = env.TENANT_RELEASES.getByName(userId);
     await releases.stage(canonicalInput('whole'), 'machine-a');
-    const notices = vi.spyOn(UserRelayDO.prototype, 'notifyMachines');
-    onTestFinished(() => { notices.mockRestore(); });
+    const notices = await noticesFrom(releases);
     expect((await releases.launch({ sha: 'whole', targets: ['worker', 'machine', 'frontend'] }))?.desired).toMatchObject({ worker: 'whole', machine: null, frontend: null });
     expect(notices).not.toHaveBeenCalled();
     await releases.setWorkerStatus('whole', { status: 'applied', error: null, startupTimeMs: null });
