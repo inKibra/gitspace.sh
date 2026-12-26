@@ -28,7 +28,7 @@ import { approvedBrowserSites, browserOriginHash, browserOriginMatches } from '@
 import { secureFillTab, type SecureInputRecord } from './secure-input.js';
 import { createAccountWorkspaceRuntime, dispatchRuntimeAttachment, ensureProjectCodeRepository } from './account-runtime-host.js';
 import { CreditSettleOutbox, createCreditSettleTable } from './gitspace-credits.js';
-import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns } from './runtime-services.js';
+import { claimMcpHostCall, savedToolDispatch, sentLifecycleRuns, toolDispatchOver } from './runtime-services.js';
 import { RuntimeMcpHostCallInputSchema, type RuntimeMcpHostCall } from '@gitspace/protocol-runtime/machine-controls';
 import { runtimeFailureReporter } from './runtime-failures.js';
 import { RuntimeSessionInputSchema, type PendingAskAnswer } from '@gitspace/protocol-runtime/session-controls';
@@ -1678,9 +1678,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return { algorithm, publicKey };
   }
 
-  /** Whose GitHub a machine's command uses (`runtime.repository.githubToken` with `attemptId`), for a dispatch this
-   * workspace keeps for that machine's attachment at its generation, sent with `github`: its `principal`, or null for a
-   * turn no person started, which is the team's. */
+  /** Whose GitHub a machine's command uses while it runs (`runtime.repository.githubToken` with `attemptId`), for a
+   * dispatch this workspace keeps for that machine's attachment at its generation, sent with `github`: its `principal`,
+   * or null for a turn no person started, which is the team's. */
   async runtimeAttemptPerson(raw: unknown): Promise<string | null> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
     // Opening the runtime opens the kept dispatches.
@@ -1689,11 +1689,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!dispatch?.github || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
       throw new Error('This command was not sent to reach GitHub by its attempt');
     }
+    if (toolDispatchOver(this.ctx.storage, dispatch)) throw new Error('This command has ended, so it gets no GitHub token any more');
     return dispatch.principal?.principalId ?? null;
   }
 
-  /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`): the `principal` and
-   * `shells` of a dispatch this workspace keeps for that machine's attachment at its generation. */
+  /** The person and cleared shells a machine's command was sent with (`runtime.dispatch.secrets`), while it runs: the
+   * `principal` and `shells` of a dispatch this workspace keeps for that machine's attachment at its generation. */
   async runtimeAttemptShells(raw: unknown): Promise<{ principalId: string; shells: string[] }> {
     const input = RuntimeIdentitySchema.extend({ machineId: z.string(), attachmentId: z.string(), generation: z.number().int().nonnegative(), attemptId: z.string().min(1) }).parse(raw);
     // Opening the runtime opens the kept dispatches.
@@ -1702,6 +1703,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (!dispatch?.shells || !dispatch.principal || dispatch.machineId !== input.machineId || dispatch.attachmentId !== input.attachmentId || dispatch.generation !== input.generation) {
       throw new Error('This command was not sent with cleared shells');
     }
+    if (toolDispatchOver(this.ctx.storage, dispatch)) throw new Error('This command has ended, so it gets no secrets any more');
     return { principalId: dispatch.principal.principalId, shells: dispatch.shells };
   }
 
