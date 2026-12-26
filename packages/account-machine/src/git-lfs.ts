@@ -152,16 +152,16 @@ async function tree(root: string, ref: string, signal?: AbortSignal): Promise<Ma
   }
   return entries;
 }
-/** All reachable LFS pointers, including payloads deleted from the current tree. Every blob small enough to be a pointer
- * is read in one `cat-file --batch`: one `cat-file blob` process per blob took 23 minutes on the first scan of a large
- * monorepo's history (2026-11-28), where the saved inventory had no boundary yet. */
-export async function readGitLfsPointers(root: string, revisions: string[], signal?: AbortSignal): Promise<Map<string, GitLfsObject>> {
+/** The LFS pointers among the repository's `objects`, by the blob that holds each. Every blob small enough to be one is
+ * read in one `cat-file --batch`: a git process per blob took 23 minutes on the first scan of a large monorepo's history
+ * (2026-11-28), and most of a minute for each cloud version installed over its 10,000 files (2026-12-26). */
+async function pointersIn(root: string, objects: readonly string[], signal?: AbortSignal): Promise<Map<string, GitLfsObject>> {
   const result = new Map<string, GitLfsObject>();
-  if (!revisions.length) return result;
-  const objects = text(await git(root, ['rev-list', '--objects', '--no-object-names', ...revisions], {}, undefined, signal)).trim();
-  const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects}\n`, signal));
+  if (!objects.length) return result;
+  const metadata = text(await git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], {}, `${objects.join('\n')}\n`, signal));
   const small = metadata.trim().split('\n').flatMap(line => {
     const [oid, kind, size] = line.split(' ');
+    if (kind === 'missing') throw new Error(`Git LFS cat-file: ${oid} is missing`);
     return oid && kind === 'blob' && Number(size) <= 1024 ? [oid] : [];
   });
   if (!small.length) return result;
@@ -171,13 +171,26 @@ export async function readGitLfsPointers(root: string, revisions: string[], sign
   for (let at = 0; at < contents.length;) {
     const end = contents.indexOf(10, at);
     if (end < 0) break;
-    const size = Number(decoder.decode(contents.subarray(at, end)).split(' ')[2]);
+    const [blob = '', , length] = decoder.decode(contents.subarray(at, end)).split(' '), size = Number(length);
     if (!Number.isInteger(size)) { at = end + 1; continue; }
     const pointer = parseGitLfsPointer(contents.subarray(end + 1, end + 1 + size));
-    if (pointer) result.set(pointer.oid, pointer);
+    if (pointer) result.set(blob, pointer);
     at = end + 1 + size + 1;
   }
   return result;
+}
+/** All reachable LFS pointers, by the object each names, including payloads deleted from the current tree. */
+export async function readGitLfsPointers(root: string, revisions: string[], signal?: AbortSignal): Promise<Map<string, GitLfsObject>> {
+  if (!revisions.length) return new Map();
+  const objects = text(await git(root, ['rev-list', '--objects', '--no-object-names', ...revisions], {}, undefined, signal)).trim();
+  const pointers = await pointersIn(root, objects ? objects.split('\n') : [], signal);
+  return new Map([...pointers.values()].map(pointer => [pointer.oid, pointer]));
+}
+/** The files of a tree that are LFS pointers, in the tree's order. A link is none, whatever its target reads like. */
+async function pointerFiles(root: string, entries: ReadonlyArray<readonly [string, Entry]>, signal?: AbortSignal): Promise<Array<{ path: string; entry: Entry; object: GitLfsObject }>> {
+  const files = entries.filter(([, entry]) => entry.mode !== '120000');
+  const pointers = await pointersIn(root, files.map(([, entry]) => entry.oid), signal);
+  return files.flatMap(([path, entry]) => { const object = pointers.get(entry.oid); return object ? [{ path, entry, object }] : []; });
 }
 
 /** `committed` is the snapshot this capture follows. An object it already placed keeps that place: objects are
@@ -279,11 +292,7 @@ export async function captureGitLfs(root: string, head: string | null, authority
 async function pointerPaths(root: string, ref: string | undefined, signal?: AbortSignal): Promise<Map<string, string>> {
   const byOid = new Map<string, string>();
   if (!ref) return byOid;
-  for (const [path, entry] of await tree(root, ref, signal)) {
-    if (entry.mode === '120000' || Number(text(await git(root, ['cat-file', '-s', entry.oid], {}, undefined, signal))) > 1024) continue;
-    const pointer = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid], {}, undefined, signal));
-    if (pointer && !byOid.has(pointer.oid)) byOid.set(pointer.oid, path);
-  }
+  for (const { path, object } of await pointerFiles(root, [...await tree(root, ref, signal)], signal)) if (!byOid.has(object.oid)) byOid.set(object.oid, path);
   return byOid;
 }
 
@@ -391,10 +400,8 @@ export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: st
   const env = { GIT_INDEX_FILE: join(temporary, 'index') };
   try {
     await run(root, ['read-tree', ref], env);
-    for (const [path, entry] of entries) {
-      if (protectedPaths.includes(path) || other.get(path)?.oid === entry.oid || entry.mode === '120000' || Number(text(await run(root, ['cat-file', '-s', entry.oid]))) > 1024) continue;
-      const object = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
-      if (!object) continue;
+    const differing = [...entries].filter(([path, entry]) => !protectedPaths.includes(path) && other.get(path)?.oid !== entry.oid);
+    for (const { path, entry, object } of await pointerFiles(root, differing, signal)) {
       const payload = await cached(root, object, signal);
       if (!payload || (standing && await holdsPointer(root, path, object))) continue;
       const oid = text(await run(root, ['hash-object', '-w', '--no-filters', '--', payload])).trim();
@@ -410,11 +417,7 @@ export async function checkoutGitLfs(root: string, ref: string, protectedPaths?:
   await requireGitLfs();
   const written: Array<{ path: string; oid: string }> = [];
   const leftAsPointers: string[] = [];
-  for (const [path, entry] of await tree(root, ref, signal)) {
-    if (protectedPaths?.includes(path)) continue;
-    if (entry.mode === '120000' || Number(text(await git(root, ['cat-file', '-s', entry.oid], {}, undefined, signal))) > 1024) continue;
-    const object = parseGitLfsPointer(await git(root, ['cat-file', 'blob', entry.oid], {}, undefined, signal));
-    if (!object) continue;
+  for (const { path, entry, object } of await pointerFiles(root, [...await tree(root, ref, signal)].filter(([path]) => !protectedPaths?.includes(path)), signal)) {
     if (protectedPaths) {
       const current = parseGitLfsPointer(await readFile(resolve(root, path)));
       // Cache synchronization must not replace hydrated or concurrently edited
