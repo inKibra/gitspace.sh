@@ -1222,6 +1222,8 @@ describe('account routing of machine work', () => {
     answers({ launchId: 'launch-1' });
     expect(await ask('deployment.launch', launch)).toMatchObject([{ kind: 'launch', projectId: null }]);
     await vi.waitFor(async () => expect(await tasks('machine-b')).toEqual([{ kind: 'launch', projectId: null, ref: 'launch-1' }]));
+    // The same answer confirms the launch's row in the audit log.
+    await vi.waitFor(async () => expect(await runInDurableObject(env.AUDIT_LOG.getByName(fixture.userId), (_instance, state) => state.storage.sql.exec("SELECT outcome FROM audit WHERE action='deployment.launch'").toArray())).toEqual([{ outcome: 'done' }]));
     await catalog.endMachineTask('machine-b', { kind: 'launch', projectId: null, ref: 'launch-1' });
 
     const copy = { kind: 'copy', projectId, ref: 'copy-1' };

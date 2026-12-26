@@ -242,6 +242,9 @@ describe('workspaces', () => {
     await index().releaseHandle({ workspaceId: TIMERS, principalId: 'p-mina' });
     expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 200 });
     expect(await join('mina-laptop', OVEN, LABELS)).toMatchObject({ http: 403 });
+    // Nor for that one once Mina is out of the project.
+    await index().removeProjectMember(OVEN, 'p-mina');
+    expect(await join('mina-laptop', OVEN, TIMERS)).toMatchObject({ http: 403, message: expect.stringContaining('Mina is not in this project') });
     // A team machine asks again for an attachment it has; a person or an agent makes the first.
     expect(await join('team-mac', STOREFRONT, TILL)).toMatchObject({ http: 403, message: expect.stringContaining('team-mac has no work from this workspace') });
     await space(TILL).runtimeCacheAttachmentRequest({ projectId: STOREFRONT, workspaceId: TILL, machineId: 'team-mac' }, { principalId: env.ACCOUNT_ID, via: null, deviceId: null });
