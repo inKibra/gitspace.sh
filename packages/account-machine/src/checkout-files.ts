@@ -1,6 +1,6 @@
-// Where GitSpace's own files in a checkout's Git folder are, and its scratch folders. A workspace can write the first and
-// is lent the second, so both are worked on through `ContainedFiles`.
-import { basename, dirname, join } from 'node:path';
+// Where GitSpace's own files in a checkout's Git folder are. A workspace can write there, so they are worked on through
+// `ContainedFiles`.
+import { join } from 'node:path';
 import { commandSandbox, ContainedFiles, ContainedPathError } from '@gitspace/supervisor';
 import { runGit } from './git-command.js';
 
@@ -38,7 +38,3 @@ export async function gitFolderFile(repositoryPath: string, name: string): Promi
   const [common = '', path = ''] = (await runGit(repositoryPath, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-path', name])).stdout.split('\n');
   return { files: new ContainedFiles(common), path };
 }
-
-/** Removes a scratch folder git was lent (`checkoutGit`), whatever a program git ran for the workspace left there
- * or still changes. */
-export function removeScratch(folder: string): Promise<void> { return new ContainedFiles(dirname(folder)).remove(basename(folder)); }

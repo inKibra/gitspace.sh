@@ -1,4 +1,4 @@
-import { mkdtemp, utimes, writeFile } from 'node:fs/promises';
+import { utimes } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sameGitLfsSnapshot, spaceGitCheckpointRef, spaceGitSnapshotRef, type SpaceCheckpointManifest } from '@gitspace/protocol-workspace';
 import { z } from 'zod';
@@ -6,8 +6,8 @@ import { RuntimeGitCheckpointSchema } from '@gitspace/protocol-runtime';
 import { captureGitLfs, checkoutGitLfs, gitLfsRestoreReceipt, gitLfsWorktreeTree, hydrateGitLfs, restoredGitLfsPaths, type MachineGitLfs, type MachineGitLfsPublication } from './git-lfs.js';
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
-import { checkoutGit, ContainedFiles, gitScratchRoot } from '@gitspace/supervisor';
-import { GIT_RECORD_LIMIT, gitFolderFile, removeScratch, whenMissing, whenNoFile } from './checkout-files.js';
+import { checkoutGit, ContainedFiles, GitScratch } from '@gitspace/supervisor';
+import { GIT_RECORD_LIMIT, gitFolderFile, whenMissing, whenNoFile } from './checkout-files.js';
 import { GitCheckpointError, runGit } from './git-command.js';
 import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
 
@@ -109,31 +109,31 @@ export async function createGitIntermediateCheckpoint(input: {
   const { signal } = input;
   const { branch, headCommit } = await readGitCheckpointHead(input.repositoryPath, signal);
   const checkpointRef = input.checkpointRef ?? spaceGitCheckpointRef(input.captureId ?? input.spaceId, input.revision);
-  const temporary = await mkdtemp(join(gitScratchRoot(), 'gitspace-checkpoint-'));
-  const temporaryIndex = join(temporary, 'index');
-  const indexEnvironment = { GIT_INDEX_FILE: temporaryIndex };
+  const scratch = await GitScratch.make('checkpoint');
+  /** Git on the capture's own index. */
+  const captured = { env: { GIT_INDEX_FILE: scratch.path('index') }, scratch, signal };
   try {
     const index = await gitFolderFile(input.repositoryPath, 'index');
     const staged = await index.files.open(index.path).catch(whenMissing);
     if (staged) {
       try {
         const { mtimeMs } = await staged.stat();
-        // The scratch folder is GitSpace's alone until git, which may run what the checkout names, is first lent it.
-        await writeFile(temporaryIndex, staged.createReadStream({ autoClose: false }));
+        await scratch.files.write('index', staged.createReadStream({ autoClose: false }));
         // Git reads again a file whose time is not before the index's: an edit of the same size in the second the index
         // was written leaves nothing else to see. The copy keeps that time, rounded down, or it would pass as unchanged.
+        // The folder is GitSpace's alone until git, which may run what the checkout names, is first lent it.
         const written = Math.floor(mtimeMs) / 1000;
-        await utimes(temporaryIndex, written, written);
+        await utimes(scratch.path('index'), written, written);
       } finally { await staged.close(); }
     }
-    const lfs = await captureGitLfs(input.repositoryPath, headCommit, join(temporary, 'authority-index'), input.lfs, input.committedLfs, signal);
-    if (!staged) await runGit(input.repositoryPath, ['read-tree', '--empty'], { env: indexEnvironment, signal });
-    await lfs.sanitize(temporaryIndex, 'staged');
-    const indexTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
+    const lfs = await captureGitLfs(input.repositoryPath, headCommit, scratch, input.lfs, input.committedLfs, signal);
+    if (!staged) await runGit(input.repositoryPath, ['read-tree', '--empty'], captured);
+    await lfs.sanitize('staged');
+    const indexTree = (await runGit(input.repositoryPath, ['write-tree'], captured)).stdout;
     const indexCommit = await commitTree(input.repositoryPath, indexTree, headCommit, `GitSpace index checkpoint ${input.revision}`, signal);
-    await runGit(input.repositoryPath, [...rawFilters, 'add', '-u', '--', '.'], { env: indexEnvironment, signal });
-    await lfs.sanitize(temporaryIndex, 'modified');
-    const trackedWorktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
+    await runGit(input.repositoryPath, [...rawFilters, 'add', '-u', '--', '.'], captured);
+    await lfs.sanitize('modified');
+    const trackedWorktreeTree = (await runGit(input.repositoryPath, ['write-tree'], captured)).stdout;
     const trackedWorktreeCommit = await commitTree(
       input.repositoryPath,
       trackedWorktreeTree,
@@ -157,18 +157,18 @@ export async function createGitIntermediateCheckpoint(input: {
     const toAdd = await existingPaths(portablePaths);
     if (toAdd.length > 0) {
       try {
-        await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...toAdd], { env: indexEnvironment, signal });
+        await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...toAdd], captured);
       } catch (error) {
         if (!(error instanceof GitCheckpointError) || !error.message.includes('did not match any files')) throw error;
         const remaining = await existingPaths(toAdd);
-        if (remaining.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...remaining], { env: indexEnvironment, signal });
+        if (remaining.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...remaining], captured);
       }
     }
     // Git ignores the folder these are in here (`info/exclude`), though they are the workspace's own.
     const ofVersion = await existingPaths(waiting.include);
-    if (ofVersion.length) await runGit(input.repositoryPath, [...rawFilters, 'add', '--force', '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...indexEnvironment, GIT_LITERAL_PATHSPECS: '1' }, input: ofVersion.map(path => `${path}\0`).join(''), signal });
-    await lfs.sanitize(temporaryIndex, 'added');
-    const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
+    if (ofVersion.length) await runGit(input.repositoryPath, [...rawFilters, 'add', '--force', '--pathspec-from-file=-', '--pathspec-file-nul'], { ...captured, env: { ...captured.env, GIT_LITERAL_PATHSPECS: '1' }, input: ofVersion.map(path => `${path}\0`).join('') });
+    await lfs.sanitize('added');
+    const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], captured)).stdout;
     const worktreeCommit = await commitTree(
       input.repositoryPath,
       worktreeTree,
@@ -179,7 +179,7 @@ export async function createGitIntermediateCheckpoint(input: {
     await runGit(input.repositoryPath, ['update-ref', checkpointRef, worktreeCommit], { signal });
     return { checkpointRef, headCommit, branch, indexCommit, trackedWorktreeCommit, worktreeCommit, indexTree, worktreeTree, lfs: lfs.snapshot };
   } finally {
-    await removeScratch(temporary);
+    await scratch.remove();
   }
 }
 export async function completeGitCheckpoint(repositoryPath: string, checkpoint: SpaceCheckpointManifest['repository'], signal?: AbortSignal): Promise<GitIntermediateCheckpoint> {
@@ -457,13 +457,13 @@ async function ignoredInTheWay(repositoryPath: string, before: string, after: st
 
 /** `tree` with `entries` added. */
 async function treeWithEntries(repositoryPath: string, tree: string, entries: readonly AddedEntry[], signal?: AbortSignal): Promise<string> {
-  const temporary = await mkdtemp(join(gitScratchRoot(), 'gitspace-same-'));
-  const env = { GIT_INDEX_FILE: join(temporary, 'index') };
+  const scratch = await GitScratch.make('same');
+  const added = { env: { GIT_INDEX_FILE: scratch.path('index') }, scratch, signal };
   try {
-    await runGit(repositoryPath, ['read-tree', tree], { env, signal });
-    await runGit(repositoryPath, ['update-index', '-z', '--index-info'], { env, input: entries.map(entry => `${entry.mode} ${entry.oid}\t${entry.path}\0`).join(''), signal });
-    return (await runGit(repositoryPath, ['write-tree'], { env, signal })).stdout;
-  } finally { await removeScratch(temporary); }
+    await runGit(repositoryPath, ['read-tree', tree], added);
+    await runGit(repositoryPath, ['update-index', '-z', '--index-info'], { ...added, input: entries.map(entry => `${entry.mode} ${entry.oid}\t${entry.path}\0`).join('') });
+    return (await runGit(repositoryPath, ['write-tree'], added)).stdout;
+  } finally { await scratch.remove(); }
 }
 
 /** Has Git ignore the files kept aside in this checkout, so nobody's `git add` picks one up. */
@@ -498,7 +498,7 @@ export async function applyGitCacheCheckpoint(input: {
   ]);
   const holding = await holdExposedFiles(repositoryPath, [checkpoint.worktreeCommit], signal);
   const files = new ContainedFiles(repositoryPath);
-  const temporary = await mkdtemp(join(gitScratchRoot(), 'gitspace-delta-'));
+  const scratch = await GitScratch.make('delta');
   let same: AddedEntry[];
   try {
     const inTheWay = await ignoredInTheWay(repositoryPath, beforeTree, afterTree, protectedPaths, signal);
@@ -507,8 +507,8 @@ export async function applyGitCacheCheckpoint(input: {
     const presentTree = same.length ? await treeWithEntries(repositoryPath, beforeTree, same, signal) : beforeTree;
     // A file, never a string: decoding the patch as text would change the bytes of a file that is not UTF-8. `diff-tree`
     // reads none of the settings a person may have for `git diff` (no prefixes, colours, a diff command of their own).
-    const patch = join(temporary, 'patch');
-    await runGit(repositoryPath, ['diff-tree', '-r', '-p', '--binary', '--no-ext-diff', '--no-textconv', `--output=${patch}`, presentTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { signal });
+    const patch = scratch.path('patch');
+    await runGit(repositoryPath, ['diff-tree', '-r', '-p', '--binary', '--no-ext-diff', '--no-textconv', `--output=${patch}`, presentTree, afterTree, '--', '.', ...protectedPaths.map(path => `:(exclude,literal)${path}`)], { scratch, signal });
     if (moves.length) {
       await ignoreKeptFiles(repositoryPath);
       await input.keep?.(moves);
@@ -519,12 +519,12 @@ export async function applyGitCacheCheckpoint(input: {
         await files.rename(move.path, move.kept);
         moved.push(move);
       }
-      if ((await new ContainedFiles(temporary).lstat('patch')).size) {
-        try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', patch], { signal }); }
+      if ((await scratch.files.lstat('patch')).size) {
+        try { await runGit(repositoryPath, [...rawFilters, 'apply', '--binary', '--whitespace=nowarn', patch], { scratch, signal }); }
         catch (error) {
           // The worktree update may have completed before a process stopped while
           // updating the index/HEAD. Accept only a verifiably installed delta.
-          try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', patch], { signal }); }
+          try { await runGit(repositoryPath, [...rawFilters, 'apply', '--reverse', '--check', patch], { scratch, signal }); }
           catch { throw error; }
         }
       }
@@ -540,7 +540,7 @@ export async function applyGitCacheCheckpoint(input: {
   } catch (error) {
     await holding.undo();
     throw error;
-  } finally { await removeScratch(temporary); }
+  } finally { await scratch.remove(); }
   for (const { path, mode } of same) {
     if (mode === '120000') continue;
     // One that is no file now was changed here since, and stays as it is.

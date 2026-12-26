@@ -15,6 +15,7 @@ import { gunzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { LAUNCHER_BINARIES } from './launcher-binaries.js';
 import { ContainedFiles } from './contained-files.js';
+import { restrictsNamespaces } from './launcher-profile.js';
 import { seatbeltProfile } from './seatbelt.js';
 
 /** What this computer can apply. */
@@ -31,15 +32,18 @@ export const SandboxMeasurementSchema = z.object({
   /** `sockets` is refused because something already watches this process's system calls that way: the kernel allows one.
    * A program started outside it gets another answer. */
   watched: z.boolean().optional(),
+  /** `namespaces` is refused because the system keeps them from programs without a profile, which an administrator can
+   * give the launcher once (`launcherProfile`). */
+  restricted: z.boolean().optional(),
 });
 export type SandboxMeasurement = z.infer<typeof SandboxMeasurementSchema>;
 
 /** `full`: the whole boundary. `partial`: files, logins, keys and socket files, but something of other programs shows
- * (their names, terminals, shared memory or file names). `none`: this computer can apply no boundary. */
+ * (their names, terminals or shared memory). `none`: this computer can apply no boundary. */
 export type SandboxLevel = 'full' | 'partial' | 'none';
 
-/** A machine's setting: `on` confines commands where the computer can and runs them unconfined where it never could,
- * `required` refuses them there, `off` never confines. */
+/** A machine's setting: `on` confines commands as far as the computer can and runs them unconfined where it never could,
+ * `required` runs them only in the whole boundary, `off` never confines. */
 export type SandboxSetting = 'on' | 'required' | 'off';
 
 /** Landlock before version 3 lets a program empty files outside the boundary, before 2 it refuses every move between
@@ -69,7 +73,8 @@ export async function measureCommandSandbox(folder: string): Promise<SandboxMeas
   const child = Bun.spawn([await installLauncher(folder), '--probe'], { env: {}, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore' });
   const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   if (code !== 0) return NOTHING;
-  return SandboxMeasurementSchema.omit({ seatbelt: true }).transform(measured => ({ ...measured, seatbelt: false })).parse(JSON.parse(output));
+  const measured = SandboxMeasurementSchema.omit({ seatbelt: true }).parse(JSON.parse(output));
+  return { ...measured, seatbelt: false, ...!measured.namespaces && await restrictsNamespaces() ? { restricted: true } : {} };
 }
 
 const SEATBELT = '/usr/bin/sandbox-exec';
@@ -104,6 +109,9 @@ export interface SandboxGrant { readonly kind: 'read' | 'write' | 'temp' | 'pin'
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
   readonly environmentRoot: string;
+  /** The folder the launcher is put in, which an administrator may have allowed private file views (`launcherProfile`):
+   * `sandbox` under `environmentRoot` unless given. */
+  readonly launchers?: string;
   /** The checkout `path` lies in, or null when it lies in none. */
   readonly workspaceOf: (path: string) => SandboxWorkspace | null;
   /** The temporary folder a workspace's commands use, made if absent. */
@@ -192,7 +200,9 @@ export class CommandSandbox {
   /** The root of the checkout `path` lies in, or null when it lies in none. */
   checkoutRoot(path: string): string | null { return this.options.workspaceOf(resolve(path))?.rootPath ?? null; }
   /** Whether commands run confined here. */
-  get applies(): boolean { return this.options.setting !== 'off' && this.level !== 'none'; }
+  get applies(): boolean { return this.options.setting !== 'off' && this.level !== 'none' && !this.refuses; }
+  /** Whether the setting asks for more than this computer applies, so no command runs. */
+  get refuses(): boolean { return this.options.setting === 'required' && this.level !== 'full'; }
   /** Whether this computer can apply a boundary though it can't now: commands are refused, never run without one. */
   get lost(): boolean { return this.level === 'none' && (this.options.expected === true || this.options.measured.watched === true); }
   /** Whether a workspace's programs can write at `path`: in a checkout here, or a workspace's private folders. */
@@ -234,8 +244,8 @@ export class CommandSandbox {
    * folder no checkout of this machine holds, so a forgotten one never runs unconfined. */
   workspace(path: string): SandboxWorkspace | null {
     if (this.options.setting === 'off') return null;
+    if (this.refuses) throw new CommandSandboxRefusal(`This machine is set to run commands only in the whole sandbox, and this computer applies ${this.level === 'none' ? 'none' : 'only part of it'}, so the command did not run. An Owner or Admin can change that setting on the machine’s page${this.options.measured.restricted ? ', or an administrator of the computer can allow the rest once with `gitspace machine allow-full-sandbox`' : ''}.`);
     if (this.level === 'none') {
-      if (this.options.setting === 'required') throw new CommandSandboxRefusal('This machine is set to run commands only in a sandbox, and this computer can’t apply one, so the command did not run. An Owner or Admin can change that setting on the machine’s page.');
       if (this.lost) throw new CommandSandboxRefusal(`This computer can sandbox commands, but not as GitSpace runs now, so the command did not run. ${this.options.measured.watched ? 'GitSpace was started from inside another sandbox or tool that watches its system calls: start it from an ordinary terminal.' : 'Something about the computer changed (a system update, or where GitSpace was started from): restart GitSpace from an ordinary terminal.'} An Owner or Admin can turn the sandbox off on the machine’s page.`);
       return null;
     }
@@ -349,6 +359,8 @@ export class CommandSandbox {
     const workspace = this.workspace(path);
     return workspace && join(this.folders(workspace.workspaceId).handoff, 'gitconfig');
   }
+  /** The machine user's list of files never tracked, which a workspace's git reads too; null when there is none. */
+  async excludesFile(): Promise<string | null> { return (await this.userGit()).ignore; }
 
   /** The tools every workspace shares: folders on the machine's `PATH` with what their programs load, and known tool
    * folders of its home. Never a folder that holds GitSpace's state, a checkout or a login. */
@@ -484,7 +496,7 @@ export class CommandSandbox {
   }
 
   private launcherPath(): Promise<string> {
-    this.launcher ??= installLauncher(join(this.options.environmentRoot, 'sandbox')).catch((error: unknown) => { this.launcher = undefined; throw error; });
+    this.launcher ??= installLauncher(this.options.launchers ?? join(this.options.environmentRoot, 'sandbox')).catch((error: unknown) => { this.launcher = undefined; throw error; });
     return this.launcher;
   }
 
@@ -565,5 +577,5 @@ export async function confinedCommand(path: string, argv: readonly string[], opt
   return (await current?.confine(path, argv, options))?.argv ?? [...argv];
 }
 
-/** The folder GitSpace makes the folders of its git operations in (`mkdtemp(join(gitScratchRoot(), 'gitspace-…'))`). */
+/** The folder GitSpace makes the folders of its git operations in (`GitScratch`). */
 export function gitScratchRoot(): string { return current?.applies ? current.gitScratch() : tmpdir(); }

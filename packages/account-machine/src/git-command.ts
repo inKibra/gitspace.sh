@@ -1,4 +1,4 @@
-import { checkoutGit, gitCommandName } from '@gitspace/supervisor';
+import { checkoutGit, gitCommandName, type GitOptions } from '@gitspace/supervisor';
 
 export class GitCheckpointError extends Error {
   constructor(readonly operation: string, message: string) {
@@ -14,11 +14,11 @@ interface CommandResult {
 }
 
 /** Runs git in a workspace's checkout, inside its boundary; `signal` aborting kills it and rejects with the signal's
- * reason. `cwd`: a scratch folder it starts in instead. */
-export async function runGit(checkout: string, args: string[], options: { env?: Record<string, string>; input?: string; cwd?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
-  const { signal } = options;
+ * reason. */
+export async function runGit(checkout: string, args: string[], options: Pick<GitOptions, 'env' | 'cwd' | 'scratch'> & { input?: string; raw?: boolean; allowMissingRef?: boolean; signal?: AbortSignal } = {}): Promise<CommandResult> {
+  const { signal, env, input, cwd, scratch } = options;
   signal?.throwIfAborted();
-  const child = await checkoutGit(checkout, args, { env: options.env, input: options.input, cwd: options.cwd });
+  const child = await checkoutGit(checkout, args, { env, input, cwd, scratch });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);

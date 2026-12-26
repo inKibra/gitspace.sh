@@ -147,12 +147,12 @@ export async function watchGitWorktree(options: {
   // it is looked up again when `.git/config` changes and once a minute for global configuration, which nothing watches.
   // The 5 s poll then only reads files: it ran three `git` processes per checkout (2026-11-02).
   const [info, index] = await Promise.all([gitFolderFile(options.root, 'info/exclude'), gitFolderFile(options.root, 'index')]);
-  /** `own`: the checkout's configuration names it, which its workspace can write. */
+  /** `own`: the checkout's configuration names it, which its workspace can write: any but the machine user's file. */
   const excludesFile = async (): Promise<{ path: string; own: boolean }> => {
-    const configured = await watchGit(options.root, ['config', '--show-scope', '--path', '--get', 'core.excludesFile']);
-    if (configured === '') return { path: join(Bun.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore'), own: false };
-    const [scope = '', ...path] = configured.replace(/\n$/, '').split('\t');
-    return { path: path.join('\t'), own: (scope === 'local' || scope === 'worktree') && commandSandbox()?.holds(options.root) === true };
+    const path = (await watchGit(options.root, ['config', '--path', '--get', 'core.excludesFile'])).replace(/\n$/, '');
+    if (path === '') return { path: join(Bun.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'git', 'ignore'), own: false };
+    const sandbox = commandSandbox();
+    return { path, own: sandbox?.holds(options.root) === true && path !== await sandbox.excludesFile() };
   };
   let excludes = await excludesFile();
   const checkout = new ContainedFiles(options.root);

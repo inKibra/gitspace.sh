@@ -8,9 +8,11 @@
 //   stream of bytes.
 //
 // Both are told a short environment: the machine's own can hold its user's logins.
-import { dirname, isAbsolute, join, relative } from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { commandSandbox, CommandSandboxRefusal, gitScratchRoot, type SandboxGrant } from './command-sandbox.js';
+import { ContainedFiles } from './contained-files.js';
 
 /** Machine variables a program run for a workspace may inherit; everything else is explicit. */
 export function inheritedCommandEnvironment(): Record<string, string> {
@@ -82,6 +84,8 @@ export interface GitOptions {
   readonly input?: GitInput;
   /** Where it starts: the repository itself unless given. */
   readonly cwd?: string;
+  /** The one folder outside its workspace that a checkout's git can use. */
+  readonly scratch?: GitScratch;
 }
 /** A git that was started, its output and errors to be read. */
 export type GitProcess = Bun.Subprocess<Blob | Uint8Array | ReadableStream<Uint8Array> | 'ignore', 'pipe', 'pipe'>;
@@ -90,19 +94,21 @@ function start(argv: string[], cwd: string, env: Record<string, string>, input: 
   return Bun.spawn(argv, { cwd, env, stdin: input === undefined ? 'ignore' : typeof input === 'string' ? new Blob([input]) : input, stdout: 'pipe', stderr: 'pipe' });
 }
 
-/** The name of a scratch folder of GitSpace's git (`mkdtemp(join(gitScratchRoot(), 'gitspace-…'))`), as git is handed it. */
-const SCRATCH = /^gitspace-[a-z]+(?:-[a-z]+)*-[A-Za-z0-9]{6}$/u;
-
-/** The scratch folders `values` name, which the git they are handed to is lent. */
-async function lentFolders(values: readonly string[]): Promise<SandboxGrant[]> {
-  const base = gitScratchRoot(), folders = new Set<string>();
-  for (const value of values) {
-    for (const part of value.split('=')) {
-      const name = isAbsolute(part) ? relative(base, part).split('/')[0] : undefined;
-      if (name !== undefined && SCRATCH.test(name)) folders.add(await realpath(join(base, name)).catch(() => join(base, name)));
-    }
+/** A folder of GitSpace's own for one of its git operations. A checkout's git reaches the one its caller hands it
+ * (`GitOptions.scratch`) and no other, whatever the call's arguments name: a workspace chooses the names of its files.
+ * Once lent, programs the checkout names may have changed what is in it, so GitSpace works there through `files`. */
+export class GitScratch {
+  readonly files: ContainedFiles;
+  private constructor(readonly folder: string) { this.files = new ContainedFiles(folder); }
+  /** `purpose`: a word for its name. */
+  static async make(purpose: string): Promise<GitScratch> {
+    const folder = join(await realpath(gitScratchRoot()), `gitspace-${purpose}-${randomUUID()}`);
+    await mkdir(folder, { mode: 0o700 });
+    return new GitScratch(folder);
   }
-  return [...folders].map(path => ({ kind: 'write', path, optional: true }));
+  path(name: string): string { return join(this.folder, name); }
+  /** Removes it with whatever is in it, which a program may still be changing. */
+  remove(): Promise<void> { return new ContainedFiles(dirname(this.folder)).remove(basename(this.folder)); }
 }
 
 /** Starts `argv`, a program of GitSpace's, for the workspace whose checkout holds `checkout`: inside its boundary, or
@@ -111,7 +117,8 @@ export async function checkoutProgram(checkout: string, argv: readonly string[],
   const sandbox = commandSandbox();
   const { env = {}, cwd = checkout } = options;
   // `workspace` refuses a folder of no workspace, and where commands must be confined and can't be.
-  const confined = sandbox?.workspace(checkout) ? await sandbox.confineGit(checkout, argv, await lentFolders([cwd, ...Object.values(env), ...argv]), cwd) : null;
+  const lent: SandboxGrant[] = options.scratch ? [{ kind: 'write', path: options.scratch.folder }] : [];
+  const confined = sandbox?.workspace(checkout) ? await sandbox.confineGit(checkout, argv, lent, cwd) : null;
   if (sandbox === null || confined === null) return start([...argv], cwd, hardenedGitEnvironment({ ...inheritedCommandEnvironment(), ...machineVariables([...PROXIES, ...NETWORK]) }, env), options.input);
   // A proxy's address can carry a login.
   const proxies = Object.entries(machineVariables(PROXIES)).filter(([, value]) => !value.includes('@'));
@@ -121,14 +128,13 @@ export async function checkoutProgram(checkout: string, argv: readonly string[],
   ), options.input);
 }
 
-/** Starts GitSpace's git on the workspace checkout `checkout`, inside its workspace. It gets the scratch folders its
- * arguments and environment name besides. */
+/** Starts GitSpace's git on the workspace checkout `checkout`, inside its workspace. */
 export function checkoutGit(checkout: string, args: readonly string[], options: GitOptions = {}): Promise<GitProcess> {
   return checkoutProgram(checkout, ['git', ...args], options);
 }
 
-/** Starts GitSpace's git in `repository`, one GitSpace alone writes, or in none (`null`: reading a remote). Refuses a
- * folder a workspace can write, wherever the call names it. */
+/** Starts GitSpace's git in `repository`, one GitSpace alone writes, or in none (`null`: reading a remote). Refuses one a
+ * workspace can write, and a call that names a folder of one. */
 export async function ownGit(repository: string | null, args: readonly string[], options: GitOptions = {}): Promise<GitProcess> {
   const { env = {}, cwd = repository ?? gitScratchRoot() } = options;
   const sandbox = commandSandbox();

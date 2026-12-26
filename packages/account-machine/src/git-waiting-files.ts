@@ -4,11 +4,9 @@
 // capture leaves it out. Two things end the wait: someone adds it to Git by name (`git add -f`), which sends it, or the
 // ignore rules ignore it again (specs/checkout-sync.qnt, FIX_IGNORE). No other change of the rules here does. A folder
 // ignored whole waits whole, its path ending in `/`; what a version has in it is still sent.
-import { mkdtemp } from 'node:fs/promises';
-import { join } from 'node:path';
-import { ContainedFiles, gitScratchRoot } from '@gitspace/supervisor';
+import { ContainedFiles, GitScratch, type GitOptions } from '@gitspace/supervisor';
 import { z } from 'zod';
-import { GIT_RECORD_LIMIT, gitFolder, gitFolderFile, removeScratch, whenMissing } from './checkout-files.js';
+import { GIT_RECORD_LIMIT, gitFolder, gitFolderFile, whenMissing } from './checkout-files.js';
 import { runGit } from './git-command.js';
 
 /** `versionFiles`: what the versions written since have inside the folders that wait. */
@@ -68,7 +66,7 @@ async function rulesOnDisk(repositoryPath: string, signal?: AbortSignal): Promis
 /** What the ignore rules Git reads in the checkout, or in the folder `cwd`, say of each path: whether one of the
  * repository's or the person's ignores it, or one names it (`!name`). The wait's own lines in `info/exclude`, for the
  * files of `waiting`, are not a rule of either; that file counts after every ignore file. */
-async function judge(repositoryPath: string, paths: readonly string[], waiting: readonly string[], options: { cwd?: string; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Map<string, 'ignored' | 'named' | 'open'>> {
+async function judge(repositoryPath: string, paths: readonly string[], waiting: readonly string[], options: Pick<GitOptions, 'cwd' | 'env' | 'scratch'> & { signal?: AbortSignal } = {}): Promise<Map<string, 'ignored' | 'named' | 'open'>> {
   const fields = (await runGit(repositoryPath, ['check-ignore', '-z', '--verbose', '--non-matching', '--no-index', '--stdin'], { ...options, input: paths.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true })).stdout.split('\0');
   const own = new Set(waiting.map(patternOf)), verdicts = new Map<string, 'ignored' | 'named' | 'open'>();
   for (let index = 0; index + 3 < fields.length; index += 4) {
@@ -88,16 +86,15 @@ async function exposedBy(repositoryPath: string, commit: string, waiting: readon
   if (!paths.length) return [];
   const gitDirectory = await gitFolder(repositoryPath);
   // A folder holding only that commit's ignore files, for Git to judge the paths in. The names come from the repository.
-  const scratch = await mkdtemp(join(gitScratchRoot(), 'gitspace-ignore-'));
+  const scratch = await GitScratch.make('ignore');
   try {
-    const files = new ContainedFiles(scratch);
     for (const [path, oid] of await ignoreFilesOf(repositoryPath, commit, signal)) {
-      await files.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
+      await scratch.files.write(path, (await runGit(repositoryPath, ['cat-file', 'blob', oid], { raw: true, signal })).stdout);
     }
-    for (const path of paths) if (path.endsWith('/')) await files.makeFolder(path);
-    const verdicts = await judge(repositoryPath, paths, waiting, { cwd: scratch, env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch }, signal });
+    for (const path of paths) if (path.endsWith('/')) await scratch.files.makeFolder(path);
+    const verdicts = await judge(repositoryPath, paths, waiting, { cwd: scratch.folder, env: { GIT_DIR: gitDirectory, GIT_WORK_TREE: scratch.folder }, scratch, signal });
     return paths.filter(path => verdicts.get(path) !== 'ignored');
-  } finally { await removeScratch(scratch); }
+  } finally { await scratch.remove(); }
 }
 
 async function filesOf(repositoryPath: string, commit: string, signal?: AbortSignal): Promise<string[]> {

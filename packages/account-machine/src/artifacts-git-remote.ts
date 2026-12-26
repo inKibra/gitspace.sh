@@ -1,10 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { artifactsPushRefusal, NO_COMMIT, readPushAdvertisement, sendGitPush, smallerArtifactsPush, type GitFetch, type GitHttpAuth } from '@gitspace/protocol-workspace';
 import { artifactsRepositoryOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import type { LocalAttachment } from '@gitspace/runtime-machine';
-import { checkoutGit, ContainedFiles, gitCommandName, gitScratchRoot, ownGit, type GitProcess } from '@gitspace/supervisor';
-import { gitFolderFile, removeScratch, whenNoFile } from './checkout-files.js';
+import { checkoutGit, ContainedFiles, gitCommandName, GitScratch, ownGit, type GitOptions, type GitProcess } from '@gitspace/supervisor';
+import { gitFolderFile, whenNoFile } from './checkout-files.js';
 
 /** `workspaceId`: the workspace whose repository it is, sent for a name that does not say (an extra repository's
  * `repo-<digest>`); the account leases such a name only with its workspace. */
@@ -77,12 +75,14 @@ export class ArtifactsRefDivergedError extends ArtifactsGitError {
  * writes (an origin cache). */
 export type GitRepository = { repositoryPath: string; own?: boolean };
 
-function start({ repositoryPath, own }: GitRepository, args: string[], environment: Record<string, string> = {}, input?: string): Promise<GitProcess> {
-  return (own ? ownGit : checkoutGit)(repositoryPath, args, { env: { ...environment, GIT_NO_REPLACE_OBJECTS: '1' }, input });
+/** What one git is told besides its arguments. */
+type GitSettings = Pick<GitOptions, 'env' | 'scratch'>;
+function start({ repositoryPath, own }: GitRepository, args: string[], { env, scratch }: GitSettings = {}, input?: string): Promise<GitProcess> {
+  return (own ? ownGit : checkoutGit)(repositoryPath, args, { env: { ...env, GIT_NO_REPLACE_OBJECTS: '1' }, input, scratch });
 }
-function git(repository: GitRepository, args: string[], environment: Record<string, string> = {}, watch: ArtifactsWatch & { input?: string } = {}): Promise<string> {
+function git(repository: GitRepository, args: string[], settings: GitSettings = {}, watch: ArtifactsWatch & { input?: string } = {}): Promise<string> {
   watch.signal?.throwIfAborted();
-  return finish(start(repository, args, environment, watch.input), args, watch);
+  return finish(start(repository, args, settings, watch.input), args, watch);
 }
 /** Git that reads a remote, in no repository. */
 function remoteGit(args: string[], environment: Record<string, string>, watch: ArtifactsWatch): Promise<string> {
@@ -129,7 +129,7 @@ async function finish(started: Promise<GitProcess>, args: string[], watch: Artif
 /** Whether `commit` descends from `ancestor` in `repository`, or is it. */
 async function descends(repository: GitRepository, ancestor: string, commit: string, shallow: ShallowBoundaries | null, watch: ArtifactsWatch): Promise<boolean> {
   const args = ['merge-base', '--is-ancestor', ancestor, commit];
-  return git(repository, args, shallow?.environment, { signal: watch.signal }).then(() => true, (error: unknown) => { if (error instanceof ArtifactsGitError) return false; throw error; });
+  return git(repository, args, shallow?.told, { signal: watch.signal }).then(() => true, (error: unknown) => { if (error instanceof ArtifactsGitError) return false; throw error; });
 }
 
 const COMMIT = /^[0-9a-f]{40}$/u;
@@ -144,14 +144,14 @@ export async function repositoryBoundaries({ repositoryPath, own }: GitRepositor
 }
 
 /** The only shallow commits git sees, and how it is told. */
-type ShallowBoundaries = { readonly commits: readonly string[]; readonly environment: Record<string, string> };
+type ShallowBoundaries = { readonly commits: readonly string[]; readonly told: GitSettings };
 
 async function withShallowCommits<T>(commits: readonly string[], run: (shallow: ShallowBoundaries) => Promise<T>): Promise<T> {
-  const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-push-')), unique = [...new Set(commits)];
+  const scratch = await GitScratch.make('push'), unique = [...new Set(commits)];
   try {
-    await writeFile(join(directory, 'shallow'), unique.map(commit => `${commit}\n`).join(''));
-    return await run({ commits: unique, environment: { GIT_SHALLOW_FILE: join(directory, 'shallow') } });
-  } finally { await removeScratch(directory); }
+    await scratch.files.write('shallow', unique.map(commit => `${commit}\n`).join(''));
+    return await run({ commits: unique, told: { env: { GIT_SHALLOW_FILE: scratch.path('shallow') }, scratch } });
+  } finally { await scratch.remove(); }
 }
 
 /** Runs `run` with `boundary` and `held` as the only shallow commits, so nothing older than them is ever read or
@@ -164,21 +164,21 @@ async function withShallowBoundary<T>(boundary: string | null, held: string[], r
  * limit. One git pass reads the size of every object in those commits' trees (each commit's tree whole, never file
  * contents) and reports none over it; only then are the trees listed one by one to name every path such a file has. */
 async function checkCurrentLayers(repository: GitRepository, commit: string, head: string | null, shallow: ShallowBoundaries | null = null, watch: ArtifactsWatch = {}): Promise<void> {
-  const environment = shallow?.environment;
+  const told = shallow?.told;
   const range = head === null ? [commit] : [commit, '--not', `${head}^@`];
   watch.progress?.('Listing the commits whose file sizes to check');
-  const commits = await git(repository, ['rev-list', ...range], environment, { signal: watch.signal });
+  const commits = await git(repository, ['rev-list', ...range], told, { signal: watch.signal });
   watch.progress?.(`Checking file sizes in ${commits.split('\n').filter(Boolean).length} commits`);
   // `--no-walk`: each listed commit's tree, whole, and nothing of its parents'. The size filter names each file over the
   // limit with a `~` prefix.
-  const sizes = await git(repository, ['rev-list', '--objects', '--no-object-names', '--no-walk', '--stdin', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted'], environment, { signal: watch.signal, input: commits });
+  const sizes = await git(repository, ['rev-list', '--objects', '--no-object-names', '--no-walk', '--stdin', `--filter=blob:limit=${MAX_BLOB_BYTES + 1}`, '--filter-print-omitted'], told, { signal: watch.signal, input: commits });
   if (!sizes.split('\n').some(line => line.startsWith('~'))) return;
   const issues = new Map<string, ArtifactsRepositoryIssue>();
-  const trees = new Set((await git(repository, ['log', '--format=%T', ...range], environment, { signal: watch.signal })).split('\n').filter(Boolean));
+  const trees = new Set((await git(repository, ['log', '--format=%T', ...range], told, { signal: watch.signal })).split('\n').filter(Boolean));
   let checked = 0;
   for (const tree of trees) {
     watch.progress?.(`Naming files over the size limit: tree ${++checked} of ${trees.size}`);
-    for (const entry of (await git(repository, ['ls-tree', '-r', '-l', '-z', '--full-tree', tree], environment, { signal: watch.signal })).split('\0')) {
+    for (const entry of (await git(repository, ['ls-tree', '-r', '-l', '-z', '--full-tree', tree], told, { signal: watch.signal })).split('\0')) {
       const tab = entry.indexOf('\t');
       if (tab < 0) continue;
       const [, kind, oid, rawSize] = entry.slice(0, tab).split(/ +/u);
@@ -197,14 +197,13 @@ const WHOLE_OBJECTS = ['-c', 'pack.window=0', '-c', 'pack.depth=0', '-c', 'pack.
 /** The commits `remote` holds without their parents. Artifacts advertises none, but a fetch reports those of the
  * history it sends; it refuses a commits-only (filtered) fetch with HTTP 400, so this downloads the tips' trees. */
 async function remoteShallowBoundaries(input: ArtifactsPush): Promise<string[]> {
-  const directory = await mkdtemp(join(gitScratchRoot(), 'gitspace-boundaries-'));
-  const scratch = { repositoryPath: directory, own: true };
+  const folder = await GitScratch.make('boundaries'), scratch = { repositoryPath: folder.folder, own: true };
   try {
     await git(scratch, ['init', '--quiet', '--bare']);
     input.watch.progress?.('Reading the shallow boundaries of the GitSpace repository');
-    await input.lease(lease => git(scratch, ['fetch', '--quiet', '--update-shallow', '--no-tags', lease.remote, '+refs/*:refs/remote/*'], lease.environment, { signal: input.watch.signal }));
+    await input.lease(lease => git(scratch, ['fetch', '--quiet', '--update-shallow', '--no-tags', lease.remote, '+refs/*:refs/remote/*'], { env: lease.environment }, { signal: input.watch.signal }));
     return await repositoryBoundaries(scratch);
-  } finally { await rm(directory, { recursive: true, force: true }); }
+  } finally { await folder.remove(); }
 }
 
 /** One push to Artifacts: `commit` to `ref`, from `repository`, with the publication's shallow boundaries (`shallow`;
@@ -277,7 +276,7 @@ async function sendPack({ repository, commit, ref, also = [], update, watch }: A
     const child = packing = await start(repository, [
       ...whole ? WHOLE_OBJECTS : [], 'pack-objects', '--all-progress-implied', '--revs', '--stdout', ...whole || capabilities.includes('no-thin') ? [] : ['--thin'],
       ...capabilities.includes('ofs-delta') ? ['--delta-base-offset'] : [], ...boundaries.length ? ['--shallow'] : [], watch.progress ? '--progress' : '-q',
-    ], shallow?.environment, [...held.map(oid => `^${oid}\n`), ...updates.map(({ to }) => `${to}\n`)].join(''));
+    ], shallow?.told, [...held.map(oid => `^${oid}\n`), ...updates.map(({ to }) => `${to}\n`)].join(''));
     const said = readProgress(child.stderr, watch);
     const pack = child.stdout.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       // A pack cut short is never the end of one.
@@ -327,7 +326,7 @@ async function pushInSteps(input: ArtifactsPush): Promise<void> {
   // Staging refs publications cut short left here are deleted with this one's, so a repository written in steps keeps none.
   const abandoned = advertised.map(([, ref]) => ref ?? '').filter(abandonedStaging(Date.now()));
   // Each line: a commit, then its parents.
-  const commits = (await git(input.repository, ['rev-list', '--topo-order', '--reverse', '--parents', '--ignore-missing', input.commit, ...(held.length ? ['--not', ...held] : [])], input.shallow?.environment, { signal: input.watch.signal }))
+  const commits = (await git(input.repository, ['rev-list', '--topo-order', '--reverse', '--parents', '--ignore-missing', input.commit, ...(held.length ? ['--not', ...held] : [])], input.shallow?.told, { signal: input.watch.signal }))
     .split('\n').filter(Boolean).map(line => line.split(' '));
   let size = smallerArtifactsPush(commits.length) ?? 1;
   input.watch.progress?.(`Pushing ${commits.length} commits in steps of at most ${size}`);
@@ -382,11 +381,11 @@ const PART_BYTES = 32 * 1024 * 1024;
  * MiB base-branch tip of one commit (2026-11-26) could not be pushed otherwise.
  */
 async function pushBlobsInParts(input: ArtifactsPush, [commit, ...parents]: string[], staging: string, refs: string[]): Promise<void> {
-  const { repository, watch } = input, environment = input.shallow?.environment ?? {};
-  const added = new Set((await git(repository, ['rev-list', '--objects', '--no-object-names', '--ignore-missing', commit!, ...(parents.length ? ['--not', ...parents] : [])], environment, { signal: watch.signal })).split('\n'));
+  const { repository, watch } = input, told = input.shallow?.told;
+  const added = new Set((await git(repository, ['rev-list', '--objects', '--no-object-names', '--ignore-missing', commit!, ...(parents.length ? ['--not', ...parents] : [])], told, { signal: watch.signal })).split('\n'));
   const blobs = new Map<string, number>();
   // `<mode> <type> <oid> <size>\t<path>`
-  for (const entry of (await git(repository, ['ls-tree', '-r', '-l', '-z', '--full-tree', commit!], environment)).split('\0')) {
+  for (const entry of (await git(repository, ['ls-tree', '-r', '-l', '-z', '--full-tree', commit!], told)).split('\0')) {
     const [, type, oid, size] = entry.slice(0, entry.indexOf('\t')).split(/\s+/u);
     if (type === 'blob' && oid && added.has(oid)) blobs.set(oid, Number(size));
   }
@@ -399,8 +398,8 @@ async function pushBlobsInParts(input: ArtifactsPush, [commit, ...parents]: stri
   }
   const author = { GIT_AUTHOR_NAME: 'GitSpace', GIT_AUTHOR_EMAIL: 'staging@gitspace.invalid', GIT_COMMITTER_NAME: 'GitSpace', GIT_COMMITTER_EMAIL: 'staging@gitspace.invalid' };
   for (let part = parts.shift(); part; part = parts.shift()) {
-    const tree = await git(repository, ['mktree', '-z'], environment, { input: part.map(oid => `100644 blob ${oid}\t${oid}\0`).join('') });
-    const staged = await git(repository, ['commit-tree', tree, '-m', 'GitSpace staging'], { ...environment, ...author });
+    const tree = await git(repository, ['mktree', '-z'], told, { input: part.map(oid => `100644 blob ${oid}\t${oid}\0`).join('') });
+    const staged = await git(repository, ['commit-tree', tree, '-m', 'GitSpace staging'], { ...told, env: { ...told?.env, ...author } });
     const ref = `${staging}/${refs.length}`;
     try {
       await pushPack({ ...input, commit: staged, ref, also: [], update: 'force' });
@@ -482,7 +481,7 @@ export class ArtifactsGitRemote {
     let kept = (await repositoryBoundaries(input)).filter(own => own !== boundary);
     let advertised: Set<string> | null = null;
     for (;;) {
-      const sent = new Set((await withShallowBoundary(boundary, kept, shallow => git(input, ['rev-list', commit], shallow?.environment, { signal: watch.signal }))).split('\n'));
+      const sent = new Set((await withShallowBoundary(boundary, kept, shallow => git(input, ['rev-list', commit], shallow?.told, { signal: watch.signal }))).split('\n'));
       if (!kept.some(own => sent.has(own))) return kept;
       advertised ??= new Set((await this.remoteRefs(input.binding, undefined, watch)).values());
       const known = advertised;
@@ -559,7 +558,7 @@ export class ArtifactsGitRemote {
     if (!await git(input, ['cat-file', '-e', `${from}^{commit}`]).then(() => true, () => false)) {
       watch.progress?.(`Reading ${from.slice(0, 7)} from ${binding.repository}, to keep it`);
       const read = await this.auth(binding, 'read', watch);
-      await this.transfer(binding, git(input, ['fetch', '--depth', '1', '--no-tags', '--no-write-fetch-head', read.remote, `+${from}:refs/gitspace/replaced-from`], read.environment, { signal: watch.signal }));
+      await this.transfer(binding, git(input, ['fetch', '--depth', '1', '--no-tags', '--no-write-fetch-head', read.remote, `+${from}:refs/gitspace/replaced-from`], { env: read.environment }, { signal: watch.signal }));
     }
     // The checkout's own boundaries stay boundaries: their parents are not here to read.
     const own = await repositoryBoundaries(input);
@@ -608,8 +607,8 @@ export class ArtifactsGitRemote {
   async fetchTip(input: Publication & { ref: string }): Promise<string> {
     const { binding, ref, watch = {} } = input;
     if (ref !== 'HEAD') await this.checkPublishedRef(input, ref);
-    const { remote, environment } = await this.auth(binding, 'read', watch);
-    await this.transfer(binding, git(input, ['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-write-fetch-head', remote, `+${ref}:refs/gitspace/tip`], environment, watch));
+    const { remote, environment: env } = await this.auth(binding, 'read', watch);
+    await this.transfer(binding, git(input, ['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-write-fetch-head', remote, `+${ref}:refs/gitspace/tip`], { env }, watch));
     return git(input, ['rev-parse', '--verify', 'refs/gitspace/tip^{commit}']);
   }
 
@@ -625,13 +624,13 @@ export class ArtifactsGitRemote {
     const { commit, checkpointRef } = input;
     if (commit !== undefined && !COMMIT.test(commit)) throw new ArtifactsGitError('checkpoint', 'Invalid immutable checkpoint commit');
     const auth = await this.auth(input.binding, 'read', watch);
-    const environment = { ...auth.environment, GIT_LFS_SKIP_SMUDGE: '1' };
+    const env = { ...auth.environment, GIT_LFS_SKIP_SMUDGE: '1' };
     if (commit === undefined) {
-      await this.transfer(input.binding, git(input, ['fetch', '--update-shallow', '--no-write-fetch-head', auth.remote, `${checkpointRef}:${checkpointRef}`], environment, watch));
+      await this.transfer(input.binding, git(input, ['fetch', '--update-shallow', '--no-write-fetch-head', auth.remote, `${checkpointRef}:${checkpointRef}`], { env }, watch));
       return;
     }
     const owned = `refs/gitspace/fetch/${crypto.randomUUID()}`;
-    await this.transfer(input.binding, git(input, ['fetch', '--update-shallow', '--no-write-fetch-head', auth.remote, `${commit}:${owned}`], environment, watch));
+    await this.transfer(input.binding, git(input, ['fetch', '--update-shallow', '--no-write-fetch-head', auth.remote, `${commit}:${owned}`], { env }, watch));
     // Exact match: for-each-ref patterns also match refs below `checkpointRef/`.
     const anchor = async () => (await git(input, ['for-each-ref', '--format=%(objectname) %(refname)', checkpointRef])).split('\n').map(line => line.split(' ')).find(([, name]) => name === checkpointRef)?.[0] ?? null;
     try {

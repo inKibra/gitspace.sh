@@ -1,5 +1,3 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { streamBytes, GitLfsRestoredSchema, parseGitLfsPointer, type GitLfsObject, type GitLfsRestored, type GitLfsSnapshot, type GitLfsStore } from '@gitspace/protocol-workspace';
@@ -7,8 +5,8 @@ import type { CheckoutRepository, LocalAttachment } from '@gitspace/runtime-mach
 import { anonymousLfsEndpoint, downloadAnonymousObject, downloadQueryObject, hydrationEndpoint, originConfirmation, type GitLfsOriginConfirm } from './git-lfs-origin.js';
 import { committedLfsInventory } from './git-lfs-inventory.js';
 import { cachedLfsObject, cachedLfsPayload, installLfsObject } from './git-lfs-cache.js';
-import { GIT_RECORD_LIMIT, gitFolder, gitFolderFile, removeScratch, whenNoFile, type GitFolderFile } from './checkout-files.js';
-import { checkoutGit, ContainedFiles, gitScratchRoot } from '@gitspace/supervisor';
+import { GIT_RECORD_LIMIT, gitFolder, gitFolderFile, whenNoFile, type GitFolderFile } from './checkout-files.js';
+import { checkoutGit, ContainedFiles, GitScratch } from '@gitspace/supervisor';
 
 /** Read-only access: restores and hydration can neither pin nor upload. */
 export type MachineGitLfs = {
@@ -28,10 +26,11 @@ export type MachineGitLfsAccess = {
   read(checkout: LocalAttachment, target: CheckoutRepository): Promise<MachineGitLfs>;
   publish(checkout: LocalAttachment, publicationId: string, target: CheckoutRepository): Promise<MachineGitLfsPublication>;
 };
-/** Runs git in `root`; `signal` aborting kills it and rejects with the signal's reason. */
-async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+/** Runs git in `root`, which can use the folder `scratch` too; `signal` aborting kills it and rejects with the signal's
+ * reason. */
+async function git(root: string, args: string[], env: Record<string, string> = {}, input?: string | Uint8Array, signal?: AbortSignal, scratch?: GitScratch): Promise<Uint8Array> {
   signal?.throwIfAborted();
-  const child = await checkoutGit(root, args, { env, input });
+  const child = await checkoutGit(root, args, { env, input, scratch });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   const output = Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text()]);
@@ -87,9 +86,9 @@ async function readBoundedText(stream: ReadableStream<Uint8Array>): Promise<stri
   return new TextDecoder().decode(merged);
 }
 
-async function* gitPayload(root: string, args: string[], env: Record<string, string> = {}, input?: string, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+async function* gitPayload(root: string, args: string[], env: Record<string, string> = {}, input?: string, signal?: AbortSignal, scratch?: GitScratch): AsyncGenerator<Uint8Array> {
   signal?.throwIfAborted();
-  const child = await checkoutGit(root, args, { env, input });
+  const child = await checkoutGit(root, args, { env, input, scratch });
   const kill = () => child.kill();
   signal?.addEventListener('abort', kill, { once: true });
   const stderr = readBoundedText(child.stderr);
@@ -176,10 +175,11 @@ export async function readGitLfsPointers(root: string, revisions: string[], sign
   return result;
 }
 
-/** `committed` is the snapshot this capture follows. An object it already placed keeps that place: objects are
- * content-addressed and do not move, and asking again costs an origin grant, a GitHub token and a store check on every
- * capture. Only objects it does not list are confirmed at the origin or stored. */
-export async function captureGitLfs(root: string, head: string | null, authorityIndex: string, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot, signal?: AbortSignal) {
+/** `scratch` holds the capture's `index`, which `sanitize` works on, and what this adds beside it. `committed` is the
+ * snapshot this capture follows. An object it already placed keeps that place: objects are content-addressed and do not
+ * move, and asking again costs an origin grant, a GitHub token and a store check on every capture. Only objects it does
+ * not list are confirmed at the origin or stored. */
+export async function captureGitLfs(root: string, head: string | null, scratch: GitScratch, access?: MachineGitLfsPublication, committed?: GitLfsSnapshot, signal?: AbortSignal) {
   const run = (at: string, args: string[], env?: Record<string, string>, input?: string | Uint8Array) => git(at, args, env, input, signal);
   const snapshot: GitLfsSnapshot = { objects: [], heldBack: [] };
   const headEntries = head ? await tree(root, head, signal) : new Map<string, Entry>();
@@ -214,17 +214,18 @@ export async function captureGitLfs(root: string, head: string | null, authority
   }
   const available = new Map(snapshot.objects.map(object => [object.oid, object]));
   const held = new Map<string, GitLfsSnapshot['heldBack'][number]>();
-  const authorityGit = join(dirname(authorityIndex), 'attributes.git');
-  await run(root, ['init', '--bare', authorityGit]);
-  const authorityEnv = { GIT_INDEX_FILE: authorityIndex, GIT_DIR: authorityGit, GIT_OBJECT_DIRECTORY: (await gitFolderFile(root, 'objects')).path, GIT_WORK_TREE: root, GIT_ATTR_NOSYSTEM: '1' };
-  await run(root, head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
+  const authorityGit = scratch.path('attributes.git');
+  const lent = (args: string[], env: Record<string, string>, input?: string) => git(root, args, env, input, signal, scratch);
+  await lent(['init', '--bare', authorityGit], {});
+  const authorityEnv = { GIT_INDEX_FILE: scratch.path('authority-index'), GIT_DIR: authorityGit, GIT_OBJECT_DIRECTORY: (await gitFolderFile(root, 'objects')).path, GIT_WORK_TREE: root, GIT_ATTR_NOSYSTEM: '1' };
+  await lent(head ? ['read-tree', head] : ['read-tree', '--empty'], authorityEnv);
+  const captured = (args: string[]) => lent(args, { GIT_INDEX_FILE: scratch.path('index') });
   return {
     snapshot,
-    async sanitize(index: string, kind: 'staged' | 'modified' | 'added'): Promise<void> {
-      const env = { GIT_INDEX_FILE: index };
-      const current = await tree(root, text(await run(root, ['write-tree'], env)).trim(), signal);
+    async sanitize(kind: 'staged' | 'modified' | 'added'): Promise<void> {
+      const current = await tree(root, text(await captured(['write-tree'])).trim(), signal);
       const paths = [...new Set([...current.keys(), ...headEntries.keys()])];
-      const attrs = paths.length ? text(await run(root, ['-c', 'core.attributesFile=/dev/null', 'check-attr', '--cached', '-z', '--stdin', 'filter'], authorityEnv, `${paths.join('\0')}\0`)).split('\0') : [];
+      const attrs = paths.length ? text(await lent(['-c', 'core.attributesFile=/dev/null', 'check-attr', '--cached', '-z', '--stdin', 'filter'], authorityEnv, `${paths.join('\0')}\0`)).split('\0') : [];
       const tracked = new Set<string>();
       for (let i = 0; i + 2 < attrs.length; i += 3) if (attrs[i + 2] === 'lfs' && attrs[i]) tracked.add(attrs[i]!);
       for (const path of paths) {
@@ -241,7 +242,7 @@ export async function captureGitLfs(root: string, head: string | null, authority
               const payload = await cached(root, pointer);
               if (!payload) throw new Error(`Cannot recover ordinary staged content for ${path}: missing local Git LFS object ${pointer.oid}`);
               const oid = text(await run(root, ['hash-object', '-w', '--no-filters', '--', payload.path])).trim();
-              await run(root, ['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`], env);
+              await captured(['update-index', '--add', '--cacheinfo', `${entry.mode},${oid},${path}`]);
             }
           }
           continue;
@@ -261,8 +262,8 @@ export async function captureGitLfs(root: string, head: string | null, authority
         let replacement = original;
         if (kind !== 'staged' && pointer && available.has(pointer.oid)) replacement = entry;
         if (!unchangedPayload && replacement?.oid !== entry.oid && !held.has(path)) held.set(path, { path, kind: kind === 'staged' ? 'staged' : original ? 'modified' : 'added' });
-        if (replacement && (oldPointer || replacement === entry)) await run(root, ['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`], env);
-        else await run(root, ['update-index', '--force-remove', '--', path], env);
+        if (replacement && (oldPointer || replacement === entry)) await captured(['update-index', '--add', '--cacheinfo', `${replacement.mode},${replacement.oid},${path}`]);
+        else await captured(['update-index', '--force-remove', '--', path]);
       }
       snapshot.heldBack = [...held.values()].sort((a, b) => a.path.localeCompare(b.path));
       snapshot.objects.sort((a, b) => a.oid.localeCompare(b.oid));
@@ -299,31 +300,31 @@ export async function hydrateGitLfs(root: string, refs: string[], snapshot: GitL
     if (stored) {
       await installLfsObject(await cacheFile(root, object), object, stored, signal); continue;
     }
-    const routing = await mkdtemp(join(gitScratchRoot(), 'gitspace-lfs-routing-'));
+    const routing = await GitScratch.make('lfs-routing');
     const ref = refs[0];
     const source = sources.get(object.oid);
     const location = source?.source === 'origin' ? source.location : undefined;
     let authError: unknown = null;
     try {
       const config = ref ? (await tree(root, ref, signal)).get('.lfsconfig') : undefined;
-      if (config) await writeFile(join(routing, '.lfsconfig'), await run(root, ['cat-file', 'blob', config.oid]));
+      if (config) await routing.files.write('.lfsconfig', await run(root, ['cat-file', 'blob', config.oid]));
       const gitDirectory = await gitFolder(root);
       const environment = await access?.originEnvironment() ?? {};
       const endpoint = location ? await hydrationEndpoint(root, ref, location.endpoint, run, environment) : undefined;
       const route = location ? ['-c', `remote.origin.url=${location.origin}`, ...endpoint ? ['-c', `lfs.url=${endpoint}`] : []] : [];
       const sourceBytes = endpoint && new URL(endpoint).search
         ? await downloadQueryObject(root, endpoint, object, run, environment)
-        : gitPayload(root, [...route, '-c', `lfs.storage=${join(routing, 'lfs')}`, '-c', 'remote.lfsdefault=origin', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=', 'lfs', 'smudge'], {
-          ...environment, GIT_DIR: gitDirectory, GIT_WORK_TREE: routing,
+        : gitPayload(root, [...route, '-c', `lfs.storage=${routing.path('lfs')}`, '-c', 'remote.lfsdefault=origin', '-c', 'lfs.fetchinclude=', '-c', 'lfs.fetchexclude=', 'lfs', 'smudge'], {
+          ...environment, GIT_DIR: gitDirectory, GIT_WORK_TREE: routing.folder,
           GIT_LFS_SKIP_SMUDGE: '0', GIT_LFS_SKIP_DOWNLOAD_ERRORS: '0',
-        }, `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`, signal);
+        }, `version https://git-lfs.github.com/spec/v1\noid sha256:${object.oid}\nsize ${object.size}\n`, signal, routing);
       await installLfsObject(await cacheFile(root, object), object, sourceBytes, signal);
     }
     catch (error) {
       if (signal?.aborted) throw signal.reason;
       authError = error;
     }
-    finally { await removeScratch(routing); }
+    finally { await routing.remove(); }
     if (authError === null && await cached(root, object)) continue;
 
     // Authenticated origin failed: try once more anonymously over HTTPS for public https/SSH-GitHub origins.
@@ -375,13 +376,14 @@ async function holdsPointer(root: string, path: string, object: GitLfsObject): P
 /** A local-only tree for patch preimages; hydrated payloads are never checkpoint parents. `standing`: the tree describes
  * the files now on disk, so one left as its pointer is that pointer, whether or not its payload has arrived since. */
 export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: string, protectedPaths: readonly string[], standing: boolean, signal?: AbortSignal): Promise<string> {
-  const run = (at: string, args: string[], env?: Record<string, string>) => git(at, args, env, undefined, signal);
+  const run = (at: string, args: string[]) => git(at, args, {}, undefined, signal);
   const entries = await tree(root, ref, signal);
   const other = await tree(root, otherRef, signal);
-  const temporary = await mkdtemp(join(gitScratchRoot(), 'gitspace-lfs-delta-'));
-  const env = { GIT_INDEX_FILE: join(temporary, 'index') };
+  const scratch = await GitScratch.make('lfs-delta');
+  /** Git on the tree being made, in an index of its own. */
+  const changed = (args: string[]) => git(root, args, { GIT_INDEX_FILE: scratch.path('index') }, undefined, signal, scratch);
   try {
-    await run(root, ['read-tree', ref], env);
+    await changed(['read-tree', ref]);
     for (const [path, entry] of entries) {
       if (protectedPaths.includes(path) || other.get(path)?.oid === entry.oid || entry.mode === '120000' || Number(text(await run(root, ['cat-file', '-s', entry.oid]))) > 1024) continue;
       const object = parseGitLfsPointer(await run(root, ['cat-file', 'blob', entry.oid]));
@@ -389,10 +391,10 @@ export async function gitLfsWorktreeTree(root: string, ref: string, otherRef: st
       const payload = await cached(root, object);
       if (!payload || (standing && await holdsPointer(root, path, object))) continue;
       const oid = text(await run(root, ['hash-object', '-w', '--no-filters', '--', payload.path])).trim();
-      await run(root, ['update-index', '--add', '--cacheinfo', entry.mode, oid, path], env);
+      await changed(['update-index', '--add', '--cacheinfo', entry.mode, oid, path]);
     }
-    return text(await run(root, ['write-tree'], env)).trim();
-  } finally { await removeScratch(temporary); }
+    return text(await changed(['write-tree'])).trim();
+  } finally { await scratch.remove(); }
 }
 
 /** Replaces committed LFS pointers in the worktree with their cached payloads. Paths whose objects are missing stay
