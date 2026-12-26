@@ -500,10 +500,11 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return runtime.attachments.list().filter(item => item.machineId === machineId);
   }
 
-  /** Detached machines leave the fleet's machine index and are told to fetch their assignments. */
-  async releaseMachines(workspace: { projectId: string; workspaceId: string }, machineIds: readonly string[]): Promise<void> {
+  /** Detached machines leave the fleet's machine index and are told to fetch their assignments. `gone`: the workspace is
+   * archived without writing its assignments first (`FleetCatalogDO.detachMachineWorkspace`). */
+  async releaseMachines(workspace: { projectId: string; workspaceId: string }, machineIds: readonly string[], gone = false): Promise<void> {
     const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
-    for (const machineId of machineIds) await fleet.detachMachineWorkspace(machineId, workspace.workspaceId);
+    for (const machineId of machineIds) await fleet.detachMachineWorkspace(machineId, workspace.workspaceId, gone);
     await notifyMachines(this.env, machineIds, ['assignments'], workspace);
   }
 
@@ -952,7 +953,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Unindexed while the attachments still exist, so an interrupted erase unindexes them again.
     const attached = await this.runtimeAttachedMachines();
     const fleet = accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID);
-    for (const machineId of attached) await fleet.detachMachineWorkspace(machineId, tombstone.workspaceId);
+    for (const machineId of attached) await fleet.detachMachineWorkspace(machineId, tombstone.workspaceId, true);
     // Held GitSpace settles outlive the workspace: the account's state object keeps sending them. Its method is new in
     // this release.
     await this.creditSettles.handOver((request, holdExpiresAt) => acrossRelease(() => accountObject(this.env.ACCOUNT_STATE, 'account').holdCreditSettle(request, holdExpiresAt)));
@@ -1027,7 +1028,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
       archived: this.writeArchived(this.adoptWorktree(definition), definition.name),
       machineIds: this.attachmentRows().filter(attachment => attachment.state !== 'detached').map(attachment => attachment.machineId),
     }));
-    await this.releaseMachines(archived, machineIds);
+    await this.releaseMachines(archived, machineIds, true);
     await retireWorkspaceMailbox(this.env, archived.projectId, archived.workspaceId);
     return this.recordLifecycle(archived, 'archived', work => this.unguardedStorage(work));
   }

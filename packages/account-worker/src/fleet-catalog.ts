@@ -776,8 +776,15 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     return { connected: this.presenceConnected(machineId) };
   }
 
-  detachMachineWorkspace(machineId: string, workspaceId: string): void {
-    const deleted = this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspaceId).rowsWritten;
+  /** Takes the workspace off the machine's list, unless the workspace last wrote that the machine is attached
+   * (`putMachineAssignments`): the detach of an older attachment, repeated late, leaves the one that replaced it.
+   * `gone`: the workspace is archived or erased without writing its assignments again, so nothing is attached. */
+  detachMachineWorkspace(machineId: string, workspaceId: string, gone = false): void {
+    const deleted = this.ctx.storage.sql.exec(
+      `DELETE FROM machine_workspaces WHERE machine_id=?1 AND workspace_id=?2 AND (?3 OR NOT EXISTS (
+        SELECT 1 FROM machine_assignments WHERE machine_id=?1 AND workspace_id=?2 AND (record_json IS NULL OR json_array_length(record_json,'$.attachments')>0)))`,
+      machineId, workspaceId, gone ? 1 : 0,
+    ).rowsWritten;
     if (deleted > 0) this.publishFleetDirectory();
   }
 
@@ -812,16 +819,23 @@ export class FleetCatalogDO extends BudgetedDurableObject {
 
   /** A workspace's assignments of each machine it holds attachments of (`MachineWorkspaceAssignments`); `null` when it
    * could not compute them, which machine-wide reads report unavailable. A write carrying a lower workspace revision
-   * than the stored one changes nothing. */
+   * than the stored one changes nothing. The machine's list (`machine_workspaces`) follows what is written: an attach and
+   * a detach whose calls crossed leave it as the workspace is. */
   putMachineAssignments(workspace: MachineWorkspace, revision: number, machines: Record<string, MachineWorkspaceAssignments | null>): void {
+    let relisted = 0;
     this.ctx.storage.transactionSync(() => {
       for (const [machineId, record] of Object.entries(machines)) {
-        this.ctx.storage.sql.exec(
+        const written = this.ctx.storage.sql.exec(
           'INSERT INTO machine_assignments(machine_id,workspace_id,project_id,revision,record_json) VALUES(?,?,?,?,?) ON CONFLICT(machine_id,workspace_id) DO UPDATE SET project_id=excluded.project_id,revision=excluded.revision,record_json=excluded.record_json WHERE excluded.revision>revision',
           machineId, workspace.workspaceId, workspace.projectId, revision, record === null ? null : JSON.stringify(record),
-        );
+        ).rowsWritten;
+        if (written === 0) continue;
+        relisted += record?.attachments.length === 0
+          ? this.ctx.storage.sql.exec('DELETE FROM machine_workspaces WHERE machine_id=? AND workspace_id=?', machineId, workspace.workspaceId).rowsWritten
+          : this.ctx.storage.sql.exec('INSERT OR IGNORE INTO machine_workspaces(machine_id,workspace_id,project_id) SELECT machine_id,?,? FROM fleet_machines WHERE machine_id=?', workspace.workspaceId, workspace.projectId, machineId).rowsWritten;
       }
     });
+    if (relisted > 0) this.publishFleetDirectory();
   }
 
   /** The machine-wide assignments: every attachment of the machine in the workspaces the index holds for it, answered

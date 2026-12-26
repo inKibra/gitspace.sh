@@ -875,7 +875,7 @@ describe('cloud workspace lifecycle with no machines', () => {
     expect(await run(client.workspace.archive({ projectId: project.id, spaceId: workspaceId, expectedGeneration: view.value.placement?.generation ?? 0 }))).toMatchObject({ kind: 'workspace.archive', state: 'succeeded' });
     expect((await authority.listWorkspaces()).find(workspace => workspace.id === workspaceId)).toMatchObject({ lifecycle: 'archived' });
     // The machine syncing it is let go; the workspace stays paused, its rows kept.
-    expect(detached).toHaveBeenCalledWith('syncing-machine', workspaceId);
+    expect(detached).toHaveBeenCalledWith('syncing-machine', workspaceId, true);
     expect(await space.storageBreakerStatus()).toMatchObject({ quarantined: true });
     const kept = await client.storageIncidents.inspect({ objectId });
     if (kept.status === 'error') throw kept.error;

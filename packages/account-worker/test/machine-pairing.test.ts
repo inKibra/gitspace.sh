@@ -309,7 +309,9 @@ describe('removing a paired computer from the account', () => {
 
   it('releases what the index did not know of from the catalog sweep after the removal', async () => {
     const { owner, machineId, projectId, workspaceIds, catalog } = await pairedAmong(25, [2]);
-    // An attachment written without its index row, as one written while the removal read the index.
+    // An attachment written without its index row, as one written while the removal read the index; the workspace's own
+    // write of its assignments, which lists it, comes after the removal.
+    vi.spyOn(SpaceAuthorityDO.prototype, 'publishMachineAssignments').mockResolvedValue();
     const unindexed = workspaceIds[20]!;
     const space = env.SPACE_AUTHORITY.getByName(`${owner.userId}:${unindexed}`);
     await space.runtimeSnapshot({ projectId, workspaceId: unindexed });
