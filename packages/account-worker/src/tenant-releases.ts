@@ -32,6 +32,7 @@ import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
 import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
 import { accountHost, accountUpgrades, type WorkerSwap } from './host.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
+import { needsYouChanged } from './needs-you/reader.js';
 
 /** What a machine last reported about itself in `machineProtocol`: its platform and its features. */
 export type MachineReport = { platform: string | null; features: string[] };
@@ -499,6 +500,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const input = machineAppliedInputSchema.parse(inputValue);
     const record = this.findRelease(input.sha);
     if (!record) return null;
+    const failedBefore = record.status.machines[machineId] === 'failed';
     record.status.machines[machineId] = input.status;
     const machineErrors = { ...record.machineErrors };
     delete machineErrors[machineId];
@@ -511,7 +513,19 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       );
     }
     this.saveRecord(record);
+    if (failedBefore !== (input.status === 'failed')) this.ctx.waitUntil(needsYouChanged(this.env));
     return record;
+  }
+
+  /** Which of `machineIds` failed to update to the release they are asked to follow, and why. */
+  async failedUpdates(machineIds: readonly string[]): Promise<{ machineId: string; release: string; error: string | null }[]> {
+    const running = new Map(this.ctx.storage.sql.exec<{ machine_id: string; sha: string | null }>('SELECT machine_id, sha FROM machines').toArray().map((row) => [row.machine_id, row.sha]));
+    const failed = await Promise.all(machineIds.map(async (machineId) => {
+      const { releaseSha } = await this.machineExecutionAdmission(machineId);
+      const record = releaseSha === null || releaseSha === running.get(machineId) ? null : this.findRelease(releaseSha);
+      return record?.status.machines[machineId] === 'failed' ? [{ machineId, release: record.label, error: record.machineErrors?.[machineId] ?? null }] : [];
+    }));
+    return failed.flat();
   }
 
   /** Actual healthy channel activation, acknowledged by the enrolled machine after draining. */

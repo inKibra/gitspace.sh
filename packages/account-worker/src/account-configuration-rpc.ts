@@ -109,6 +109,7 @@ import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionC
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
+import { needsYouChanged } from './needs-you/reader.js';
 import { automationFailureMessage, type AutomationOutcome } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { mcpOAuthGranted, probeMcpSignIn, resetMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
@@ -327,14 +328,20 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const setPersonalSecret = server.implement(setPersonalSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await acrossRelease(() => secrets.putPersonal({ ...input, owner: principalId })));
+      await project(input.projectId);
+      const saved = await acrossRelease(() => secrets.putPersonal({ ...input, owner: principalId }));
+      await needsYouChanged(env);
+      return ok(saved);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'setPersonalSecret', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const deletePersonalSecret = server.implement(deletePersonalSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok({ deleted: await acrossRelease(() => secrets.deletePersonal(principalId, input.projectId, input.name)) });
+      await project(input.projectId);
+      const deleted = await acrossRelease(() => secrets.deletePersonal(principalId, input.projectId, input.name));
+      await needsYouChanged(env);
+      return ok({ deleted });
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'deletePersonalSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -393,14 +400,20 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const setSecretAsk = server.implement(setSecretAskContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await acrossRelease(() => secrets.setAsk({ ...input, updatedBy: principalId })));
+      await project(input.projectId);
+      const saved = await acrossRelease(() => secrets.setAsk({ ...input, updatedBy: principalId }));
+      await needsYouChanged(env);
+      return ok(saved);
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'setSecretAsk', message: error instanceof Error ? error.message : String(error) }));
     }
   });
   const deleteSecretAsk = server.implement(deleteSecretAskContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok({ deleted: await acrossRelease(() => secrets.deleteAsk(input.projectId, input.name)) });
+      await project(input.projectId);
+      const deleted = await acrossRelease(() => secrets.deleteAsk(input.projectId, input.name));
+      await needsYouChanged(env);
+      return ok({ deleted });
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'deleteSecretAsk', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -419,6 +432,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       }
       if (!confirmation) throw new Error('A rule change needs a passkey confirmation');
       const saved = await acrossRelease(() => secrets.setAskRule({ ...input, roleIds: roles.map((role) => role.roleId), updatedBy: principalId }));
+      await needsYouChanged(env);
       const roleName = new Map(roles.map((role) => [role.roleId, role.name]));
       const line = ruleLine(secretRuleSubject({ scope: 'project', projectId: input.projectId, name: saved.ask.name }), SecretRuleSchema.parse(saved.ask.rule), {
         person: (id) => id, project: (id) => id === input.projectId ? access.project : id, projectRole: (id) => roleName.get(id) ?? id,

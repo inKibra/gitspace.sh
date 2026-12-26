@@ -1076,6 +1076,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     }));
   }
 
+  /** Who has a role in each of `projectIds`, in one read. */
+  rolesInProjects(projectIds: readonly string[]): { projectId: string; principalId: string; roleId: string }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; principal_id: string; role_id: string }>('SELECT project_id,principal_id,role_id FROM project_members WHERE project_id IN (SELECT value FROM json_each(?))', JSON.stringify(projectIds)).toArray()
+      .map((row) => ({ projectId: row.project_id, principalId: row.principal_id, roleId: row.role_id }));
+  }
+
   /** The projects a principal has a row in, by name, with their role in each. */
   principalProjects(principalId: string): { projectId: string; project: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; source: { follows: boolean; by: string | null } }[] {
     return this.ctx.storage.sql.exec<{ project_id: string; name: string; role_id: string; joined_via: string; follows_github: number; set_by: string | null }>(
@@ -1165,6 +1171,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         JSON.stringify({ type: 'statuses', rows: this.visibleStatusRows(view) }),
       ]));
     }
+    // What needs somebody follows their roles, for them and for whoever stands in for them.
+    this.liveNotices([{ ...accountLiveKey('needs-you'), version: Date.now() }]);
   }
 
   /** A socket given its whole directory starts its group's record of slices sent, when the group has none: the next

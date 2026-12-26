@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { tenantRootPrivateKey } from './setup.js';
 import { actAs } from './principals.js';
 import { invalidateDeviceAuthority } from '../src/device-authority.js';
+import { NeedsReader } from '../src/needs-you/reader.js';
+import { settingsNeeds } from '../src/needs-you/settings-needs.js';
 
 const capabilities: DeviceCapability[] = ['rpc.read', 'rpc.write'];
 interface Person { deviceId: string; principalId: string; request(envelope: unknown): Request }
@@ -141,5 +143,114 @@ describe('Needs you', () => {
     expect(await rows(maya)).toEqual([]);
     await call(rina, 'bots.reassign', { principalId: bot, sponsorId: rina.principalId });
     expect(await rows(owner)).toEqual([]);
+  });
+});
+
+const Settings = z.object({
+  settings: z.array(z.object({ id: z.string(), page: z.string(), item: z.string().nullable(), projectIds: z.array(z.string()).nullable(), title: z.string(), text: z.string(), note: z.string().nullable(), action: z.object({ does: z.string() }), more: z.object({ does: z.string() }).nullable(), waitsFor: z.string().nullable() })),
+  unread: z.array(z.string()),
+});
+/** What waits for `person` in Settings about `item`, as "page: title" and whom it waits for when it isn't them. */
+async function inSettings(person: Person, item: string): Promise<string[]> {
+  const { settings, unread } = Settings.parse(await call(person, 'needsYou.list', {}));
+  expect(unread).toEqual([]);
+  return settings.filter((row) => row.item?.endsWith(item)).map((row) => `${row.page}: ${row.title}${row.waitsFor === null ? '' : ` (waits for ${row.waitsFor})`}`);
+}
+
+describe('Needs you in Settings', () => {
+  it('asks a person for their own secret, tells whoever asked when they have none, and follows a Lead who loses the role', async () => {
+    const projectId = await project();
+    const [owner, jules, mina, rina, outsider] = await Promise.all([browser(), ...['Jules', 'Mina', 'Rina', 'Omar'].map((name) => browser({ name, accountRole: 'member' }))]);
+    if (!jules || !mina || !rina || !outsider) throw new Error('Nobody enrolled');
+    await Promise.all([join(projectId, jules, 'lead'), join(projectId, mina, 'engineer'), join(projectId, rina, 'engineer')]);
+    await call(jules, 'secrets.asks.set', { projectId, name: 'OVEN_TOKEN', description: 'Opens the oven.' });
+    const about = `${projectId}:OVEN_TOKEN`;
+    expect(await inSettings(mina, about)).toEqual(['my-secrets: Add your OVEN_TOKEN']);
+    expect(await inSettings(outsider, about)).toEqual([]);
+
+    await call(mina, 'secrets.personal.decline', { projectId, name: 'OVEN_TOKEN', note: 'Where do I get one?' });
+    expect(await inSettings(mina, about)).toEqual(['my-secrets: Your OVEN_TOKEN (waits for Jules)']);
+    // Jules asked, so only Jules is told; another engineer never hears of it.
+    expect(await inSettings(jules, about)).toEqual(['my-secrets: Add your OVEN_TOKEN', 'my-secrets: Mina has no OVEN_TOKEN']);
+    expect(await inSettings(rina, about)).toEqual(['my-secrets: Add your OVEN_TOKEN']);
+    expect(await inSettings(owner, about)).toEqual(['my-secrets: Add your OVEN_TOKEN']);
+    // Jules no longer leads the project, so everyone who does is told, on the page they manage its secrets on.
+    await join(projectId, jules, 'engineer');
+    expect(await inSettings(jules, about)).toEqual(['my-secrets: Add your OVEN_TOKEN']);
+    expect(await inSettings(owner, about)).toEqual(['my-secrets: Add your OVEN_TOKEN', 'secrets: Mina has no OVEN_TOKEN']);
+
+    await call(owner, 'secrets.asks.answer', { projectId, name: 'OVEN_TOKEN', principalId: mina.principalId, answer: { kind: 'where', text: 'On the oven’s side.' } });
+    expect(await inSettings(owner, about)).toEqual(['my-secrets: Add your OVEN_TOKEN']);
+    const back = Settings.parse(await call(mina, 'needsYou.list', {})).settings.find((row) => row.item?.endsWith(about));
+    expect(back).toMatchObject({ title: 'Add your OVEN_TOKEN', waitsFor: null });
+    expect(back?.note).toContain('answered: “On the oven’s side.”');
+    env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID).bootstrap({ userId: env.ACCOUNT_ID, vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(71)) });
+    await call(mina, 'secrets.personal.set', { projectId, name: 'OVEN_TOKEN', value: 'invented' });
+    expect(await inSettings(mina, about)).toEqual([]);
+  });
+
+  it('gives a blocked cloud machine to the Owners and Admins, and a computer’s own to who it belongs to', async () => {
+    const [owner, admin, mina] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Mina', accountRole: 'member' })]);
+    const catalog = env.FLEET_CATALOG.getByName(env.ACCOUNT_ID);
+    const id = `sandbox-${crypto.randomUUID()}`, image = `registry.example/crumb/oven@sha256:${'a'.repeat(64)}`;
+    await catalog.putMachine({ id, label: 'Crumb cloud', kind: 'sandbox', provider: 'cloudflare-sandbox', state: 'online', desiredState: 'online', rpcEndpoint: '/rpc', notes: '', lifecycleRevision: 1, operationId: null, error: null });
+    const operation = { id: crypto.randomUUID(), phase: 'replacing' as const, barrier: true, startedAt: Date.now(), updatedAt: Date.now(), error: null, resumeSpaceIds: [] };
+    const state = { machineId: id, currentImage: null, desiredImage: image, selection: { kind: 'custom' as const, image } };
+    await catalog.saveCloudImage({ ...state, operation });
+    expect(await inSettings(owner, id)).toEqual([]);
+    await catalog.saveCloudImage({ ...state, operation: { ...operation, error: 'The image has no shell' } });
+    expect(await inSettings(owner, id)).toEqual(['machines: Crumb cloud is blocked']);
+    expect(await inSettings(admin, id)).toEqual(['machines: Crumb cloud is blocked']);
+    expect(await inSettings(mina, id)).toEqual([]);
+    await catalog.saveCloudImage({ ...state, operation: { ...operation, phase: 'complete' } });
+    expect(await inSettings(owner, id)).toEqual([]);
+
+    const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID), laptop = `laptop-${crypto.randomUUID()}`;
+    await vault.raiseProfileMachine({ machineId: laptop, machine: 'Mina’s laptop', profileId: 'ovens', name: 'Ovens', n: 2, hash: 'b'.repeat(64), owner: mina.principalId });
+    expect(await inSettings(mina, laptop)).toEqual(['my-machines: Ovens setup v2 wants to run on Mina’s laptop']);
+    expect(await inSettings(owner, laptop)).toEqual([]);
+  });
+
+  it('asks who signs a plugin in, once a project uses it: a person for their own, an Owner or Admin for the team’s', async () => {
+    const projectId = await project();
+    const [owner, admin, mina] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Mina', accountRole: 'member' })]);
+    await Promise.all([join(projectId, mina, 'lead'), join(projectId, admin, 'engineer')]);
+    const plugin = async (person: Person, scope: 'team' | 'personal') => {
+      const id = `p${crypto.randomUUID().slice(0, 8)}`;
+      await call(person, 'mcp.connections.create', { scope, connection: { id, label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [] }, timeoutMs: 5_000 } });
+      const holder = scope === 'team' ? env.ACCOUNT_ID : person.principalId;
+      const saved = await env.USER_MCP_CONNECTIONS.getByName(holder).recordStatus({ principalId: holder, connectionId: id, observedRevision: 1, status: 'sign-in-required' });
+      return { id, revision: saved.revision };
+    };
+    const [teams, minas] = [await plugin(owner, 'team'), await plugin(mina, 'personal')];
+    expect(await inSettings(owner, teams.id)).toEqual([]);
+    const on = { projectId, enabled: true, projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 0 };
+    await call(owner, 'mcp.grants.put', { ...on, connectionId: teams.id });
+    await call(mina, 'mcp.grants.put', { ...on, connectionId: minas.id });
+    expect([await inSettings(owner, teams.id), await inSettings(admin, teams.id), await inSettings(mina, teams.id)]).toEqual([['plugins: Sign in to Ledger'], ['plugins: Sign in to Ledger'], []]);
+    expect([await inSettings(owner, minas.id), await inSettings(mina, minas.id)]).toEqual([[], ['my-plugins: Sign in to Ledger']]);
+    await env.USER_MCP_CONNECTIONS.getByName(mina.principalId).recordStatus({ principalId: mina.principalId, connectionId: minas.id, observedRevision: minas.revision, status: 'ready' });
+    expect(await inSettings(mina, minas.id)).toEqual([]);
+  });
+
+  it('asks only those who manage where the code comes from whether an install is theirs', async () => {
+    const [owner, admin, mina] = await Promise.all([browser(), browser({ name: 'Ada', accountRole: 'admin' }), browser({ name: 'Mina', accountRole: 'member' })]);
+    await runInDurableObject(env.GITHUB_APP.getByName(env.ACCOUNT_ID), (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO unclaimed_installations(installation_id,deadline,confirm,account_login,account_kind,installed_by,installed_at,repository_selection,repositories_json) VALUES(4401,?,1,'riverbend-bakery','organization','theo-lind',?,'all','[]')", Date.now() + 86_400_000, Date.now());
+    });
+    const seen = await Promise.all([owner, admin, mina].map((person) => inSettings(person, 'confirm-4401')));
+    expect(seen).toEqual([['github: Is the GitHub install on riverbend-bakery yours?'], [], []]);
+  });
+
+  it('leaves out the rows of a part that fails or takes too long, names it, and lists the others', async () => {
+    const reader = new NeedsReader(env, env.ACCOUNT_ID, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }, new Map());
+    const row = { id: 'one', page: 'secrets', title: 'Add yours', text: 'It waits.', action: { label: 'Save', does: 'mine' } } as const;
+    const read = await settingsNeeds(reader, [
+      { part: 'machines', read: async () => { throw new Error('The object is resetting'); } },
+      { part: 'plugins', read: () => new Promise(() => undefined) },
+      { part: 'secrets', read: async () => [row] },
+    ], 20);
+    expect(read.unread).toEqual(['machines', 'plugins']);
+    expect(read.settings).toEqual([{ ...row, item: null, projectIds: null, since: null, note: null, more: null, ask: null, waitsFor: null }]);
   });
 });

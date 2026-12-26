@@ -13,12 +13,16 @@ import { accountObject } from './account-objects.js';
 import type { ProjectViewer } from './project-authority.js';
 import type { ScriptDeciderContext } from './project-secrets.js';
 import { scriptDeciderIn } from './account-scripts-rpc.js';
+import { approvalNeeds } from './needs-you/approvals.js';
+import { NeedsReader } from './needs-you/reader.js';
+import { settingsNeeds } from './needs-you/settings-needs.js';
+import { NEEDS_SOURCES } from './needs-you/sources.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-/** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`) and their
- * notices not yet cleared. */
-export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[] }> {
+/** The open rows for `viewer` (an Owner or Admin for `staff`, a Lead of `leadsOf`, or one of `principals`), their
+ * notices not yet cleared, and everybody's name. */
+export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewer): Promise<{ items: NeedsYouItem[]; notices: PrincipalNotice[]; names: ReadonlyMap<string, string> }> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const index = accountObject(env.USER_PROJECTS, userId);
   /** Whether the viewer leads a project (Owners lead every project), read once per project. */
@@ -94,14 +98,17 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     const { enabledBy, ...automation } = row.automation;
     return { id, kind: 'automation', projectId: row.projectId, since, updatedAt, count, automation: { ...automation, enabledBy: enabledBy === null ? null : { principalId: enabledBy, name: names.get(enabledBy) ?? enabledBy } } };
   });
-  return { items, notices };
+  return { items, notices, names };
 }
 
 export function needsYouCloudProcedures(env: Env, userId: string, viewer: ProjectViewer) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const vault = accountObject(env.CREDENTIALS, userId);
   const list = server.implement(listNeedsYouContract).handler(async ({ errors }) => {
-    try { return ok(await needsYouFor(env, userId, viewer)); }
+    try {
+      const { items, notices, names } = await needsYouFor(env, userId, viewer);
+      return ok({ items, notices, ...await settingsNeeds(new NeedsReader(env, userId, viewer, names), [...NEEDS_SOURCES, approvalNeeds(items)]) });
+    }
     catch (error) { return err(errors.OperationFailed({ operation: 'read Needs you', message: message(error) })); }
   });
   const clear = server.implement(clearNeedsYouNoticesContract).handler(async ({ input, errors }) => {

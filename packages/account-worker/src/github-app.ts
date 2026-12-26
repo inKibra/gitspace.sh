@@ -436,6 +436,15 @@ export class GitHubAppDO extends BudgetedDurableObject {
     });
   }
 
+  /** The installs waiting for somebody to say they are the account's, oldest first. */
+  unconfirmedInstalls(): GitHubState['unconfirmed'] {
+    return GitHubStateSchema.shape.unconfirmed.parse(this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE confirm = 1 ORDER BY installed_at, installation_id').toArray().map((row) => ({
+      id: row.installation_id, account: { login: row.account_login, kind: row.account_kind },
+      installedBy: row.installed_by, installedAt: new Date(row.installed_at ?? row.deadline).toISOString(), removeAt: new Date(row.deadline).toISOString(),
+      repositorySelection: row.repository_selection, repositories: JSON.parse(row.repositories_json ?? '[]'),
+    })));
+  }
+
   async state(): Promise<GitHubState> {
     const projects = await this.repositoryProjects();
     const app = this.app();
@@ -447,11 +456,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
       } : null,
       installations: this.installationViews(projects),
       requests: this.requestViews(projects),
-      unconfirmed: this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE confirm = 1 ORDER BY installed_at, installation_id').toArray().map((row) => ({
-        id: row.installation_id, account: { login: row.account_login, kind: row.account_kind },
-        installedBy: row.installed_by, installedAt: new Date(row.installed_at ?? row.deadline).toISOString(), removeAt: new Date(row.deadline).toISOString(),
-        repositorySelection: row.repository_selection, repositories: JSON.parse(row.repositories_json ?? '[]'),
-      })),
+      unconfirmed: this.unconfirmedInstalls(),
       removed: this.ctx.storage.sql.exec<{ account_login: string; installed_by: string; removed_at: number }>('SELECT * FROM removed_installations ORDER BY removed_at DESC, rowid DESC').toArray()
         .map((row) => ({ account: row.account_login, installedBy: row.installed_by, removedAt: new Date(row.removed_at).toISOString() })),
       uninstalled: this.ctx.storage.sql.exec<{ id: number; account_login: string; account_kind: string; uninstalled_by: string; uninstalled_at: number; projects_json: string }>('SELECT * FROM uninstalled_installations ORDER BY uninstalled_at DESC').toArray()
@@ -1574,7 +1579,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   private changed(): void {
-    this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('github'), version: Date.now() }]));
+    this.ctx.waitUntil(notifyBrowsers(this.env, [accountLiveKey('github'), accountLiveKey('needs-you')].map((key) => ({ ...key, version: Date.now() }))));
   }
 }
 

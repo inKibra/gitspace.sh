@@ -332,7 +332,9 @@ describe('tenant releases', () => {
     await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: taken.sha, since } });
     await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION });
     expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null });
+    expect(await releases.failedUpdates(['machine-a'])).toEqual([]);
     await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' });
+    expect(await releases.failedUpdates(['machine-a', 'machine-b'])).toEqual([{ machineId: 'machine-a', release: taken.label, error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' }]);
     // `admission` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
     expect(await execution()).toEqual({ version: MACHINE_EXECUTION_PROTOCOL_VERSION, required: MACHINE_EXECUTION_PROTOCOL_VERSION, admission: 'ready', targetSha: taken.sha, error: null, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });
     // What a machine reads keeps its names, so one on an older release still follows its target: its admission says

@@ -131,6 +131,7 @@ import {
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
+import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
@@ -2899,11 +2900,13 @@ export const NeedsYouItemCodec = wire.union([
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
- * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops. */
+ * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops.
+ * `settings`: what waits for them in Settings (`SettingsNeedCodec`), rows of `items` that are fixed there included.
+ * `unread`: the parts of `settings` that could not be read just now. */
 export const listNeedsYouContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
-  .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec) }))
+  .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec), settings: wire.array(SettingsNeedCodec), unread: wire.array(wire.enum(NEED_PARTS)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** Clears the caller's own notices ("Got it"): they leave the Inbox and stay on the People page. Returns how many were

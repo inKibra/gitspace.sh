@@ -20,6 +20,11 @@ const PAGES = {
   secrets: ['secrets', 'my-secrets'], scripts: ['approved-scripts', 'my-scripts'], machines: ['machines', 'my-machines'],
 } as const satisfies Readonly<Record<string, readonly [NeedPage, NeedPage]>>;
 
+/** Open pages read Needs you again: something it lists came or went. */
+export async function needsYouChanged(env: Env): Promise<void> {
+  await notifyBrowsers(env, [{ ...accountLiveKey('needs-you'), version: Date.now() }]);
+}
+
 export class NeedsReader {
   private projectsRead: Promise<ReadonlyMap<string, ViewerProject>> | undefined;
 
