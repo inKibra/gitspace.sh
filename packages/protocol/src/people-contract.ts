@@ -125,12 +125,11 @@ export const JoinPreviewCodec = wire.object({
 export type JoinPreview = InputOf<typeof JoinPreviewCodec>;
 
 /** What GitHub did to who is on the team, for the Owners and Admins until each says Got it (`people.clearNews`, by `id`).
- * `waits`: they asked to join minutes ago and no browser of an Owner or Admin let them in yet (`principalId` empty).
  * `joined`: they joined from `organization` with `projects`. `left`: they left it and are off the team. `stays`: they
  * left it, and are an Owner, whom only an Owner removes. `lost` and `gained`: a project GitHub took from them or gave
  * them since. `login`: theirs on GitHub, where GitSpace knows it. */
 export const TeamNewsCodec = wire.object({
-  id: wire.integer({ min: 1 }), at: wire.string, kind: wire.enum(['waits', 'joined', 'left', 'stays', 'lost', 'gained']),
+  id: wire.integer({ min: 1 }), at: wire.string, kind: wire.enum(['joined', 'left', 'stays', 'lost', 'gained']),
   principalId: wire.string, name: wire.string, login: wire.nullable(wire.string), organization: wire.string,
   projects: wire.array(wire.object({ projectId: wire.string, project: wire.string, role: wire.string })),
 });
@@ -160,7 +159,7 @@ export type JoinRefusal = (typeof JOIN_REFUSALS)[number];
  * this browser said who they are on GitHub already (`going`). `POST` to `start` answers where on GitHub to say it; to
  * `state`, what became of it; to `ask`, with the passkey this browser made, asks to be let in. */
 export const JOIN_API_PATH = '/v1/github-join';
-export const JoinOpenSchema = z.object({ open: z.boolean(), going: z.boolean() });
+export const JoinOpenSchema = z.object({ open: z.boolean(), going: z.boolean(), team: z.string().nullable() });
 export const JoinStartSchema = z.object({ url: z.url() });
 /** The page GitHub's answer leads back to. */
 export const JOIN_RETURN_PARAM = 'github-join';

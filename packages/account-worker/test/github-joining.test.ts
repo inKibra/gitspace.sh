@@ -245,7 +245,9 @@ describe('asking, and the browser that signs', () => {
       signAdmission(owner, asked, { registration: { publicKey: mina.passkey.publicKey } }),
       signAdmission(owner, asked, { registration: { credentialId: mina.passkey.credentialId } }),
       signAdmission(owner, asked, { registration: { rpId: 'elsewhere.example', origin: 'https://elsewhere.example' } }),
-      signAdmission(owner, asked, { registration: { createdAt: Date.now() - 10 * 60_000 } }),
+      // Signed for another time: later than now, when the browser signs in as well as it does now.
+      signAdmission(owner, asked, { registration: { createdAt: Date.now() + 10 * 60_000 } }),
+      signAdmission(owner, asked, { admission: { issuedAt: Date.now() - 10 * 60_000 } }),
       signAdmission(owner, asked, { admission: { principalId: inPlace } }),
       signAdmission(owner, asked, { admission: { githubId: MINA } }),
       signAdmission(owner, asked, { admission: { requestId: mina.requestId } }),
@@ -299,10 +301,11 @@ describe('asking, and the browser that signs', () => {
     await askAs({ id: THEO });
     const alarm = () => runInDurableObject(vault(), (instance) => instance.alarm());
     await alarm();
-    expect(await news()).toEqual([]);
+    expect(z.object({ settings: z.array(z.object({ id: z.string() })) }).parse(await value(owner, 'needsYou.list')).settings.filter(({ id }) => id.startsWith('asks:'))).toEqual([]);
     // Slack knows the Owner, and a Member, who is told nothing.
     const told = vi.spyOn(SlackApp.prototype, 'notify').mockResolvedValue(undefined);
-    await actAs((await browser()).deviceId, 'p-ines', 'member');
+    const ines = await browser();
+    await actAs(ines.deviceId, 'p-ines', 'member');
     await runInDurableObject(vault(), (_instance, state) => {
       state.storage.sql.exec('UPDATE github_join_requests SET asked_at = asked_at - 11 * 60000');
       state.storage.sql.exec("INSERT INTO slack_app(id, client_id, sealed_json, revision, credentials_by, credentials_at, team_id) VALUES (1, 'client', 'sealed', 2, 'maya', 1, 'T0CRUMB')");
@@ -310,9 +313,11 @@ describe('asking, and the browser that signs', () => {
     });
     await alarm();
     await alarm();
-    expect(await news()).toEqual([['waits', 'Theo Lind']]);
+    const asks = async (from: TestBrowser) => z.object({ settings: z.array(z.object({ id: z.string(), title: z.string() })) }).parse(await value(from, 'needsYou.list')).settings.filter(({ id }) => id.startsWith('asks:')).map(({ title }) => title);
+    expect([await asks(owner), await asks(ines)]).toEqual([['Theo Lind (theolind) waits to join'], []]);
     expect(told.mock.calls).toEqual([['U0MAYA', expect.stringContaining('Theo Lind (theolind on GitHub) waits to join from @crumbco')]]);
     await openGitSpace(owner);
+    expect(await asks(owner)).toEqual([]);
     expect(await news()).toEqual([['joined', 'Theo Lind']]);
   });
 });

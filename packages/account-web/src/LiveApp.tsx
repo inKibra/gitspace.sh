@@ -1179,9 +1179,10 @@ function DeviceGate({ children }: { children: ReactNode }) {
   /** Without an identity: the page people join on when joining is open or GitHub just sent this browser back, else the
    * page that signs people of the team in, which any failure here leads to as well. */
   const greet = async (returned: boolean): Promise<void> => {
-    const team = accountHandleFromUrl(new URL(window.location.href));
-    const joining = returned || team === null ? { open: returned, going: returned } : await joinOpen(AbortSignal.timeout(JOIN_ASK_MS)).catch(() => ({ open: false, going: false }));
-    setState(joining.open || joining.going ? { status: 'door', team: team ?? window.location.hostname, going: joining.going } : { status: 'unenrolled', error: null });
+    const handle = accountHandleFromUrl(new URL(window.location.href));
+    const joining = handle === null ? null : await joinOpen(AbortSignal.timeout(JOIN_ASK_MS)).catch(() => null);
+    const going = returned || joining?.going === true;
+    setState(going || joining?.open ? { status: 'door', team: joining?.team ?? handle ?? window.location.hostname, going } : { status: 'unenrolled', error: null });
   };
   const check = async (returned = false): Promise<void> => {
     setState({ status: 'loading' });

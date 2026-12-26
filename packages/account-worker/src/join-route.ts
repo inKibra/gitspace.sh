@@ -2,7 +2,8 @@
 // in: whether joining is offered, starting it, what became of it once GitHub sent the browser back (`/github/callback`),
 // and asking to be let in with the passkey the browser made. They answer only the account's own pages, since a cookie
 // ties them together.
-import { JOIN_API_PATH, JoinAskSchema, type JoinAnswer } from '@gitspace/protocol/people-contract';
+import { JOIN_API_PATH, JoinAskSchema, type JoinAnswer, type JoinOpenSchema } from '@gitspace/protocol/people-contract';
+import type { z } from 'zod';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { accountObject } from './account-objects.js';
 import { JOIN_COOKIE, type JoinStarted } from './github-joining.js';
@@ -14,7 +15,7 @@ const BODY_MAX_BYTES = 32 * 1024;
 /** Kept in the browser as long as somebody may wait; the visit itself ends much sooner unless they asked. */
 const COOKIE_SECONDS = JOIN_WAIT_MS / 1000;
 
-function answer(value: { open: boolean; going: boolean } | { url: string } | JoinAnswer, cookie: string | null = null): Response {
+function answer(value: z.infer<typeof JoinOpenSchema> | { url: string } | JoinAnswer, cookie: string | null = null): Response {
   const headers = new Headers({ 'cache-control': 'private, no-store' });
   if (cookie !== null) headers.append('set-cookie', cookie);
   return Response.json({ status: 'ok', value }, { headers });
@@ -33,7 +34,10 @@ export async function joinRoute(request: Request, env: Env, url: URL): Promise<R
   const github = () => accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const cookie = serviceCookie(request, JOIN_COOKIE);
   try {
-    if (request.method === 'GET' && url.pathname === JOIN_API_PATH) return answer(await acrossRelease(() => github().joinOpen(cookie)));
+    if (request.method === 'GET' && url.pathname === JOIN_API_PATH) {
+      const [joining, team] = await Promise.all([acrossRelease(() => github().joinOpen(cookie)), accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).teamName()]);
+      return answer({ ...joining, team });
+    }
     if (request.method !== 'POST') return refused(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
     if (request.headers.get('origin') !== origin) return refused(403, 'ORIGIN_REFUSED', 'Joining starts on this team’s own page');
     const text = await request.text();

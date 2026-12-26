@@ -18,8 +18,9 @@ async function post<T>(step: 'start' | 'state' | 'ask', body: object, schema: z.
   return answered(await fetch(`${JOIN_API_PATH}/${step}`, { method: 'POST', redirect: 'error', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), schema);
 }
 
-/** Whether this team lets anyone join with GitHub, and whether this browser is on its way in already. */
-export async function joinOpen(signal: AbortSignal): Promise<{ open: boolean; going: boolean }> {
+/** Whether this team lets anyone join with GitHub, whether this browser is on its way in already, and the team's name when
+ * it has one. */
+export async function joinOpen(signal: AbortSignal): Promise<z.infer<typeof JoinOpenSchema>> {
   return answered(await fetch(JOIN_API_PATH, { cache: 'no-store', signal }), JoinOpenSchema);
 }
 /** Where on GitHub to say who they are. */

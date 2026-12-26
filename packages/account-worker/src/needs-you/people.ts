@@ -1,9 +1,11 @@
 // What waits on People & roles: automations paused since who turned them on left, for whoever turns automations on in
-// their project; and, for Owners and Admins, invites about to end, what somebody left behind, a project without a Lead,
-// an organization GitSpace no longer sees people leave, and bots nobody answers for.
+// their project; and, for Owners and Admins, somebody who asked to join and is not in yet, invites about to end, what
+// somebody left behind, a project without a Lead, an organization GitSpace no longer sees people leave, and bots nobody
+// answers for.
 import { leftCount, leftWords } from '@gitspace/protocol/people-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { accountObject } from '../account-objects.js';
+import { JOIN_TELL_MS } from '../github-joiners.js';
 import { leftBehind } from '../leaving.js';
 import { acrossRelease } from '../release-worker.js';
 import { calledBy, joined, type NeedRow, type NeedsSource } from './reader.js';
@@ -18,9 +20,10 @@ export const peopleNeeds: NeedsSource = {
     const projects = [...(await reader.projects()).values()];
     const enables = projects.filter(({ allowed }) => allowed.includes('automations.enable')).map(({ id }) => id);
     const vault = accountObject(env.CREDENTIALS, userId);
-    const [waiting, left, invites, unseen] = await Promise.all([
+    const [waiting, left, invites, unseen, joins] = await Promise.all([
       acrossRelease(() => accountObject(env.USER_PROJECTS, userId).pausedAutomationsIn(enables)),
       staff ? leftBehind(env, viewer) : [], staff ? vault.teamInvites() : [], staff ? acrossRelease(() => accountObject(env.GITHUB_APP, userId).unseenOrganizations()) : [],
+      staff ? acrossRelease(() => vault.githubJoinRequests()) : { requests: [] },
     ]);
     // What somebody who left the team left is one row: these are of people who left just one project.
     const listed = new Set(left.flatMap(({ automations }) => automations.map(({ automationId }) => automationId)));
@@ -56,6 +59,10 @@ export const peopleNeeds: NeedsSource = {
       id: `bot:${principalId}`, page: 'people', item: principalId, title: `${reader.nameOf(principalId)} is blocked`, action: { label: 'Take it over…', does: 'take-over' },
       text: `${bot?.blocked ? `${bot.blocked.formerSponsor.name}, who answered for it, ${bot.blocked.reason === 'left' ? 'left the team' : 'is no longer an Owner or Admin'}.` : 'Nobody answers for it.'} It can’t work until someone answers for it.`,
     }));
-    return [...paused, ...away, ...late, ...gone, ...leadless, ...blocked];
+    const asking = joins.requests.filter(({ since }) => now - Date.parse(since) >= JOIN_TELL_MS).map(({ requestId, name, login, organization, since }): NeedRow => ({
+      id: `asks:${requestId}`, page: 'people', item: requestId, since, title: `${name} (${login}) waits to join`,
+      text: `With GitHub, from @${organization}. Your browser lets them in by itself; this one still waits.`, action: { label: 'Let them in…', does: 'let-in' },
+    }));
+    return [...paused, ...asking, ...away, ...late, ...gone, ...leadless, ...blocked];
   },
 };

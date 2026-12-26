@@ -224,7 +224,8 @@ once more, checks both signatures against the request, and they are in; their pa
 signs them in. The servers hold no key that could do any of it.
 
 The cost is waiting: nobody gets in while no Owner or Admin has GitSpace open. The page says so. After ten minutes the
-Owners and Admins are told in **New**, and in a Slack direct message where they linked themselves to the team's Slack app.
+Owners and Admins find them in **Needs you**, with what keeps them out, and in a Slack direct message where they linked
+themselves to the team's Slack app.
 
 An account GitSpace knows as somebody on the team is refused: GitHub proves who is new, never who somebody here is.
 Whoever left with their organization and joins again is somebody new here.

@@ -99,6 +99,7 @@ function flowOf(scene: PeopleScene, does: string, item: string): PeopleFlow | nu
     case 'new-link': case 'cancel-invite': { const invite = data.invites.find(({ inviteId }) => inviteId === item); return invite ? { kind: does, invite } : null; }
     case 'keep-people': case 'install-again': { const organization = data.join?.organizations.find(({ organizationId }) => item === `organization-${organizationId}`); return organization ? { kind: does, organization } : null; }
     case 'take-over': { const bot = data.people.find(({ principalId }) => principalId === item); return bot ? { kind: 'take-over', bot } : null; }
+    case 'let-in': { const asked = data.join?.waiting.find(({ requestId }) => requestId === item); return asked ? { kind: 'let-in', asked } : null; }
   }
   if (!does.startsWith('pick-lead:')) return undefined;
   const left = data.left.find(({ principalId }) => item === `left-${principalId}`), project = left?.withoutLead.find(({ projectId }) => does === `pick-lead:${projectId}`);
@@ -111,7 +112,6 @@ function newsText({ kind, name, login, organization, projects }: TeamNews): { te
   // Anybody can call themself anything on GitHub: their login says who came.
   const who = login === null ? name : `${name} (${login})`;
   switch (kind) {
-    case 'waits': return { text: `${who} waits to join, from @${organization}`, more: 'Your browser lets them in while GitSpace is open. If this stays, reload GitSpace' };
     case 'joined': return { text: `${who} joined with GitHub, from @${organization}`, more: joined(projects.map(({ role, project }) => `${role} in ${project}`)) };
     case 'left': return { text: `${who} left @${organization} on GitHub, and is off the team`, more: '' };
     case 'stays': return { text: `${who} left @${organization} on GitHub`, more: 'Still on the team: only an Owner removes an Owner' };

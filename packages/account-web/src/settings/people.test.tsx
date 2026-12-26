@@ -830,6 +830,23 @@ it('says what GitHub did to who is on the team until Got it, and which organizat
   expect(sent('team.join.keepPeople')).toEqual([{ organizationId: 42 }]);
 });
 
+it('lets in from its own row somebody who still waits, signed by this browser, and says why it could not', async () => {
+  window.history.replaceState(null, '', '/settings?page=people&tab=join');
+  const waiting = { requestId: '00000000-0000-4000-8000-00000000a001', login: 'samode', name: 'Sam Ode', organization: 'crumbco', since: stamp };
+  answers('team.join.get', { ...joinWith(organization({ on: true })), waiting: [waiting] });
+  answers('team.join.waiting', { open: true, requests: [{ ...waiting, githubId: 14, passkey: { credentialId: 'sams-new-credential', publicKey: 'A'.repeat(60), algorithm: -7, backupEligible: true, transports: ['internal'] } }] });
+  rpc.answers.set('team.join.admit', () => refused('GitHub did not answer'));
+  await render();
+  await click('Let Sam Ode in…');
+  await click('Let them in');
+  expect(dialog()?.textContent).toContain('GitHub did not answer');
+  answers('team.join.admit', { requestId: waiting.requestId, status: 'in' });
+  await click('Let them in');
+  expect(sent('team.join.admit')).toHaveLength(2);
+  expect(sent('team.join.admit')[1]).toMatchObject({ requestId: waiting.requestId, admission: expect.stringContaining('sams-new-credential') });
+  expect(line()).toContain('Sam Ode is in.');
+});
+
 it('shows who waits to join and who was removed, and lets only an Owner let them join again', async () => {
   window.history.replaceState(null, '', '/settings?page=people&tab=join');
   const kept: KeptOut = { principalId: 'nora', name: 'Nora Bell', login: 'norabell', githubId: null, by: 'Maya Park', at: stamp };

@@ -3,12 +3,13 @@
 // Below them, who waits for an open browser (`JoinAdmissions`), and who was removed and can't join.
 import { Button, InputCopy, Switch } from '@gitspace/ui';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { JoinOrganization, JoinPreview, KeptOut } from '@gitspace/protocol/people-contract';
+import type { JoinOrganization, JoinPreview, JoinState, KeptOut } from '@gitspace/protocol/people-contract';
 import { allowedEntryLabel, procedureStepUp, whyAccount } from '@gitspace/protocol/teams';
+import { signJoinAdmission } from '../passkeys.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
-import { dateText } from './page-parts.js';
+import { dateText, type Answer } from './page-parts.js';
 import type { PeopleFlow } from './people-dialogs.js';
 import { useSceneChange, type PeopleScene } from './people-scene.js';
 import { countPeople, joined, withArticle } from './people-words.js';
@@ -64,12 +65,30 @@ export function JoinTab({ scene, onFlow }: { scene: PeopleScene; onFlow(flow: Pe
     </Section>}
     {organizations.some(({ on }) => on) ? <Section title="Where they join" description="Send them the team’s address. They continue with GitHub there, create a passkey, and are in as soon as an Owner or Admin has GitSpace open."><InputCopy value={window.location.origin} /></Section> : null}
     {join?.waiting.length ? <Section title={`Waiting · ${join.waiting.length}`} description="Your browser lets them in by itself while GitSpace is open, once GitHub answers."><Rows label="Waiting to join">{join.waiting.map((asked, index) =>
-      <Row key={asked.requestId} index={index} title={<OnGitHub name={asked.name} login={asked.login} />} description={`From @${asked.organization}. Asked ${formatRelativeTime(new Date(asked.since))}.`} />)}</Rows></Section> : null}
+      <Row key={asked.requestId} index={index} title={<OnGitHub name={asked.name} login={asked.login} />} description={`From @${asked.organization}. Asked ${formatRelativeTime(new Date(asked.since))}.`}>
+        <Button variant="tertiary" size="compact" aria-label={`Let ${asked.name} in…`} onClick={() => onFlow({ kind: 'let-in', asked })}>Let them in…</Button>
+      </Row>)}</Rows></Section> : null}
     {join?.keptOut.length ? <Section title={`Can’t join with GitHub · ${join.keptOut.length}`} description="People somebody removed. An invite still works."><Rows label="Can’t join with GitHub">{join.keptOut.map((kept, index) =>
       <Row key={`${kept.principalId}|${kept.login}`} index={index} title={<OnGitHub name={kept.name} login={kept.login} />} description={`Removed by ${kept.by} on ${dateText(kept.at)}.${kept.githubId === null ? ' GitSpace is still asking GitHub whose login it is.' : ''}`}>
         <Act reason={whyAccount(scene.viewer.accountRole, 'account.owners')} variant="tertiary" size="compact" aria-label={`Let ${kept.name} join again as ${kept.login}…`} onClick={() => onFlow({ kind: 'let-back', kept })}>Let them join again…</Act>
       </Row>)}</Rows></Section> : null}
   </div>;
+}
+
+/** Somebody who still waits: this browser signs for them now, and the dialog says what keeps them out. */
+export function LetInDialog({ scene, asked: { requestId, name, login, organization, since }, onClose }: { scene: PeopleScene; asked: JoinState['waiting'][number]; onClose(): void }) {
+  const letIn = async (): Promise<Answer<{ status: 'in' | 'refused' }>> => {
+    const waiting = await rpcClient.team.join.waiting({});
+    if (waiting.status === 'error') return waiting;
+    const request = waiting.value.requests.find((entry) => entry.requestId === requestId);
+    if (!request) return { status: 'ok', value: { status: 'in' } };
+    return rpcClient.team.join.admit({ requestId, admission: await signJoinAdmission(request) });
+  };
+  return <ActionDialog id="let-in" title={`Let ${name} in?`} label="Let them in" onClose={onClose}
+    act={() => scene.run(`let-in:${requestId}`, `Let ${name} in`, letIn, ({ status }) => { onClose(); return { text: status === 'in' ? `${name} is in.` : `GitHub says ${name} can’t join now. Their page says why.` }; })}>
+    <p className="text-body text-foreground"><OnGitHub name={name} login={login} /> asked {formatRelativeTime(new Date(since))}, from @{organization}. They join as a Member, with the projects GitHub gives them.</p>
+    <Hint>Your browser does this by itself while GitSpace is open. When it can’t, you see here why.</Hint>
+  </ActionDialog>;
 }
 
 export function LetBackDialog({ scene, kept: { principalId, name, login }, onClose }: { scene: PeopleScene; kept: KeptOut; onClose(): void }) {

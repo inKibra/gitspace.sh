@@ -72,7 +72,7 @@ export interface Joiner { principalId: string; githubId: number; login: string; 
 export type JoinStanding = 'member' | 'removed' | 'free';
 export type NewsProject = z.infer<typeof NEWS_PROJECTS>[number];
 /** What the Owners and Admins are told of a person, and one reader's copy of it. */
-export interface JoinNews { kind: Exclude<TeamNews['kind'], 'waits'>; principalId: string; organization: string; projects: readonly NewsProject[] }
+export interface JoinNews { kind: TeamNews['kind']; principalId: string; organization: string; projects: readonly NewsProject[] }
 export interface JoinNewsCopy extends Omit<TeamNews, 'projects'> { projects: NewsProject[] }
 /** A project role that changed; null: not in the project. */
 export interface RoleChange { projectId: string; from: string | null; to: string | null }
@@ -242,7 +242,7 @@ export class GitHubJoinVault {
       if (standing !== 'free') return refuse(standing === 'member' ? 'JOIN_MEMBER' : 'JOIN_REMOVED', standing === 'member' ? 'You’re on the team already' : 'You were removed from this team');
       const now = Date.now();
       const requestId = crypto.randomUUID();
-      for (const { request_id: old } of this.sql.exec<{ request_id: string }>('DELETE FROM github_join_requests WHERE github_id = ? OR expires_at <= ? RETURNING request_id', input.identity.id, now).toArray()) this.forgetWaiting(old);
+      this.sql.exec('DELETE FROM github_join_requests WHERE github_id = ? OR expires_at <= ?', input.identity.id, now);
       this.sql.exec("INSERT INTO github_join_requests(request_id, github_id, login, name, organization_id, organization_login, passkey_json, asked_at, expires_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')",
         requestId, input.identity.id, input.identity.login, input.identity.name?.trim() || input.identity.login, rule.organizationId, rule.organization, JSON.stringify(passkey), now, now + JOIN_WAIT_MS);
       return { status: 'ok', value: { requestId } };
@@ -290,22 +290,13 @@ export class GitHubJoinVault {
   /** Ends a request with why, for the page of whoever asked. */
   end(requestId: string, answer: Refused): void {
     this.sql.exec("UPDATE github_join_requests SET state = 'refused', refusal_json = ? WHERE request_id = ? AND state = 'waiting'", JSON.stringify(answer), requestId);
-    this.forgetWaiting(requestId);
   }
 
-  /** Nobody waits by `requestId` any more, so nobody is told so. */
-  private forgetWaiting(requestId: string): void {
-    this.sql.exec("DELETE FROM team_news WHERE kind = 'waits' AND subject = ?", requestId);
-  }
-
-  /** Tells the Owners and Admins, once, of everybody who waited `JOIN_TELL_MS`. Answers who that is. */
+  /** Everybody who waited `JOIN_TELL_MS` and was not told of yet, who is with this. */
   tellWaiting(now: number): { name: string; login: string; organization: string }[] {
-    return this.host.storage.transactionSync(() => this.sql.exec<{ request_id: string; name: string; login: string; organization_login: string }>(
-      "UPDATE github_join_requests SET told_at = ? WHERE state = 'waiting' AND told_at IS NULL AND asked_at <= ? AND expires_at > ? RETURNING request_id, name, login, organization_login", now, now - JOIN_TELL_MS, now,
-    ).toArray().map((row) => {
-      this.write('waits', row.request_id, row.organization_login, []);
-      return { name: row.name, login: row.login, organization: row.organization_login };
-    }));
+    return this.sql.exec<{ name: string; login: string; organization_login: string }>(
+      "UPDATE github_join_requests SET told_at = ? WHERE state = 'waiting' AND told_at IS NULL AND asked_at <= ? AND expires_at > ? RETURNING name, login, organization_login", now, now - JOIN_TELL_MS, now,
+    ).toArray().map((row) => ({ name: row.name, login: row.login, organization: row.organization_login }));
   }
 
   /** When somebody will have waited long enough to tell of; Infinity while nobody waits untold. */
@@ -358,7 +349,6 @@ export class GitHubJoinVault {
       this.sql.exec('INSERT INTO github_joiners(principal_id, github_id, login, organization_id, organization_login, joined_at, applied) VALUES (?, ?, ?, ?, ?, ?, 0)', principalId, row.github_id, row.login, rule.organizationId, rule.organization, now);
       this.prove(principalId, { id: row.github_id, login: row.login });
       this.sql.exec("UPDATE github_join_requests SET state = 'in', principal_id = ?, signed_by = ? WHERE request_id = ?", principalId, input.actor.principalId, row.request_id);
-      this.forgetWaiting(row.request_id);
       return { status: 'ok', value: { principalId } };
     });
   }
@@ -403,15 +393,15 @@ export class GitHubJoinVault {
     }
   }
 
-  /** `reader`'s own copies of the news not cleared yet, newest first. The subject of `waits` is a request. */
+  /** `reader`'s own copies of the news not cleared yet, newest first. */
   news(reader: string): JoinNewsCopy[] {
     return this.sql.exec<{ id: number; at: number; kind: string; subject: string; name: string | null; login: string | null; organization: string; projects_json: string }>(`
-      SELECT n.id, n.at, n.kind, n.subject, COALESCE(p.display_name, p.email, r.name) AS name, COALESCE(j.login, r.login) AS login, n.organization, n.projects_json
-      FROM team_news n LEFT JOIN principals p ON p.principal_id = n.subject LEFT JOIN github_joiners j ON j.principal_id = n.subject LEFT JOIN github_join_requests r ON r.request_id = n.subject
+      SELECT n.id, n.at, n.kind, n.subject, COALESCE(p.display_name, p.email) AS name, j.login, n.organization, n.projects_json
+      FROM team_news n LEFT JOIN principals p ON p.principal_id = n.subject LEFT JOIN github_joiners j ON j.principal_id = n.subject
       WHERE n.reader = ? AND n.cleared_at IS NULL ORDER BY n.id DESC LIMIT 50
     `, reader).toArray().map((row) => {
-      const kind = z.enum(['waits', 'joined', 'left', 'stays', 'lost', 'gained']).parse(row.kind);
-      return { id: row.id, at: new Date(row.at).toISOString(), kind, principalId: kind === 'waits' ? '' : row.subject, name: row.name ?? row.subject, login: row.login, organization: row.organization, projects: NEWS_PROJECTS.parse(JSON.parse(row.projects_json)) };
+      const kind = z.enum(['joined', 'left', 'stays', 'lost', 'gained']).parse(row.kind);
+      return { id: row.id, at: new Date(row.at).toISOString(), kind, principalId: row.subject, name: row.name ?? row.subject, login: row.login, organization: row.organization, projects: NEWS_PROJECTS.parse(JSON.parse(row.projects_json)) };
     });
   }
 

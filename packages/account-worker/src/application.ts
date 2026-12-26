@@ -2973,9 +2973,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.joinsChanged();
   }
   private joinsChanged(): void {
-    this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('joins'), version: Date.now() }]));
+    const version = Date.now();
+    this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('joins'), version }, { ...accountLiveKey('needs-you'), version }]));
   }
-  /** Tells the Owners and Admins of whoever waits long for one of their browsers: in the news, and in the Slack direct
+  /** Tells the Owners and Admins of whoever waits long for one of their browsers: in Needs you, and in the Slack direct
    * messages of those who linked themselves there, since GitSpace may not be open anywhere. */
   private tellJoinsWaiting(): void {
     const waiting = this.githubJoin.tellWaiting(Date.now());
