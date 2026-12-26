@@ -82,12 +82,13 @@ describe('a team of the release before the four providers', () => {
     });
   });
 
-  it('goes back to that release as it was: the same settings, and people’s own accounts go on paying', async () => {
+  it('goes back to that release as it was: the same settings, and nobody’s own accounts paying where none did', async () => {
     await runInDurableObject(vault(), async (_instance, state) => {
       const { sql } = state.storage;
       await reopened(state);
       const read = (id: string) => JSON.parse(sql.exec<{ profile_json: string }>('SELECT profile_json FROM inference_profiles WHERE profile_id = ?', id).one().profile_json);
-      expect(read('shop')).toMatchObject({ revision: 3, settings: { modelRoles: { default: 'openai/gpt-5' }, enabledModels: ['openai/gpt-5*'], providers: { personal: ['openai:api_key', 'openai:subscription'] } } });
+      expect(read('shop')).toMatchObject({ revision: 3, settings: { modelRoles: { default: 'openai/gpt-5' }, enabledModels: ['openai/gpt-5*'] } });
+      expect(read('shop').settings.providers).toBeUndefined();
       expect(read('default')).toMatchObject({ revision: 7, settings: { modelRoles: { default: 'anthropic/claude-opus-5-5:high', fast: 'anthropic/claude-haiku-4-5', writer: 'anthropic/claude-sonnet-5' }, enabledModels: [], search: 'cloudflare/exa' } });
     });
   });

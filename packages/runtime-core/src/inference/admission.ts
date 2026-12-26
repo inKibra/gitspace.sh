@@ -1,11 +1,12 @@
 import { createProvider, isModelType, type Api, type AnyModel, type Model, type Models, type Provider, type ProviderStreams } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
-import { BUILT_IN_MODEL_ROLES, applyInferenceSettings, contextLimitsSchema, inferenceSettingsSchema, parseModelRoleSelector, type ModelRoleSelector, type InferenceProfile } from '@gitspace/protocol/inference';
+import { BUILT_IN_MODEL_ROLES, applyInferenceSettings, contextLimitsSchema, inferenceSettingsSchema, serviceSelectorsOf, type InferenceProfile } from '@gitspace/protocol/inference';
 import { patternAllows } from '@gitspace/protocol/inference-profiles';
 import { z } from 'zod';
 import { applyProviderCatalog } from './catalog.js';
 import type { ModelSelectionIntent } from '@gitspace/protocol-runtime/session-controls';
-import { storedModelProviders } from '@gitspace/protocol-runtime/model-providers';
+import { companyProvider, storedModelProviders } from '@gitspace/protocol-runtime/model-providers';
+import { namedModels, sameModel, type ReadyModel, type RunnableModel } from './named-models.js';
 
 const credentialHeaders = /^(?:authorization|proxy-authorization|x-api-key|api-key|x-goog-api-key|x-amz-security-token|cookie|host|chatgpt-account-id)$/iu;
 const literal = z.string().refine(value => !value.startsWith('!') && !/^[A-Z][A-Z0-9_]+$/u.test(value), 'Commands and environment references are not profile configuration');
@@ -158,65 +159,32 @@ export function describeCloudProviders(settings: InferenceProfile['settings'] = 
   }));
 }
 
-export type ResolvedProfileModel = { model: Model<Api>; thinking: ModelRoleSelector['thinking'] };
-
-/** Model patterns and `pi/role` aliases of one profile, resolved against the admitted registry only. */
-function profileSelectors(settings: InferenceProfile['settings'], models: Models) {
-  const effective = applyInferenceSettings({}, inferenceSettingsSchema.parse(settings));
-  const selection = z.object({
-    modelRoles: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
-    enabledModels: z.array(z.string()).optional(),
-    visionFallback: z.string().optional(),
-  }).parse(effective);
-  const candidates = models.getModels().filter(model => selection.enabledModels?.some(pattern => patternAllows(pattern, model.provider, model.id)) ?? true);
-  const visited = new Set<string>();
-  /** The first model of a role's list that `accept` takes. */
-  const resolve = (value: string | string[], accept: ReadyModel = () => true): ResolvedProfileModel | undefined => {
-    for (const valueSelector of typeof value === 'string' ? [value] : value) {
-      const { selector: pattern, thinking } = parseModelRoleSelector(valueSelector);
-      const alias = pattern.startsWith('pi/') ? pattern.slice(3) : pattern.startsWith('@') ? pattern.slice(1) : undefined;
-      if (alias !== undefined) {
-        // Two roles that fall back to each other name nothing more between them.
-        if (visited.has(alias)) continue;
-        visited.add(alias);
-        const configured = selection.modelRoles?.[alias];
-        const found = configured ? resolve(configured, accept) : undefined;
-        visited.delete(alias);
-        if (found) return thinking === null ? found : { ...found, thinking };
-      } else {
-        const found = candidates.find(model => patternAllows(pattern, model.provider, model.id) && accept(model));
-        if (found) return { model: found, thinking };
-      }
-    }
-    return undefined;
-  };
-  return { selection, candidates, resolve };
+/** Models that may say which of them an account serves now, and that go on from one provider of a model to its next. */
+export type RunModels = Models & { ready?: () => Promise<ReadyModel>; among?: (at: readonly AnyModel[]) => Models };
+/** `models` where a request for `at`'s model uses the accounts of each provider in `at`. */
+export function runningAt(models: RunModels, at: readonly AnyModel[]): Models {
+  return models.among?.(at) ?? models;
 }
 
-/** Whether an account can serve a model now: none is out or refused (`ProfileModels.ready`). */
-export type ReadyModel = (model: Model<Api>) => boolean;
-/** Models that may say which of them an account serves now. */
-type Readiness = Models & { ready?: () => Promise<ReadyModel> };
-
-/** Resolve profile roles and model patterns against the admitted registry only. A role takes the first of its models
- * that is `ready`; when none is, the first, whose request says what is wrong. */
-export function resolveProfileModel(settings: InferenceProfile['settings'], models: Models, role = 'default', ready?: ReadyModel): ResolvedProfileModel {
-  const { selection, candidates, resolve } = profileSelectors(settings, models);
-  const configured = selection.modelRoles?.[role] ?? selection.modelRoles?.default;
-  const selected = configured ? (ready && resolve(configured, ready)) ?? resolve(configured) : candidates[0] ? { model: candidates[0], thinking: null } : undefined;
+/** Resolve profile roles and model patterns against the admitted registry only (`namedModels`). */
+export function resolveProfileModel(settings: InferenceProfile['settings'], models: Pick<Models, 'getModels'>, role = 'default', ready?: ReadyModel): RunnableModel {
+  const { roles, allowed, first } = namedModels(settings, models.getModels());
+  const configured = roles[role] ?? roles.default, any = allowed[0];
+  const selected = configured ? first(configured, ready) : any && first(allowed.filter(model => sameModel(model, any)).map(model => `${model.provider}/${model.id}`), ready);
   if (!selected) throw new Error(`Inference profile has no admitted model for role ${role}`);
   return selected;
 }
 
+const limitsOf = (settings: InferenceProfile['settings']): Readonly<Record<string, number>> =>
+  z.object({ contextLimits: contextLimitsSchema.optional() }).parse(applyInferenceSettings({}, inferenceSettingsSchema.parse(settings))).contextLimits ?? {};
 /**
- * The window each chat model of a profile is used with: its own, lowered to the lowest context limit set on a role that
- * resolves to it (an unset role resolves through Default, as admission does). Every conversation on a model shares its
- * window, so two roles on one model share the lower limit.
+ * The window each chat model of a profile is used with: its own, lowered to the lowest context limit set on a role whose
+ * own model it is (an unset role resolves through Default, as admission does). Every conversation on a model shares its
+ * window, at whichever of its company's providers it runs, so two roles on one model share the lower limit.
  */
 export function contextWindowLimits(settings: InferenceProfile['settings'], models: Models): (model: Model<Api>) => number {
-  const effective = z.object({ contextLimits: contextLimitsSchema.optional() }).parse(applyInferenceSettings({}, inferenceSettingsSchema.parse(settings)));
-  const byModel = new Map<string, number>();
-  for (const [role, limit] of Object.entries(effective.contextLimits ?? {})) {
+  const byModel = new Map<string, number>(), key = (model: Model<Api>) => `${companyProvider(model.provider)}/${model.id}`;
+  for (const [role, limit] of Object.entries(limitsOf(settings))) {
     let model: Model<Api>;
     try { model = resolveProfileModel(settings, models, role).model; }
     catch (error) {
@@ -224,50 +192,51 @@ export function contextWindowLimits(settings: InferenceProfile['settings'], mode
       if (error instanceof Error && error.message === `Inference profile has no admitted model for role ${role}`) continue;
       throw error;
     }
-    const key = `${model.provider}/${model.id}`;
-    byModel.set(key, Math.min(byModel.get(key) ?? limit, limit));
+    byModel.set(key(model), Math.min(byModel.get(key(model)) ?? limit, limit));
   }
-  return model => Math.min(model.contextWindow, byModel.get(`${model.provider}/${model.id}`) ?? model.contextWindow);
+  return model => Math.min(model.contextWindow, byModel.get(key(model)) ?? model.contextWindow);
+}
+/** `selected` as a conversation in `role` uses it: under the role's own limit, whichever model of its list it ended up on. */
+export function withinRoleLimit<T extends RunnableModel & { role?: string }>(settings: InferenceProfile['settings'], selected: T): T {
+  const limit = selected.role === undefined ? undefined : limitsOf(settings)[selected.role];
+  if (limit === undefined) return selected;
+  const under = (model: Model<Api>): Model<Api> => model.contextWindow <= limit ? model : { ...model, contextWindow: limit };
+  return { ...selected, model: under(selected.model), at: selected.at.map(under) };
 }
 
 /** The profile's Vision fallback, used only to describe images for a model that cannot read them; never a role. */
-export async function resolveVisionFallback(settings: InferenceProfile['settings'], models: Models): Promise<ResolvedProfileModel | null> {
-  const available = await models.getAvailable();
-  const { selection, resolve } = profileSelectors(settings, { ...models, getModels: provider => available.filter(model => provider === undefined || model.provider === provider) });
-  if (!selection.visionFallback) return null;
-  const resolved = resolve(selection.visionFallback);
-  if (!resolved) throw new Error(`Vision fallback ${selection.visionFallback} is not available in this inference profile`);
+export async function resolveVisionFallback(settings: InferenceProfile['settings'], models: RunModels): Promise<RunnableModel | null> {
+  const named = serviceSelectorsOf(applyInferenceSettings({}, inferenceSettingsSchema.parse(settings)).visionFallback);
+  if (!named.length) return null;
+  const resolved = namedModels(settings, await models.getAvailable()).first(named, await models.ready?.());
+  if (!resolved) throw new Error(`Vision fallback ${named[0]} is not available in this inference profile`);
   if (!resolved.model.input.includes('image')) throw new Error(`Vision fallback ${resolved.model.provider}/${resolved.model.id} cannot read images`);
   return resolved;
 }
 
 /** Availability is resolved before defaults so unauthenticated providers never win. */
-export async function resolveAvailableProfileModel(settings: InferenceProfile['settings'], models: Readiness, role = 'default'): Promise<ResolvedProfileModel> {
+export async function resolveAvailableProfileModel(settings: InferenceProfile['settings'], models: RunModels, role = 'default'): Promise<RunnableModel> {
   const available = await models.getAvailable();
-  const snapshot: Models = {
-    ...models,
-    getModels: providerId => providerId === undefined ? available : available.filter(model => model.provider === providerId),
-  };
-  return resolveProfileModel(settings, snapshot, role, await models.ready?.());
+  return resolveProfileModel(settings, { getModels: () => available }, role, await models.ready?.());
 }
 
 /** Selection is intent; only an admission turns it into an immutable model identity. A role chain takes its first
  * role the profile sets (an unset chain ends at Default); a set role whose model is unavailable fails, never substitutes. */
 /** `role` is the role the model came from (none for an explicit model). */
-export async function resolveModelSelection(settings: InferenceProfile['settings'], models: Readiness, selection: ModelSelectionIntent): Promise<ResolvedProfileModel & { role?: string }> {
-  const available = await models.getAvailable();
+export async function resolveModelSelection(settings: InferenceProfile['settings'], models: RunModels, selection: ModelSelectionIntent): Promise<RunnableModel & { role?: string }> {
+  const available = await models.getAvailable(), ready = await models.ready?.();
   if (selection.kind === 'explicit') {
-    const model = storedModelProviders(selection).map(provider => available.find(model => model.provider === provider && model.id === selection.modelId)).find(found => found !== undefined);
+    const at = storedModelProviders(selection).flatMap(provider => available.find(model => model.provider === provider && model.id === selection.modelId) ?? []);
+    const model = at.find(row => ready?.(row) ?? true) ?? at[0];
     if (!model) throw new Error(`Model ${selection.connection ?? selection.provider}/${selection.modelId} is not available in this inference profile; choose another model.`);
-    return { model, thinking: null };
+    return { model, at, thinking: null };
   }
   const configured = profileModelRoles(settings);
   const chain = selection.kind === 'role' ? [selection.role, ...(selection.fallback ?? [])] : ['default'];
   const unknown = chain.find(role => !configured.includes(role) && !BUILT_IN_MODEL_ROLES.some(builtIn => builtIn === role));
   if (unknown) throw new Error(`Inference role ${unknown} is not defined in this profile; its roles are ${[...new Set([...BUILT_IN_MODEL_ROLES, ...configured])].join(', ')}`);
-  const snapshot: Models = { ...models, getModels: provider => available.filter(model => provider === undefined || model.provider === provider) };
   const role = chain.find(candidate => configured.includes(candidate)) ?? 'default';
-  return { ...resolveProfileModel(settings, snapshot, role, await models.ready?.()), role };
+  return { ...resolveProfileModel(settings, { getModels: () => available }, role, ready), role };
 }
 
 export function profileModelRoles(settings: InferenceProfile['settings']): string[] {

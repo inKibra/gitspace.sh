@@ -3,7 +3,7 @@
 // OpenAI's API, and an empty list of enabled models allows every model.
 import { z } from 'zod';
 import { companyProvider, connectionProvider, isSubscriptionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
-import { MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, extractInferenceSettings, inferenceSettingsSchema, isRecord, parseModelRoleSelector, type InferenceProfile } from './inference.js';
+import { MODEL_ROLE_LABELS, SERVICE_OFF, applyInferenceSettings, extractInferenceSettings, inferenceSettingsSchema, isRecord, parseModelRoleSelector, standIn, type InferenceProfile } from './inference.js';
 import type { RuntimeSettingValue } from './user-settings.js';
 
 type Settings = InferenceProfile['settings'];
@@ -12,7 +12,9 @@ type Settings = InferenceProfile['settings'];
 export const ROLE_NOTE_MAX = 400;
 export const roleIdSchema = z.string().min(1).max(40).regex(/^[a-z][a-z0-9-]*$/u, 'A role is lower-case letters, digits and dashes, starting with a letter');
 /** What a profile holds. `settings.enabledModels` is always there: the models allowed, as `<provider>/<model>` patterns,
- * and none when it is empty. `roleNotes`: when agents use a role, by role; a role without one keeps GitSpace's own.
+ * and none when it is empty. `settings.providers.personal`: the kinds of people's own accounts that pay before the team's
+ * (`<company>:subscription`, `<company>:api_key`), as a release before the four providers kept them; without it, any of an
+ * allowed provider does. `roleNotes`: when agents use a role, by role; a role without one keeps GitSpace's own.
  * `ownModels`: whether people may choose their own model for a role, from the allowed ones. */
 export const profileFormSchema = z.strictObject({
   settings: inferenceSettingsSchema.refine(settings => z.array(z.string()).safeParse(settings.enabledModels).success, 'A profile says which models it allows'),
@@ -55,7 +57,8 @@ export const teamInferenceSchema = z.object({
   defaultProfileId: idSchema,
   profiles: z.array(z.object({ id: idSchema, name: nameSchema, revision: revisionSchema, updatedAt: z.string(), ...profileFormSchema.shape })),
   assignments: z.array(z.object({ projectId: idSchema, profileId: idSchema, revision: revisionSchema, followsDefault: z.boolean() })),
-  assistant: z.object({ profileId: idSchema.nullable(), model: z.string().nullable() }),
+  /** `then`: where the assistant's own model goes on once `model`'s provider has run out. */
+  assistant: z.object({ profileId: idSchema.nullable(), model: z.string().nullable(), then: z.array(z.string()).readonly().default([]) }),
 });
 export type TeamInference = z.infer<typeof teamInferenceSchema>;
 export type TeamProfile = TeamInference['profiles'][number];
@@ -69,7 +72,7 @@ export const roleChangeInputSchema = z.strictObject({ profileId: idSchema, expec
 /** `automations`: how many started with the role and changed with it; `missed`: the projects whose automations could not
  * be reached, so they still name it. */
 export const roleChangeSchema = z.object({ team: teamInferenceSchema, automations: z.number().int().nonnegative(), missed: z.array(idSchema) });
-export const assistantInferenceInputSchema = z.strictObject({ profileId: idSchema.nullable(), model: modelNameSchema.nullable() });
+export const assistantInferenceInputSchema = z.strictObject({ profileId: idSchema.nullable(), model: modelNameSchema.nullable(), then: z.array(z.string().max(400)).max(8).optional() });
 /** Every provider a profile may allow, with its chat models. `company` is its name in the `providers.*` procedures,
  * and `connect` what connects it there. */
 export const modelProvidersSchema = z.object({ providers: z.array(z.object({
@@ -117,8 +120,9 @@ export function rootSettings(settings: Settings): Settings {
   return extractInferenceSettings(applyInferenceSettings({}, settings));
 }
 
-/** `selector`'s provider as named, and the rest; null for a role alias or a model named without its provider. */
-function named(selector: string): { provider: string; rest: string } | null {
+/** `listed`'s provider as named, and the rest; null for a role alias or a model named without its provider. */
+function named(listed: string): { provider: string; rest: string } | null {
+  const selector = parseModelRoleSelector(listed).standIn ? listed.slice(standIn('').length) : listed;
   const slash = selector.indexOf('/');
   return slash <= 0 || selector.startsWith('pi/') || selector.startsWith('@') ? null : { provider: selector.slice(0, slash), rest: selector.slice(slash) };
 }
@@ -130,7 +134,7 @@ const formerName = (selector: string): string => {
 /** The ids a provider's models have, to find what a former release's pattern reached there by a gateway's id. */
 export type ModelIds = (provider: string) => readonly string[];
 /** `connected`: the providers a profile has accounts of, by this release's names. */
-type Upgrade = { providers(company: string): readonly string[]; selectors(value: RuntimeSettingValue | undefined): string[]; patterns(pattern: string): string[] };
+type Upgrade = { providers(company: string): readonly string[]; exact(selector: string): string[]; selectors(value: RuntimeSettingValue | undefined): string[]; image(selector: string): string[]; patterns(pattern: string): string[] };
 function upgrade(connected: readonly string[], ids: ModelIds): Upgrade {
   const providers = (company: string) => {
     const all = providersNamed(company), held = all.filter(provider => connected.includes(provider));
@@ -141,12 +145,19 @@ function upgrade(connected: readonly string[], ids: ModelIds): Upgrade {
     const { selector } = parseModelRoleSelector(pattern), expression = glob(selector);
     return connected.filter(gateway => gateway !== provider && ids(gateway).some(id => expression.test(id))).map(gateway => `${gateway}/${pattern}`);
   };
+  const exact = (selector: string) => { const parts = named(selector); return parts ? providers(parts.provider).map(provider => `${provider}${parts.rest}`) : [selector]; };
   return {
-    providers,
-    selectors: value => unique(strings(value).flatMap(selector => {
-      const parts = named(selector);
-      return parts ? [...providers(parts.provider).map(provider => `${provider}${parts.rest}`), ...atGateways(selector, parts.provider)] : [selector];
+    providers, exact,
+    // What came after the first, and a gateway's model of the same name, ran only while nothing before it was connected.
+    selectors: value => unique(strings(value).flatMap((selector, index) => {
+      const parts = named(selector), own = exact(selector);
+      return [...index === 0 ? own : own.map(standIn), ...(parts ? atGateways(selector, parts.provider) : []).map(standIn)];
     })),
+    // The ids `ids` knows are chat models', so a gateway's image model is named at whichever gateway has it.
+    image: selector => {
+      const parts = named(selector);
+      return [...exact(selector), ...(parts && parts.provider !== 'cloudflare' && connected.some(gateway => gateway !== parts.provider && ids(gateway).some(id => id.includes('/'))) ? [standIn(`*/${selector}`)] : [])];
+    },
     /** A pattern keeps what it allowed: one that reached a company's models by the company's name reaches them by the
      * name of each provider it now is; one that names models only reaches them as before. */
     patterns(pattern) {
@@ -163,53 +174,55 @@ function upgrade(connected: readonly string[], ids: ModelIds): Upgrade {
   };
 }
 const oneOrMore = (values: readonly string[]): RuntimeSettingValue => values.length === 1 ? values[0] ?? '' : [...values];
-/** The settings that name one model. A service holds one selector, so it takes the first provider the name may mean. */
+/** The settings that name one model. */
 const NAMING_ONE = ['visionFallback', 'search', 'images', 'decisions'];
+/** The kinds of people's own accounts that pay in a profile; null when any of an allowed provider does. */
+export function personalKinds(settings: Settings): readonly string[] | null {
+  const { providers } = rootSettings(settings), kinds = isRecord(providers) ? providers.personal : undefined;
+  return Array.isArray(kinds) ? strings(kinds) : null;
+}
 
 /**
  * A profile stored by a former release, as this one holds it. A model at `anthropic` or `openai` becomes one at each
  * provider that name could mean and the profile is connected to (`connected`), the subscription first, as its requests
  * were sent; at both when it is connected to neither. An empty list of models allowed every model of every connected
- * provider, so that is written out: each connected provider whole, and each provider the profile names or defines.
+ * provider, so that is written out: each connected provider whole, and each provider the profile names or defines. The
+ * kinds of people's own accounts that paid stay the only ones that do, and none where none did.
  */
 export function upgradedSettings(former: Settings, connected: readonly string[], ids: ModelIds = () => []): Settings {
   const settings = rootSettings(former);
-  const { providers, selectors, patterns } = upgrade(connected, ids);
+  const { providers, exact, selectors, image, patterns } = upgrade(connected, ids);
   const next: Settings = { ...settings };
   const roles = isRecord(settings.modelRoles) ? settings.modelRoles : {};
   if (settings.modelRoles !== undefined) next.modelRoles = Object.fromEntries(Object.entries(roles).map(([role, value]) => [role, oneOrMore(selectors(value))]));
-  for (const path of NAMING_ONE) if (typeof settings[path] === 'string') next[path] = selectors(settings[path])[0] ?? settings[path];
-  const provider = isRecord(settings.providers) ? settings.providers : undefined;
-  const models = isRecord(provider?.models) ? provider.models : {};
-  if (provider) {
-    const { personal: _personal, ...others } = provider;
-    next.providers = { ...others, ...(provider.models === undefined ? {} : { models: Object.fromEntries(Object.entries(models).flatMap(([id, config]) => providers(id).map(name => [name, config]))) }) };
-    if (!Object.keys(next.providers).length) delete next.providers;
-  }
+  for (const path of NAMING_ONE) { const value = settings[path]; if (typeof value === 'string' && value !== '') next[path] = oneOrMore(path === 'visionFallback' ? selectors(value) : path === 'images' ? image(value) : exact(value)); }
+  const provider = isRecord(settings.providers) ? settings.providers : {};
+  const models = isRecord(provider.models) ? provider.models : {};
+  next.providers = { ...provider, ...(provider.models === undefined ? {} : { models: Object.fromEntries(Object.entries(models).flatMap(([id, config]) => providers(id).map(name => [name, config]))) }), personal: [...personalKinds(settings) ?? []] };
   const listed = strings(settings.enabledModels);
   const names = [...Object.values(isRecord(next.modelRoles) ? next.modelRoles : {}), ...NAMING_ONE.map(path => next[path])]
-    .flatMap(strings).filter(value => value !== SERVICE_OFF).flatMap(value => named(value)?.provider ?? []).filter(name => name !== 'cloudflare');
+    .flatMap(strings).filter(value => value !== SERVICE_OFF).flatMap(value => named(value)?.provider ?? []).filter(name => name !== 'cloudflare' && name !== '*');
   next.enabledModels = listed.length ? unique(listed.flatMap(patterns))
     : unique([...connected, ...names, ...Object.keys(models).flatMap(id => providers(id))]).map(name => `${name}/*`);
   return next;
 }
 
-/** Whether a profile was never set up: nothing allowed, and nothing else said. */
-const untouched = (settings: Settings): boolean => Object.keys(settings).every(path => path === 'enabledModels') && !strings(settings.enabledModels).length;
+/** Whether a profile was never set up: nothing allowed, and nothing else said but whose accounts pay. */
+const untouched = (settings: Settings): boolean => Object.entries(settings).every(([path, value]) => path === 'enabledModels' || path === 'providers' && isRecord(value) && Object.keys(value).every(key => key === 'personal')) && !strings(settings.enabledModels).length;
 
 /**
  * A profile's settings as the releases before this one read them. They lose what those cannot say: which of a
  * company's two providers a role names and the list allows, and what a role falls back to, since their pages show one
  * model a role. `last`, the settings and what was written of them before, keeps the former form of whatever did not
- * change. Anybody's own account of an allowed provider pays there as it does here (`providers.personal`); `known`
- * lists every provider, for a pattern that names models only.
+ * change. People's own accounts pay there as they do here: the kinds `personalKinds` says, else every one of an allowed
+ * provider; `known` lists every provider, for a pattern that names models only.
  */
 export function formerSettings(form: Settings, known: () => readonly string[], last?: { form: Settings; former: Settings }): Settings {
   const settings = rootSettings(form), was = rootSettings(last?.form ?? {}), wrote = rootSettings(last?.former ?? {});
   const next: Settings = {};
   for (const [path, value] of Object.entries(settings)) {
     const kept = same(was[path], value) ? wrote[path] : undefined;
-    next[path] = kept ?? (NAMING_ONE.includes(path) && typeof value === 'string' ? formerName(value) : value);
+    next[path] = kept ?? (NAMING_ONE.includes(path) ? formerName(strings(value)[0] ?? '') : value);
   }
   if (isRecord(settings.modelRoles)) {
     const wasRoles = isRecord(was.modelRoles) ? was.modelRoles : {}, wroteRoles = isRecord(wrote.modelRoles) ? wrote.modelRoles : {};
@@ -228,9 +241,10 @@ export function formerSettings(form: Settings, known: () => readonly string[], l
     const names = slash > 0 ? glob(pattern.slice(0, slash)) : /./u;
     return known().filter(id => names.test(id));
   }));
-  const personal = unique(reached.flatMap(id => isSubscriptionProvider(id) ? [`${companyProvider(id)}:subscription`]
+  const kinds = personalKinds(settings), wroteKinds = personalKinds(wrote);
+  const personal = kinds ?? unique(reached.flatMap(id => isSubscriptionProvider(id) ? [`${companyProvider(id)}:subscription`]
     : connectionProvider(id, 'oauth') !== id ? [`${id}:api_key`] : [`${id}:subscription`, `${id}:api_key`])).sort();
-  const providers = { ...others, ...(Object.keys(models).length ? { models } : {}), ...(personal.length ? { personal } : {}) };
+  const providers = { ...others, ...(Object.keys(models).length ? { models } : {}), ...(personal.length || kinds && wroteKinds ? { personal: [...personal] } : {}) };
   if (Object.keys(providers).length) next.providers = providers; else delete next.providers;
   return next;
 }
@@ -253,9 +267,10 @@ export function withFormerEdits(form: Settings, shown: Settings, edited: Setting
   next.enabledModels = same(before.enabledModels, after.enabledModels) ? list
     : listed.length ? unique(listed.flatMap(pattern => shownList.includes(pattern) ? list.filter(kept => formerName(kept) === pattern) : patterns(pattern))).filter(pattern => pattern !== ALLOWS_NOTHING)
     : strings(taken.enabledModels);
-  // `providers.personal` is only ever written for a former release, so it says nothing here.
   const without = (value: RuntimeSettingValue | undefined): RuntimeSettingValue => { if (!isRecord(value)) return {}; const { personal: _personal, ...others } = value; return others; };
   const providers = same(without(before.providers), without(after.providers)) ? current.providers : taken.providers;
-  if (isRecord(providers) && Object.keys(providers).length) next.providers = providers; else delete next.providers;
+  const kinds = same([...personalKinds(before) ?? []], [...personalKinds(after) ?? []]) ? personalKinds(current) : personalKinds(after) ?? [];
+  const rest = without(providers), all = { ...(isRecord(rest) ? rest : {}), ...(kinds ? { personal: [...kinds] } : {}) };
+  if (Object.keys(all).length) next.providers = all; else delete next.providers;
   return next;
 }

@@ -25,15 +25,20 @@ export const MIN_CONTEXT_LIMIT = 32_000;
 /** Per-role context limits: the window a role's model is used with; compaction keeps conversations below it. */
 export const contextLimitsSchema = z.record(z.string(), z.number().int().min(MIN_CONTEXT_LIMIT));
 export const modelRoleThinkingSchema = RuntimeSubagentRecordSchema.shape.thinking;
-export type ModelRoleSelector = { selector: string; thinking: z.infer<typeof modelRoleThinkingSchema> };
+/** `standIn`: the selector counts only while nothing before it in its list has an account that is on. One without it is
+ * also used while what comes before has run out. Releases before the four providers knew only the first kind. */
+export type ModelRoleSelector = { selector: string; thinking: z.infer<typeof modelRoleThinkingSchema>; standIn: boolean };
+const STAND_IN = 'stand-in:';
+export const standIn = (selector: string): string => selector.startsWith(STAND_IN) ? selector : `${STAND_IN}${selector}`;
 /** Only a recognized terminal effort is syntax; provider model IDs may contain literal colons. */
-export function parseModelRoleSelector(value: string): ModelRoleSelector {
+export function parseModelRoleSelector(listed: string): ModelRoleSelector {
+  const isStandIn = listed.startsWith(STAND_IN), value = isStandIn ? listed.slice(STAND_IN.length) : listed;
   const separator = value.lastIndexOf(':');
   if (separator > value.indexOf('/')) {
     const thinking = modelRoleThinkingSchema.safeParse(value.slice(separator + 1));
-    if (thinking.success) return { selector: value.slice(0, separator), thinking: thinking.data };
+    if (thinking.success) return { selector: value.slice(0, separator), thinking: thinking.data, standIn: isStandIn };
   }
-  return { selector: value, thinking: null };
+  return { selector: value, thinking: null, standIn: isStandIn };
 }
 const unsafeSegments = new Set(['__proto__', 'prototype', 'constructor']);
 const credentialFields: Record<string, true> = {
@@ -243,7 +248,13 @@ export function defaultServiceSelector(service: AiService, ai: AiServices | null
   if (first === undefined) return SERVICE_OFF;
   return service === 'speech' ? `cloudflare/${first.model}:${speechVoices('cloudflare', first.model)[0]!.id}` : `cloudflare/${first.model}`;
 }
-const serviceSelectors: Readonly<Record<string, z.ZodType<string>>> = { search: searchSelectorSchema, dictation: dictationSelectorSchema, images: imagesSelectorSchema, speech: speechSelectorSchema, decisions: decisionsSelectorSchema };
+/** A service's selector, or one for each provider its model may be at, in the order to use them (`serviceSelectorsOf`). */
+const oneOrMore = (selector: z.ZodType<string>) => z.union([selector, z.array(selector).min(1)]);
+const serviceSelectors: Readonly<Record<string, z.ZodType<string | string[]>>> = { search: oneOrMore(searchSelectorSchema), dictation: dictationSelectorSchema, images: oneOrMore(imagesSelectorSchema), speech: speechSelectorSchema, decisions: oneOrMore(decisionsSelectorSchema) };
+/** What a profile sets for a service or for reading images, as its selectors in the order to use them; none when unset. */
+export function serviceSelectorsOf(value: unknown): readonly string[] {
+  return (typeof value === 'string' ? [value] : z.array(z.string()).catch([]).parse(value)).filter(Boolean);
+}
 /** One ownership map shared by migration, editors and isolated runtime composition. */
 export function inferenceSettingSection(path: string): InferenceSettingSection | null {
   const dot = path.indexOf('.');

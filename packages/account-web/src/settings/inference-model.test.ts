@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { allowsModel, type ProfileForm } from '@gitspace/protocol/inference-profiles';
 import { PROVIDERS, account, profile, providerViews, team } from './inference-fixture.js';
 import {
-  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, listedProvider, listedProviders, lostTo, outWhy, roleIdOf, roleOf, runsOn, stopsIn, ticked, tries, triesFor, undoing,
-  withModels, withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type RoleAutomation,
+  accountState, accountsIn, afterLosing, all, allowing, catalogOf, connectedBy, connectionFault, credentialName, held, limitChoices, listedProvider, listedProviders, lostTo, outWhy, ownPays, paysText, roleIdOf, roleOf, runsOn, stopsIn, ticked, tries, triesFor, undoing,
+  withModels, withOwnFirst, withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type RoleAutomation,
 } from '@gitspace/protocol/inference-model';
 
 const catalog = catalogOf(PROVIDERS);
@@ -11,6 +11,22 @@ const formOf = (enabledModels: string[], modelRoles: Record<string, string | str
 const read = (form: ProfileForm) => held('Default', form, catalog);
 /** Everything a list allows, as provider/model. */
 const allowed = (patterns: readonly string[]) => PROVIDERS.flatMap(({ id, models }) => models.filter((model) => allowsModel({ enabledModels: [...patterns] }, id, model.id)).map((model) => `${id}/${model.id}`));
+
+describe('people’s own connections', () => {
+  const kept = (personal: string[]) => formOf(['*'], { default: 'claude-subscription/claude-opus-5-5' }, { providers: { personal } });
+  it('pay first in a new profile, and in one from before only as it let them, until somebody chooses', () => {
+    const says = (form: ProfileForm) => { const profile = read(form); return [ownPays(profile, 'claude-subscription'), ownPays(profile, 'anthropic'), paysText(profile)]; };
+    expect(says(formOf(['*']))).toEqual([true, true, 'A person’s own connection is used first for their work, then the team’s. Automations use only the team’s.']);
+    expect(says(kept([]))).toEqual([false, false, 'Only the team’s connections are used here, not people’s own.']);
+    expect(says(kept(['anthropic:api_key']))).toEqual([false, true, 'A person’s own Anthropic API key is used first for their work, then the team’s. Nothing else of their own is used here. Automations use only the team’s.']);
+    expect(withOwnFirst(true)(kept(['anthropic:api_key'])).settings.providers).toBeUndefined();
+    expect(withOwnFirst(false)(formOf(['*'])).settings.providers).toEqual({ personal: [] });
+  });
+  it('are no way out where they pay nothing: what the team lacks stops its agents', () => {
+    expect(connectionFault(read(kept([])), [], 'claude-subscription', [])).toEqual({ badge: 'Not connected', stuck: 'Agents can’t run.' });
+    expect(connectionFault(read(kept(['anthropic:subscription'])), [], 'claude-subscription', [])).toBeNull();
+  });
+});
 
 describe('ticking models', () => {
   it('changes only its own provider, whatever the list was written with', () => {
@@ -53,13 +69,21 @@ describe('a role', () => {
   const start = formOf(['*'], { default: 'openai/gpt-6', deep: ['claude-subscription/claude-opus-5-5:high', 'anthropic/claude-opus-5-5:high', 'openai/gpt-6:high'] }, settings);
 
   it('shows the first two of what it tries, and how many are behind them', () => {
-    expect(roleOf(read(start), 'deep')).toEqual({ model: 'claude-subscription/claude-opus-5-5', thinking: 'high', back: 'anthropic/claude-opus-5-5', more: 1, limit: 100_000 });
+    expect(roleOf(read(start), 'deep')).toEqual({ model: 'claude-subscription/claude-opus-5-5', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: 100_000 });
     expect(roleOf(read(start), 'taste').model).toBeNull();
   });
   it('keeps its fallbacks, thinking and limit when its model or note changes', () => {
     const next = all(withRoleModel('deep', 'openai/gpt-6-mini'), withRoleNote('deep', '  For long proofs. '))(start);
-    expect(roleOf(read(next), 'deep')).toEqual({ model: 'openai/gpt-6-mini', thinking: 'high', back: 'anthropic/claude-opus-5-5', more: 1, limit: 100_000 });
+    expect(roleOf(read(next), 'deep')).toEqual({ model: 'openai/gpt-6-mini', thinking: 'high', back: 'anthropic/claude-opus-5-5', backStandsIn: false, more: 1, limit: 100_000 });
     expect(next.roleNotes).toEqual({ deep: 'For long proofs.' });
+  });
+  it('keeps apart what it falls back to and what only stands in for a model that is not connected', () => {
+    const form = formOf(['*'], { default: ['openai/gpt-6:low', 'stand-in:google/gemini-flash:low'] }), key = (id: string, provider: string, more = {}) => ({ id, provider, company: provider, type: 'api_key' as const, label: '', email: null, disabled: false, outUntil: null, outReason: null, hasUsage: false, ...more });
+    expect(roleOf(read(form), 'default')).toMatchObject({ model: 'openai/gpt-6', back: 'google/gemini-flash', backStandsIn: true });
+    const runs = (more: object) => runsOn(read(form), connectedBy([key('a', 'openai', more), key('b', 'google')]));
+    expect([runs({}), runs({ outUntil: '2099-01-01T00:00:00Z', outReason: 'usage' }), runs({ disabled: true })]).toEqual(['openai/gpt-6', null, 'google/gemini-flash']);
+    expect(withRoleThinking('default', 'high')(form).settings.modelRoles).toEqual({ default: ['openai/gpt-6:high', 'stand-in:google/gemini-flash:high'] });
+    expect(withRoleModel('default', 'openai/gpt-6-mini')(form).settings.modelRoles).toEqual({ default: 'openai/gpt-6-mini:low' });
   });
   it('takes a new model that was its fallback out from behind it', () => {
     const next = withRoleModel('deep', 'anthropic/claude-opus-5-5')(start);

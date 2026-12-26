@@ -851,14 +851,14 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         query: z.string().min(1).max(1_000),
         limit: z.number().int().min(1).max(20).optional(),
       }).parse(rawArgs);
-      const [{ DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch }, { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, parseServiceSelector }, runtime] = await Promise.all([
+      const [{ DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch }, { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, parseServiceSelector, serviceSelectorsOf }, { chooseProfileSearchModel }, runtime] = await Promise.all([
         import('agents/websearch'),
         import('@gitspace/protocol/inference'),
+        import('@gitspace/runtime-core/inference'),
         ensureModels(),
       ]);
-      const configured = runtime.settings.search;
-      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
-      const selector = typeof configured === 'string' ? configured : DEFAULT_SEARCH_SELECTOR;
+      if (runtime.settings.search === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
+      const [selector = DEFAULT_SEARCH_SELECTOR] = serviceSelectorsOf(runtime.settings.search);
       const target = parseServiceSelector(selector);
       if (!target) throw new Error(`Invalid search selector: ${selector}`);
       const limit = parsed.limit ?? DEFAULT_WEB_SEARCH_LIMIT;
@@ -879,14 +879,12 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
           })),
         };
       }
-      const model = runtime.models.getModel(target.provider, target.id);
-      if (!model || !(await runtime.models.getAvailable(target.provider)).some(a => a.id === target.id)) {
-        throw new Error(`Web search uses ${selector}: no credential of this profile can use that model`);
-      }
-      const found = await runtime.models.webSearch(model, { query: parsed.query, limit }, signal);
+      const chosen = await chooseProfileSearchModel(runtime.models, runtime.settings);
+      if (!chosen) throw new Error(`Web search uses ${selector}: no credential of this profile can use that model`);
+      const found = await runtime.models.among(chosen.at).webSearch(chosen.model, { query: parsed.query, limit }, signal);
       return {
         query: parsed.query,
-        provider: selector,
+        provider: `${chosen.model.provider}/${chosen.model.id}`,
         answer: found.answer,
         results: found.results.slice(0, limit).map(r => r.description ? { ...r, description: r.description.slice(0, DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS) } : r),
       };
@@ -912,21 +910,20 @@ export function createProjectCodemodeServices(env: Env, projectId: string, works
         aspectRatio: z.string().max(32).optional(),
         size: z.string().max(32).optional(),
       }).parse(rawArgs);
-      const [{ SERVICE_OFF, defaultServiceSelector, parseServiceSelector }, { chooseProfileImageModel, generateProfileImage }, { workersAiImage }, { aiOffers }, runtime] = await Promise.all([
+      const [{ SERVICE_OFF, defaultServiceSelector, parseServiceSelector, serviceSelectorsOf }, { chooseProfileImageModel, generateProfileImage }, { workersAiImage }, { aiOffers }, runtime] = await Promise.all([
         import('@gitspace/protocol/inference'),
         import('@gitspace/runtime-core/inference'),
         import('./workers-ai-images.js'),
         import('./ai-offer.js'),
         ensureModels(),
       ]);
-      const configured = runtime.settings.images;
-      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
-      const selected = parsed.model ?? (typeof configured === 'string' ? configured : undefined);
+      if (runtime.settings.images === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
+      const selected = parsed.model ?? serviceSelectorsOf(runtime.settings.images)[0];
       const target = selected === undefined ? null : parseServiceSelector(selected);
       const selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));
       if (target?.provider !== 'cloudflare') {
-        const model = await chooseProfileImageModel(runtime.models, runtime.settings, selected, signal);
-        if (model) return generateProfileImage(runtime.models, model, parsed as never, signal);
+        const chosen = await chooseProfileImageModel(runtime.models, runtime.settings, parsed.model, signal);
+        if (chosen) return generateProfileImage(runtime.models, chosen, parsed as never, signal);
         if (selected !== undefined) throw new Error(`Image generation uses ${selector}: no credential of this profile can use that model`);
       }
       if (selector === SERVICE_OFF) throw new Error("This install's AI offers no image model and this profile has none");

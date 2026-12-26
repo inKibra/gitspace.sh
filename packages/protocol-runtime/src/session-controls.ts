@@ -161,7 +161,9 @@ export const RuntimeSessionCommandSchema = z.union([
    * (Undo takes back only its own move). */
   z.object({ type: z.literal('setWorkspacePhase'), phase: z.enum(['plan', 'code', 'review', 'ship']), expectedPhase: z.enum(['plan', 'code', 'review', 'ship']).optional() }),
   z.object({ type: z.literal('cycleRole'), direction: z.enum(['forward', 'backward']) }),
-  z.object({ type: z.literal('setModel'), provider: z.string(), model: z.string() }),
+  /** `connection`: the provider picked, of a company that has two. Without it, as releases before the four providers and
+   * scripts send it, a company's name means its subscription, then its API. */
+  z.object({ type: z.literal('setModel'), provider: z.string(), model: z.string(), connection: z.string().optional() }),
   z.object({ type: z.literal('setThinking'), thinking: z.string().nullable() }),
   z.object({ type: z.literal('setFast'), enabled: z.boolean() }),
   z.object({ type: z.literal('setGoal'), enabled: z.boolean(), objective: z.string().optional() }),

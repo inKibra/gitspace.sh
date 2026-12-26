@@ -57,13 +57,13 @@ describe('a profile stored by a former release', () => {
     const ids = (provider: string) => provider === 'openrouter' ? ['openai/gpt-5', 'qwen/qwen3-coder'] : [];
     const upgraded = upgradedSettings({ enabledModels: ['openai/gpt-5*'], modelRoles: { default: 'openai/gpt-5:low', fast: 'openai/o3' } }, ['openai', 'openrouter'], ids);
     expect(upgraded.enabledModels).toEqual(['openai/gpt-5*', 'openrouter/openai/gpt-5*']);
-    expect(upgraded.modelRoles).toEqual({ default: ['openai/gpt-5:low', 'openrouter/openai/gpt-5:low'], fast: 'openai/o3' });
+    expect(upgraded.modelRoles).toEqual({ default: ['openai/gpt-5:low', 'stand-in:openrouter/openai/gpt-5:low'], fast: 'openai/o3' });
     expect(allows(upgraded, 'openrouter', 'openai/gpt-5')).toBe(true);
   });
 
   it('keeps an address of its own for each provider the name covered', () => {
     const gateway = { baseUrl: 'https://gateway.crumbco.example' };
-    expect(upgradedSettings({ providers: { models: { anthropic: gateway }, personal: ['openai:api_key'] } }, ['claude-subscription', 'anthropic']).providers).toEqual({ models: { 'claude-subscription': gateway, anthropic: gateway } });
+    expect(upgradedSettings({ providers: { models: { anthropic: gateway }, personal: ['openai:api_key'] } }, ['claude-subscription', 'anthropic']).providers).toEqual({ models: { 'claude-subscription': gateway, anthropic: gateway }, personal: ['openai:api_key'] });
   });
 });
 
@@ -74,10 +74,10 @@ it('puts a person\'s own model before the role\'s, at the role\'s thinking level
 });
 
 describe('going back to a former release', () => {
-  it('right after the upgrade finds every setting as it was saved, and people keep paying with their own accounts', () => {
+  it('right after the upgrade finds every setting as it was saved, and nobody’s own accounts pay where none did', () => {
     const stored: Settings = { modelRoles: { default: ['anthropic/claude-opus-5-5:high', 'amazon-bedrock/claude-opus'] }, search: 'openai/gpt-5', contextLimits: { default: 200_000 } };
     const upgraded = upgradedSettings(stored, ['claude-subscription']);
-    expect(formerSettings(upgraded, known, { form: upgraded, former: stored })).toEqual({ ...stored, providers: { personal: ['amazon-bedrock:api_key', 'amazon-bedrock:subscription', 'anthropic:subscription', 'openai:subscription'] } });
+    expect(formerSettings(upgraded, known, { form: upgraded, former: stored })).toEqual(stored);
   });
 
   it('reads what changed here by the names it knows, one model a role, and never as every model', () => {

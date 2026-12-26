@@ -7,17 +7,17 @@
 // over what is held (`reconcile`).
 import { z } from 'zod';
 import { connectionProvider } from '@gitspace/protocol-runtime/model-providers';
-import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, inferenceProfileSchema, inferenceSettingsSchema, isRecord, parseModelRoleSelector, type InferenceProfile } from '@gitspace/protocol/inference';
+import { BUILT_IN_MODEL_ROLES, DEFAULT_INFERENCE_PROFILE_ID, inferenceProfileSchema, inferenceSettingsSchema, isRecord, parseModelRoleSelector, serviceSelectorsOf, standIn, type InferenceProfile } from '@gitspace/protocol/inference';
 import {
-  SAME_AS_PROJECT, allowsProvider, formerSettings, personModelInputSchema, personModelSchema, profileCreateInputSchema, profileDefaultInputSchema, profileFormSchema,
+  SAME_AS_PROJECT, allowsProvider, formerSettings, personalKinds, personModelInputSchema, personModelSchema, profileCreateInputSchema, profileDefaultInputSchema, profileFormSchema,
   profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, rootSettings, upgradedSettings, withFormerEdits,
   type ModelIds, type PersonModel, type ProfileForm, type TeamInference,
 } from '@gitspace/protocol/inference-profiles';
 
 type Settings = InferenceProfile['settings'];
 const heldFormSchema = profileFormSchema.extend({ revision: z.number().int().nonnegative(), former: inferenceSettingsSchema });
-const personalKinds = z.array(z.string()).catch([]);
 const selectorsSchema = z.union([z.string(), z.array(z.string())]);
+const strings = (value: unknown): string[] => z.array(z.string()).catch([]).parse(value);
 
 export type ProfileWrite<T> = { status: 'ok'; value: T } | { status: 'conflict'; resource: 'inference-profile' | 'inference-assignment'; expected: number; actual: number };
 type ProfileRow = { profile_id: string; profile_json: string; four_provider_json: string | null };
@@ -33,6 +33,8 @@ export function inferenceProfileTables(sql: SqlStorage): void {
   if (!columns('inference_assignments').has('follows_default')) sql.exec('ALTER TABLE inference_assignments ADD COLUMN follows_default INTEGER');
   sql.exec(`CREATE TABLE IF NOT EXISTS inference_team_choices (id INTEGER PRIMARY KEY CHECK (id = 1), default_profile_id TEXT NOT NULL, assistant_profile_id TEXT, assistant_model TEXT)`);
   sql.exec('INSERT OR IGNORE INTO inference_team_choices(id, default_profile_id) VALUES (1, ?)', DEFAULT_INFERENCE_PROFILE_ID);
+  // The model the assistant has of its own where it goes on, as a JSON list of selectors (`namedModel`).
+  if (!columns('inference_team_choices').has('assistant_then')) sql.exec('ALTER TABLE inference_team_choices ADD COLUMN assistant_then TEXT');
   // `project_id` '' is everywhere.
   sql.exec('CREATE TABLE IF NOT EXISTS person_role_models (principal_id TEXT NOT NULL, project_id TEXT NOT NULL, role TEXT NOT NULL, model TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (principal_id, project_id, role))');
 }
@@ -41,22 +43,30 @@ export class InferenceProfileStore {
   constructor(private readonly storage: DurableObjectStorage, private readonly hooks: { changed(): void; knownProviders(): readonly string[]; modelIds: ModelIds }) {}
   private get sql(): SqlStorage { return this.storage.sql; }
 
-  /** Takes what a former release wrote: profiles it made or edited, projects it assigned, profiles it deleted. Runs as
-   * the vault opens and once its first profile is migrated; it changes nothing when nothing was written. */
-  reconcile(): void {
+  /** Takes what a former release wrote: profiles it made or edited, projects it assigned, profiles it deleted, and
+   * providers it connected where every model was allowed. Runs as the vault opens and once its first profile is
+   * migrated; it changes nothing when nothing was written. `unused`: no release has set a profile up yet, so the first
+   * one is a new profile, where people's own accounts pay first. */
+  reconcile(unused = false): void {
     this.storage.transactionSync(() => {
       const credentials = this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inference_credentials'").toArray().length > 0;
       for (const row of this.sql.exec<ProfileRow>('SELECT profile_id, profile_json, four_provider_json FROM inference_profiles WHERE deleted_at IS NULL').toArray()) {
         try {
           const former = inferenceProfileSchema.parse(JSON.parse(row.profile_json));
           const held = row.four_provider_json === null ? null : heldFormSchema.parse(JSON.parse(row.four_provider_json));
-          if (held?.revision === former.revision) continue;
           const connected = credentials ? this.connected(row.profile_id) : [];
+          // An empty list allowed whatever was connected, and is still empty there only while nobody chose here.
+          const open = (settings: Settings): Settings => {
+            const missing = strings(rootSettings(former.settings).enabledModels).length ? [] : connected.filter(provider => !allowsProvider(settings, provider));
+            return missing.length ? { ...settings, enabledModels: [...strings(settings.enabledModels), ...missing.map(provider => `${provider}/*`)] } : settings;
+          };
+          if (held?.revision === former.revision && open(held.settings) === held.settings) continue;
           if (held === null) {
-            const settings = upgradedSettings(former.settings, [...new Set([...connected, ...this.permittedPersonal(former.settings)])], this.hooks.modelIds);
+            const upgraded = upgradedSettings(former.settings, this.reached(connected, former.settings), this.hooks.modelIds), { providers: _none, ...ownFirst } = upgraded;
+            const settings = unused && !connected.length && !Object.keys(rootSettings(former.settings)).length ? ownFirst : upgraded;
             this.write(former, { settings, roleNotes: {}, ownModels: true }, { form: settings, former: former.settings });
           } else {
-            const settings = withFormerEdits(held.settings, held.former, former.settings, connected, this.hooks.modelIds);
+            const settings = open(withFormerEdits(held.settings, held.former, former.settings, this.reached(connected, former.settings), this.hooks.modelIds));
             this.write(former, { settings, roleNotes: held.roleNotes, ownModels: held.ownModels }, { form: settings, former: former.settings });
           }
         } catch (error) {
@@ -76,13 +86,12 @@ export class InferenceProfileStore {
     });
   }
 
-  /** The kinds of people's own accounts a former release let pay, as the providers they now are. */
-  private permittedPersonal(former: Settings): string[] {
-    const { providers } = rootSettings(former);
-    return personalKinds.parse(isRecord(providers) ? providers.personal : []).flatMap(kind => {
+  /** `connected`, and the providers of people's own accounts that a former release's settings let pay. */
+  private reached(connected: readonly string[], former: Settings): string[] {
+    return [...new Set([...connected, ...(personalKinds(former) ?? []).flatMap(kind => {
       const split = kind.lastIndexOf(':');
       return split <= 0 ? [] : [connectionProvider(kind.slice(0, split), kind.slice(split + 1) === 'subscription' ? 'oauth' : 'api_key')];
-    });
+    })])];
   }
 
   /** The providers a profile has accounts of, turned off ones too, a company's subscription before its API. OpenAI's
@@ -98,8 +107,8 @@ export class InferenceProfileStore {
       JSON.stringify({ ...former, settings }), JSON.stringify({ ...form, revision: former.revision, former: settings }), former.id);
   }
 
-  private choices(): { default_profile_id: string; assistant_profile_id: string | null; assistant_model: string | null } {
-    return this.sql.exec<{ default_profile_id: string; assistant_profile_id: string | null; assistant_model: string | null }>('SELECT default_profile_id, assistant_profile_id, assistant_model FROM inference_team_choices WHERE id = 1').one();
+  private choices(): { default_profile_id: string; assistant_profile_id: string | null; assistant_model: string | null; assistant_then: string | null } {
+    return this.sql.exec<{ default_profile_id: string; assistant_profile_id: string | null; assistant_model: string | null; assistant_then: string | null }>('SELECT default_profile_id, assistant_profile_id, assistant_model, assistant_then FROM inference_team_choices WHERE id = 1').one();
   }
   defaultProfileId(): string { return this.choices().default_profile_id; }
 
@@ -119,7 +128,7 @@ export class InferenceProfileStore {
   }
 
   team(): TeamInference {
-    const { default_profile_id, assistant_profile_id, assistant_model } = this.choices();
+    const { default_profile_id, assistant_profile_id, assistant_model, assistant_then } = this.choices();
     return {
       revision: this.sql.exec<{ revision: number }>('SELECT revision FROM inference_migration WHERE id = 1').one().revision,
       defaultProfileId: default_profile_id,
@@ -129,7 +138,7 @@ export class InferenceProfileStore {
       }),
       assignments: this.sql.exec<{ project_id: string; profile_id: string; revision: number; follows_default: number | null }>('SELECT project_id, profile_id, revision, follows_default FROM inference_assignments ORDER BY project_id').toArray()
         .map(row => ({ projectId: row.project_id, profileId: row.profile_id, revision: row.revision, followsDefault: row.follows_default === 1 })),
-      assistant: { profileId: assistant_profile_id, model: assistant_model },
+      assistant: { profileId: assistant_profile_id, model: assistant_model, then: assistant_model === null || assistant_then === null ? [] : serviceSelectorsOf(JSON.parse(assistant_then)) },
     };
   }
 
@@ -194,7 +203,7 @@ export class InferenceProfileStore {
   /** A save by a tab or client of a former release, over the form it was shown. */
   saveFormer(input: { profileId: string; expectedRevision: number; name: string; settings: Settings }): ProfileWrite<void> {
     return this.edit(input.profileId, input.expectedRevision, ({ form, shown }) =>
-      ({ name: input.name, former: input.settings, form: { ...form, settings: withFormerEdits(form.settings, shown, input.settings, this.connected(input.profileId), this.hooks.modelIds) } }));
+      ({ name: input.name, former: input.settings, form: { ...form, settings: withFormerEdits(form.settings, shown, input.settings, this.reached(this.connected(input.profileId), input.settings), this.hooks.modelIds) } }));
   }
   /** Puts a provider the team just connected on the profile's list, whole, when the list has nothing of it: somebody who
    * may change the list connected it there. */
@@ -218,8 +227,10 @@ export class InferenceProfileStore {
       if (to !== null && named.has(to)) throw new Error('This profile has a role with that name.');
       const moved = <T>(entries: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(entries).flatMap(([id, value]) => id !== role ? [[id, value]] : to === null ? [] : [[to, value]]));
       const selector = (value: string) => {
-        const { selector: name, thinking } = parseModelRoleSelector(value);
-        return name === `pi/${role}` || name === `@${role}` ? `pi/${to ?? 'default'}${thinking === null ? '' : `:${thinking}`}` : value;
+        const { selector: name, thinking, standIn: only } = parseModelRoleSelector(value);
+        if (name !== `pi/${role}` && name !== `@${role}`) return value;
+        const next = `pi/${to ?? 'default'}${thinking === null ? '' : `:${thinking}`}`;
+        return only ? standIn(next) : next;
       };
       // Main has nothing to fall back to in place of a deleted role.
       const chain = (id: string, value: z.infer<typeof selectorsSchema>) => typeof value === 'string' ? selector(value) : [...new Set(value.map(selector))].filter(name => id !== 'default' || parseModelRoleSelector(name).selector !== 'pi/default');
@@ -280,14 +291,14 @@ export class InferenceProfileStore {
     });
   }
 
-  /** `model` as a former release names it, at the provider the default profile is connected to. */
-  namedModel(model: string): string {
-    const { visionFallback } = upgradedSettings({ visionFallback: model }, this.connected(this.defaultProfileId()));
-    return typeof visionFallback === 'string' ? visionFallback : model;
+  /** `model` as a former release names it, at each provider the default profile is connected to that it may mean. */
+  namedModel(model: string): readonly string[] {
+    return serviceSelectorsOf(upgradedSettings({ visionFallback: model }, this.connected(this.defaultProfileId()), this.hooks.modelIds).visionFallback);
   }
-  setAssistant(profileId: string | null, model: string | null): void {
+  /** `then`: where the assistant's own model goes on when the first provider of it has run out. */
+  setAssistant(profileId: string | null, model: string | null, then: readonly string[] = []): void {
     if (profileId !== null) this.row(profileId);
-    this.sql.exec('UPDATE inference_team_choices SET assistant_profile_id = ?, assistant_model = ? WHERE id = 1', profileId, model);
+    this.sql.exec('UPDATE inference_team_choices SET assistant_profile_id = ?, assistant_model = ?, assistant_then = ? WHERE id = 1', profileId, model, then.length ? JSON.stringify(then) : null);
     this.hooks.changed();
   }
 

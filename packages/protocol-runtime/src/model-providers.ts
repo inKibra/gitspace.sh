@@ -43,6 +43,11 @@ export function storedModel(provider: string, modelId: string): StoredModel {
   const company = companyProvider(provider);
   return { provider: company, modelId, ...(providersNamed(company).length > 1 ? { connection: provider } : {}) };
 }
+/** A model somebody named `<provider>/<modelId>`: in a script, an agent's file, or a tab of a release before the four. A
+ * company's own name says nothing of which of its two providers is meant, so it stays without a `connection`. */
+export function namedModel(provider: string, modelId: string): StoredModel {
+  return isSubscriptionProvider(provider) ? storedModel(provider, modelId) : { provider, modelId };
+}
 /** The providers a stored model may be at, first preferred. */
 export function storedModelProviders(model: Pick<StoredModel, 'provider' | 'connection'>): readonly string[] {
   return model.connection === undefined ? providersNamed(model.provider) : [model.connection];

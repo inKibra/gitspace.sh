@@ -235,7 +235,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
   const controls: SessionControlsProps | undefined = value ? {
     value: question ? { ...value, pendingAsk: { id: question.id, source: 'gitspace', links: [], questions: [{ id: APPROVAL_DECISION, question: question.prompt, header: 'Approval required', multi: false, recommended: null, written: false, options: [APPROVE, REJECT].map(label => ({ label, description: null, preview: null })) }] } } : value,
     onCycleRole: async direction => { await run({ type: 'cycleRole', direction }); },
-    onSetModel: async (provider, model) => { await run({ type: 'setModel', provider, model }); },
+    onSetModel: async (provider, model) => { await run({ type: 'setModel', provider, model, connection: provider }); },
     onSetThinking: async thinking => { await run({ type: 'setThinking', thinking }); },
     onSetFast: async enabled => { await run({ type: 'setFast', enabled }); },
     onSetGoal: async enabled => { await run({ type: 'setGoal', enabled }); },

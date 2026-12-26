@@ -10,7 +10,11 @@
 
 **The allowed list decides.** `<provider>/<id>` names a model at that provider, `<provider>/*` all of them; an empty list allows nothing. A person may connect their own account of any provider on it.
 
-**A role is a chain:** its model, then what it falls back to while that model's accounts are out. `default` is shown as Main. A person's own model for a role goes in front of the chain for the turns they start, when the profile lets people choose and allows the model.
+**Whose accounts pay.** In a new profile people's own come first for their work, then the team's. `settings.providers.personal` lets only the kinds it lists pay, `<company>:subscription` or `<company>:api_key`, and none when it is empty: every profile from before this one has it, as it was stored, until somebody chooses otherwise under Connections.
+
+**A role is a chain:** its model, then what it falls back to while that model's accounts are out. A selector marked `stand-in:` counts only while nothing before it is connected; the upgrade writes those, for what rc.132 used only then. `default` is shown as Main. A person's own model for a role goes in front of the chain for the turns they start, when the profile lets people choose and allows the model.
+
+**One place says what a request may run on:** `namedModels` (`runtime-core/src/inference/named-models.ts`), for roles, models somebody chose, scripts, agent files and the profile's other models. It answers one model and every provider the request may use it at (`RunnableModel.at`). Those are one pool of accounts (`orderedAccounts`): people's own first, then the team's by provider, so a request goes on with the API key in the turn that uses a subscription up. A provider that the role, the choice or the list leaves out is never in the pool, and the error names it. A company's name alone, as scripts, agent files and older conversations write it, means its subscription, then its API.
 
 **Both forms are stored.** `profile_json` is the profile as the releases before this one read it, `four_provider_json` the profile itself. `InferenceProfileStore.reconcile` takes an edit a former release made. Going back to one keeps every profile, project and connection, and loses there:
 

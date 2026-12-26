@@ -8,10 +8,10 @@ import { changed, type Desk, type OpenProfile } from './inference-desk.js';
 import { TextArea } from './fields.js';
 import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, ModelSelect, StopsNote } from './inference-kit.js';
 import {
-  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, mainModel, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
+  all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, mainModel, paysText, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
   withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type ProfileChange, type RoleAutomation, type Running, type Thinking,
 } from '@gitspace/protocol/inference-model';
-import { ConnectionRows, PAYS_TEAM, THINKING, backChoices, limitLabel, thinkingOf, usesOf, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { ConnectionRows, THINKING, backChoices, limitLabel, thinkingOf, usesOf, useTeamConnections, type InferenceFlow } from './inference-parts.js';
 import { SERVER_APIS, serverConfig, serverForm, serverOf, withServer, type ServerErrors, type ServerForm } from './inference-server.js';
 import { ActionDialog, ChipPicker, ChoiceCards, Facts, Field, FlowDialog, FlowError, Hint, refusalOf, Row, Rows } from './team-kit.js';
 
@@ -324,7 +324,7 @@ const BUILT_IN: readonly string[] = ['default', 'deep', 'fast', 'taste'];
 /** The profile just made, connecting for it. */
 function ConnectStep({ desk, open }: { desk: Desk; open: OpenProfile }) {
   const connections = useTeamConnections(desk, open);
-  return <><Hint>{PAYS_TEAM}</Hint><ConnectionRows desk={desk} open={open} connections={connections} automations={[]} />{connections.dialogs}</>;
+  return <><Hint>{paysText(open.profile)}</Hint><ConnectionRows desk={desk} open={open} connections={connections} automations={[]} />{connections.dialogs}</>;
 }
 /** A profile in five steps. It is made after the third, so that something can be connected in it, and its projects move
  * last, once what they need is there. */
