@@ -692,6 +692,79 @@ for (const resolution of ['cache', 'cloud'] as const) for (const replacement of 
   } finally { await f.close(); }
 });
 
+for (const side of ['machine', 'machine behind the cloud', 'cloud'] as const) test(`a conflict in a file that isn't UTF-8 is settled from the ${side} by moving the machine's copy over it or deleting every copy`, async () => {
+  const f = await fixture();
+  try {
+    type Files = Record<string, Uint8Array>;
+    // "Crème brûlée" in Latin-1, which no merge can mark.
+    const latin = (value: string) => Uint8Array.from(value, character => character.charCodeAt(0));
+    const snapshot = async (files: Files): Promise<RuntimeGitCheckpoint> => {
+      const blobs = async (entries: Array<[string, Uint8Array]>) => Promise.all(entries.map(async ([path, blob]) => ({ path, mode: '100644', type: 'blob' as const, oid: await git.writeBlob({ fs, dir: f.dir, blob }) })));
+      const listed = Object.entries(files);
+      const menus = await git.writeTree({ fs, dir: f.dir, tree: await blobs(listed.filter(([path]) => path.startsWith('menus/')).map(([path, content]) => [path.slice(6), content])) });
+      const tree = await git.writeTree({ fs, dir: f.dir, tree: [...await blobs(listed.filter(([path]) => !path.startsWith('menus/'))), { path: 'menus', mode: '40000', type: 'tree', oid: menus }] });
+      const commit = await git.writeCommit({ fs, dir: f.dir, commit: { tree, parent: [f.previous.worktreeCommit], author, committer: author, message: 'menu\n' } });
+      return { ...f.previous, worktreeTree: tree, worktreeCommit: commit, trackedWorktreeCommit: commit };
+    };
+    const filesOf = async (checkpoint: RuntimeGitCheckpoint) => {
+      const files: Files = {};
+      for (const path of await git.listFiles({ fs, dir: f.dir, ref: checkpoint.worktreeCommit })) files[path] = (await git.readBlob({ fs, dir: f.dir, oid: checkpoint.worktreeCommit, filepath: path })).blob;
+      return files;
+    };
+    const publish = async (base: RuntimeGitCheckpoint, cloud: RuntimeGitCheckpoint, machine: Files) => {
+      const written = await writeArtifactsSnapshot(f.repo, { repository: 'fixture', workspaceId: 'workspace', previous: cloud, ...await planSnapshotMerge(f.repo, base, cloud, { ...await snapshot(machine), conflicts: undefined }) }, f.request);
+      if (written.isErr()) throw written.error;
+      return written.value;
+    };
+    const edit = async (previous: RuntimeGitCheckpoint, mutations: Array<{ path: string; content: Uint8Array | null }>) => {
+      const written = await writeArtifactsSnapshot(f.repo, { repository: 'fixture', workspaceId: 'workspace', previous, mutations }, f.request);
+      if (written.isErr()) throw written.error;
+      return written.value;
+    };
+    /** Writes and deletes files, from the side under test. */
+    const settle = async (cloud: RuntimeGitCheckpoint, changes: Record<string, Uint8Array | null>) => {
+      if (side === 'cloud') return edit(cloud, Object.entries(changes).map(([path, content]) => ({ path, content })));
+      const files = await filesOf(cloud);
+      for (const [path, content] of Object.entries(changes)) { if (content) files[path] = content; else delete files[path]; }
+      // Behind: the cloud took another edit since the version the machine holds.
+      return publish(cloud, side === 'machine' ? cloud : await edit(cloud, [{ path: 'hours', content: text.encode(`${cloud.worktreeCommit}\n`) }]), files);
+    };
+    const copies = async (checkpoint: RuntimeGitCheckpoint) => Object.keys(await filesOf(checkpoint)).filter(path => path.startsWith('menus/desserts.txt.gitspace-machine-'));
+    const base = await snapshot({ hours: text.encode('9 to 5\n'), 'menus/desserts.txt': latin('Cr\u00e8me br\u00fbl\u00e9e 6\n') });
+    const cloud = await snapshot({ hours: text.encode('9 to 5\n'), 'menus/desserts.txt': latin('Cr\u00e8me br\u00fbl\u00e9e 7\n') });
+    await git.writeRef({ fs, dir: f.dir, ref: cloud.checkpointRef, value: cloud.worktreeCommit, force: true });
+    const theirs = latin('Cr\u00e8me br\u00fbl\u00e9e 8\n');
+    const conflicted = await publish(base, cloud, { hours: text.encode('9 to 5\n'), 'menus/desserts.txt': theirs });
+    expect(conflicted.conflicts).toEqual(['menus/desserts.txt']);
+    const [copy] = await copies(conflicted);
+    if (!copy) throw new Error('The merge kept no machine copy');
+
+    const moved = await settle(conflicted, { [copy]: null, 'menus/desserts.txt': theirs });
+    expect(moved.conflicts).toEqual([]);
+    expect((await filesOf(moved))['menus/desserts.txt']).toEqual(theirs);
+
+    await git.writeRef({ fs, dir: f.dir, ref: cloud.checkpointRef, value: conflicted.worktreeCommit, force: true });
+    const deleted = await settle(conflicted, { [copy]: null });
+    expect(deleted.conflicts).toEqual([]);
+    expect((await filesOf(deleted))['menus/desserts.txt']).toEqual(latin('Cr\u00e8me br\u00fbl\u00e9e 7\n'));
+
+    // A second machine's copy keeps the file in conflict until it goes too.
+    await git.writeRef({ fs, dir: f.dir, ref: cloud.checkpointRef, value: conflicted.worktreeCommit, force: true });
+    const twice = await publish(base, conflicted, { hours: text.encode('9 to 5\n'), 'menus/desserts.txt': latin('Cr\u00e8me br\u00fbl\u00e9e 9\n') });
+    expect(await copies(twice)).toHaveLength(2);
+    const [first, second] = await copies(twice);
+    if (!first || !second) throw new Error('A machine copy is missing');
+    const one = await settle(twice, { [first]: null });
+    expect(one.conflicts).toEqual(['menus/desserts.txt']);
+    expect((await settle(one, { [second]: null })).conflicts).toEqual([]);
+
+    // Markers in the file itself outlive the copy.
+    await git.writeRef({ fs, dir: f.dir, ref: cloud.checkpointRef, value: conflicted.worktreeCommit, force: true });
+    const markers = await edit(conflicted, [{ path: 'menus/desserts.txt', content: text.encode('<<<<<<< cloud\nTart\n||||||| base\nPie\n=======\nCake\n>>>>>>> machine\n') }]);
+    expect((await settle(markers, { [copy]: null })).conflicts).toEqual(['menus/desserts.txt']);
+  } finally { await f.close(); }
+});
+
 test('a HEAD conflict stays through sync and clears once a machine moves its branch to where the branch then is', async () => {
   const f = await fixture();
   try {
