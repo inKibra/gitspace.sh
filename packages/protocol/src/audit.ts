@@ -676,10 +676,14 @@ export const PROCEDURE_AUDIT = {
 
 const AttachmentCall = z.object({ machineId: z.string().min(1) });
 const ServicesCall = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional(), name: z.string().optional() }) });
-/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`; null
- * when the call only reads. */
+const ConfirmCall = z.object({ repository: z.string() });
+const DecideCall = z.object({ accept: z.boolean() });
+/** What the RPC layer's row says of a call beyond who, where and which procedure: the machine it names and `detail`, such as
+ * how it decided; null when the call only reads. */
 export function recordedCall(path: string, input: unknown): { machineId: string | null; detail: Readonly<Record<string, string>> } | null {
   if (path === 'runtime.attachment.cache.request' || path === 'runtime.attachment.detach') return { machineId: AttachmentCall.safeParse(input).data?.machineId ?? null, detail: {} };
+  if (path === 'team.repositories.confirm') return { machineId: null, detail: { repository: ConfirmCall.safeParse(input).data?.repository ?? '' } };
+  if (path === 'team.repositories.decide') return { machineId: null, detail: { decision: DecideCall.safeParse(input).data?.accept ? 'accepted' : 'declined' } };
   const command = path === 'runtime.services' ? ServicesCall.safeParse(input).data?.command : undefined;
   if (command === undefined) return { machineId: null, detail: {} };
   if (command.op === 'list' || command.op === 'logs') return null;
@@ -844,6 +848,9 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'github.role': said = text(detail, 'to') === '' ? `Took ${subject} out of ${project ?? ''}, as on GitHub`
       : text(detail, 'from') === '' ? `Added ${subject} to ${project ?? ''} as ${role('to')}, as on GitHub`
       : `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}, as on GitHub`; namesProject = true; break;
+    case 'team.repositories.confirm': said = `Confirmed ${text(detail, 'repository') || 'a repository'} as the repository`; break;
+    case 'team.repositories.decide': said = `${text(detail, 'decision') === 'accepted' ? 'Accepted' : 'Declined'} the repository that waited`; break;
+    case 'project.withdrawRepositoryChange': said = 'Put away a change of the repository'; break;
     case 'automation.pause': said = `Paused the automation ${text(detail, 'automation')}: ${subject}, who turned it on, left`; break;
     case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
     case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;
