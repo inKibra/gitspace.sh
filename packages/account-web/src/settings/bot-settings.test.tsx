@@ -2,20 +2,23 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ProviderView, UserSettings } from '@gitspace/protocol';
+import type { UserSettings } from '@gitspace/protocol';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
+import { InferenceContext } from '../InferenceContext.js';
+import type { SettingsMachineView } from './props.js';
 import { BotSettingsPage, botPageOf } from './bot-settings.js';
+import { inferenceServer, readOnlyInference } from './inference-fixture.js';
 
 const rpc = vi.hoisted(() => ({
   botRpcClient: vi.fn(), getPerson: vi.fn(), updateBot: vi.fn(), requestStepUp: vi.fn(), withPasskey: vi.fn(), mcpAccess: vi.fn(),
   settingsGet: vi.fn(), settingsUpdate: vi.fn(), providersList: vi.fn(), providersUsage: vi.fn(), apiKeySet: vi.fn(), loginStart: vi.fn(), githubGet: vi.fn(), tokenSet: vi.fn(),
-  agentGet: vi.fn(), agentSet: vi.fn(),
+  agentGet: vi.fn(), agentSet: vi.fn(), inferenceModels: vi.fn(), teamProviders: vi.fn(),
 }));
 vi.mock('../rpc-client.js', () => ({
-  rpcClient: { people: { get: rpc.getPerson }, bots: { update: rpc.updateBot } },
+  rpcClient: { people: { get: rpc.getPerson }, bots: { update: rpc.updateBot }, inference: { models: rpc.inferenceModels }, providers: { list: rpc.teamProviders } },
   botRpcClient: rpc.botRpcClient,
 }));
 vi.mock('../passkeys.js', () => ({ requestStepUp: rpc.requestStepUp }));
@@ -32,9 +35,6 @@ const settings: UserSettings = {
   version: 1, revision: 2, onboardingComplete: false, profile: { displayName: 'Release bot', handle: null },
   git: { authorName: 'Release bot', authorEmail: 'release-bot@bots.crumbco.gitspace.sh' }, defaults: { machineId: null, enterAction: 'queue', appearance: 'system' }, updatedAt: stamp, updatedBy: 'theo',
 };
-const provider = (overrides: Partial<ProviderView> & Pick<ProviderView, 'id' | 'name'>): ProviderView => ({
-  credentialProvider: overrides.id, available: true, loginable: true, supportsOAuth: true, supportsApiKey: false, authKind: 'none', hasAuth: false, source: null, accounts: [], hasUsage: false, ...overrides,
-});
 
 let root: Root;
 let container: HTMLDivElement;
@@ -78,8 +78,9 @@ async function type(label: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function open(page: 'profile' | 'git' | 'defaults' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
-  await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[{ id: 'm-1', label: 'Studio Mac' }]} onChanged={onChanged} />));
+const computer = (id: string, label: string, owner?: string): SettingsMachineView => ({ id, label, state: 'online', kind: 'physical', provider: 'physical', notes: '', desiredState: 'online', lifecycleRevision: 0, operationId: null, error: null, ...(owner === undefined ? {} : { owner }) });
+async function open(page: 'profile' | 'my-machines' | 'agent' | 'my-inference' | 'passkeys', onChanged = () => {}) {
+  await act(() => root.render(<BotSettingsPage bot={releaseBot} page={page} projects={projects} machines={[computer('m-1', 'Studio Mac'), computer('m-2', 'Release runner', 'b-release'), computer('m-3', 'Theo’s laptop', 'theo')]} onChanged={onChanged} />));
   await settle();
 }
 
@@ -88,8 +89,9 @@ it('opens a bot’s own page for an address from before the You pages, which nam
   expect(botPageOf('secrets')).toBe('my-secrets');
   expect(botPageOf('approved-scripts')).toBe('my-scripts');
   expect(botPageOf('my-secrets')).toBe('my-secrets');
+  expect(botPageOf('machines')).toBe('my-machines');
   // A page a bot lacks opens its Profile; MCP clients are part of its Sign-ins.
-  expect(botPageOf('machines')).toBe('profile');
+  expect(botPageOf('github')).toBe('profile');
   expect(botPageOf('mcp')).toBe('passkeys');
 });
 
@@ -108,46 +110,59 @@ it('shows and saves the bot’s own agent preferences, as the bot', async () => 
   await click(button('Save changes'));
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
   expect(rpc.agentSet).toHaveBeenCalledWith({ expectedRevision: 2, text: 'Tag releases as vX.Y.Z.' });
-  expect(document.body.textContent).toContain('Saved as revision 3');
+  expect(document.body.querySelector('[data-change-line]')?.textContent).toContain('Release bot’s agents read this from its next message.');
 });
 
 it('shows the bot’s profile under its own header, and renames it as the viewer', async () => {
   const onChanged = vi.fn();
+  rpc.settingsGet.mockResolvedValue(ok(settings));
+  rpc.githubGet.mockResolvedValue(ok({ tokens: [], login: null, source: null, appName: null }));
   await open('profile', onChanged);
   expect(document.body.querySelector('h1')?.textContent).toBe('Profile');
   expect(document.body.textContent).toContain('Settings for Release bot');
-  expect(document.body.textContent).toContain('Handle: release-bot');
-  expect(document.body.textContent).toContain('Sponsor: Theo Park');
-  expect(document.body.textContent).toContain('CrumbEngineer');
+  for (const fact of ['release-bot', 'Theo Park', 'Crumb', 'Engineer']) expect(document.body.textContent).toContain(fact);
   rpc.updateBot.mockResolvedValue(ok({ ...releaseBot, displayName: 'Ship bot' }));
   await type('Name', 'Ship bot');
   await click(button('Save changes'));
   expect(rpc.updateBot).toHaveBeenCalledWith({ principalId: 'b-release', name: 'Ship bot', description: 'Cuts releases' });
+  // Only what changed is saved.
+  expect(rpc.settingsUpdate).not.toHaveBeenCalled();
   expect(onChanged).toHaveBeenCalledOnce();
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
 });
 
 it('offers the bot API keys only, saved through its own client', async () => {
-  rpc.providersList.mockResolvedValue(ok({ providers: [provider({ id: 'openai', name: 'OpenAI', supportsOAuth: false, loginable: false, supportsApiKey: true }), provider({ id: 'anthropic', name: 'Anthropic', supportsApiKey: true }), provider({ id: 'openai-codex', name: 'OpenAI Codex' })] }));
-  rpc.providersUsage.mockResolvedValue(ok({ reports: [], errors: [] }));
-  await open('my-inference');
+  const server = inferenceServer(), { team, models } = server.client.inference, own = server.client.personal.providers;
+  rpc.inferenceModels.mockImplementation(models);
+  rpc.teamProviders.mockImplementation(server.client.providers.list);
+  rpc.providersList.mockImplementation(own.list);
+  rpc.providersUsage.mockImplementation(own.usage);
+  rpc.apiKeySet.mockImplementation(own.apiKey.set);
+  rpc.getPerson.mockResolvedValue(ok({ person: releaseBot, projects: [{ projectId: 'storefront', project: 'Storefront', roleId: 'engineer', role: 'Engineer', joinedVia: 'direct' }] }));
+  const inference = readOnlyInference((await team()).value);
+  await act(() => root.render(<InferenceContext.Provider value={inference}><BotSettingsPage bot={releaseBot} page="my-inference" projects={projects} machines={[]} onChanged={() => {}} /></InferenceContext.Provider>));
+  await settle();
   expect(document.body.querySelector('h1')?.textContent).toBe('Inference');
-  expect(document.body.textContent).toContain('A bot can’t use a subscription: give it its own API key.');
-  // Anthropic takes a key, so it is listed with no sign-in; Codex is a subscription only, so it is not.
-  expect(document.body.textContent).toContain('Anthropic');
-  expect(document.body.textContent).not.toContain('OpenAI Codex');
-  // Anthropic's only way in is its API key, so the card offers it directly, with no Connect menu of sign-ins.
-  expect([...document.body.querySelectorAll('[data-provider="anthropic"] button')].map((entry) => entry.textContent?.trim())).toContain('Add API key');
-  expect(document.body.querySelector('[data-provider="anthropic"]')?.textContent).not.toContain('Connect');
-  expect(rpc.providersList).toHaveBeenCalled();
+  expect(document.body.textContent).toContain('A bot can’t sign in to a subscription.');
+  // Its project lists a ChatGPT subscription too, which a bot has no way in to.
+  expect(document.body.textContent).toContain('OpenAI API');
+  expect(document.body.textContent).not.toContain('ChatGPT subscription');
+  await click(document.body.querySelector<HTMLElement>('button[aria-label="Connect its own OpenAI API…"]'));
+  const key = document.body.querySelector<HTMLInputElement>('[data-flow] input');
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(key, 'made-up-key');
+    key?.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Connect'));
+  expect(rpc.apiKeySet).toHaveBeenCalledWith({ providerId: 'openai', key: 'made-up-key' });
+  expect(document.body.textContent).toContain('Its OpenAI API key is connected.');
   expect(rpc.loginStart).not.toHaveBeenCalled();
 });
 
 it('edits the bot’s commit author and sets its fine-grained token, both through its own client', async () => {
   rpc.settingsGet.mockResolvedValue(ok(settings));
   rpc.githubGet.mockResolvedValue(ok({ tokens: [], login: null, source: null, appName: 'Crumb GitSpace' }));
-  await open('git');
-  expect(document.body.querySelector('h1')?.textContent).toBe('Git identity');
+  await open('profile');
   rpc.settingsUpdate.mockImplementation(async (input: { git: UserSettings['git'] }) => ok({ ...settings, revision: 3, git: input.git }));
   await type('Author email', 'releases@crumbco.example');
   await click(button('Save changes'));
@@ -155,11 +170,29 @@ it('edits the bot’s commit author and sets its fine-grained token, both throug
   const token = ['github', 'pat', 'release'].join('_');
   rpc.tokenSet.mockResolvedValue(ok({ tokens: [{ kind: 'fine-grained', login: 'release-machine', expiresAt: null, connectedAt: stamp }], login: 'release-machine', source: 'person', appName: 'Crumb GitSpace' }));
   await type('Fine-grained token', token);
-  await click(button('Save'));
+  await click(button('Connect token'));
   expect(rpc.tokenSet).toHaveBeenCalledWith({ token });
   expect(document.body.textContent).toContain('@release-machine · connected');
   // Signing in to GitHub as a human, and its login, are not a bot's.
   expect(button('Sign in with GitHub')).toBeUndefined();
+});
+
+it('starts the bot’s new work on a machine it may use, as the bot, and puts it back on Undo', async () => {
+  let kept = settings;
+  rpc.settingsGet.mockResolvedValue(ok(settings));
+  rpc.settingsUpdate.mockImplementation(async (input: { expectedRevision: number; defaults: UserSettings['defaults'] }) => {
+    expect(input.expectedRevision).toBe(kept.revision);
+    kept = { ...kept, revision: kept.revision + 1, defaults: input.defaults };
+    return ok(kept);
+  });
+  await open('my-machines');
+  expect(document.body.textContent).toContain('Release runner');
+  // Another person's own computer runs only their work.
+  expect(document.body.textContent).not.toContain('Theo’s laptop');
+  await click(document.body.querySelector<HTMLElement>('[role="switch"]'));
+  expect(kept.defaults.machineId).toBe('m-2');
+  await click(button('Undo'));
+  expect(kept.defaults.machineId).toBeNull();
 });
 
 const signIn = (connectionId: string, label: string, kind: McpConnectionView['kind'], extra: Partial<McpConnectionView> = {}): McpConnectionView => ({
@@ -183,7 +216,7 @@ it('lists a bot’s sign-ins on its Sign-ins page and makes a client secret with
   expect(document.body.querySelector<HTMLInputElement>('input[placeholder="release-ci"]')?.value).toBe('release-bot-ci');
   await click(button('Next'));
   // Only Crumb, where Release bot is an Engineer; never the whole account.
-  expect(document.body.textContent).toContain('Release bot’s team role (Member) can\'t grant the whole team: pick projects. Only projects Release bot is in; in each, the client acts with its project role there.');
+  expect(document.body.textContent).toContain('Release bot’s team role (Member) can\'t grant the whole team: pick projects. Only projects Release bot is in. In each, it can do what its role there can, never more.');
   await click(button('Next'));
   expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'bot.client-secret', targets: ['b-release', expect.any(String)] });
   rpc.mcpAccess.mockResolvedValueOnce(status([connected, signIn('ci', 'release-bot-ci', 'client-secret')], { token: 'gscs_shown-once', connectionId: 'ci' }));

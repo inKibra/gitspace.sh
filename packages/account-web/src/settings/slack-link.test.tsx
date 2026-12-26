@@ -4,13 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SlackLink } from '@gitspace/protocol/slack';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
-import { SlackLinkSettings } from './slack-link.js';
+import { SlackLinks } from './slack-link.js';
 
-const rpc = vi.hoisted(() => ({ links: vi.fn(), preview: vi.fn(), confirm: vi.fn(), remove: vi.fn() }));
+const rpc = vi.hoisted(() => ({ app: vi.fn(), links: vi.fn(), preview: vi.fn(), confirm: vi.fn(), remove: vi.fn() }));
 vi.mock('../rpc-client.js', () => ({
-  rpcClient: { slack: { links: { get: rpc.links }, link: { preview: rpc.preview, confirm: rpc.confirm, remove: rpc.remove } } },
+  rpcClient: { slack: { get: rpc.app, links: { get: rpc.links }, link: { preview: rpc.preview, confirm: rpc.confirm, remove: rpc.remove } } },
   stepUpRpcClient: vi.fn(),
 }));
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: 'sam', accountRole: 'member', owner: { principalId: 'maya', name: 'Maya Park' } }) }));
 
 const ok = <T,>(value: T) => ({ status: 'ok', value });
 const SAM: SlackLink = { slackUserId: 'U0SAM', slackName: 'sam', teamName: 'Crumb & Co', linkedAt: '2026-11-30T00:00:00.000Z' };
@@ -25,6 +26,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   for (const mock of Object.values(rpc)) mock.mockReset();
+  rpc.app.mockResolvedValue(ok({ app: { installation: { teamName: 'Crumb & Co' } } }));
 });
 afterEach(async () => {
   await act(() => root.unmount());
@@ -47,9 +49,17 @@ async function click(element: HTMLElement | null | undefined) {
 const linked = () => [...new Set([...document.body.querySelectorAll('[data-slack-link]')].map((entry) => entry.textContent))];
 async function render(address = '/settings?page=profile') {
   window.history.replaceState(null, '', address);
-  await act(() => root.render(<SlackLinkSettings />));
+  await act(() => root.render(<SlackLinks onSaid={() => {}} />));
   await settle();
 }
+
+it('tells a Member of a team without Slack who can set it up, and offers them no button for it', async () => {
+  rpc.links.mockResolvedValue(ok({ links: [] }));
+  rpc.app.mockResolvedValue(ok({ app: null }));
+  await render();
+  expect(container.textContent).toContain('Maya Park can set it up.');
+  expect(container.querySelector('button')).toBeNull();
+});
 
 it('shows what a reply’s link would link and links it only when confirmed', async () => {
   rpc.links.mockResolvedValue(ok({ links: [] }));

@@ -1,5 +1,6 @@
 import { accountObject } from './account-objects.js';
-import type { GitSpaceRpcContext, ProviderView } from '@gitspace/protocol';
+import type { AvailableModel, GitSpaceRpcContext, ProviderView } from '@gitspace/protocol';
+import { companyProvider } from '@gitspace/protocol-runtime/model-providers';
 import { personalCredentialsId, personalCredentialsOwner } from '@gitspace/protocol/inference';
 import { BOT_SUBSCRIPTION_REFUSAL } from '@gitspace/protocol/bots';
 import {
@@ -43,6 +44,16 @@ export function visibleSpend(rows: readonly CredentialSpendRow[], own: string | 
     others.set(key, { ...sum, requests: sum.requests + row.requests, input: sum.input + row.input, output: sum.output + row.output, costUsd: sum.costUsd + row.costUsd });
   }
   return [...kept, ...others.values()].sort((left, right) => right.day.localeCompare(left.day) || right.costUsd - left.costUsd);
+}
+
+/** `rows` under their companies' names, one a model: the one that can run now where a company's two providers have it. */
+function byCompany(rows: readonly AvailableModel[]): AvailableModel[] {
+  const kept = new Map<string, AvailableModel>();
+  for (const row of rows) {
+    const provider = companyProvider(row.provider), key = `${provider}/${row.id}`, held = kept.get(key);
+    if (!held || held.unavailable !== null && row.unavailable === null) kept.set(key, { ...row, provider });
+  }
+  return [...kept.values()];
 }
 
 /** Provider management never routes through a machine or exports refresh credentials. Its writes need account
@@ -127,8 +138,11 @@ export function providerCloudProcedures(env: Env, userId: string, ownSpend: stri
     } catch (error) { return err(errors.OperationFailed({ operation: 'read service usage', message: message(error) })); }
   });
   const models = server.implement(listAvailableModelsContract).handler(async ({ input, errors }) => {
-    try { assertTeamProfile(input.profileId); return ok(await vault.cloudModels(input.profileId)); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'list available models', message: message(error) })); }
+    try {
+      assertTeamProfile(input.profileId);
+      const found = await vault.cloudModels(input.profileId);
+      return ok(input.byConnection ? found : { models: byCompany(found.models), imageModels: byCompany(found.imageModels), decisionModels: byCompany(found.decisionModels) });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'list available models', message: message(error) })); }
   });
   return { list, apiKey: { set }, credits: { enable: creditsEnable }, logout, account: { disable, enable, remove }, login: { start, events, respond, cancel }, usage, serviceUsage, models };
 }

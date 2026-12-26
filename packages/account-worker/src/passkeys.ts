@@ -50,7 +50,7 @@ import type { CredentialVaultResult } from './application.js';
 export const PASSKEY_TABLES = `
   CREATE TABLE IF NOT EXISTS passkeys (
     credential_id TEXT PRIMARY KEY, registration_json TEXT NOT NULL, sign_count INTEGER NOT NULL,
-    last_used_at INTEGER, revoked_at INTEGER, principal_id TEXT
+    last_used_at INTEGER, revoked_at INTEGER, principal_id TEXT, ended_by_principal TEXT
   );
   CREATE TABLE IF NOT EXISTS passkey_challenges (
     challenge_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, payload_json TEXT NOT NULL, challenge TEXT NOT NULL,
@@ -83,6 +83,9 @@ interface PasskeyRow extends Record<string, SqlStorageValue> {
   /** The principal the passkey was registered for; null on passkeys registered before principals, read as the owner
    * (the account ID). Each principal's step-ups take only its own passkeys. */
   principal_id: string | null;
+  /** Who revoked it, the person themself or somebody else (GitSpace: `SYSTEM_ACTOR`); null while it is active, and when
+   * an earlier release revoked it. */
+  ended_by_principal: string | null;
 }
 interface ChallengeRow extends Record<string, SqlStorageValue> {
   challenge_id: string;
@@ -108,6 +111,8 @@ export interface PasskeyVaultHost {
   admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
   /** Appends to the account's audit log in the caller's transaction (`CredentialVaultDO.appendAccountAudit`). */
   audit(change: AuditChange): void;
+  /** `principalId` added a passkey, in the caller's transaction: a sign-in link made for them while they had none ends. */
+  passkeyAdded(principalId: string): void;
 }
 
 function refuse(code: string, message: string): CredentialVaultResult<never> {
@@ -143,13 +148,25 @@ export class PasskeyVault {
     return this.principalPasskeys(ownerId, principalId).filter((row) => row.revoked_at === null).map((row) => this.view(row));
   }
 
-  /** Revokes `principalId`'s active passkey `credentialId` and returns its label; null when they hold no such active
-   * passkey. Runs in the caller's transaction. */
-  revokeFor(ownerId: string, principalId: string, credentialId: string): string | null {
+  /** Revokes `principalId`'s active passkey `credentialId` as `by` and returns its label; null when they hold no such
+   * active passkey. Runs in the caller's transaction. */
+  revokeFor(ownerId: string, principalId: string, credentialId: string, by: string): string | null {
     const row = this.passkey(credentialId);
     if (!row || row.revoked_at !== null || (row.principal_id ?? ownerId) !== principalId) return null;
-    this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ? WHERE credential_id = ?', Date.now(), credentialId);
+    this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ?, ended_by_principal = ? WHERE credential_id = ?', Date.now(), by, credentialId);
     return this.registration(row).registration.label;
+  }
+
+  /** When `principalId`'s last passkey was revoked and by whom (null: an earlier release didn't record it). Null while
+   * they have a passkey, and for somebody who never had one. */
+  lastEnded(ownerId: string, principalId: string): { at: number; by: string | null } | null {
+    const rows = this.principalPasskeys(ownerId, principalId);
+    let last: { at: number; by: string | null } | null = null;
+    for (const row of rows) {
+      if (row.revoked_at === null) return null;
+      if (last === null || row.revoked_at >= last.at) last = { at: row.revoked_at, by: row.ended_by_principal };
+    }
+    return last;
   }
 
   private registration(row: PasskeyRow): SignedPasskeyRegistration {
@@ -188,7 +205,7 @@ export class PasskeyVault {
     return this.host.storage.transactionSync((): CredentialVaultResult<PasskeyView> => {
       const stepped = this.consumeStepUp({ deviceId, action: { purpose: 'passkey.revoke', targets: [credentialId] }, proof: input.stepUp });
       if (stepped.status === 'error') return stepped;
-      this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ? WHERE credential_id = ?', Date.now(), credentialId);
+      this.host.storage.sql.exec('UPDATE passkeys SET revoked_at = ?, ended_by_principal = ? WHERE credential_id = ?', Date.now(), principalId, credentialId);
       this.host.audit({ actor: principalId, action: 'passkey.revoke', subject: principalId, detail: { credentialId, label: this.registration(row).registration.label }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: this.view(this.passkey(credentialId)!) };
     });
@@ -265,6 +282,7 @@ export class PasskeyVault {
       this.host.storage.sql.exec('UPDATE passkey_challenges SET used_at = ? WHERE challenge_id = ?', now, request.challengeId);
       this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)',
         registration.credentialId, JSON.stringify(request.registration), key.signCount, principalId);
+      this.host.passkeyAdded(principalId);
       this.host.audit({ actor: principalId, action: 'passkey.enroll', subject: principalId, detail: { credentialId: registration.credentialId, label: registration.label }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: this.view(this.passkey(registration.credentialId)!) };
     });

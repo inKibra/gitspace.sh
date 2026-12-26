@@ -160,6 +160,8 @@ it('shows a machine that failed its release update with the reason, in warning s
   await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha!, state: 'updating', error: null } } } });
   expect(container.querySelector('[data-machine="studio"]')?.textContent).toContain('On v0.2.0-rc.94 · Updating to v0.2.0-rc.95…');
   expect(container.querySelector('[data-machine="studio"] [role="alert"]')).toBeNull();
+  await render({ ...failedUpdateFixture, machineExecution: { studio: { ...execution, update: { sha: execution.targetSha!, state: 'updating', error: null, waitingSince: '2026-12-26T09:05:00.000Z' } } } });
+  expect(container.querySelector('[data-machine="studio"]')?.textContent).toContain('On v0.2.0-rc.94 · Updates when its work is done');
 });
 
 it('says whose each machine is: the team’s, the viewer’s, or another person’s by name', async () => {

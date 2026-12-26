@@ -146,7 +146,7 @@ export function VideoView({ src, alt, caption, poster, start, end }: VideoProps)
           onLoadedMetadata={report ? (event) => report(momentOf(event.currentTarget.currentTime)) : undefined} onTimeUpdate={report ? (event) => report(momentOf(event.currentTarget.currentTime)) : undefined}
           className={`${shape.container} block max-h-80 min-w-64 max-w-full bg-black shadow-surface-1`} />
         <Button variant="secondary" size="icon-compact" type="button" aria-label={`Open ${alt} full-screen`} aria-haspopup="dialog" onClick={() => { video.current?.pause(); setOpen(true); }}
-          className="absolute left-2 top-2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/video:opacity-100 [@media(hover:none)]:opacity-100"><Maximize01 width={14} height={14} /></Button>
+          className="absolute left-2 top-2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/video:opacity-100"><Maximize01 width={14} height={14} /></Button>
       </div> : <MediaPending label={alt} error={error} />}
     {caption ? <figcaption className="text-caption text-muted-foreground">{caption}</figcaption> : null}
     <Dialog open={open} onOpenChange={setOpen}>

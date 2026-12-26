@@ -28,7 +28,7 @@ import {
   type TenantDesired,
 } from '@gitspace/protocol/deployment';
 import worker, { TenantReleasesDO, UserRelayDO } from '../src/index.js';
-import { backToDefault } from '../src/application.js';
+import { backToDefault, launchHeldRelease } from '../src/application.js';
 import { network } from './network.js';
 import { askLaunch } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
@@ -341,7 +341,18 @@ describe('tenant releases', () => {
     await releases.launch({ sha: taken.sha, targets: ['machine'] });
     const execution = async () => deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).machineExecution?.['machine-a'];
     expect(await execution()).toMatchObject({ targetSha: taken.sha, runningSha: running.sha, update: { sha: taken.sha, state: 'updating', error: null } });
+    // A machine holding the update back says since when; a wait for another release, and one a later report leaves out, are over.
+    const since = '2026-12-26T09:05:00.000Z';
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: taken.sha, since } });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null, waitingSince: since });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: running.sha, since } });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION, waiting: { sha: taken.sha, since } });
+    await releases.machineProtocol('machine-a', { version: MACHINE_EXECUTION_PROTOCOL_VERSION });
+    expect((await execution())?.update).toEqual({ sha: taken.sha, state: 'updating', error: null });
+    expect(await releases.failedUpdates(['machine-a'])).toEqual([]);
     await releases.machineApplied('machine-a', { sha: taken.sha, target: 'machine', generation: 'generation-a', status: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' });
+    expect(await releases.failedUpdates(['machine-a', 'machine-b'])).toEqual([{ machineId: 'machine-a', release: taken.label, error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' }]);
     // `admission` is the execution protocol's: the machine is admitted to run agents while it runs its old release.
     expect(await execution()).toEqual({ version: MACHINE_EXECUTION_PROTOCOL_VERSION, required: MACHINE_EXECUTION_PROTOCOL_VERSION, admission: 'ready', targetSha: taken.sha, error: null, runningSha: running.sha, update: { sha: taken.sha, state: 'failed', error: 'This release runs on Bun 1.4.4; this machine runs Bun 1.4.0' } });
     // What a machine reads keeps its names, so one on an older release still follows its target: its admission says
@@ -989,6 +1000,51 @@ describe('tenant releases', () => {
     const failed = await launchEnded(userId);
     expect(failed.launch).toMatchObject({ launchId: retried.launch?.launchId, status: 'failed', error: expect.stringContaining('reverted to previous') });
     expect(failed.defaultRelease).toBe('canonical-one');
+  });
+
+  it('launches an older release it holds to the chosen parts with no machine, as a trial, or as the default when every part takes it', async () => {
+    const { userId, control } = await tenant();
+    const deployed = platformDeploys();
+    for (const sha of ['canonical-old', 'canonical-new']) {
+      await control('deploy.stage', canonicalInput(sha));
+      await control('deploy.launch', { sha, targets: ['worker', 'machine', 'frontend'] });
+    }
+    await launchHeldRelease(env, userId, 'canonical-old', ['frontend']);
+    const trial = await launchEnded(userId);
+    expect(trial).toMatchObject({ defaultRelease: 'canonical-new', desired: { worker: 'canonical-new', machine: 'canonical-new', frontend: 'canonical-old' }, launch: { status: 'succeeded', targets: ['frontend'] } });
+    expect(deployed).toEqual(['canonical-old', 'canonical-new']);
+    await launchHeldRelease(env, userId, 'canonical-old', ['worker', 'machine', 'frontend']);
+    expect(await launchEnded(userId)).toMatchObject({ defaultRelease: 'canonical-old', desired: { worker: 'canonical-old', machine: 'canonical-old', frontend: 'canonical-old' }, launch: { status: 'succeeded' } });
+    expect(deployed).toEqual(['canonical-old', 'canonical-new', 'canonical-old']);
+  });
+
+  it('says a release from before the storage the running one made can’t be launched, and refuses it for any part before anything changes', async () => {
+    const { userId, control } = await tenant();
+    const deployed = platformDeploys();
+    const running = canonicalInput(RUNNING);
+    if (!running.worker) throw new Error('The fixture release has a Worker');
+    const migrated = { ...running, worker: { ...running.worker, migrations: [...running.worker.migrations, { tag: 'v2-mail', newSqliteClasses: ['MailDO'], deletedClasses: [] }] } };
+    await control('deploy.stage', migrated);
+    await control('deploy.stage', { ...migrated, sha: 'same-storage' });
+    await control('deploy.stage', canonicalInput('older-storage'));
+    await control('deploy.launch', { sha: RUNNING, targets: ['worker', 'machine', 'frontend'] });
+    const before = await launchEnded(userId);
+    expect(before.refusals).toEqual({ 'older-storage': expect.stringContaining('storage has changed') });
+    for (const targets of [['worker', 'machine', 'frontend'], ['frontend']] as const) {
+      await expect(launchHeldRelease(env, userId, 'older-storage', targets)).rejects.toThrow('storage has changed');
+    }
+    const after = await launchEnded(userId);
+    expect([after.desired, after.launch, deployed]).toEqual([before.desired, before.launch, [RUNNING]]);
+    await launchHeldRelease(env, userId, 'same-storage', ['worker']);
+    expect((await launchEnded(userId)).desired.worker).toBe('same-storage');
+  });
+
+  it('refuses a part a held release was built without, and leaves no launch running', async () => {
+    const { userId, control } = await tenant();
+    const input = stageInput('frontend-only');
+    await control('deploy.stage', { ...input, worker: null, artifacts: { worker: null, machine: null, frontend: input.artifacts.frontend } });
+    await expect(launchHeldRelease(env, userId, 'frontend-only', ['machine', 'frontend'])).rejects.toThrow('has no machine artifact');
+    expect(deploymentStatusSchema.parse(await control('deploy.status', {})).launch).toBeNull();
   });
 
   it('deploys only the bound tenant despite caller-supplied routing', async () => {

@@ -150,7 +150,7 @@ function workspace(): FakeWorkspace {
     lifecycle: { revision: 0, projectId: 'project', spaceId: input.spaceId, bundleJson: null, selectedProfile: null, executions: [], browserOrigins: [], values: { global: {}, project: {}, workspace: {} }, approvals: [], policy: { automatic: false }, bindings: {}, provisioned: null, destroyedAt: null, runs: [], claim: null },
   }));
   const needsYou: NeedsYouItem[] = [];
-  const needsYouList = server.implement(listNeedsYouContract).handler(async () => ok({ items: needsYou, notices: [] }));
+  const needsYouList = server.implement(listNeedsYouContract).handler(async () => ok({ items: needsYou, notices: [], settings: [], unread: [] }));
   const rpc = createFetchHandler({ router: server.router({ runtime: { session, submit, cancel, snapshot }, environment: { get: environmentGet }, needsYou: { list: needsYouList } }), endpoint: '/rpc', contractVersion: contractDigest(gitspaceContract), createContext: () => ({}) });
   const fetch: typeof globalThis.fetch = Object.assign(async (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => rpc(new Request(input, init)), { preconnect: globalThis.fetch.preconnect });
   const move = (started: string, next: Partial<RuntimeRun>) => {

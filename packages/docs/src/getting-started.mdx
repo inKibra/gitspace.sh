@@ -21,7 +21,7 @@ Save the recovery key before creating the account. GitSpace does not store it an
 
 Choose **Create invited team**, then **Open GitSpace**. This enrolls the browser and opens your team's GitSpace. You do not need a local machine or a terminal for this step.
 
-To connect another browser, enroll a passkey under **Settings › Passkeys and devices** and choose **Sign in with a passkey** on your team's URL in the new browser. You can also create an invitation from **Settings › Passkeys and devices › Browsers › Connect another browser** in your connected browser, or fill in **Use your recovery key** in the new browser. See [Connect machines and browsers](/remote-access).
+To connect another browser, add a passkey under **Settings › Passkeys and devices** and choose **Sign in with a passkey** on your team's URL in the new browser. You can also choose **Connect another browser…** on that page in your connected browser, or fill in **Use your recovery key** in the new browser. See [Connect machines and browsers](/remote-access).
 
 <Note>
 Joining someone else's team? You don't create an account. Open the invite link they sent you on their team's address, choose **Join**, and create a passkey. See [Teams](/teams#invite-people).
@@ -31,7 +31,9 @@ If initial account creation was interrupted, return to platform.gitspace.sh and 
 
 ## 2. Choose where machine work runs
 
-Complete your profile, then choose a machine during setup. You can also skip this step and return through **Settings › Machines**.
+GitSpace opens on **Set up your team** in Settings, a list of steps: name the team, connect GitHub, set up inference, add a machine, and what helps your own agents. Take them in any order. Each one ticks itself when it is done, and nothing on the list stops you from working. Leave it whenever you like: it stays at the top of the Settings menu until you finish it or choose **Dismiss**.
+
+To choose where work runs, open **Add a machine** in that list, or **Settings › Machines** at any time.
 
 Pi conversations, task state, provider authentication, and inference run in your team's cloud. A machine supplies a checkout and runs file changes, shell commands, terminals, and services. You can configure providers without connecting one.
 
@@ -43,7 +45,7 @@ A cold start or restore can take several minutes. Keep the page open; GitSpace u
 
 This path does not need the local client.
 
-In **Settings > Machines**, choose **Stop** to save supported workspace state and stop the cloud machine. If saving fails, the machine stays online. Choose **Start** to run a fresh machine environment and restore saved workspaces.
+Open the machine in **Settings › Machines** and choose **Stop…** to save supported workspace state and stop the cloud machine. If saving fails, the machine stays online. Choose **Start** to run a fresh machine environment and restore saved workspaces.
 
 <Warning>
 The cloud machine's disk is temporary. Stop or replacement discards installed packages, machine-local configuration, ignored files, and other files GitSpace has not captured, including files in the machine's home directory. Start restores saved workspaces, not the old disk.
@@ -53,11 +55,11 @@ Treat machine changes as temporary. Keep what every machine needs in a [machine 
 
 ### Connect your own computer
 
-Choose **Add a computer** in the web app. Choose whether it is **Mine** (it joins only workspaces you hold and uses your own SSH key) or **The team's** (Owners and Admins pair these). Follow the walkthrough on the computer you want to connect.
+Choose **Add a computer…** in **Settings › Machines**. Choose whether it is **Mine** (it joins only workspaces you hold and uses your own SSH key) or **The team's** (Owners and Admins pair these). Follow the steps on the computer you want to connect.
 
 The client supports published macOS and Linux platform builds. On Windows, use a supported Linux distribution in WSL. Install Git and the OpenSSH client first. GitSpace supplies the verified machine runtime and its Bun executable; no GitSpace source checkout or local build is required.
 
-In the browser, choose **Generate pairing command**. Copy that command to the computer's terminal. It installs the client of your team's release from your team's address, then pairs the computer:
+In the browser, choose **Next**. Copy the command it shows to the computer's terminal. It installs the client of your team's release from your team's address, then pairs the computer:
 
 ```bash
 curl -fsSL https://<handle>.gitspace.sh/install | sh -s -- --pair <short-lived-pairing-token>
@@ -86,9 +88,9 @@ gitspace doctor
 
 ## 3. Configure your agent provider
 
-Connect a provider from the setup **Inference** step or **Settings › Inference › Providers**. Select the inference profile used by your project, then choose its model settings. You can choose **Skip for now** while exploring GitSpace, but agents can't run until a provider is connected; the Inbox reminds you.
+Open **Set up the default inference profile** in your steps, or **Settings › Inference** and the profile your project uses: tick the models agents may use, connect their providers under **Connections**, and choose the Main model under **Roles**. You can leave this for later while exploring GitSpace, but agents can't run until a provider is connected. The step stays open until then, and once your steps are gone, **Needs you** says so.
 
-In a team, **Settings › Inference** holds the team's providers, and each person can add their own provider accounts under **Settings › My inference**. A subscription can be the team's or your own. One you connect for the team pays for everyone's turns and for automations, and everyone shares its limits. See [Teams](/teams#team-and-personal-resources).
+In a team, **Settings › Inference** holds the team's connections, and each person can connect their own accounts under **You › Inference**. A subscription can be the team's or your own. One you connect for the team pays for everyone's turns and for automations, and everyone shares its limits. A subscription and an API key of the same company are separate connections, and can both be on. See [Teams](/teams#team-and-personal-resources).
 
 GitSpace stores credentials and pending login secrets in its encrypted cloud vault. Login, token refresh, account selection, and inference do not require an online machine. Each profile can retain several accounts for the same provider. Unavailable usage reports do not remove an account or mark its quota exhausted.
 
@@ -98,7 +100,7 @@ Other providers may ask you to paste a code, a complete callback URL, or a proje
 
 ## 4. Configure Git and finish setup
 
-In the **Git** step, set your commit author name and email. Copy your public key and [add it to your GitHub account as an authentication key](https://github.com/settings/ssh/new): your own machines use it. Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too. Team machines fetch with the team's read-only key, under **Settings › GitHub**; while you hold a workspace, their pushes use the GitHub login or fine-grained token you connect under **Settings › Git identity**.
+In the **Git** step, choose who signs your commits: your profile's name, or a name and email of your own. Copy your public key and [add it to your GitHub account as an authentication key](https://github.com/settings/ssh/new): your own machines use it. Your GitHub account must have access to each repository you import. If your organization requires SSO, authorize the key for that organization too. Team machines fetch with the team's read-only key, under **Settings › GitHub**; while you hold a workspace, their pushes use the GitHub login or fine-grained token you connect under **Settings › Profile**.
 
 GitSpace uses the machine's SSH key for GitHub imports, including pasted HTTPS browser URLs. It configures the key before the first clone and keeps SSH host verification enabled.
 

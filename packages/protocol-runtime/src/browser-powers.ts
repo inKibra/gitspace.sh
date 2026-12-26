@@ -6,7 +6,7 @@ export * from './browser-power-rules.js';
 
 /**
  * Browser powers (docs/SIMPLIFICATION.md Batch 16 items 5–6). A project gives agents powers on one of your Chromes
- * beyond its approved sites: you turn each on per project and Chrome (Plugins → Browsers → Manage Chrome, or the
+ * beyond its approved sites: you turn each on per project and Chrome (Settings › Browsers, or the
  * Chrome's card in a workspace's Browser tab). They are stored on the project's approval of that Chrome and signed into each
  * group grant (`powers`). Everything (`everything`) is the main agent's for one hour at a time, granted from the popup
  * or GitSpace, its expiry signed into the grant: while it lasts the extension's allowlist drops to a short denylist.
@@ -38,7 +38,7 @@ export const browserPowerGrantShape = { powers: BrowserPowersSchema.min(1).optio
 
 /** Why an agent's call on your Chrome needs a power the project has not turned on for it, and how to turn it on. */
 export function browserPowerRefusal(power: BrowserPower, chrome: string): string {
-  return `${power === 'storage' ? 'Cookies and storage are' : power === 'debug' ? 'Debugging is' : 'Recording video is'} not turned on for Chrome "${chrome}" in this project. Ask the user to turn on "${BROWSER_POWER_LABELS[power]}" for that Chrome in Plugins → Browsers → Manage Chrome, or on that Chrome's card in this workspace's Browser tab, then call again. On the cloud browser (source:"headless") it needs no approval.`;
+  return `${power === 'storage' ? 'Cookies and storage are' : power === 'debug' ? 'Debugging is' : 'Recording video is'} not turned on for Chrome "${chrome}" in this project. Ask the user to turn on "${BROWSER_POWER_LABELS[power]}" for that Chrome in Settings › Browsers, or on that Chrome's card in this workspace's Browser tab, then call again. On the cloud browser (source:"headless") it needs no approval.`;
 }
 /** Why a grant with powers or Everything is not sent to an extension before 5.11: it could not keep them to their limits. */
 export const BROWSER_POWERS_UPDATE = 'Update the GitSpace extension in this Chrome to 5.11 or later: this version cannot keep browser powers and Everything to their limits.';

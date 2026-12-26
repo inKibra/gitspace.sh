@@ -139,5 +139,5 @@ test('refuses a recording when the profile turns dictation off', async () => {
   const query = await workspace('off');
   const unused = async (): Promise<never> => { throw new Error('No provider runs while dictation is off'); };
   const browser = await dictate(query, { live: unused, transcribe: unused });
-  expect(await browser.done).toEqual([{ type: 'error', message: expect.stringContaining('Dictation is off in this inference profile. Turn it on in Inference → Services.') }]);
+  expect(await browser.done).toEqual([{ type: 'error', message: expect.stringContaining('Dictation is off in this inference profile. Turn it on in Inference → Other models.') }]);
 });

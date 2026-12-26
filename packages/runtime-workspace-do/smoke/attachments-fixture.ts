@@ -40,12 +40,9 @@ export class AttachmentsProof extends DurableObject {
       dispatch: async (): Promise<Response> => { throw new Error('No machine transport in fixture'); },
     };
     const concurrentStore = new AttachmentStore(this.ctx.storage, slowServices);
-    const sameMachineCalls = Promise.all([
-      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
-      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
-      concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-race', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true),
-    ]);
-    const otherMachineCall = concurrentStore.requestCache({ projectId: 'p', workspaceId: 'w', machineId: 'm-other', checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }, true);
+    const cacheOn = (machineId: string) => concurrentStore.requestCache(RuntimeAttachInputSchema.omit({ generation: true }).parse({ projectId: 'p', workspaceId: 'w', machineId, checkout: { kind: 'shared', branch: 'main' }, capabilities: [] }), true);
+    const sameMachineCalls = Promise.all([cacheOn('m-race'), cacheOn('m-race'), cacheOn('m-race')]);
+    const otherMachineCall = cacheOn('m-other');
     sealGate.resolve();
     const [sameResults, otherResult] = await Promise.all([sameMachineCalls, otherMachineCall]);
     const uniqueSameIds = new Set(sameResults.map(r => r.attachment.attachmentId));

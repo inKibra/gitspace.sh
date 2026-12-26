@@ -1,5 +1,5 @@
-// Whose a Settings page is (TEAMS-DESIGN §2): the heading it sits under says so. Your own pages sit under "User · You
-// (<name>)", the team's under "Team · <team name>", and each page's kicker is its group's title. A list that holds more
+// Whose a Settings page is (TEAMS-DESIGN §2): the heading it sits under says so. Your own pages sit under "You ·
+// <name>", the team's under "Team · <team name>", and each page's kicker is its group's title. A list that holds more
 // than one owner (a team page's Everyone section) says whose each row is (`ScopeBadge`).
 import { Badge } from '@gitspace/ui';
 import { useHandle } from '../handle.js';
@@ -10,18 +10,18 @@ export function ScopeBadge({ whose }: { whose: 'team' | 'yours' | { name: string
   return <Badge color={whose === 'team' ? 'gray' : 'blue'}>{whose === 'team' ? 'Team' : whose === 'yours' ? 'Yours' : `${whose.name}’s`}</Badge>;
 }
 
-/** The title of the viewer's own Settings group and the kicker of its pages: "User · You (<name>)", the name being the
- * viewer's as the team's people name them; "User · You" when it has none. */
+/** The title of the viewer's own Settings group and the kicker of its pages: "You · <name>", the name being the
+ * viewer's as the team's people name them; "You" when it has none. */
 export function useYouTitle(): string {
   const viewerName = useHandle()?.viewerName?.trim() || null;
-  return viewerName === null ? 'User · You' : `User · You (${viewerName})`;
+  return viewerName === null ? 'You' : `You · ${viewerName}`;
 }
 
-/** The title of the team's Settings group and the kicker of its pages: "Team · <name>", the name being the team's
- * display name, else its handle; "Team" when it has neither. */
+/** The title of the team's Settings group and the kicker of its pages: "Team · <name>", the name being the one somebody
+ * gave the team, else its Owner's, else its handle; "Team" when it has none of them. */
 export function useTeamTitle(): string {
   const viewer = useViewer();
   const handle = useAccountHandle();
-  const name = viewer?.owner.name ?? handle ?? null;
+  const name = viewer?.team ?? viewer?.owner.name ?? handle;
   return name === null ? 'Team' : `Team · ${name}`;
 }

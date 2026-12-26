@@ -178,7 +178,7 @@ export function Lightbox({ label, mode, children, expanded, actions, className =
   const shown = typeof expanded === 'function' ? expanded(() => setOpen(false)) : expanded ?? children;
   return <div data-lightbox={label} className={`group/lightbox relative min-w-0 ${className}`}>
     <div className="cursor-zoom-in" onClick={press}>{children}</div>
-    <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition-opacity group-focus-within/lightbox:opacity-100 group-hover/lightbox:opacity-100 [@media(hover:none)]:opacity-100">
+    <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition-opacity group-focus-within/lightbox:opacity-100 group-hover/lightbox:opacity-100 [@media(hover:none)]:gap-3">
       {actions}
       <Button variant="secondary" size="icon-compact" type="button" aria-label={`Expand ${label}`} aria-haspopup="dialog" onClick={() => setOpen(true)}><Maximize01 width={14} height={14} /></Button>
     </div>

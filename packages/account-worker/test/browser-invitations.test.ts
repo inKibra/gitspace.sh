@@ -315,7 +315,11 @@ describe('team invitations', () => {
     expect(await runInDurableObject(vault(), (_instance: CredentialVaultDO, state) => state.storage.sql
       .exec<{ principal_id: string }>('SELECT principal_id FROM browser_invitations WHERE invite_id = ?', inviteId).one().principal_id)).toBe(value.principalId);
     expect(await vault().teamPeople()).toContainEqual(expect.objectContaining({ principalId: value.principalId, email, accountRole: 'member', status: 'invited' }));
-    expect(await preview(inviteId)).toMatchObject({ status: 200, json: { status: 'ok', value: { team: env.TENANT_ID, email, accountRole: 'member', inviter: 'p-admin-ledger', status: 'pending', expiresAt: value.expiresAt } } });
+    expect(await preview(inviteId)).toMatchObject({ status: 200, json: { status: 'ok', value: { team: env.TENANT_ID, teamName: null, email, accountRole: 'member', inviter: 'p-admin-ledger', status: 'pending', expiresAt: value.expiresAt } } });
+    const settings = env.USER_SETTINGS.getByName(env.ACCOUNT_ID);
+    await settings.setTeamName('Crumb & Co');
+    expect(await preview(inviteId)).toMatchObject({ json: { value: { team: env.TENANT_ID, teamName: 'Crumb & Co' } } });
+    await settings.setTeamName(null);
 
     const joined = await join(invite);
     expect(joined).toMatchObject({ status: 200, json: { status: 'ok' } });
@@ -355,7 +359,7 @@ describe('team invitations', () => {
     const email = `ada@${DOMAIN}`;
     expect(await create(laptop, env.ACCOUNT_ID, { email })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: 'Add an allowed email domain or address first: invitations go only to addresses allowed there' } });
     await vault().addAllowedDomain({ domain: DOMAIN, actor: env.ACCOUNT_ID });
-    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com is a public email provider: an Owner or Admin allows the one address ada@gmail.com first, under Invites' } });
+    expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada@gmail.com' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '@gmail.com is a public email provider: an Owner or Admin allows the one address ada@gmail.com first, under Who can join' } });
     expect(await vault().addAllowedDomain({ domain: 'gmail.com', actor: env.ACCOUNT_ID })).toMatchObject({ error: { code: 'DOMAIN_REFUSED' } });
     expect(await create(laptop, env.ACCOUNT_ID, { email: 'ada' })).toMatchObject({ error: { code: 'INVITE_EMAIL_REFUSED', message: '“ada” isn’t an email address' } });
     expect(await create(admin, 'p-admin-ledger', { email, accountRole: 'owner' })).toMatchObject({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Admin) can\'t change Owners' } });

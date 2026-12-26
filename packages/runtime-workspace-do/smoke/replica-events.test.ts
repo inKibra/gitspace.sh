@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { RuntimeSnapshotSchema } from '@gitspace/protocol-runtime';
+import { RuntimeSnapshotSchema, type RuntimeWatchEvent } from '@gitspace/protocol-runtime';
 import { boundSnapshotMessages, replicaEvents } from '../src/replica-store.js';
 
 const snapshot = (cursor: number) => RuntimeSnapshotSchema.parse({ version: 1, projectId: 'project', workspaceId: 'workspace', cursor, conversations: [], tasks: [], attachments: [], questions: [], documents: {} });
-const delta = (cursor: number) => ({ type: 'delta' as const, baseCursor: cursor - 1, cursor, ops: [['s', ['documents', 'n'], cursor]] });
+const delta = (cursor: number): RuntimeWatchEvent => ({ type: 'delta', baseCursor: cursor - 1, cursor, ops: [['s', ['documents', 'n'], cursor]] });
 /** Retained deltas read like the replica: only cursors newer than the reader's. */
 function retained(cursors: number[]) {
   return (after: number) => cursors.filter(cursor => cursor > after).map(cursor => ({ event: JSON.stringify(delta(cursor)) }));
@@ -34,7 +34,8 @@ test('boundSnapshotMessages caps oversized user events and respects the per-conv
   const huge = 'x'.repeat(20_000);
   const bounded = boundSnapshotMessages([make('1', 'a'.repeat(5_000)), make('2', huge), make('3', 'latest')], 1_000, 1_500);
   expect(bounded.map(message => message.id)).toEqual(['2', '3']);
-  expect(bounded[0]!.content[0]!.text).toHaveLength(1_001);
-  expect(bounded[0]!.content[0]!.text.endsWith('…')).toBe(true);
-  expect(bounded[1]!.content[0]!.text).toBe('latest');
+  const [cut, latest] = bounded.map(message => message.content.map(part => part.type === 'text' ? part.text : part.type).join(''));
+  expect(cut).toHaveLength(1_001);
+  expect(cut?.endsWith('…')).toBe(true);
+  expect(latest).toBe('latest');
 });

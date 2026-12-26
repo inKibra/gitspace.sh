@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsPageFromLocation, settingsUrl } from './routes.js';
+import { BOARD_GROUP_PARAM, BOARD_PROJECTS_PARAM, browserPluginsUrl, canonicalSettingsUrl, leaveProjectSettings, leaveSettings, navigateProductUrl, ownPageUrl, productPath, productRouteFromLocation, projectSettingsFromLocation, projectSettingsUrl, scriptApprovalFromPath, scriptApprovalUrl, setProductRoute, settingsAtMenu, settingsPageFromLocation, settingsUrl } from './routes.js';
 
 describe('stable product routes', () => {
   it('maps every durable path to its application view', () => {
@@ -65,27 +65,67 @@ describe('Settings addresses', () => {
     expect(canonical('/settings?page=nothing')).toBe('/settings?page=profile');
   });
 
+  it('leads the pages Profile took in to their part of it, with what they were opened for', () => {
+    expect(canonical('/settings?page=git')).toBe('/settings?page=profile&part=git');
+    expect(canonical('/settings?section=git')).toBe('/settings?page=profile&part=git');
+    expect(canonical('/settings?page=slack')).toBe('/settings?page=profile&part=slack');
+    expect(canonical('/settings?page=git&github-sign-in=state-a')).toBe('/settings?page=profile&github-sign-in=state-a&part=git');
+    expect(canonical('/settings?page=git&bot=b-release')).toBe('/settings?page=profile&bot=b-release&part=git');
+    expect(canonical('/settings?page=profile&part=github')).toBeNull();
+    // A Slack link, from a worker of either release.
+    expect(canonical('/settings?page=slack&slack-link=token-a')).toBe('/settings?page=profile&slack-link=token-a&part=slack');
+    expect(canonical('/settings?page=profile&slack-link=token-a')).toBe('/settings?page=profile&slack-link=token-a&part=slack');
+  });
+
+  it('has a menu of its own, which names no page and stays where it is', () => {
+    expect(settingsUrl(null, new URL('https://gitspace.test/board?project=project-a')).href).toBe('https://gitspace.test/settings');
+    expect(settingsUrl(null, new URL('https://gitspace.test/settings?page=profile&part=git')).href).toBe('https://gitspace.test/settings');
+    expect(canonical('/settings')).toBeNull();
+    const atMenu = (href: string) => settingsAtMenu(new URL(href, 'https://gitspace.test'));
+    expect(['/settings', '/settings?project=project-a', '/settings?page=skills', '/settings?section=git', '/settings?slack-link=token-a', '/board'].map(atMenu)).toEqual([true, true, false, false, false, false]);
+  });
+
+  it('keeps the picked project from page to page, and forgets it outside Settings', () => {
+    const audit = 'https://gitspace.test/settings?page=audit&for=riverbend';
+    expect(settingsUrl('plugins', new URL(audit)).searchParams.get('for')).toBe('riverbend');
+    expect(setProductRoute(new URL(audit), 'board').searchParams.has('for')).toBe(false);
+    // Automations' own pick doesn't come along.
+    expect(settingsUrl('plugins', new URL('https://gitspace.test/automations?for=riverbend')).searchParams.has('for')).toBe(false);
+  });
+
   it('lands the old Inference, Plugins, Skills and Secrets addresses on their Settings page, with what they named', () => {
     expect(productRouteFromLocation({ pathname: '/plugins/', search: '?project=project-a' })).toBe('settings');
-    expect(canonical('/inference?profile=client-a')).toBe('/settings?profile=client-a&page=inference');
-    expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?profile=client-a&tab=providers&page=inference');
+    expect(canonical('/inference?profile=client-a')).toBe('/settings?page=inference&item=client-a');
+    expect(canonical('/inference?section=providers&profile=client-a')).toBe('/settings?page=inference&item=client-a&part=connections');
+    expect(canonical('/settings?page=inference&tab=models')).toBe('/settings?page=inference&part=models');
     expect(canonical('/plugins?tab=browsers&manage=pairing-a')).toBe('/settings?manage=pairing-a&page=my-browsers');
     expect(canonical('/plugins/?project=project-a&workspace=space-a')).toBe('/settings?page=plugins');
     expect(canonical('/skills')).toBe('/settings?page=skills');
     expect(canonical('/secrets')).toBe('/settings?page=secrets');
   });
 
+  it('opens a project’s former Plugins page on Plugins with the project picked, its Browsers tab on Browsers, a Member’s on their own', () => {
+    expect(projectSettingsFromLocation(new URL('https://gitspace.test/settings?project=riverbend&page=plugins'))).toBeNull();
+    expect(canonical('/settings?project=riverbend&page=plugins')).toBe('/settings?page=plugins&for=riverbend');
+    expect(canonical('/settings?project=riverbend&page=plugins&tab=browsers')).toBe('/settings?page=browsers&for=riverbend');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=plugins&for=riverbend'))?.search).toBe('?page=my-plugins&for=riverbend');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=skills&item=recipe-style'))?.search).toBe('?page=my-skills&item=recipe-style');
+  });
+
   it('opens the page an old Settings tab named, with GitHub’s callback outcome', () => {
     expect(canonical('/settings?section=github&github=installed')).toBe('/settings?github=installed&page=github');
     expect(canonical('/settings?section=connections')).toBe('/settings?page=passkeys');
     expect(canonical('/settings?section=hostnames')).toBe('/settings?page=domains');
+    // The default machine is set on the machine.
+    expect(canonical('/settings?page=defaults')).toBe('/settings?page=my-machines');
+    expect(canonical('/settings?page=defaults&bot=b-release')).toBe('/settings?page=my-machines&bot=b-release');
     // Onboarding's inference step is no Settings page.
     expect(canonical('/settings?section=runtime-providers')).toBe('/settings?page=profile');
     expect(canonical('/?view=settings&machine=machine-a')).toBe('/settings?machine=machine-a&page=profile');
     expect(canonical('/board?group=phase')).toBeNull();
   });
 
-  it('opens an old Team | Yours side as its You or Team page, Plugins’ Browsers as You › Browsers, and a Slack link on Slack', () => {
+  it('opens an old Team | Yours side as its You or Team page, and Plugins’ Browsers as You › Browsers', () => {
     expect(canonical('/settings?page=my-inference')).toBeNull();
     expect(canonical('/settings?page=inference&whose=yours')).toBe('/settings?page=my-inference');
     expect(canonical('/settings?page=secrets&whose=yours')).toBe('/settings?page=my-secrets');
@@ -98,8 +138,13 @@ describe('Settings addresses', () => {
     expect(canonical('/settings?page=plugins&tab=browsers&pair=project-a')).toBe('/settings?page=my-browsers&pair=project-a');
     expect(canonical('/settings?page=plugins&tab=browsers&whose=team')).toBe('/settings?page=browsers');
     expect(browserPluginsUrl('project-a').search).toBe('?page=my-browsers&pair=project-a');
-    expect(canonical('/settings?page=profile&slack-link=token-a')).toBe('/settings?page=slack&slack-link=token-a');
-    expect(canonical('/settings?page=slack&slack-link=token-a')).toBeNull();
+  });
+
+  it('leads a project’s former Members page to its people: the team’s page, and a Member from there to their own', () => {
+    const people = canonicalSettingsUrl(new URL('https://gitspace.test/settings?project=storefront&page=members'));
+    expect(people?.search).toBe('?page=people&for=storefront');
+    expect(people && ownPageUrl(people)?.search).toBe('?page=my-people&for=storefront');
+    expect(canonical('/settings?page=people&whose=yours')).toBe('/settings?page=my-people');
   });
 
   it('leaves a page’s own parameters behind on another page, and keeps them on the same one', () => {
@@ -154,14 +199,27 @@ describe('Project settings', () => {
 
   it('addresses a project\'s page in Settings by query, Repositories for an unknown page, and keeps that address as it is', () => {
     window.history.replaceState(null, '', '/board?project=project-a&workspace=space-a&group=phase');
-    const url = projectSettingsUrl('project-a', 'secrets');
-    expect(`${url.pathname}${url.search}`).toBe('/settings?project=project-a&page=secrets');
-    expect(projectSettingsFromLocation(url)).toEqual({ projectId: 'project-a', page: 'secrets' });
+    const url = projectSettingsUrl('project-a', 'contacts');
+    expect(`${url.pathname}${url.search}`).toBe('/settings?project=project-a&page=contacts');
+    expect(projectSettingsFromLocation(url)).toEqual({ projectId: 'project-a', page: 'contacts' });
     expect(projectSettingsFromLocation(new URL('/settings?project=project-a&page=profile', window.location.origin))).toEqual({ projectId: 'project-a', page: 'repositories' });
     expect(projectSettingsFromLocation(new URL('/settings?page=profile', window.location.origin))).toBeNull();
     expect(canonicalSettingsUrl(projectSettingsUrl('project-a', 'repositories'))).toBeNull();
     // Account Settings leaves the project behind.
     expect(settingsUrl('profile', url).searchParams.has('project')).toBe(false);
+  });
+
+  it('opens a project’s former Secrets page on Secrets & values with the project picked, a Member’s on their own', () => {
+    const former = new URL('https://gitspace.test/settings?project=project-a&page=secrets');
+    expect(projectSettingsFromLocation(former)).toBeNull();
+    const now = canonicalSettingsUrl(former);
+    expect(`${now?.pathname}${now?.search}`).toBe('/settings?page=secrets&for=project-a');
+    expect(now && canonicalSettingsUrl(now)).toBeNull();
+    expect(now && ownPageUrl(now)?.search).toBe('?page=my-secrets&for=project-a');
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=secrets&item=secret%3ADEPLOY_KEY'))?.search).toBe('?page=my-secrets&item=secret%3ADEPLOY_KEY');
+    // A plain address of the team's page, and a page a Member has none of, say who manages it.
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=secrets'))).toBeNull();
+    expect(ownPageUrl(new URL('https://gitspace.test/settings?page=audit&for=project-a'))).toBeNull();
   });
 
   it('returns to the project\'s exact prior address across its pages, scrolled as it was', async () => {
@@ -186,11 +244,11 @@ describe('Project settings', () => {
 
   it('opens the project the picker switched to, or the project opened directly, at its own view', () => {
     window.history.replaceState(null, '', '/?project=project-a&workspace=space-a');
-    navigateProductUrl(projectSettingsUrl('project-a', 'secrets'));
-    navigateProductUrl(projectSettingsUrl('project-b', 'secrets'));
+    navigateProductUrl(projectSettingsUrl('project-a', 'contacts'));
+    navigateProductUrl(projectSettingsUrl('project-b', 'contacts'));
     leaveProjectSettings('project-b');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-b');
-    window.history.replaceState(null, '', '/settings?project=project-c&page=plugins');
+    window.history.replaceState(null, '', '/settings?project=project-c&page=secrets');
     leaveProjectSettings('project-c');
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?project=project-c');
   });

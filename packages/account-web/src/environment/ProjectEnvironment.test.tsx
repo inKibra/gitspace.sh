@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { EnvironmentRevision, EnvironmentRevisionsView, EnvironmentSnapshot } from '@gitspace/protocol/environment-revisions';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
-import type { ProjectMembersApi } from '../settings/members.js';
 import { ProjectSettingsPage } from '../settings/project.js';
 import { environmentAccess, ProjectEnvironment, type EnvironmentAccess } from './ProjectEnvironment.js';
 
@@ -431,10 +430,10 @@ it('lets a Lead who is a Member propose a machine profile and a version of a lis
   expect(buttons('Propose a profile')).toHaveLength(1);
   await click('Propose a version');
   await type('Setup script', 'mise use -g python@3.12');
-  await type('What changed', 'Python too');
+  await type('What changed?', 'Python too');
   await click('Propose');
   expect(rpc.proposeProfile).toHaveBeenLastCalledWith(expect.objectContaining({ profileId: 'web', base: 2, name: 'Web', note: 'Python too', setup: 'mise use -g python@3.12' }));
-  expect(document.body.textContent).toContain('It’s listed under Proposals until an Owner or Admin approves or declines it.');
+  expect(document.body.textContent).toContain('It waits for an Owner or Admin.');
 });
 
 it('offers a member who doesn’t lead the project no profile proposal to the library', async () => {
@@ -447,10 +446,9 @@ it('offers a member who doesn’t lead the project no profile proposal to the li
 it('opens Environment with Edit for an Admin who isn’t a member of the project, and saves as them', async () => {
   rpc.list.mockResolvedValue(ok(history));
   rpc.save.mockResolvedValue(ok(viewOf([revision(3, 'saved', snapshot('# Crumb, by an Admin')), ...history.revisions])));
-  const api: ProjectMembersApi = { members: vi.fn(), people: vi.fn(), roles: vi.fn(), add: vi.fn(), setRole: vi.fn(), remove: vi.fn(), join: vi.fn() };
   const environment = <ProjectEnvironment projectId="crumb" projectName="Crumb" access={environmentAccess('admin', undefined)} proposesLibrary={false} scripts={<p data-scripts="">Approved scripts</p>} setup={<p>Join Crumb to see its Workspace setup.</p>} />;
-  await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" operations={[]} machines={[]}
-    surfaces={{ plugins: null, secrets: null, contacts: null, environment, automations: null }} members={{ viewer: { principalId: 'p-admin', accountRole: 'admin' }, api }}
+  await act(async () => root.render(<ProjectSettingsPage projects={[]} loading={false} projectId="crumb" page="environment" atMenu={false} operations={[]} machines={[]}
+    surfaces={{ contacts: null, environment, automations: null }}
     joinable={[{ projectId: 'crumb', name: 'Crumb', memberCount: 3 }]} onOpen={vi.fn()} onBack={vi.fn()} />));
   await settle();
   expect(document.querySelector('[data-settings-page="environment"] [data-current-revision]')?.getAttribute('data-current-revision')).toBe('2');

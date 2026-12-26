@@ -3,7 +3,7 @@ import { canonicalDriveResourceUrl, parseResourceUri, resourceMediaType } from '
 import type { ResourceFile } from './resource-files.js';
 import { APPROVAL_DECISION, APPROVE, REJECT } from '@gitspace/blocks';
 import { useResultQuery } from 'result-rpc/react';
-import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, ReleaseTarget, RepositoryDiffView, SpaceView } from '@gitspace/protocol';
+import type { CloudProjectOperation, InspectorView, LaunchSourceView, ProjectCopyOperation, ProviderView, ReleaseTarget, RepositoryDiffView, SpaceView } from '@gitspace/protocol';
 import { InspectorViewCodec, rpcErrors, SpaceViewCodec } from '@gitspace/protocol/rpc-contract';
 import { questionState, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { Button, ThinkingIndicator } from '@gitspace/ui';
@@ -15,6 +15,7 @@ import { useTranscriptHistory, type TranscriptHistory, type TranscriptHistorySou
 import { forgetFirstPaintGroup, savedCopy, schemaForm, touchFirstPaintGroup, useSavedCopy, workspaceGroup } from './first-paint-cache.js';
 import { savedTranscriptSchema } from './transcriptHistoryCache.js';
 import { useInference } from './InferenceContext.js';
+import { providerAuthViews } from './provider-views.js';
 import { SpeechProvider } from './SpeechProvider.js';
 import { useRetainedQueryValue } from './useRetainedRead.js';
 import { rpcClient } from './rpc-client.js';
@@ -96,7 +97,7 @@ export interface RuntimeWorkspaceProps {
 export interface WorkspaceReads {
   transcript: TranscriptHistory;
   relations: { value: SpaceView | undefined; loaded: boolean; error: unknown; refetch(): Promise<void> };
-  providers: { value: GitSpaceShellProps['providers']; error: unknown; refetch(): Promise<void> };
+  providers: { value: readonly ProviderView[] | undefined; error: unknown; refetch(): Promise<void> };
   skills: GitSpaceShellProps['skills'];
 }
 
@@ -125,8 +126,8 @@ export function RuntimeWorkspace(props: RuntimeWorkspaceProps) {
   const providers = useResultQuery(rpcClient.providers.list, { profileId }, { enabled: !!profileId && !missing });
   const providerValues = useRetainedQueryValue(providers, profileId);
   // The viewer's own skills, then the team's: the composer offers each skill on here once, the viewer's first.
-  const personalSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.list, { scope: 'personal' }, { enabled: !missing }), 'personal-skills');
-  const teamSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.list, { scope: 'team' }, { enabled: !missing }), 'team-skills');
+  const personalSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.library, { scope: 'personal' }, { enabled: !missing }), 'personal-skills');
+  const teamSkills = useRetainedQueryValue(useResultQuery(rpcClient.skills.library, { scope: 'team' }, { enabled: !missing }), 'team-skills');
   const skillValues = useMemo(() => personalSkills === undefined && teamSkills === undefined ? undefined : [...personalSkills ?? [], ...teamSkills ?? []], [personalSkills, teamSkills]);
   const identity = useMemo(() => RuntimeIdentitySchema.parse({ projectId, workspaceId }), [projectId, workspaceId]);
   // The main conversation's transcript does not wait for the snapshot that names it: a session command without a
@@ -381,14 +382,8 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     relationValue?.statusError ? { key: `workspace-statuses:${relationValue.statusError}`, tone: 'warning', persistent: true, message: `Workspace statuses are unavailable: ${relationValue.statusError}`, action: { label: 'Retry', onClick: () => void reads.relations.refetch() } } : null,
   ]);
   useRepositoryBridgeToasts(bridged, installApp, () => props.onOpenSettings?.('github'));
-  // Session models already reflect permitted personal accounts (My inference + providers.personal); count those
-  // providers as connected so Composer does not show a false "isn't connected in this inference profile" warning.
-  const effectiveProviders = useMemo(() => {
-    const listed = reads.providers.value;
-    if (!listed) return listed;
-    const admitted = new Set((value?.models ?? []).map((model) => model.provider));
-    return listed.map((provider) => provider.hasAuth || !admitted.has(provider.id) ? provider : { ...provider, hasAuth: true });
-  }, [reads.providers.value, value?.models]);
+  // The session's models count people's own accounts too, so a provider only the viewer connected isn't missing.
+  const effectiveProviders = useMemo(() => reads.providers.value && providerAuthViews(reads.providers.value, new Set((value?.models ?? []).map((model) => model.provider))), [reads.providers.value, value?.models]);
   return <>
     <QuestionCardsContext.Provider value={questionCards}>
     <WorkspaceServicesContext.Provider value={servicesBridge}>
@@ -450,6 +445,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     </QuestionCardsContext.Provider>
     {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
     {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
-    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={launch.launch.source.kind === 'release' ? install ? undefined : () => perform(launch.backToDefault) : () => setLaunchRequest({ source: launch.launch!.source, targets: install ? targets : launch.launch!.targets })} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
+    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={() => {
+      const { source, targets: asked } = launch.launch!;
+      if (source.kind !== 'release') setLaunchRequest({ source, targets: install ? targets : asked });
+      // Before the account named its default release, only Back to default can have failed.
+      else void perform(deploymentValue?.defaultRelease == null && !install ? launch.backToDefault : () => launch.launchRelease(source.sha, asked));
+    }} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
   </>;
 }

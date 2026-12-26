@@ -1,11 +1,11 @@
-import { Badge, Button, CardGroup, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownContent, DropdownMenu, DropdownTrigger, MenuItem, ThinkingIndicator, useShape } from '@gitspace/ui';
-import { ChevronDown } from '@untitledui/icons';
+import { Badge, Button, CardGroup, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ThinkingIndicator, useShape } from '@gitspace/ui';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { useResultQuery } from 'result-rpc/react';
 import { AUTOMATION_DEFAULT_SETTINGS, automationSubjectKey, type AutomationMode, type AutomationRunView, type AutomationSubjectRef, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { BUILT_IN_MODEL_ROLES } from '@gitspace/protocol/inference';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { EmptyState, PageCanvas, PageHeader } from '../GitSpaceShell.js';
+import { ProjectPicker } from '../ProjectPicker.js';
 import { useLiveChanges } from '../live-notices.js';
 import { rpcClient } from '../rpc-client.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
@@ -54,16 +54,6 @@ export interface AutomationsPageProps {
 
 /** The page and the sidebar's failed-runs badge read the same overview entry. */
 export const AUTOMATIONS_OVERVIEW_INPUT = { limit: 50 };
-
-function ProjectPicker({ projects, project, onPick }: { projects: readonly AutomationsProject[]; project: string; onPick(projectId: string | null): void }): ReactElement {
-  return <DropdownMenu>
-    <DropdownTrigger render={<button type="button" className="-ml-1 flex max-w-full items-center gap-1 rounded px-1 text-caption font-medium text-muted-foreground hover:text-foreground" aria-label={`Project: ${project}`}><span className="truncate">{project}</span><ChevronDown className="shrink-0" width={14} height={14} strokeWidth={1.5} /></button>} />
-    <DropdownContent align="start" className="min-w-[240px] w-[240px]">
-      <MenuItem index={0} label="All projects" onSelect={() => onPick(null)} />
-      {projects.map((entry, index) => <MenuItem key={entry.id} index={index + 1} label={entry.name} onSelect={() => onPick(entry.id)} />)}
-    </DropdownContent>
-  </DropdownMenu>;
-}
 
 /** Keeps a closing dialog's last content on screen while it animates out. */
 function useClosingValue<T>(value: T | null): T | null {
@@ -175,7 +165,7 @@ export function AutomationsPage({ projects, projectId, runId, onSelectProject, o
   ]);
 
   return <PageCanvas>
-    <PageHeader kicker={<ProjectPicker projects={projects} project={projectName} onPick={onSelectProject} />} title="Automations"
+    <PageHeader kicker={<ProjectPicker projects={projects} project={projectId} onPick={onSelectProject} />} title="Automations"
       description={projectId === null ? 'Every project\'s automations and runs. Choose a project to change its automations, links and trusted authors.' : 'When something happens in this project, start work. Activity on a linked pull request or issue goes to its workspace.'}
       actions={projectId !== null && !empty ? <Button variant="primary" type="button" leadingIcon={PlusGlyph} onClick={() => openEditor(null)}>New automation</Button> : undefined} />
 

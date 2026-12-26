@@ -15,7 +15,7 @@ const project = { name: 'Crumb', lifecycle: 'active', repositoryReference: null,
 // `solo` comes from a worker that sends no role; `team` sends the viewer's Contributor role.
 const contributor = DEFAULT_PROJECT_ROLES.contributor;
 const directory = { projects: [{ ...project, id: 'solo' }, { ...project, id: 'team', viewerRole: { id: contributor.id, name: contributor.name, allowed: [...contributor.allowed] } }] };
-const owner: Viewer = { principalId: 'principal-me', accountRole: 'owner', owner: { principalId: 'principal-me', name: 'Me' } };
+const owner: Viewer = { principalId: 'principal-me', accountRole: 'owner', owner: { principalId: 'principal-me', name: 'Me' }, team: null };
 /** Who `useViewer` answers, and the account's people `people.list` answers. */
 const session: { viewer: Viewer; people: readonly { principalId: string; displayName: string | null; email: string | null; bot: null }[] } = { viewer: owner, people: [] };
 vi.mock('./SynchronizationProvider.js', async (importOriginal) => ({
@@ -72,7 +72,7 @@ async function footerName(): Promise<string | null | undefined> {
 }
 
 it('names the signed-in Member in the sidebar footer, not the Owner whose profile the account settings carry', async () => {
-  session.viewer = { principalId: 'p-mina', accountRole: 'member', owner: { principalId: 'p-owner', name: 'RC Tester' } };
+  session.viewer = { principalId: 'p-mina', accountRole: 'member', owner: { principalId: 'p-owner', name: 'RC Tester' }, team: null };
   session.people = [{ principalId: 'p-owner', displayName: null, email: null, bot: null }, { principalId: 'p-mina', displayName: null, email: 'mina@riverbend-bakery.example', bot: null }];
   const name = await footerName();
   expect(name).toContain('mina@riverbend-bakery.example');
@@ -80,7 +80,7 @@ it('names the signed-in Member in the sidebar footer, not the Owner whose profil
 });
 
 it('names the Owner in the sidebar footer by the account profile', async () => {
-  session.viewer = { principalId: 'p-owner', accountRole: 'owner', owner: { principalId: 'p-owner', name: 'RC Tester' } };
+  session.viewer = { principalId: 'p-owner', accountRole: 'owner', owner: { principalId: 'p-owner', name: 'RC Tester' }, team: null };
   session.people = [{ principalId: 'p-owner', displayName: null, email: null, bot: null }];
   expect(await footerName()).toContain('RC Tester');
 });

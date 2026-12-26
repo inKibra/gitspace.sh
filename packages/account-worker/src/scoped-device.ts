@@ -198,8 +198,9 @@ const TARGETED: Readonly<Record<string, (input: unknown) => ScopedTargets | null
   'workspace.notes.include': workspaceTarget,
   'workspace.notes.takeBack': workspaceTarget,
 };
-/** List procedures whose handler filters its answer by the device's scope (`scopeAllowsProject`). */
-const FILTERED_LISTS: Readonly<Record<string, true>> = { 'project.list': true, 'board': true, 'waitFor': true };
+/** Procedures whose handler filters its answer by the device's scope (`scopeAllowsProject`). Of skills, a device gets
+ * those offered to MCP clients that are on in a project it reaches. */
+const FILTERED_LISTS: Readonly<Record<string, true>> = { 'project.list': true, 'board': true, 'waitFor': true, 'skills.library': true, 'skills.read': true };
 
 /** Whether a project-scoped device may be admitted to `path` before its targets are checked. */
 export function scopedProcedure(path: string): boolean {

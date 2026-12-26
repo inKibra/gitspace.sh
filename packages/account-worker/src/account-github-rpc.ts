@@ -2,7 +2,7 @@ import { accountObject } from './account-objects.js';
 import { normalizeRemoteRepositoryUrl, type GitSpaceRpcContext } from '@gitspace/protocol';
 import {
   githubAppRotateKeyContract, githubAppStartContract, githubInstallationConfirmContract, githubInstallationUninstallContract, githubInstallStartContract, githubPersonConnectContract,
-  githubPersonDisconnectContract, githubPersonGetContract, githubPersonSetContract, githubPersonSignInContract, githubPersonTokenSetContract,
+  githubPersonDisconnectContract, githubPersonEmailContract, githubPersonGetContract, githubPersonSetContract, githubPersonSignInContract, githubPersonTokenSetContract,
   githubProjectAccessContract, githubRemoteAccessContract, githubRemovedClearContract, githubRepositoryAccessContract, githubRequestCancelContract, githubRequestRecordContract,
   githubStateContract, githubUninstalledDismissContract,
 } from '@gitspace/protocol/rpc-contract';
@@ -64,6 +64,10 @@ export function githubCloudProcedures(env: Env, principalId: string) {
     try { return ok(await github.person(principalId)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read your GitHub', message: message(error) })); }
   });
+  const personEmail = server.implement(githubPersonEmailContract).handler(async ({ errors }) => {
+    try { return ok({ email: await acrossRelease(() => github.personEmail(principalId)) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read your GitHub email', message: message(error) })); }
+  });
   const setPerson = server.implement(githubPersonSetContract).handler(async ({ input, errors }) => {
     try { return ok(await github.setPerson(principalId, input.login)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'save your GitHub login', message: message(error) })); }
@@ -112,7 +116,7 @@ export function githubCloudProcedures(env: Env, principalId: string) {
   return {
     state, app: { start: startApp, rotateKey }, install: { start: startInstall }, request: { cancel: cancelRequest, record: recordRequest },
     installation: { confirm, uninstall }, uninstalled: { dismiss: dismissUninstalled }, removed: { clear: clearRemoved },
-    person: { get: getPerson, set: setPerson, signIn, connect, token: { set: setToken }, disconnect }, projectAccess,
+    person: { get: getPerson, email: personEmail, set: setPerson, signIn, connect, token: { set: setToken }, disconnect }, projectAccess,
     repositoryAccess, remoteAccess,
   };
 }

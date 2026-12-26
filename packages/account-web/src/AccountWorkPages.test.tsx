@@ -6,7 +6,6 @@ import type { BaseDivergence, BaseReset, CloudProjectOperation } from '@gitspace
 import type { CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { AccountWorkPages, type AccountWorkPagesProps } from './AccountWorkPages.js';
 import { verticalSliceFixture } from './App.js';
-import { InferenceContext } from './InferenceContext.js';
 import { ProjectSettingsPage, type ProjectSettingsPageProps, type ProjectSurfaceId } from './settings/project.js';
 import type { SidebarWorkspace } from './AppSidebar.js';
 import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShell.js';
@@ -28,6 +27,8 @@ vi.mock('./rpc-client.js', () => ({ rpcClient: {
 },
 // A call confirmed with the passkey carries its proof.
 stepUpRpcClient: (proof: string) => { rpc.proofs.push(proof); return { project: { resetBase: rpc.resetBase } }; } }));
+// The page of a project's profile has its own tests (`settings/inference.test.tsx`).
+vi.mock('./settings/inference.js', () => ({ InferencePage: () => null, ProjectProfile: ({ project }: { project: { name: string } }) => <p>The profile of {project.name}</p> }));
 // Step-ups the dialogs ask for: each proof names its purpose.
 const stepUps = vi.hoisted(() => ({ requested: new Array<unknown>() }));
 vi.mock('./passkeys.js', () => ({
@@ -87,10 +88,10 @@ async function click(label: string) {
   if (!element) throw new Error(`Missing action: ${label}`);
   await act(() => element.click());
 }
-const surfaces: ProjectSettingsPageProps['surfaces'] = { plugins: <p>plugins surface</p>, secrets: <p>secrets surface</p>, contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
+const surfaces: ProjectSettingsPageProps['surfaces'] = { contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
 /** Renders `page` of `projectId`'s settings beside the account's `projectList`. */
 function settings(projectId: string, page: ProjectSettingsPageProps['page'], projectList: readonly ProjectLifecycleView[], overrides: Partial<ProjectSettingsPageProps> = {}) {
-  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
+  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} atMenu={false} operations={[]} machines={[]} surfaces={surfaces} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
 }
 
 it.each([
@@ -152,7 +153,7 @@ it('offers changing a project or its workspaces only to a role that may', async 
 });
 
 it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-only cards of projects they aren’t in to an Admin only: %s sees %i', async (accountRole, cards) => {
-  const onJoin = vi.fn(async () => undefined);
+  const onJoin = vi.fn(async () => null);
   await act(() => root.render(<Toasts><AccountWorkPages projects={projects} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{}}
     joinable={{ projects: [{ projectId: 'gamma', name: 'Gamma', memberCount: 3 }], accountRole, onJoin }} /></Toasts>));
   expect(container.querySelectorAll('[data-joinable="gamma"]')).toHaveLength(cards);
@@ -161,6 +162,8 @@ it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-on
   await act(() => [...container.querySelectorAll<HTMLButtonElement>('[data-joinable="gamma"] button')].find((button) => button.textContent === 'Join project')!.click());
   await act(() => [...document.body.querySelectorAll<HTMLButtonElement>('[data-flow="join-project"] button')].find((button) => button.textContent === 'Join as Lead')!.click());
   expect(onJoin).toHaveBeenCalledExactlyOnceWith('gamma');
+  // Whoever joined sees who is in it.
+  await vi.waitFor(() => expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=people&for=gamma'));
 });
 
 it('keeps archived projects out of the active list and restores the chosen archived project', async () => {
@@ -442,15 +445,14 @@ it('opens a project\'s settings page from its Settings on the Projects page', as
 it('lists the project\'s settings pages beside the page the address names, each its own component', async () => {
   rpc.repositoryAccess.mockResolvedValue(reach('https://github.com/acme/alpha.git'));
   await settings('alpha', 'repositories', projects);
-  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Members', 'Repositories', 'Inference', 'Plugins', 'Secrets', 'Contacts', 'Environment', 'Automations']);
+  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Repositories', 'Inference', 'Contacts', 'Environment', 'Automations']);
   expect(document.body.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('repositories');
-  expect(document.body.querySelector('[data-settings-nav="secrets"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=secrets');
+  expect(document.body.querySelector('[data-settings-nav="contacts"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=contacts');
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
   await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
-  const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
-  expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
-  const shown: readonly ProjectSurfaceId[] = ['plugins', 'secrets', 'contacts', 'environment', 'automations'];
+  await settings('alpha', 'inference', projects);
+  expect(document.body.querySelector('[data-settings-page="inference"]')?.textContent).toContain('The profile of Alpha');
+  const shown: readonly ProjectSurfaceId[] = ['contacts', 'environment', 'automations'];
   for (const page of shown) {
     await settings('alpha', page, projects);
     expect(document.body.querySelector(`[data-settings-page="${page}"]`)?.textContent).toContain(`${page} surface`);
@@ -460,12 +462,12 @@ it('lists the project\'s settings pages beside the page the address names, each 
 it('opens another page of the same project from the nav, the same page of another project from the picker, and leaves through Back', async () => {
   const onOpen = vi.fn();
   const onBack = vi.fn();
-  await settings('alpha', 'secrets', projects, { onOpen, onBack });
+  await settings('alpha', 'contacts', projects, { onOpen, onBack });
   await act(() => document.body.querySelector<HTMLElement>('[data-settings-nav="environment"]')!.click());
   expect(onOpen).toHaveBeenLastCalledWith('alpha', 'environment');
   await click('Project');
   await act(() => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Beta')!.click());
-  expect(onOpen).toHaveBeenLastCalledWith('beta', 'secrets');
+  expect(onOpen).toHaveBeenLastCalledWith('beta', 'contacts');
   await act(() => document.body.querySelector<HTMLElement>('[data-back]')!.click());
   expect(onBack).toHaveBeenCalledTimes(1);
 });

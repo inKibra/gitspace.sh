@@ -130,6 +130,14 @@ it('an invitation for another team’s host sends the person to that host, and t
   expect(helpers.enrollDevice).not.toHaveBeenCalled();
 });
 
+it('names the team an invitation is to, once it has a name', async () => {
+  helpers.teamInvitePreview.mockResolvedValue(preview({ teamName: 'Crumb & Co' }));
+  await renderJoin();
+  expect(container.querySelector('h1')?.textContent).toBe('Join Crumb & Co');
+  expect(container.querySelector('[data-join-summary]')?.textContent).toContain('Crumb & Co');
+  expect(button('Join Crumb & Co')).toBeDefined();
+});
+
 it('joins: shows the invitation, redeems it, creates a passkey, signs in with it and revokes the browser the link connected', async () => {
   helpers.teamInvitePreview.mockResolvedValue(preview());
   const first: BrowserDevice = { ...device, deviceId: '00000000-0000-4000-8000-0000000000f1' };

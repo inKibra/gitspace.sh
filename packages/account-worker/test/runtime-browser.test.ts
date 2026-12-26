@@ -135,9 +135,9 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   };
   /** Repository files in the cloud working copy, by path, and the commit holding each (`skillCommit`). */
   const skills = new Map<string, string>();
-  /** What the relay keeps that these tests never reach: secure input and capture share links; and the fixture's Chromes
-   * are the acting person's, refusing them nothing. */
-  const relayElse = { async browserRelaySecureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); }, async browserCaptureShares(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareCreate(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareRevoke(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserRelayOwnerRefusal() { return null; } };
+  /** What the relay keeps that these tests never reach: secure input and capture share links; the fixture's Chromes are
+   * the acting person's, refusing them nothing, and who made a share link is not kept. */
+  const relayElse = { async browserRelaySecureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); }, async browserCaptureShares(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareCreate(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareRevoke(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserRelayOwnerRefusal() { return null; }, async browserShareMadeBy() {} };
   const env = { ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'account-relay', RELAY: { getByName: () => ({ ...relayElse, ...(relayObject ?? relay) }) }, BROWSER_SESSION, ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: async (body: RuntimeBrowserAuthorityCertificateBody) => signRuntimeBrowserAuthorityCertificate(body, signingRoot.privateKey) }) }, FLEET_CATALOG: { getByName: () => ({ getMachine: async (id: string) => machines.get(id) ?? null }) } };
   /** The workspace's running services at their workspace URLs. */
   const services: WorkspaceServiceUrl[] = [];
@@ -148,7 +148,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
     if (!selected) throw new Error('No selected browser cache is ready');
     return selected;
-  }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
+  }, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
   async secret(): Promise<never> { throw new Error('This fixture keeps no secrets'); },
@@ -441,7 +441,7 @@ test('debug and storage on your Chrome need their power, refused before signing 
   const debug = (attemptId: string) => call({ action: 'debug', source: 'relay', targetId: 'target', kind: 'profile' }, attemptId);
   const storage = (site: string, attemptId: string) => call({ action: 'storage', source: 'relay', targetId: 'target', op: 'get', kind: 'cookies', site }, attemptId);
   const signed = () => f.dispatches.flatMap(dispatch => 'body' in dispatch && dispatch.body.command.type === 'execute' ? [dispatch.body.command.grant.body] : []);
-  await expect(f.authority.prepare(debug('no-power'))).rejects.toThrow('Debugging is not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Debug (profiles, traces, heap snapshots)" for that Chrome in Plugins → Browsers → Manage Chrome');
+  await expect(f.authority.prepare(debug('no-power'))).rejects.toThrow('Debugging is not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Debug (profiles, traces, heap snapshots)" for that Chrome in Settings › Browsers');
   await expect(f.authority.prepare(storage('example.com', 'no-storage'))).rejects.toThrow('Cookies and storage are not turned on for Chrome "Work Chrome" in this project. Ask the user to turn on "Cookies and storage for approved sites"');
   f.state.powers = ['debug', 'storage'];
   await f.authority.prepare(debug('profile')); await f.authority.execute(debug('profile'));
@@ -621,9 +621,9 @@ async function connectChrome(relay: DurableObjectStub<UserRelayDO>) {
 test('a relay call through the relay object explains itself when no Chrome is paired, none is approved, or the approved one is offline', async () => {
   const stub = env.RELAY.getByName(crypto.randomUUID());
   const f = await fixture('physical', false, { browserRelayPlacement: (projectId, pairingId, use) => stub.browserRelayPlacement(projectId, pairingId, use), browserRelayProjectSettings: (projectId, use) => stub.browserRelayProjectSettings(projectId, use), browserRelayExecute: authorization => stub.browserRelayExecute(authorization), browserRelayPowers: (projectId, workspaceId) => stub.browserRelayPowers(projectId, workspaceId), browserRelayEverything: (projectId, workspaceId, pairingId, on) => stub.browserRelayEverything(projectId, workspaceId, pairingId, on) });
-  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Plugins → Browsers.');
+  await expect(f.authority.prepare(f.input)).rejects.toThrow('No Chrome is paired with this team. Ask the user to pair one in Settings › Browsers.');
   const chrome = await connectChrome(stub), named = `"Chrome ${chrome.pairingId.slice(0, 8)}" (${chrome.pairingId}`;
-  await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.`);
+  await expect(f.authority.prepare({ ...f.input, attemptId: 'unapproved' })).rejects.toThrow(`No Chrome is approved for this project. Paired: ${named}, online). Ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.`);
   await answered(stub.browserRelaySetProjectSettings('project', 0, { defaultPairingId: null, approvals: [{ pairingId: chrome.pairingId }] }, OWNER_VIEWER, true));
   chrome.socket.close();
   await expect.poll(async () => (await stub.browserRelayProjectSettings('project', OWNER_USE)).browsers[0]?.connected).toBe(false);

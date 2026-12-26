@@ -6,10 +6,11 @@ import type { ReactElement, ReactNode } from 'react';
 import { PageCanvas, PageHeader } from './GitSpaceShell.js';
 import { glyph } from './glyph.js';
 import { usd } from './inspector/UsageView.js';
-import { USAGE_HIGH_SHARE, UsageMeter, usedShare } from './ProvidersSection.js';
-import { SERVICE_LABEL } from './ServiceUsage.js';
+import { USAGE_HIGH_SHARE, UsageMeter, usedShare } from './provider-usage.js';
+import { accountProviderName } from './provider-views.js';
 import { CreditsUsageSection, type CreditsAnswer } from './GitSpaceCredits.js';
 
+const SERVICE_LABEL: Readonly<Record<ServiceUsageRow['service'], string>> = { ghost: 'Ghosts', decision: 'Decisions', assistant: 'Assistant' };
 /** Days of Service usage the page reads: today (UTC) and the six days before it. */
 export const USAGE_PAGE_DAYS = 7;
 
@@ -138,7 +139,7 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
           : <div className="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-3">
             {reports.map(({ profile, report }) => <Card key={`${profile.id}:${report.credentialId}`} size="compact" data-usage-account={report.credentialId}>
               <CardHeader>
-                <CardTitle>{profile.providers.find((provider) => provider.accounts.some((account) => account.id === report.credentialId))?.name ?? report.provider}</CardTitle>
+                <CardTitle>{accountProviderName(profile.providers, report.credentialId) ?? report.provider}</CardTitle>
                 <CardDescription><span className="inline-flex flex-wrap items-center gap-2">{report.account ? <span className="truncate">{report.account}</span> : null}<Badge size="compact" color="gray">{profile.name}</Badge></span></CardDescription>
               </CardHeader>
               <CardContent>
@@ -147,15 +148,15 @@ export function UsagePage({ profiles, error, credits, workspaces, projects, now,
                   {report.notes.map((note) => <p key={note} className="text-caption text-muted-foreground">{note}</p>)}
                 </div>
               </CardContent>
-              <CardFooter><Button variant="ghost" size="compact" aria-label={`Providers of ${profile.name}`} onClick={() => onOpenInference(profile.id)}>Providers</Button></CardFooter>
+              <CardFooter><Button variant="ghost" size="compact" aria-label={`Connections of ${profile.name}`} onClick={() => onOpenInference(profile.id)}>Connections</Button></CardFooter>
             </Card>)}
             {failures.map(({ profile, failure }) => <Card key={`${profile.id}:${failure.credentialId}`} size="compact" data-usage-account={failure.credentialId}>
               <CardHeader>
-                <CardTitle>{profile.providers.find((provider) => provider.accounts.some((account) => account.id === failure.credentialId))?.name ?? failure.provider}</CardTitle>
+                <CardTitle>{accountProviderName(profile.providers, failure.credentialId) ?? failure.provider}</CardTitle>
                 <CardDescription><span className="inline-flex flex-wrap items-center gap-2">{failure.account ? <span className="truncate">{failure.account}</span> : null}<Badge size="compact" color="gray">{profile.name}</Badge></span></CardDescription>
               </CardHeader>
               <CardContent><p className="flex items-start gap-1.5 text-caption text-muted-foreground"><AlertCircle className="mt-px shrink-0" width={14} height={14} strokeWidth={1.5} /><span>Usage unavailable: {failure.message}</span></p></CardContent>
-              <CardFooter><Button variant="ghost" size="compact" aria-label={`Providers of ${profile.name}`} onClick={() => onOpenInference(profile.id)}>Providers</Button></CardFooter>
+              <CardFooter><Button variant="ghost" size="compact" aria-label={`Connections of ${profile.name}`} onClick={() => onOpenInference(profile.id)}>Connections</Button></CardFooter>
             </Card>)}
           </div>}
       </section>

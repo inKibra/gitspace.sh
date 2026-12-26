@@ -3,6 +3,7 @@
 // folder is copied for each new workspace of the project. Pure data: the account, the machine and the web share it.
 import { z } from 'zod';
 import type { ScriptManifest, ScriptScopeKind } from './approved-scripts.js';
+import { SCRIPT_FILES_MAX } from './script-files.js';
 
 /** The approved script that fills a project home: the project's own (scope `project`) by this name. */
 export const PROJECT_HOME_SCRIPT = 'project-home';
@@ -23,12 +24,13 @@ const id = z.string().min(1).max(160);
 export const ProjectHomeCommitsSchema = z.record(z.string().min(1).max(64), z.string().regex(/^[0-9a-f]{40}$/u));
 
 /** `project.home.get`: the version that fills the project's home now; null while none is approved, which also ends the
- * use of what earlier versions made. */
-export const ProjectHomeScriptSchema = z.object({ scriptId: id, n: z.number().int().positive(), contentHash: z.string().min(1).max(80) }).strict();
+ * use of what earlier versions made. `versionHash` covers what `contentHash` doesn't: what the version declares and the
+ * files it runs. */
+export const ProjectHomeScriptSchema = z.object({ scriptId: id, n: z.number().int().positive(), contentHash: z.string().min(1).max(80), versionHash: z.string().min(1).max(80) }).strict();
 export type ProjectHomeScript = z.infer<typeof ProjectHomeScriptSchema>;
 
 /** `project.home.start`: what the machine's last run used; null for its first. */
-export const ProjectHomeStartInputSchema = z.object({ projectId: id, last: z.object({ contentHash: z.string(), commits: ProjectHomeCommitsSchema }).strict().nullable() }).strict();
+export const ProjectHomeStartInputSchema = z.object({ projectId: id, last: z.object({ versionHash: z.string(), commits: ProjectHomeCommitsSchema }).strict().nullable() }).strict();
 export type ProjectHomeStartInput = z.infer<typeof ProjectHomeStartInputSchema>;
 /** One repository of the run's checkout: its folder there, the base branch's ref on `remote`, and a read token. */
 export const ProjectHomeRepositorySchema = z.object({
@@ -43,7 +45,11 @@ export const ProjectHomeStartSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('current') }),
   z.object({ state: z.literal('refused'), reason: z.string() }),
   z.object({
-    state: z.literal('run'), runId: id, script: ProjectHomeScriptSchema.extend({ body: z.string().min(1) }),
+    state: z.literal('run'), runId: id, script: ProjectHomeScriptSchema.extend({
+      body: z.string().min(1),
+      /** The files of the base branch it runs, from the checkout's root, with the hashes they were approved with. */
+      files: z.array(z.object({ path: z.string().min(1).max(4096), hash: z.string().min(1).max(80) }).strict()).max(SCRIPT_FILES_MAX),
+    }),
     secrets: z.record(z.string(), z.string()), repositories: z.array(ProjectHomeRepositorySchema).min(1),
   }),
 ]);

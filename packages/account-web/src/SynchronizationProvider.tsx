@@ -7,8 +7,8 @@ import { flushIncidentOutbox } from './incident-outbox.js';
 import { accountDirectorySource } from './account-directory-transport.js';
 import { liveNotices, liveState, useLiveChanges } from './live-notices.js';
 import { accountDirectorySnapshotSchema, type AccountDirectorySnapshot } from '@gitspace/protocol/account-directory';
-import { InferenceStateCodec, type AiServices } from '@gitspace/protocol/inference';
-import { settingsStateContract } from '@gitspace/protocol/rpc-contract';
+import type { AiServices } from '@gitspace/protocol/inference';
+import { settingsStateContract, teamInferenceContract } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { ACCOUNT_GROUP, savedCopy, schemaForm, type SavedCopy } from './first-paint-cache.js';
 import { usePaneActive } from './pane.js';
@@ -17,7 +17,7 @@ import { usePaneActive } from './pane.js';
 const settingsSource = liveState('settings', [accountLiveKey('settings')], signal => rpcClient.settings.state({}, { signal }), liveNotices, false);
 /** The shell's first paint: what this browser saved of the account's settings, inference profiles and directory. */
 const savedSettings = savedCopy(ACCOUNT_GROUP, 'settings', settingsStateContract._def.output);
-const savedInference = savedCopy(ACCOUNT_GROUP, 'inference', InferenceStateCodec);
+const savedInference = savedCopy(ACCOUNT_GROUP, 'inference', teamInferenceContract._def.output);
 const savedDirectory = savedCopy(ACCOUNT_GROUP, 'directory', schemaForm(accountDirectorySnapshotSchema));
 
 export const SynchronizationContext = createContext<SynchronizationOwner | null>(null);
@@ -63,15 +63,16 @@ export function useAccountSettings() {
   return readSnapshot(snapshot, (value) => value.user);
 }
 /** The person looking: `principalId`, the principal this browser acts as, their `accountRole` (owner from a worker that
- * predates roles), and the account `owner`'s principal with the name their profile gives (null when it gives none).
- * Null until settings arrive from a worker that names principals. */
-export interface Viewer { principalId: string; accountRole: AccountRole; owner: { principalId: string; name: string | null } }
+ * predates roles), the account `owner`'s principal with the name their profile gives (null when it gives none), and
+ * what the `team` is called (null while nobody named it). Null until settings arrive from a worker that names
+ * principals. */
+export interface Viewer { principalId: string; accountRole: AccountRole; owner: { principalId: string; name: string | null }; team: string | null }
 export function useViewer(): Viewer | null {
   const { value } = useSynchronizedResource('settings', settingsSource, savedSettings);
   if (!value?.principalId || !value.accountId) return null;
   // A worker that sends no `owner` sends the Owner's settings as `user`.
   const owner = value.owner ?? value.user.profile;
-  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: owner.displayName.trim() || owner.handle } };
+  return { principalId: value.principalId, accountRole: value.accountRole ?? 'owner', owner: { principalId: value.accountId, name: owner.displayName.trim() || owner.handle }, team: value.teamName ?? null };
 }
 /** The account's handle, from its Owner's profile: null until settings arrive or while none is reserved. */
 export function useAccountHandle(): string | null {
@@ -92,7 +93,7 @@ export function useAccountRuntimeConfiguration() {
   return readSnapshot(snapshot, (value) => value.runtime);
 }
 export function useAccountInference() {
-  const snapshot = useSynchronizedResource('inference', liveState('inference', [accountLiveKey('inference')], signal => rpcClient.inference.list({}, { signal }), liveNotices, false), savedInference);
+  const snapshot = useSynchronizedResource('inference', liveState('inference', [accountLiveKey('inference')], signal => rpcClient.inference.team({}, { signal }), liveNotices, false), savedInference);
   return readSnapshot(snapshot, (value) => value);
 }
 export function useAccountMachines() {

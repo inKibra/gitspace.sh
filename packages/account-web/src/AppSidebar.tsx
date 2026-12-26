@@ -514,7 +514,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
   const released = summary?.holder.kind === 'released';
   const freshness = summary?.freshness ?? (summary?.status ? 'fresh' : 'unknown');
   const source = target?.role === 'source';
-  const className = `${ROW} ${target ? 'pr-8' : 'pr-2 group-hover/menu-sub-item:pr-8'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
+  const className = `${ROW} ${target ? 'pr-8' : 'pr-2 group-hover/menu-sub-item:pr-8 [@media(hover:none)]:pr-9'} ${target ? target.role === 'refused' ? 'opacity-45' : 'cursor-pointer hover:bg-hover' : `${selected ? 'bg-active' : 'hover:bg-hover'} ${kin === 'unrelated' || dimmed ? 'opacity-40' : ''}`}`;
   const style = { paddingLeft: inset, ...(source ? { background: `color-mix(in oklab, ${ACCENT} 12%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${ACCENT} 45%, transparent)` } : {}) };
   const body = <>
     {guides.map(x => <span key={x} aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-border" style={{ left: x }} />)}
@@ -546,7 +546,7 @@ function WorkspaceRow({ item, kin, selected, inset, guides, caption, meta, overr
         className={className} style={style}>{body}</button>}
     {renaming || target ? null : volume}
     {renaming || target ? null : fold}
-    {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1/2 -translate-y-1/2 rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-4 pr-0.5">{actions}</SidebarMenuActions>}
+    {renaming || target ? null : <SidebarMenuActions showOnHover className="top-1/2 -translate-y-1/2 rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-4 pr-0.5 [@media(hover:none)]:bg-none">{actions}</SidebarMenuActions>}
   </SidebarMenuSubItem>;
 }
 
@@ -704,7 +704,7 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
   const spot = stacking && source && picker.hover ? landing(items, source, picker.hover, filter, groupBy, projectFolded) : null;
   const ghost = spot && source ? <Ghost key={`ghost-${picker.hover}`} source={source} parent={byId.get(picker.hover ?? '')} carried={stackBelow(items, source.id).length} stacked={spot.stacked} /> : null;
   return <SidebarMenuItem>
-    <SidebarMenuButton className={projectArchived ? 'opacity-60' : undefined} aria-description={project.error ?? undefined}
+    <SidebarMenuButton className={`[@media(hover:none)]:!pr-9 ${projectArchived ? 'opacity-60' : ''}`} aria-description={project.error ?? undefined}
       title={stacking ? 'Move to the top level' : [project.name, project.error].filter(Boolean).join(' · ')}
       onClick={() => { if (stacking) picker.pick('top'); else onCollapse(project.id, open); }}
       onMouseEnter={() => { if (stacking) picker.setHover('top'); }} onMouseLeave={() => { if (stacking) picker.setHover(null); }}
@@ -714,9 +714,10 @@ function ProjectRows({ project, archived: projectArchived, collapsed, onCollapse
       {stacking ? <span className="ml-1.5 text-[11px] font-normal" style={{ color: ACCENT }}>top level</span> : <StateCounts items={items} />}
       {project.operations?.length ? <ProjectOperationsGlyph operations={project.operations} /> : null}{project.remote?.behind ? <BehindOriginGlyph branch={base?.branch ?? null} /> : null}
     </SidebarMenuButton>
-    <SidebarMenuActions showOnHover={open} className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3">
-      <SidebarMenuAction aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={open} onClick={() => onCollapse(project.id, open)}><ChevronRight width={16} height={16} strokeWidth={1.5} className={open ? 'rotate-90 transition-[rotate] duration-80' : 'transition-[rotate] duration-80'} /></SidebarMenuAction>
-      {createWorkspace ? <Tooltip content="New workspace" side="top"><SidebarMenuAction className={open ? undefined : FOLDED_ACTION_REVEAL} aria-label={`New workspace in ${project.name}`} onClick={createWorkspace}><Plus width={16} height={16} strokeWidth={1.5} /></SidebarMenuAction></Tooltip> : null}
+    {/* Without hover only the menu stays, so the name keeps its room: the row itself folds, and the menu has New workspace. */}
+    <SidebarMenuActions showOnHover={open} className="rounded-md bg-gradient-to-l from-background via-background/95 to-transparent pl-3 [@media(hover:none)]:bg-none">
+      <SidebarMenuAction className="[@media(hover:none)]:hidden" aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`} aria-expanded={open} onClick={() => onCollapse(project.id, open)}><ChevronRight width={16} height={16} strokeWidth={1.5} className={open ? 'rotate-90 transition-[rotate] duration-80' : 'transition-[rotate] duration-80'} /></SidebarMenuAction>
+      {createWorkspace ? <Tooltip content="New workspace" side="top"><SidebarMenuAction className={`[@media(hover:none)]:hidden ${open ? '' : FOLDED_ACTION_REVEAL}`} aria-label={`New workspace in ${project.name}`} onClick={createWorkspace}><Plus width={16} height={16} strokeWidth={1.5} /></SidebarMenuAction></Tooltip> : null}
       <SpaceMenu space={base ?? project} projectId={project.id} kind="project" summary={baseSummary} deployment={deployment} onReleaseMachines={onReleaseMachines} releasePendingSpaceId={releasePendingSpaceId} onArchive={onArchive} onRestore={onRestore} onInspect={onSelectProject ? () => onSelectProject(project.id) : undefined} onNewWorkspace={createWorkspace} onOpenProjectSettings={onOpenProjectSettings ? () => onOpenProjectSettings(project.id) : undefined} onOpenAutomations={onOpenProjectAutomations ? () => onOpenProjectAutomations(project.id) : undefined} triggerClassName={open ? undefined : FOLDED_ACTION_REVEAL} />
     </SidebarMenuActions>
     <SidebarMenuSub open={open} className="ml-0 gap-0 border-l-0 pl-1">
@@ -822,7 +823,12 @@ const BOARD_BESIDE_MIN = 640;
 
 /** The account sidebar. Stack, relation and phase changes made from it report in the stack pill, with Undo. */
 export function AppSidebar(props: AppSidebarProps) {
-  return <StackToasts><SidebarBody {...props} /></StackToasts>;
+  // On a phone the sidebar is a sheet over the page: whatever leaves it, for a page or a dialog, closes it first.
+  const { isMobile, setOpenMobile } = useSidebar();
+  const leaving = <Args extends unknown[]>(act: ((...args: Args) => void) | undefined) => act && isMobile ? (...args: Args): void => { setOpenMobile(false); act(...args); } : act;
+  const { onView, onSelectWorkspace } = props;
+  return <StackToasts><SidebarBody {...props} onView={leaving(onView) ?? onView} onSelectWorkspace={leaving(onSelectWorkspace) ?? onSelectWorkspace} onSelectProject={leaving(props.onSelectProject)} onNewWorkspace={leaving(props.onNewWorkspace)}
+    onNewProject={leaving(props.onNewProject)} onOpenCommandK={leaving(props.onOpenCommandK)} onOpenSettings={leaving(props.onOpenSettings)} onOpenProjectSettings={leaving(props.onOpenProjectSettings)} onOpenProjectAutomations={leaving(props.onOpenProjectAutomations)} /></StackToasts>;
 }
 
 function SidebarBody({ view, onView, selected, selectedSummary, projects, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId = null, onArchive, onRestore, onDelete, onRename, onNewWorkspace, onNewProject, onOpenCommandK, onOpenSettings, onOpenProjectSettings, onOpenProjectAutomations, failedAutomationRuns = 0, deployment, onSetRelations, onSetPhase, onChangeStack, onUndoStackChange, machineCount, proposedAutomations }: AppSidebarProps) {
@@ -842,7 +848,13 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   const groupBy = boardLocation?.group ?? storedGroupBy;
   const picked = boardLocation?.projects ?? storedPicked;
   const graphShown = boardLocation?.graph ?? false;
-  const columns = board || reflowing;
+  // A phone has no room for the list beside a page: it is a sheet over the page, and the whole board is the page itself.
+  const { width, setWidth, isResizing, isMobile, setOpenMobile } = useSidebar();
+  const boardPage = isMobile && board && !selected;
+  const columns = isMobile ? boardPage : board || reflowing;
+  // A page that changes under the open sheet (the board, Back) shows.
+  const shownPage = `${view} ${selected?.projectId ?? ''} ${selected?.workspaceId ?? ''}`;
+  useEffect(() => { if (isMobile) setOpenMobile(false); }, [shownPage, isMobile]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   // Archived projects start folded; the ones the user opened, not stored.
@@ -1037,10 +1049,9 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
   // The board's width: the page's, or what the workspace beside it leaves; the list's, as a drag left it. The edge sets
   // the width live while it moves. The kit provider resets the width to its own prop in its mount effect, which runs after
   // this component's: the width is set once the effects of the render have run.
-  const { width, setWidth, isResizing } = useSidebar();
   const [listWidth, setListWidth] = useState(width);
   const viewport = useViewportWidth();
-  const wanted = board ? `${selected ? Math.max(BOARD_BESIDE_MIN, viewport - BESIDE_WIDTH) : viewport}px` : listWidth;
+  const wanted = boardPage ? '100%' : board ? `${selected ? Math.max(BOARD_BESIDE_MIN, viewport - BESIDE_WIDTH) : viewport}px` : listWidth;
   useEffect(() => { if (!isResizing && width !== wanted) queueMicrotask(() => setWidth(wanted)); });
   // B opens and folds the board; on the board, Escape outside the workspace closes the workspace beside it.
   useEffect(() => {
@@ -1078,11 +1089,11 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
     storeCollapsedGroups(next);
   };
   const rowProps = { selected, deployment, onSelectProject, onSelectWorkspace, onReleaseMachines, releasePendingSpaceId, onArchive: archive, onRestore, onDelete, onRename, onNewWorkspace, onOpenProjectSettings, onOpenProjectAutomations, filter, groupBy, collapsedGroups: foldedGroups, onToggleGroup: toggleGroup, hovered, onHover: setHovered, picker, edit, move, change, folds };
-  return <Sidebar ref={scroller} variant="inset" rail={false}>
-    <SidebarEdge onReflow={setReflowing} onRelease={release} />
+  return <Sidebar ref={scroller} variant="inset" rail={false} collapsible={boardPage ? 'none' : undefined}>
+    {isMobile ? null : <SidebarEdge onReflow={setReflowing} onRelease={release} />}
     <SidebarHeader>
-      <div className={columns ? 'flex items-center gap-3' : undefined}>
-        <div className={columns ? 'relative w-[264px] shrink-0' : 'relative'}>
+      <div className={columns ? 'flex items-center gap-3 max-md:flex-wrap max-md:gap-y-2' : undefined}>
+        <div className={columns ? 'relative w-[264px] shrink-0 max-md:w-full' : 'relative'}>
           <nav aria-label="Navigate" aria-hidden={mode ? true : undefined} className={`flex items-center justify-between gap-1 px-0.5 transition-opacity duration-200 ${mode ? 'pointer-events-none opacity-0' : ''}`}>
             {inboxed ? <InboxBoardRailButton active={board} onClick={toBoard} /> : <BoardRailButton needs={everyItem.filter((item) => item.state === 'needs-you').length} active={board} onClick={toBoard} />}
             {NAV.map((item) => {
@@ -1109,7 +1120,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
               onReveal={() => scroller.current?.querySelector(`[data-workspace="${CSS.escape(mode.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })} /> : null}
           </AnimatePresence>
         </div>
-        {columns ? <BoardHeader workspaces={items.length} projects={scoped.length} reflowing={!board} graph={graphShown} onGraph={board ? (graph) => setBoard({ group: groupBy, projects: picked, graph }) : null} onSidebarView={board && !selected ? toList : null} /> : null}
+        {columns ? <BoardHeader workspaces={items.length} projects={scoped.length} reflowing={!board} graph={graphShown} onGraph={board ? (graph) => setBoard({ group: groupBy, projects: picked, graph }) : null} onSidebarView={board && !selected && !isMobile ? toList : null} /> : null}
       </div>
     </SidebarHeader>
 
@@ -1148,7 +1159,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   target={null}
                   onHover={() => {}}
                   onClick={() => onSelectWorkspace(item.workspace)}
-                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  caption={active.length > 1 ? <span className="min-w-0 shrink-[1000] truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}
@@ -1193,7 +1204,7 @@ function SidebarBody({ view, onView, selected, selectedSummary, projects, onSele
                   target={null}
                   onHover={() => {}}
                   onClick={() => onSelectWorkspace(item.workspace)}
-                  caption={active.length > 1 ? <span className="shrink-0 truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
+                  caption={active.length > 1 ? <span className="min-w-0 shrink-[1000] truncate text-[10.5px] text-muted-foreground/75">{projectName}</span> : null}
                   meta={<><PhaseTag phase={item.phase} /><PrChips pulls={pulls} /></>}
                   override={null}
                   flags={<>{item.workspace.definition?.remote?.behind ? <BehindOriginGlyph branch={item.branch} /> : null}{launchedFrom(deployment, item.id) ? <LaunchedGlyph /> : null}</>}

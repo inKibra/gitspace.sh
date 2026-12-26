@@ -6,6 +6,7 @@ import type { McpConnection } from '@gitspace/protocol/mcp-contract';
 import { isLifecycleRunActive } from '@gitspace/protocol-environment';
 import { accountObject, principalObject } from './account-objects.js';
 import type { AdmittedMachine } from './machine-access.js';
+import { connectionGrant, type ConnectionGrants } from './project-authority.js';
 import { onEitherRelease } from './release-worker.js';
 import { hasWork, noWork } from './team-machine-access.js';
 
@@ -32,15 +33,16 @@ function boundSecrets({ transport }: McpConnection): string[] {
 async function connectionUses(env: Env, machine: AdmittedMachine, use: MachineSecretUse): Promise<boolean> {
   const principalId = use.principalId ?? env.ACCOUNT_ID;
   const store = principalObject(env.USER_MCP_CONNECTIONS, principalId);
+  const project = () => accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${use.projectId}`);
   const [own, team, grants] = await Promise.all([
     store.list(principalId, 'personal'),
     principalId === env.ACCOUNT_ID ? store.list(principalId, 'team') : [],
-    accountObject(env.PROJECT_AUTHORITY, `${env.ACCOUNT_ID}:${use.projectId}`).listMcpGrants(),
+    onEitherRelease<ConnectionGrants>(() => project().connectionGrants([principalId]), async () => ({ project: await project().listMcpGrants(), own: [] })),
   ]);
-  const opened = new Set(grants.filter((grant) => grant.enabled && (use.workspaceId === null ? grant.projectSpaceEnabled : grant.workspacesEnabled)).map((grant) => grant.connectionId));
   const here = hasWork(machine, use.projectId, use.workspaceId ?? use.projectId);
   return [...own, ...team].some((connection) => {
-    if (!connection.enabled || !opened.has(connection.id) || (use.team !== undefined && use.team !== (connection.scope === 'team'))) return false;
+    const grant = connectionGrant(grants, connection);
+    if (!connection.enabled || !grant?.enabled || !(use.workspaceId === null ? grant.projectSpaceEnabled : grant.workspacesEnabled) || (use.team !== undefined && use.team !== (connection.scope === 'team'))) return false;
     if (connection.target.kind === 'machine' ? connection.target.machineId !== machine.id : machine.owner === null && !here) return false;
     const bound = boundSecrets(connection);
     return use.names.every((name) => bound.includes(name));

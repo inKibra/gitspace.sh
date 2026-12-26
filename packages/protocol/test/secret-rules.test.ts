@@ -2,6 +2,8 @@ import { describe, expect, it } from 'bun:test';
 import {
   DELIVERY_KINDS,
   SecretRuleSchema,
+  askRule,
+  botSecretRule,
   legacyRule,
   narrowRule,
   offeredDeliveries,
@@ -9,7 +11,8 @@ import {
   ruleRefusal,
   secretRefusal,
   secretRuleSubject,
-  startingRule,
+  ruleAdmits,
+  turnedOn,
   withShellForbidden,
   type Delivery,
   type DeliveryKind,
@@ -110,7 +113,7 @@ describe('a bot is never offered a shell', () => {
   it('its own secret offers scripts and its sponsor, never a shell', () => {
     expect(offeredDeliveries(botOwn)).toEqual(['scripts', 'sponsor']);
     expect(ruleRefusal(botOwn, rule(DELIVERIES.shell))).toBe('A bot has no passkey, so PUBLISH_TOKEN never opens in a cleared shell');
-    expect(startingRule(botOwn, false).delivery).toEqual({ kind: 'scripts' });
+    expect(botSecretRule().delivery).toEqual({ kind: 'scripts' });
   });
   for (const kind of DELIVERY_KINDS) {
     it(`under ${kind}, a bot's turn gets no shell and no autofill`, () => {
@@ -154,7 +157,7 @@ describe('Owners count as Admins', () => {
     expect(secretRefusal({ secret: team, rule: teamRule, actor: outsider('member'), use: USES.script, names })).not.toBeNull();
   });
   it('a rule naming Owners and Admins reads as Owners and Admins', () => {
-    expect(ruleLine(team, startingRule(team, true), names)).toBe('Owners and Admins · only while holding · only to approved scripts');
+    expect(ruleLine(team, { ...teamRule, accountRoles: ['owner', 'admin'], whileHolding: true }, names)).toBe('Owners and Admins · only while holding · only to approved scripts');
   });
 });
 
@@ -172,8 +175,8 @@ describe('refusals name role and level', () => {
       .toBe('Your team role (Member) can’t use STRIPE_KEY: its rule allows Owners and Admins');
   });
   it('a person’s own secret is theirs alone', () => {
-    expect(secretRefusal({ secret: own, rule: startingRule(own, false), actor: engineer, use: USES.script, names })).toBe('Only Rina uses their own NPM_TOKEN');
-    expect(secretRefusal({ secret: own, rule: startingRule(own, false), actor: { ...engineer, principalId: 'rina' }, use: USES.shell, names })).toBeNull();
+    expect(secretRefusal({ secret: own, rule: rule(DELIVERIES.shell, { projectRoles: [] }), actor: engineer, use: USES.script, names })).toBe('Only Rina uses their own NPM_TOKEN');
+    expect(secretRefusal({ secret: own, rule: rule(DELIVERIES.shell, { projectRoles: [] }), actor: { ...engineer, principalId: 'rina' }, use: USES.shell, names })).toBeNull();
   });
 });
 
@@ -235,14 +238,48 @@ describe('legacyRule allows exactly today’s deliveries', () => {
   });
 });
 
-describe('startingRule', () => {
-  it('by scope, kind and sensitivity', () => {
-    expect(startingRule(team, true)).toEqual({ accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false });
-    expect(startingRule(project, false).delivery).toEqual({ kind: 'shell', minutes: 15 });
-    expect(startingRule(project, false).projectRoles).toEqual([{ projectId: 'crumb', roles: ['lead', 'engineer'] }]);
-    expect(startingRule(own, true).delivery).toEqual({ kind: 'shell', minutes: 30 });
-    expect(ruleLine(own, startingRule(own, true), names)).toBe('Only Rina · only while holding · in a cleared shell for 30 min with a passkey');
-    expect(ruleLine(value, startingRule(value, false), names)).toBe('Leads and Engineers in Crumb · only while holding · plain env, not secret');
+describe('the rules a bot’s secret and an ask start with', () => {
+  it('a bot’s own goes only to scripts; an ask is for the roles that may hold a workspace, in a short shell', () => {
+    expect(ruleLine(botOwn, botSecretRule(), names)).toBe('Only Deploy bot · only while holding · only to approved scripts');
+    expect(ruleRefusal(botOwn, botSecretRule())).toBeNull();
+    const ask = askRule('crumb', ['lead', 'engineer', 'designer']);
+    expect(ruleLine(project, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · in a cleared shell for 15 min with a passkey');
+    expect(ruleLine(value, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · plain env, not secret');
+  });
+});
+
+describe('turnedOn', () => {
+  const on = { base: true, workspaces: true }, off = { base: false, workspaces: false };
+  const rolesIn = (next: SecretRule, projectId: string) => next.projectRoles.find((entry) => entry.projectId === projectId)?.roles;
+  const fresh = legacyRule(team, { roleIds: ROLE_IDS, grants: [] });
+  const staff: SecretRule = { ...fresh, accountRoles: ['owner', 'admin'] };
+  it('lets everyone in each project use one nobody has limited, also after it was off everywhere', () => {
+    expect(ruleLine(team, fresh, names)).toBe('Everyone in each project it is turned on in · whoever holds · only to approved scripts');
+    const crumb = turnedOn(fresh, 'crumb', on, ROLE_IDS);
+    expect(crumb).toEqual(legacyRule(team, { roleIds: ROLE_IDS, grants: [{ projectId: 'crumb', base: true, workspaces: true }] }));
+    expect(rolesIn(turnedOn(crumb, 'ovens', on, ROLE_IDS), 'ovens')).toEqual(ROLE_IDS);
+    expect(rolesIn(turnedOn(turnedOn(crumb, 'crumb', off, ROLE_IDS), 'ovens', on, ROLE_IDS), 'ovens')).toEqual(ROLE_IDS);
+    expect(turnedOn(fresh, 'crumb', off, ROLE_IDS)).toEqual(fresh);
+  });
+  it('gives a new project only the roles that may use a limited one in every project it is on in', () => {
+    const differs = { ...staff, projectRoles: [{ projectId: 'crumb', roles: ['lead', 'engineer'] }, { projectId: 'ledger', roles: ['lead', 'viewer'] }] };
+    expect(rolesIn(turnedOn(differs, 'ovens', on, ROLE_IDS), 'ovens')).toEqual(['lead']);
+    expect(rolesIn(turnedOn(staff, 'ovens', on, ROLE_IDS), 'ovens')).toEqual([]);
+    // One it is off in says nothing about the others.
+    expect(rolesIn(turnedOn(turnedOn(differs, 'ledger', off, ROLE_IDS), 'ovens', on, ROLE_IDS), 'ovens')).toEqual(['lead', 'engineer']);
+  });
+  it('keeps a project’s roles while it is off, and says nobody there uses it', () => {
+    const crumb = { ...staff, projectRoles: [{ projectId: 'crumb', roles: ['lead'] }] };
+    const without = turnedOn(crumb, 'crumb', off, ROLE_IDS);
+    expect(ruleLine(team, without, names)).toBe('Owners and Admins · whoever holds · only to approved scripts');
+    expect(turnedOn(without, 'crumb', on, ROLE_IDS)).toEqual(crumb);
+    expect(turnedOn(crumb, 'ovens', off, ROLE_IDS)).toEqual(crumb);
+  });
+  it('one matching role admits, an Owner as an Admin, and nobody by a role in another project', () => {
+    const rule = { ...staff, accountRoles: ['admin' as const], projectRoles: [{ projectId: 'crumb', roles: ['engineer'] }] };
+    const who = [['owner', null], ['member', 'engineer'], ['member', 'viewer'], ['member', null]] as const;
+    expect(who.map(([accountRole, projectRole]) => ruleAdmits(rule, 'crumb', { accountRole, projectRole }))).toEqual([true, true, false, false]);
+    expect(ruleAdmits(rule, 'ledger', { accountRole: 'member', projectRole: 'engineer' })).toBe(false);
   });
 });
 

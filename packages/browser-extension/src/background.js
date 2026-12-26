@@ -2127,7 +2127,7 @@ function updateToolbar() {
   const state = !enabled ? 'off' : recording ? 'working' : incompatible || !paired || !connected ? 'attention' : holding ? 'you' : working ? 'working' : 'on';
   const title = !enabled ? 'GitSpace is off in this Chrome' + (reenableAt === null ? '' : ' until ' + new Date(reenableAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
     : recording ? `GitSpace is recording ${recording === 1 ? 'a tab' : `${recording} tabs`} in this Chrome`
-    : incompatible ? 'GitSpace needs an update in this Chrome' : !paired ? 'GitSpace: pair this Chrome in GitSpace, Plugins → Browsers' : !connected ? 'GitSpace is connecting to ' + host
+    : incompatible ? 'GitSpace needs an update in this Chrome' : !paired ? 'GitSpace: pair this Chrome in GitSpace, Settings › Browsers' : !connected ? 'GitSpace is connecting to ' + host
     : holding ? `You're in control of ${holding === 1 ? 'a tab' : `${holding} tabs`}`
     : running ? `GitSpace is running ${running} ${running === 1 ? 'script' : 'scripts'} in this Chrome` : working ? 'GitSpace: an agent is using this Chrome' : 'GitSpace is on · ' + host;
   // While you hold a tab, the badge still counts the workspaces agents act on.
@@ -2189,7 +2189,7 @@ async function connect() {
           }
           if (message.pairing !== 'server' || !serverNonce) throw new Error('Invalid relay acknowledgement');
           pairingCode = undefined; authenticated = true; clearTimeout(handshakeTimeout);
-          // `platform`: this Chrome's OS, for Plugins → Browsers. `chromeInfo`: this extension takes the account's notices
+          // `platform`: this Chrome's OS, for Settings › Browsers. `chromeInfo`: this extension takes the account's notices
           // about this Chrome; `controls`: it takes Stop, Close tab and Focus in Chrome from GitSpace (`stopGroup`,
           // `closeTab`, `focusTab`); `siteLevels`: it enforces a grant's sites at read; `takeover`: it takes `takeOver`
           // and `resume`, and refuses the agent's commands on a tab you hold; `comments`: it has the in-page comment
@@ -2203,7 +2203,7 @@ async function connect() {
       }
       if (message.pairing) throw new Error('Repeated pairing handshake');
       if (message.updateRequired) {
-        incompatible = 'Update required: this extension speaks protocol ' + EXTENSION_PROTOCOL + '; your GitSpace account needs ' + message.updateRequired.minimum + ' or later. Download the extension again from GitSpace (Plugins → Browsers) and reload it.';
+        incompatible = 'Update required: this extension speaks protocol ' + EXTENSION_PROTOCOL + '; your GitSpace account needs ' + message.updateRequired.minimum + ' or later. Download the extension again from GitSpace (Settings › Browsers) and reload it.';
         await chrome.storage.local.set({ compatibility: incompatible });
         updateToolbar();
         return;
@@ -2212,7 +2212,7 @@ async function connect() {
         // A release accepts its protocol and the one before; so does the extension. Older relays report none (0).
         const account = typeof message.protocol === 'number' ? message.protocol : 0;
         if (account < EXTENSION_PROTOCOL - 1) {
-          incompatible = 'This GitSpace account runs an older release (protocol ' + account + ') than this extension supports (' + EXTENSION_PROTOCOL + '). Download the extension that this account offers in Plugins → Browsers.';
+          incompatible = 'This GitSpace account runs an older release (protocol ' + account + ') than this extension supports (' + EXTENSION_PROTOCOL + '). Download the extension that this account offers in Settings › Browsers.';
           await chrome.storage.local.set({ compatibility: incompatible });
           updateToolbar();
           connection.close();
@@ -2378,7 +2378,7 @@ function popupRequest(message) {
   // Open GitSpace: the account, in a tab of its own.
   if (message.openAccount === true) return chrome.tabs.create({ url: GITSPACE_ACCOUNT_URL }).then(popupState);
   // Adding this tab to a workspace (`workspaces.ts`): the picker's workspaces, choosing one, and Approve… for a project
-  // that has not approved this Chrome, which opens GitSpace at Plugins → Browsers → Manage Chrome for it.
+  // that has not approved this Chrome, which opens GitSpace at Settings › Browsers for it.
   if (message.workspaceChoices === true) return workspaceChoices();
   if (typeof message.addTab === 'object' && message.addTab !== null) return addTab(message.addTab).then(popupState);
   if (message.manageChrome === true) return stored('identity').then(identity => chrome.tabs.create({ url: new URL(`/plugins?tab=browsers&manage=${encodeURIComponent(identity?.pairingId ?? '')}`, GITSPACE_ACCOUNT_URL).href })).then(popupState);
@@ -2399,7 +2399,7 @@ function offscreenRequest(message, respond) {
     void endCapture(capture, result.reason ?? null, true, result);
   }
 }
-/** The pairing details a short code from GitSpace (Plugins → Browsers → Pair a Chrome) stands for. The account answers
+/** The pairing details a short code from GitSpace (Settings › Browsers › Pair a Chrome) stands for. The account answers
  * each code once, so this asks only for a Chrome that has no identity yet. */
 async function redeemPairingCode(text) {
   if (await stored('identity')) throw new Error('This Chrome is paired already. Reset identity first, then pair it again.');

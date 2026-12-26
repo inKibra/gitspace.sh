@@ -39,7 +39,7 @@ type Fixture = {
   relay: AccountBrowserRelay; state: DurableObjectState; notices: number[]; written: RuntimeBrowserCommentAuthor[];
   /** A Chrome paired for `owner` (null: the team's), connected, and confirmed by `confirmer`. */
   chrome(owner: string | null, confirmer: BrowserViewer): Promise<Paired>;
-  /** `viewer` approves `pairingIds` in project `projectId`, as Plugins → Browsers does. */
+  /** `viewer` approves `pairingIds` in project `projectId`, as Settings › Browsers does. */
   approve(projectId: string, viewer: BrowserViewer, projectManager: boolean, pairingIds: string[]): Promise<BrowserRelayAnswer<RuntimeProjectBrowserSettings>>;
 };
 /** A relay over a fresh relay object's storage, with `team` (by default the people above, `notices` recording each
@@ -58,7 +58,7 @@ async function fixture(run: (fixture: Fixture) => Promise<void>, team?: BrowserT
       },
     }) };
     const relay = new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: workspaces, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true,
-      team ?? { people: async () => PEOPLE, chromesUnpaired: async count => { notices.push(count); }, chromeUnpaired: async () => {} });
+      team ?? { people: async () => PEOPLE, chromesUnpaired: async count => { notices.push(count); }, chromeUnpaired: async () => {}, chromeWaits: async () => {} });
     const chrome: Fixture['chrome'] = async (owner, confirmer) => {
       const code = await relay.pair({ algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: root.publicKey }, owner);
       const redeemed = await relay.redeemPairingCode(code.code, '198.51.100.1', 'wss://account.test/api/browser-relay/extension');
@@ -194,7 +194,7 @@ test('a notice the team could not be given at the first start is given at the ne
   await state.storage.put('browser.relay.pairings', { pairings: [{ pairingId: crypto.randomUUID(), generation: 1, state: 'confirmed', code: null, expiresAt: null, publicKey: 'b'.repeat(43), trust: { algorithm: 'Ed25519', accountId: env.ACCOUNT_ID, publicKey: 'a'.repeat(43) }, note: '' }] });
   const told: number[] = [];
   let fails = true;
-  const team: BrowserTeam = { people: async () => PEOPLE, chromesUnpaired: async (count: number) => { if (fails) throw new Error('The vault is down'); told.push(count); }, chromeUnpaired: async () => {} };
+  const team: BrowserTeam = { people: async () => PEOPLE, chromesUnpaired: async (count: number) => { if (fails) throw new Error('The vault is down'); told.push(count); }, chromeUnpaired: async () => {}, chromeWaits: async () => {} };
   const relay = () => new AccountBrowserRelay(state, { ACCOUNT_ID: env.ACCOUNT_ID, SPACE_AUTHORITY: env.SPACE_AUTHORITY, USER_PROJECTS: env.USER_PROJECTS }, identity => workspaceDrive(env, identity), browserShareAccount(env), async () => {}, async () => true, team);
   await relay().start();
   await expect.poll(() => state.storage.get('browser.relay.unpaired-notice')).toBe(1);
@@ -257,7 +257,7 @@ test('a Chrome whose unpairing cannot be audited stays paired, and the caller is
   const { pairingId } = await chrome('brad', brad);
   expect(await relay.unpair(ada, pairingId)).toMatchObject({ ok: false, status: 503, code: 'UNPAIR_UNRECORDED', message: expect.stringContaining('is still paired') });
   expect((await relay.status(brad)).pairings.map(pairing => pairing.pairingId)).toContain(pairingId);
-}, { people: async () => PEOPLE, chromesUnpaired: async () => {}, chromeUnpaired: async () => { throw new Error('The vault is down'); } }));
+}, { people: async () => PEOPLE, chromesUnpaired: async () => {}, chromeUnpaired: async () => { throw new Error('The vault is down'); }, chromeWaits: async () => {} }));
 
 /** A project of the account with one active workspace, as the account's directory lists it. */
 async function project(name: string, workspace: string) {
@@ -314,7 +314,7 @@ test('a project’s default is a team Chrome: making a person’s Chrome the pro
   expect(await approve('project', ada, true, [team.pairingId])).toMatchObject({ ok: true });
   const settings = await relay.projectSettingsFor('project', brad, true);
   const approvals = settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers }));
-  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: own.pairingId, approvals }, brad, true)).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('Brad makes it their own default in Settings → You → Browsers') });
+  expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: own.pairingId, approvals }, brad, true)).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('Brad makes it their own default in Settings › You › Browsers') });
   expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: team.pairingId, approvals }, ada, true)).toMatchObject({ ok: true, value: { defaultPairingId: team.pairingId } });
 }));
 
@@ -324,7 +324,7 @@ test('a call naming no Chrome uses the default of the person its turn acts for w
   expect(await approve('project', ada, true, [first.pairingId, second.pairingId])).toMatchObject({ ok: true });
   const bradsTurn: BrowserUse = { actor: 'brad', holders: [] };
   // No default: the agent is told how to name one or have one made.
-  await expect(relay.placement('project', undefined, bradsTurn)).rejects.toThrow('Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings → You → Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.');
+  await expect(relay.placement('project', undefined, bradsTurn)).rejects.toThrow('Pass the pairingId of the one to use, or ask the user to make one of their Chromes their default in Settings › You › Browsers, or a project Lead, Owner or Admin to make a team Chrome the project default.');
   const settings = await relay.projectSettingsFor('project', ada, true);
   expect(await relay.setProjectSettings('project', settings.revision, { defaultPairingId: first.pairingId, approvals: settings.browsers.filter(browser => browser.approved).map(browser => ({ pairingId: browser.pairingId, powers: browser.powers })) }, ada, true)).toMatchObject({ ok: true });
   expect(await relay.placement('project', undefined, bradsTurn)).toMatchObject({ pairingId: first.pairingId });

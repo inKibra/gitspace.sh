@@ -8,6 +8,7 @@ import { currentDevice, deviceRejected } from './device-session.js';
 import { requestStepUp, type StepUp } from './passkeys.js';
 import { parseRecoveryKey } from './recovery-key.js';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { SIGN_IN_LINK_TTL_MS } from '@gitspace/protocol/people-contract';
 import { z } from 'zod';
 
 const INVITATION_TTL_MS = 5 * 60_000;
@@ -108,14 +109,19 @@ export async function prepareBrowserInvitation(accountUrl: URL, view: DeviceView
   return { invite, stepUp: await requestStepUp({ purpose: 'browser-invitation.create', targets: [invite.invite.inviteId] }) };
 }
 
-/** A team invitation's link, signed by this browser and not yet sent: `token` goes to `invites.create` or
- * `invites.resend` with a `team.invite.create` step-up naming `inviteId`. */
+/** A team invitation's or a sign-in link's invitation, signed by this browser and not yet sent: `token` goes with the
+ * call, with a step-up naming `inviteId`. */
 export interface SignedTeamInvitation { inviteId: string; token: string }
 
 /** Signs a team invitation's link (map §4 step 1): a delegating browser invitation living `TEAM_INVITE_TTL_MS`, so the
  * browser it admits can enroll its person's passkey. */
 export async function signTeamInvitation(accountUrl: URL, view: DeviceView | undefined): Promise<SignedTeamInvitation> {
   const signed = await signBrowserInvitation(accountUrl, view, TEAM_INVITE_TTL_MS);
+  return { inviteId: signed.invite.inviteId, token: encodeDeviceInviteToken(signed) };
+}
+/** Signs the link that signs someone without a passkey in (`people.signInLink`), living `SIGN_IN_LINK_TTL_MS`. */
+export async function signSignInLink(accountUrl: URL, view: DeviceView | undefined): Promise<SignedTeamInvitation> {
+  const signed = await signBrowserInvitation(accountUrl, view, SIGN_IN_LINK_TTL_MS);
   return { inviteId: signed.invite.inviteId, token: encodeDeviceInviteToken(signed) };
 }
 
@@ -132,12 +138,13 @@ export function joinTokenFromLocation(pageUrl: URL): { token: string; inviteId: 
 const teamInvitePreviewSchema = z.object({
   status: z.literal('ok'),
   value: z.object({
-    team: z.string(), email: z.string(), accountRole: z.enum(['owner', 'admin', 'member']), inviter: z.string().nullable(),
+    team: z.string(), teamName: z.string().nullish(), email: z.string(), accountRole: z.enum(['owner', 'admin', 'member']), inviter: z.string().nullable(),
     status: z.enum(['pending', 'accepted', 'revoked', 'expired']), expiresAt: z.string(),
   }),
 });
 const refusalSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
-/** What a team invitation is for: `team`, the account handle it joins; `inviter`, its sender's name (null when unnamed). */
+/** What a team invitation is for: `team`, the account handle it joins, and `teamName`, what the team is called (null or
+ * absent while nobody named it); `inviter`, its sender's name (null when unnamed). */
 export type TeamInvitePreview = z.infer<typeof teamInvitePreviewSchema>['value'];
 
 /** Reads the invitation `inviteId` from this account host (`GET /v1/team-invites/<id>`), signed in or not. */

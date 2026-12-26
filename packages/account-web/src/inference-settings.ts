@@ -1,56 +1,29 @@
-import { applyInferenceSettings, cloudflareServiceModel, defaultServiceSelector, extractInferenceSettings, inferenceSettingSection, inferenceSettingsSchema, type AiService, type AiServices, type InferenceProfile } from '@gitspace/protocol/inference';
-import type { RuntimeSettingValue } from '@gitspace/protocol';
+import { cloudflareServiceModel, defaultServiceSelector, type AiService, type AiServices } from '@gitspace/protocol/inference';
 import type { ModelOption } from './ModelCombobox.js';
-import type { RuntimeSettingView } from './SettingsPage.js';
+
+/** Parts of a model's id that aren't said the way they are written. */
+const SPELLED: Readonly<Record<string, string>> = { en: 'English', es: 'Spanish', gpt: 'GPT' };
+
+/** A service model's name, for people: "Aura 2 English" for `@cf/deepgram/aura-2-en`. `label`, what the server calls it,
+ * counts when it is a name; the catalog's are mostly ids. A model of another vendor keeps its service (`polly/generative`
+ * is "Polly Generative"). */
+export function serviceModelName(model: string, label = model): string {
+  if (label !== model && !label.includes('/')) return label;
+  const id = (model.startsWith('@cf/') ? model.slice(model.lastIndexOf('/') + 1) : model).replace(/^amazon\./u, '').replace(/:\d+$/u, '');
+  // Black Forest Labs writes its own: FLUX.2 klein 9B.
+  const flux = /^flux-(\d+)-(.+)$/u.exec(id);
+  const words = (flux?.[2] ?? id).split(/[-/]/u).map((word) => SPELLED[word] ?? (/^\d+b$/u.test(word) ? word.toUpperCase() : flux || /^v\d/u.test(word) ? word : `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`));
+  return [...(flux ? [`FLUX.${flux[1]}`] : []), ...words].join(' ');
+}
 
 /** A service's models on the install's AI binding as picker choices, `cloudflare/<model>` (speech: the model, without
- * its voice), by their catalog labels (dictation: live, or after you stop), then the models it refuses, not choosable,
- * with why; before the binding has answered, the service's default alone. */
+ * its voice), by name (dictation: as you speak, or after you stop), then the models it refuses, not choosable, with why;
+ * before the binding has answered, the service's default alone. */
 export function aiServiceOptions(service: AiService, ai: AiServices | null): ModelOption[] {
   if (!ai) {
     const model = cloudflareServiceModel(service, defaultServiceSelector(service, null));
-    return model === null ? [] : [{ value: `cloudflare/${model}`, label: model }];
+    return model === null ? [] : [{ value: `cloudflare/${model}`, label: `${serviceModelName(model)} · Cloudflare` }];
   }
-  const offered = ai[service].models.map((entry) => ({ value: `cloudflare/${entry.model}`, label: service === 'dictation' ? `${entry.label} · ${entry.live ? 'live' : 'after you stop'}` : entry.label }));
-  return [...offered, ...ai[service].refused.map((entry) => ({ value: `cloudflare/${entry.model}`, label: entry.model, unavailable: `Not available: ${entry.reason}`, disabled: true }))];
-}
-
-/** Services whose unset value is the default the install's AI offers (`defaultServiceSelector`). Images' unset value
- * stays unset: the editor shows the profile's first image model before the binding's default. */
-const OFFERED_DEFAULTS: Readonly<Record<string, AiService>> = { dictation: 'dictation', speech: 'speech', decisions: 'decisions' };
-
-/** Never read shared account values as a profile fallback, even with an older metadata producer. An unset service
- * shows what it runs: its default when `ai` offers it, else the next option `ai` offers, else off. */
-export function profileSettingViews(schema: readonly RuntimeSettingView[], profile: InferenceProfile, ai: AiServices | null): { items: RuntimeSettingView[]; missingDefaults: string[] } {
-  const config = applyInferenceSettings({}, profile.settings);
-  const items: RuntimeSettingView[] = [];
-  const missingDefaults: string[] = [];
-  const metadata = schema.some((item) => item.path === 'providers.models') ? schema : [...schema, {
-    path: 'providers.models', tab: 'Providers', label: 'Custom provider models',
-    description: 'Non-secret ModelsConfig.providers JSON for custom endpoints and models. Connect all credentials through the vault above; never put API keys, authorization headers, tokens, or key helpers here.',
-    kind: 'record' as const, valueJson: '{}', defaultJson: '{}', options: [], credential: false,
-  }];
-  for (const item of metadata) {
-    if (!inferenceSettingSection(item.path) || item.credential) continue;
-    let value: unknown = config;
-    for (const part of item.path.split('.')) {
-      value = value !== null && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, part) ? (value as Record<string, unknown>)[part] : undefined;
-    }
-    const service = Object.hasOwn(OFFERED_DEFAULTS, item.path) ? OFFERED_DEFAULTS[item.path] : undefined;
-    const valueJson = value !== undefined ? JSON.stringify(value) : service ? JSON.stringify(defaultServiceSelector(service, ai)) : item.defaultJson;
-    if (valueJson === undefined) { missingDefaults.push(item.path); continue; }
-    items.push({ ...item, valueJson });
-  }
-  return { items, missingDefaults };
-}
-
-/** A schema-path edit replaces its subtree without losing custom siblings or retaining stale child overrides. */
-export function updatedProfileSettings(profile: InferenceProfile, path: string, value: RuntimeSettingValue): InferenceProfile['settings'] {
-  const settings = extractInferenceSettings(applyInferenceSettings({}, profile.settings));
-  // First canonicalize subtrees, then apply the edited path so parent/child ordering is deterministic.
-  for (const key of Object.keys(settings)) if (key === path || key.startsWith(`${path}.`)) delete settings[key];
-  const next = extractInferenceSettings(applyInferenceSettings({}, { ...settings, [path]: value }));
-  const parsed = inferenceSettingsSchema.safeParse(next);
-  if (!parsed.success) throw new Error('Only non-secret inference configuration can be saved. Connect credentials through this profile’s Providers controls.');
-  return parsed.data;
+  const offered = ai[service].models.map((entry) => ({ value: `cloudflare/${entry.model}`, label: `${serviceModelName(entry.model, entry.label)}${service === 'dictation' ? entry.live ? ', as you speak' : ', after you stop' : ''} · Cloudflare` }));
+  return [...offered, ...ai[service].refused.map((entry) => ({ value: `cloudflare/${entry.model}`, label: serviceModelName(entry.model), unavailable: `not available: ${entry.reason}`, disabled: true }))];
 }

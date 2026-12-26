@@ -375,3 +375,36 @@ it('folds a State or Phase heading in its own project only, each grouping rememb
   await key('b');
   expect(heading('Needs you', 'crumb').getAttribute('aria-expanded')).toBe('false');
 });
+
+/** A phone's width, as the page and its media queries read it. */
+function onPhone(): void {
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: /max-width: 767px/u.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+}
+const sheet = () => document.querySelector('[role="dialog"]');
+
+it('is the page itself on a phone, with the workspaces and the way to every other page on it', async () => {
+  onPhone();
+  await show('/board?group=project');
+  expect(sheet()).toBeNull();
+  const board = container.querySelector<HTMLElement>('[data-slot="sidebar"]');
+  // The kit's own sidebar is hidden under this width; the board isn't in it.
+  expect(board?.className).not.toMatch(/max-md:hidden|(^| )hidden/u);
+  expect(cards('crumb')).toContain('slot-holds');
+  expect(board?.querySelector('nav[aria-label="Navigate"]')).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Sidebar view"]')).toBeNull();
+});
+
+it('closes the phone’s sheet for whatever is picked in it', async () => {
+  onPhone();
+  await show('/machines');
+  const open = async () => { await key('['); await vi.waitFor(() => expect(sheet()).not.toBeNull()); };
+  await open();
+  await act(async () => sheet()?.querySelector<HTMLElement>('[data-rail="board"]')?.click());
+  await vi.waitFor(() => expect(sheet()).toBeNull());
+  expect(location().pathname).toBe('/board');
+  await show('/machines');
+  await open();
+  await act(async () => sheet()?.querySelector<HTMLElement>('button[aria-label="People"]')?.click());
+  await vi.waitFor(() => expect(sheet()).toBeNull());
+});

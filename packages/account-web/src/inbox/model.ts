@@ -3,6 +3,7 @@
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
+import type { NeedPart, SettingsNeed } from '@gitspace/protocol/needs-you';
 import type { NeedsYouItem, PrincipalNotice, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
@@ -27,32 +28,23 @@ export interface ApprovalEntry {
 /** The approvals declared in one place of a project: on its base branch, or in one workspace. */
 export interface ApprovalGroup { key: string; projectId: string; place: { kind: 'base' } | { kind: 'workspace'; workspaceId: string }; entries: readonly ApprovalEntry[] }
 
-/** A row no one workspace owns: no model provider connected (`inference`, about no project), a machine that should be
- * online and is not, an object the storage watchdog stopped
- * or flagged (one row per object, its newest incident with how many are open, about the workspace or project the
- * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
- * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; `api-clients`: the
- * legacy API clients revoked soon, about no project; `slack-update`: the team's Slack app to update and reinstall,
- * about no project; `environment`: an Environment proposal to decide; `script`: an approved-script version to decide or
- * forwarded to the viewer; `machine-profile`: a Lead's machine profile proposal to decide, about no project;
- * `profile-machine`: a profile version to decide on the viewer's own machine, about no project;
- * `script-prompt`: a running approved script asks the viewer something on its prompt page; `bot-secret`: a bot the
- * viewer sponsors asks to use its own secret once; the server has already chosen who sees each). An alert whose newest
+/** A row no one workspace owns: a machine that should be online and is not, an object the storage watchdog stopped or
+ * flagged (one row per object, its newest incident with how many are open, about the workspace or project the object
+ * belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a failing
+ * automation; `api-clients`: the legacy API clients revoked soon, about no project; `environment`: an Environment
+ * proposal to decide; `script-prompt`: a running approved script asks the viewer something on its prompt page;
+ * `bot-secret`: a bot the viewer sponsors asks to use its own secret once; the server has already chosen who sees
+ * each), or what waits for the viewer in Settings (`settings`, the same row its page shows). An alert whose newest
  * occurrence is over two days old is `stale`: folded and not counted; a paused object never is, since it blocks work. */
 export type AccountItem =
-  | { key: string; kind: 'inference'; projectId: null; stale: false }
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
   | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
   | { key: string; kind: 'automation'; projectId: string; item: Extract<NeedsYouItem, { kind: 'automation' }>; stale: false }
-  | { key: string; kind: 'bot'; projectId: null; item: Extract<NeedsYouItem, { kind: 'bot' }>; stale: false }
   | { key: string; kind: 'api-clients'; projectId: null; item: Extract<NeedsYouItem, { kind: 'api-clients' }>; stale: false }
-  | { key: string; kind: 'slack-update'; projectId: null; item: Extract<NeedsYouItem, { kind: 'slack-update' }>; stale: false }
   | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
-  | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false }
-  | { key: string; kind: 'machine-profile'; projectId: null; item: Extract<NeedsYouItem, { kind: 'machine-profile' }>; stale: false }
-  | { key: string; kind: 'profile-machine'; projectId: null; item: Extract<NeedsYouItem, { kind: 'profile-machine' }>; stale: false }
   | { key: string; kind: 'script-prompt'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script-prompt' }>; stale: false }
-  | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false };
+  | { key: string; kind: 'bot-secret'; projectId: string; item: Extract<NeedsYouItem, { kind: 'bot-secret' }>; stale: false }
+  | { key: string; kind: 'settings'; projectId: string | null; need: SettingsNeed; stale: false };
 
 /** One open issue: a Chatter issue topic, or the topics of the same key open in several projects, one row. Each place is
  * a project's topic with the workspace that posted in it last. `workspaces`: every workspace that posted, newest first
@@ -80,13 +72,11 @@ export interface InboxSources {
   viewer: string | null;
   /** Whether the viewer's team role inspects, pauses and resumes objects (`account.resources`): Owners and Admins. */
   managesStorage: boolean;
-  /** The viewer's Needs-you rows and notices not yet cleared, as the server read them. */
-  needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[] };
+  /** The viewer's Needs-you rows, notices not yet cleared and what waits for them in Settings, as the server read them.
+   * `unread`: the parts of Settings it could not read. */
+  needsYou: { items: readonly NeedsYouItem[]; notices: readonly PrincipalNotice[]; settings: readonly SettingsNeed[]; unread: readonly NeedPart[] };
   /** Each bot on the account to its sponsor, null while it is blocked: who a workspace only bots hold asks. */
   sponsors: ReadonlyMap<string, string | null>;
-  /** Whether the Default inference profile or the viewer's own accounts have a provider signed in; null until read, or
-   * when the read failed. */
-  providerConnected: boolean | null;
 }
 
 /** The project ids a view shows; null shows every one. */
@@ -115,7 +105,7 @@ export function roleAllows(sources: InboxSources, projectId: string, action: Pro
 }
 
 /** Whether an open item is addressed to the viewer (`waitingItemAddressed`); before the viewer is known, every item is
- * but a script's version, whose row is always its approver's Needs-you row (`accountItems`). */
+ * but a script's version, which is always a row of Settings (`needsYou.settings`). */
 function addressed(sources: InboxSources, row: WorkspaceStatusRow, item: WaitingItem, now: number): boolean {
   if (sources.viewer === null) return item.kind !== 'script';
   const role = sources.directory?.projects.find(project => project.id === row.projectId)?.viewerRole;
@@ -201,20 +191,16 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     const paused = open.some(incident => incident.kind === 'quarantine');
     return [{ key: `incident:${newest.objectId}`, kind: 'incident', ...place, incident: newest, count: open.length, paused, stale: !paused && !fresh(newest.at, now) }];
   }).sort((left, right) => right.incident.at.localeCompare(left.incident.at));
-  const serverRows = sources.needsYou.items.flatMap((item): AccountItem[] => item.kind === 'bot'
-    ? [{ key: `needs-you:${item.id}`, kind: 'bot', projectId: null, item, stale: false }]
-    : item.kind === 'api-clients' ? [{ key: `needs-you:${item.id}`, kind: 'api-clients', projectId: null, item, stale: false }]
-    : item.kind === 'slack-update' ? [{ key: `needs-you:${item.id}`, kind: 'slack-update', projectId: null, item, stale: false }]
-    : item.kind === 'machine-profile' ? [{ key: `needs-you:${item.id}`, kind: 'machine-profile', projectId: null, item, stale: false }]
-    : item.kind === 'profile-machine' ? [{ key: `needs-you:${item.id}`, kind: 'profile-machine', projectId: null, item, stale: false }]
-    : !inScope(scope, item.projectId) ? []
+  const serverRows = sources.needsYou.items.flatMap((item): AccountItem[] => item.kind === 'api-clients' ? [{ key: `needs-you:${item.id}`, kind: 'api-clients', projectId: null, item, stale: false }]
+    // `settings` has these, with every other row that is dealt with in Settings.
+    : item.kind === 'bot' || item.kind === 'script' || item.kind === 'slack-update' || item.kind === 'machine-profile' || item.kind === 'profile-machine' || !inScope(scope, item.projectId) ? []
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
-    : item.kind === 'script' ? [{ key: `needs-you:${item.id}`, kind: 'script', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]
     : item.kind === 'bot-secret' ? [{ key: `needs-you:${item.id}`, kind: 'bot-secret', projectId: item.projectId, item, stale: false }]
     : [{ key: `needs-you:${item.id}`, kind: 'automation', projectId: item.projectId, item, stale: false }]);
-  const inference: AccountItem[] = sources.providerConnected === false ? [{ key: 'inference:provider', kind: 'inference', projectId: null, stale: false }] : [];
-  return [...incidents.filter(item => item.paused), ...inference, ...machines, ...serverRows, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
+  const settings = sources.needsYou.settings.filter(({ waitsFor, projectIds }) => waitsFor === null && (projectIds === null || projectIds.some(projectId => inScope(scope, projectId))))
+    .map((need): AccountItem => ({ key: `settings:${need.id}`, kind: 'settings', projectId: need.projectIds?.length === 1 ? need.projectIds[0] ?? null : null, need, stale: false }));
+  return [...incidents.filter(item => item.paused), ...machines, ...serverRows, ...settings, ...incidents.filter(item => !item.paused && !item.stale), ...incidents.filter(item => item.stale)];
 }
 
 /** The viewer's notices in the scope, newest first: listed, never counted. A notice about a workspace is in its
@@ -261,6 +247,7 @@ export function inboxCount(sources: InboxSources, scope: Scope, cleared: (key: s
  * workspace whose agent submitted it. */
 export function needsYou(sources: InboxSources, cleared: (key: string) => boolean, now: number): Set<string> {
   const waiting = workspaceItems(sources, null, now).filter(entry => fresh(entry.item.since, now) && !cleared(entry.key)).map(entry => entry.workspaceId);
-  const scripts = accountItems(sources, null, now).flatMap(item => item.kind === 'script' && item.item.script.workspaceId !== null && !cleared(item.key) ? [item.item.script.workspaceId] : []);
+  const { items, settings } = sources.needsYou;
+  const scripts = items.flatMap(item => item.kind === 'script' && item.script.workspaceId !== null && settings.some(({ id, waitsFor }) => waitsFor === null && id === `script:${item.script.scriptId}@${item.script.n}`) ? [item.script.workspaceId] : []);
   return new Set([...waiting, ...scripts]);
 }

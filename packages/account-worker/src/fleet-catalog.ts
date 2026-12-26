@@ -16,6 +16,7 @@ import { assignedCapabilities } from '@gitspace/runtime-workspace-do';
 import { layoutNeeds, machineCapabilities, MachineWorkspaceAssignmentsSchema, type MachineWorkspaceAssignments } from './runtime-attachments.js';
 import { DirectoryPublisher, type DirectoryPublication } from './account-directory.js';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
+import { needsYouChanged } from './needs-you/reader.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 import { MachineProfileStore } from './machine-profiles.js';
 import { acrossRelease } from './release-worker.js';
@@ -470,6 +471,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
 
   private writeCloudImage(input: CloudImageState): CloudImageState {
     const state = cloudImageStateSchema.parse(input);
+    const stuckBefore = this.cloudImage(state.machineId)?.operation?.error != null;
     this.ctx.storage.transactionSync(() => {
       if (state.operation) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO cloud_image_operation_ids(operation_id,machine_id) VALUES(?,?)', state.operation.id, state.machineId);
       this.ctx.storage.sql.exec('INSERT INTO cloud_images(machine_id,state_json) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET state_json=excluded.state_json', state.machineId, JSON.stringify(state));
@@ -477,6 +479,7 @@ export class FleetCatalogDO extends BudgetedDurableObject {
     });
     this.changes.wake();
     this.ctx.waitUntil(this.armImageDeadlines());
+    if (stuckBefore !== (state.operation?.error != null)) this.ctx.waitUntil(needsYouChanged(this.env));
     return state;
   }
 

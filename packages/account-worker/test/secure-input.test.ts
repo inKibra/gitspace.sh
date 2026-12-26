@@ -44,13 +44,13 @@ async function asking(chrome: Partial<RuntimeProjectBrowserSettings['browsers'][
   const settings: RuntimeProjectBrowserSettings = { projectId: 'project', revision: 1, defaultPairingId: pairingId, browsers: [{ pairingId, generation: 1, name: 'Studio desktop', note: '', connected: true, approved: true, takeover: true, powers: [], powersSupported: true, secureInput: true, owner: null, yours: false, canApprove: false, unavailable: null, ...chrome }] };
   const recorded: Omit<SecureInputRecord, 'state'>[] = [];
   const held: RuntimeBrowserHolder[] = [];
-  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
+  const authority = createRuntimeBrowserAuthority({ storage, identity: { projectId: 'project', workspaceId: 'workspace' }, selectExecution: unused, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: [{ pattern: 'github.com', level: 'full' }], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
     env: {
       ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'relay',
       CREDENTIALS: { getByName: () => ({ secureInputRecord(record: Omit<SecureInputRecord, 'state'>) { recorded.push(record); } }) },
       ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
       FLEET_CATALOG: { getByName: () => ({ getMachine: async () => null }) },
-      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null }) },
+      RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null, browserShareMadeBy: unused }) },
       BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: async () => held, takeOver: unused, resume: unused, secureFill: unused,
         async overview() { return { tabs: [{ targetId: 'login', url: 'https://accounts.example.com/login?next=1', title: 'Log in' }], running: 0, held }; } }) },
     },
@@ -126,7 +126,7 @@ async function autofilling() {
   /** What the cloud browser answers each fill (`answer` changes it). */
   let browserAnswer: RuntimeSecureFillResult = { filled: true };
   let actor: ActingPerson = { principalId: SYSTEM_ACTOR, via: null, deviceId: null, turnId: null, system: true };
-  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
+  const browser = createRuntimeBrowserAuthority({ storage, identity: { projectId, workspaceId }, selectExecution: unused, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Sign-in', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused,
     secret: (input) => autofillSecret(env, { actor, projectId, workspaceId, name: input.name, origin: input.origin }),
     env: {
       ACCOUNT_ID: env.ACCOUNT_ID, ACCOUNT_URL: env.ACCOUNT_URL, RELAY_NAME: 'relay',
@@ -203,8 +203,8 @@ test('an ask whose rule a Lead set to browser autofill is offered as Save as sec
     return page(body, person.phone, encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } }));
   };
   const spaces = workspace();
-  await f.secrets.setAsk({ projectId: f.projectId, name: 'GITHUB_TOKEN', description: 'Your GitHub token', updatedBy: env.ACCOUNT_ID });
-  await f.secrets.setAsk({ projectId: f.projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token', updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'GITHUB_TOKEN', description: 'Your GitHub token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
   await f.secrets.setAskRule({ projectId: f.projectId, name: 'GITHUB_TOKEN', roleIds: f.roleIds, updatedBy: env.ACCOUNT_ID,
     rule: { accountRoles: [], projectRoles: [{ projectId: f.projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'autofill', origins: ['github.com'] }, shellForbidden: false } });
   const asked = await request(person.vault, 'https://github.com', 15 * 60_000, { projectId: f.projectId, workspaceId: f.workspaceId });

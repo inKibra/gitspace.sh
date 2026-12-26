@@ -139,7 +139,7 @@ test('adding a tab: the workspace makes or renews its group on this Chrome and t
     const asked = workspacesMakeGroups(root);
     const adopted = () => browser.received.filter(message => message.operation === 'adoptTab').map(({ groupId, targetId }) => ({ groupId, targetId }));
 
-    expect(await signed(browser, { op: 'add', projectId: core.projectId, workspaceId: core.id('Workflow schedules'), targetId: 'your-tab' })).toMatchObject({ status: 403, error: { code: 'WORKSPACE_CHROME_UNAPPROVED', message: 'This Chrome isn\'t approved in Acme core: approve it in GitSpace, Plugins → Browsers → Manage Chrome' } });
+    expect(await signed(browser, { op: 'add', projectId: core.projectId, workspaceId: core.id('Workflow schedules'), targetId: 'your-tab' })).toMatchObject({ status: 403, error: { code: 'WORKSPACE_CHROME_UNAPPROVED', message: 'This Chrome isn\'t approved in Acme core: approve it in GitSpace, Settings › Browsers' } });
     expect(await signed(browser, { op: 'add', projectId: shop.projectId, workspaceId: shop.id('Old sale'), targetId: 'your-tab' })).toMatchObject({ status: 404, error: { code: 'WORKSPACE_UNKNOWN' } });
     expect(await signed(browser, { op: 'add', projectId: core.projectId, workspaceId: shop.id('Checkout'), targetId: 'your-tab' })).toMatchObject({ status: 404, error: { code: 'WORKSPACE_UNKNOWN' } });
     expect(asked).toEqual([]);

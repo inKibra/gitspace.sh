@@ -24,6 +24,7 @@ passkey ──WebAuthn assertion over SHA-256(invite)──▶ invite naming the
 - **Time of judgement.** A registration is judged as of its `createdAt`: revoking the browser that enrolled a passkey leaves the passkey working (it is how you recover from losing that browser). A passkey-certified browser keeps working after the passkey is revoked, until it is revoked itself. Unlike a delegating browser, neither link is a live dependency.
 - **What only the vault enforces.** A revoked passkey's new sign-ins are refused by the vault (`/v1/passkeys/sign-in/complete` requires an active passkey and an invite the vault MACed). Offline verifiers do not see passkey revocations; as with withheld device revocations, a vault that misbehaves can only accept signatures it cannot forge.
 - The general enrollment route (`/v1/devices/enroll`) refuses passkey invites (`PASSKEY_SIGN_IN_REQUIRED`); passkey sign-in is the only way in for them.
+- **Depth.** A chain of registrations and invites is at most 16 long (`MAX_DELEGATION_DEPTH`): people invited by invited people, each on their own passkey.
 
 ## Step-up (API for the OAuth task)
 
@@ -88,14 +89,14 @@ An account with no active passkey may enroll its first passkey and create browse
 
 ## Storage (credential vault)
 
-- `passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at)`: the signed registration, the last signature counter, and revocation. Revoked rows stay so their history and the credential id stay reserved.
+- `passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id, ended_by_principal)`: the signed registration, the last signature counter, whose it is, and its revocation with who did it. Revoked rows stay so their history and the credential id stay reserved.
 - `passkey_challenges(challenge_id, device_id, payload_json, challenge, expires_at, used_at)`: one-time challenges, at most 16 open per browser; rows two minutes past expiry are deleted when new ones are issued.
 - Passkey-certified browsers are ordinary `device_grants` rows whose `record_json` carries the registration and assertion.
 
 ## Recovery
 
 - Lost a browser: sign in on another one with a passkey (synced, or a security key).
-- Lost every passkey: connect a browser with the recovery key, then revoke the lost passkeys and enroll new ones, answering their step-ups with the recovery key.
+- Lost every passkey: connect a browser with the recovery key, then revoke the lost passkeys and enroll new ones, answering their step-ups with the recovery key. On a team, an Owner makes the person a sign-in link instead; for three days after somebody else ended their last passkey, that takes another Owner or the recovery key, whose `team.sign-in-link.create` step-up is read as `root` (TEAMS-DESIGN.md, "A lost passkey or device").
 - Lost every passkey, every browser and the recovery key: no way back in. Settings nudges accounts with one passkey to add a second, preferably from another provider (a security key, or another platform), or to keep the recovery key.
 
 ## Signup

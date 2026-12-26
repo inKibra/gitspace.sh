@@ -56,13 +56,16 @@ import { appendAuditBestEffort, phaseRefusal, principalRefusal, turnCommitCredit
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
+import { actingFor, connectionUser, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
 import { machineWorkRefusal, ownComputerRefusal } from './machine-access.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_FILES_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { captureScriptFiles } from '@gitspace/protocol/script-files';
+import { ScriptInputSchema } from '@gitspace/protocol/approved-scripts';
+import { oneOf, whoMay } from './whom-to-ask.js';
 import { closeScriptPrompts } from './script-prompts.js';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { executeSpaceMailTool } from './account-mail-rpc.js';
@@ -293,6 +296,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const { state, source } = await options.environment.refreshBrowserOrigins(identity);
       return { sites: approvedBrowserSites(state), source };
     },
+    siteApprover: async (conversationId, source) => {
+      const actor = await actingFor(ctx.storage, conversationId);
+      const action = source.kind === 'environment' ? 'project.settings' : 'environment.approve';
+      if (!actor.system && await principalRefusal(env, actor.principalId, identity.projectId, action) === null) return 'the user';
+      const people = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople();
+      const names = oneOf(await whoMay(env, env.ACCOUNT_ID, people, { projectId: identity.projectId, may: { project: action }, except: actor.system ? null : actor.principalId }));
+      return actor.system ? names : `${names} (${await personName(actor.principalId) || 'the person you work for'} can’t approve sites here, so tell them whom to ask)`;
+    },
     groupName: async () => {
       const project = await authority().getProject();
       if (!project) throw new Error('Browser workspace project is unavailable');
@@ -351,10 +362,11 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   }
   /** The skills on in this workspace for a conversation (TEAMS-DESIGN §7): the own of the people it uses personal
    * resources of (`personalPrincipals`: its actor, then the other holders), then the team's; a skill on in two is the
-   * first's. A system turn (an automation's, the team's Slack bot's) has the team's only. */
+   * first's. A system turn (an automation's, the team's Slack bot's) has the team's only. `text` reads its instructions. */
   async function enabledSkills(conversationId: string) {
     const principals = await personalPrincipals(env, identity.workspaceId, await actingFor(ctx.storage, conversationId));
-    const lists = await Promise.all([...principals.map(principalId => personalSkills(env, env.ACCOUNT_ID, principalId).list()), teamSkills(env, env.ACCOUNT_ID).list()]);
+    const lists = await Promise.all([...principals.map(principalId => personalSkills(env, env.ACCOUNT_ID, principalId)), teamSkills(env, env.ACCOUNT_ID)].map(async list =>
+      (await list.library()).map(skill => ({ ...skill, text: async (): Promise<string | null> => skill.source === 'user' ? list.writtenText(skill.id) : DEFAULT_SKILLS[skill.id] ?? null }))));
     return skillsOnIn(lists.flat(), identity.projectId, identity.workspaceId === baseWorkspaceId);
   }
   // These are request envelopes, not a second lifecycle/job authority(). The executor and
@@ -1078,9 +1090,16 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const earlier = (await acrossRelease(() => library.scriptList({ projects: [identity.projectId], principals: [actor.principalId] })))
       .find(listed => listed.name === args.name && listed.scope === args.scope && listed.scopeId === scopeId);
     const replaced = earlier?.versions[0]?.state === 'pending' ? earlier.versions[0] : null;
+    // The files it runs, as the working copy was saved last: whoever approves it reads each one, and it runs only while
+    // each still holds the same.
+    const inputs = z.array(ScriptInputSchema).safeParse(args.inputs);
+    const files = await captureScriptFiles({
+      body: args.body, inputs: inputs.success ? inputs.data : [], cwd: args.cwd === undefined ? '.' : args.cwd.startsWith('/') ? null : args.cwd, files: args.files ?? [],
+      source: await options.runtime().cloudFiles.savedFiles(),
+    });
     const submitted = await acrossRelease(() => library.submitScript({
       name: args.name, description: args.description, scope: args.scope, submittedBy: actor.principalId, submittedVia: via, projectId: identity.projectId, projectName, workspaceId,
-      conversationId: input.conversationId,
+      conversationId: input.conversationId, files,
       declaration: { body: args.body, manifest: { secrets: args.secrets, inputs: args.inputs, prompts: args.prompts, network: args.network, profile: args.profile } },
     }));
     if (submitted.state === 'approved') return { ...submitted, message: `${args.name} is already approved as v${submitted.n}` };
@@ -1102,7 +1121,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const place = { projectId: identity.projectId, workspaceId };
     const candidates = await Promise.all(people.filter(person => person.kind === 'person' && person.status === 'active').map(person => scriptDeciderIn(env, env.ACCOUNT_ID, people, person.principalId, place)));
     const approvers = await acrossRelease(() => library.scriptApprovers({ scriptId: script.id, n: submitted.n, scope: args.scope, projectName, candidates, people: names }));
-    return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId), approvalUrl: scriptApprovalPage(env.ACCOUNT_URL, script.id, submitted.n) };
+    // Whom the agent tells its person to ask, when they can't approve it themselves.
+    const by = candidates.find(candidate => candidate.decider.principalId === actor.principalId);
+    const stuck = by === undefined ? null : await acrossRelease(() => library.scriptStuck({ scriptId: script.id, n: submitted.n, by, candidates, people: names }));
+    const helpers = stuck === null ? [] : stuck.helpers.map(principalId => names[principalId] ?? principalId);
+    return {
+      scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId), approvalUrl: scriptApprovalPage(env.ACCOUNT_URL, script.id, submitted.n),
+      ...(files.length === 0 ? {} : { files: files.map(file => file.path) }),
+      ...(stuck === null ? {} : { stuck: `${names[actor.principalId] ?? 'The person you work for'} can’t approve this: it ${stuck.why}. Tell them to ask ${oneOf(helpers)}; the approval page has a button for it.` }),
+    };
   }
   /** Whose secrets a turn no person started runs approved scripts with: the enabler of the automation whose watched turn
    * is running here (Q-V16); null when none is, or nobody enabled it. */
@@ -1142,10 +1169,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const manifest = script?.versions.find(version => version.n === resolved.version.n)?.manifest;
     const profile = manifest?.profile ?? null;
     const asks = (manifest?.prompts.length ?? 0) > 0;
+    // Each file it runs, which the machine checks first; none for a version approved before GitSpace kept them.
+    const files = (await acrossRelease(() => library.scriptFiles(resolved.script.id, resolved.version.n)) ?? []).map(({ path, hash }) => ({ path, hash }));
     // With no machine named, a ready one that runs approved scripts (relays prompts, when the version asks any, and is
     // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
-    const needs = asks ? [APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE] : [APPROVED_SCRIPTS_FEATURE];
+    const needs = [APPROVED_SCRIPTS_FEATURE, ...(asks ? [SCRIPT_PROMPTS_FEATURE] : []), ...(files.length > 0 ? [SCRIPT_FILES_FEATURE] : [])];
     const asker = await askerIn(input.conversationId);
     const preferred = args.on === undefined ? (await workMachine({ on: { needs, ...(profile === null ? {} : { profile }) } }, asker)).machine : null;
     if (preferred === null) await requireMachine(input, selection);
@@ -1154,6 +1183,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const label = (await fleet.listMachines()).find(machine => machine.id === selected.machineId)?.label ?? selected.machineId;
     if (!selected.capabilities.includes(APPROVED_SCRIPTS_FEATURE)) throw new Error(`${label} needs a machine release to run approved scripts: update GitSpace on it, then run ${args.name} again`);
     if (asks && !selected.capabilities.includes(SCRIPT_PROMPTS_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that ask a person while they run: update GitSpace on it, then run ${args.name} again`);
+    if (files.length > 0 && !selected.capabilities.includes(SCRIPT_FILES_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that run other files, which it checks first: update GitSpace on it, then run ${args.name} again`);
     if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
       throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
     }
@@ -1187,7 +1217,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const prompts = started.prompts.map(prompt => ({ name: prompt.name, kind: prompt.kind }));
     const result = await executeMachine({
       ...input, tool: 'script', replay: 'unsafe',
-      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }) }),
+      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }), ...(files.length === 0 ? {} : { files }) }),
     }, undefined, person);
     const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
     const exit = result.status === 'completed' ? /^Exit code: (-?\d+)$/mu.exec(text)?.[1] ?? null : null;
@@ -1269,7 +1299,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       if (input.tool === 'browser_control') throw new Error('Browser management requires human control');
       if (input.tool === 'mcp_discover' || input.tool === 'mcp_invoke') {
         const args = object.parse(input.args);
-        const mcp = createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost);
+        const mcp = createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input.requestId, input.conversationId), delivered, mcpHost);
         if (typeof args.connectionId === 'string' && await mcp.onAttachment(input.args)) return executeMachine(input);
         if (input.tool === 'mcp_discover') return completed(input, await mcp.discover(input.args, input.signal));
         // A server's requests for input go to the workspace (`mcpElicit`); a handed-off task is resumed (`mcpTask`).
@@ -1280,10 +1310,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         const args = RuntimeReadArgumentsSchema.parse(input.args);
         if (typeof args.path === 'string' && /^(?:skill|rule):\/\//u.test(args.path)) {
           const uri = new URL(args.path);
-          if (uri.protocol === 'skill:' && DEFAULT_SKILLS[uri.hostname] !== undefined) {
-            if (!(await enabledSkills(input.conversationId)).some(skill => skill.id === uri.hostname)) throw new Error('Skill is not enabled for this workspace');
-            if (uri.pathname && uri.pathname !== '/') throw new Error('Bundled skill has no resource at that path');
-            return completed(input, DEFAULT_SKILLS[uri.hostname]);
+          if (uri.protocol === 'skill:') {
+            const bundled = DEFAULT_SKILLS[uri.hostname] !== undefined;
+            const whole = !uri.pathname || uri.pathname === '/';
+            // A written skill comes before a repository's of the same name, whose files at a path stay readable.
+            const skill = bundled || whole ? (await enabledSkills(input.conversationId)).find(candidate => candidate.id === uri.hostname) : undefined;
+            if (bundled && !skill) throw new Error('Skill is not enabled for this workspace');
+            if (bundled && !whole) throw new Error('Bundled skill has no resource at that path');
+            const text = skill ? await skill.text() : null;
+            if (text !== null) return completed(input, text);
           }
           return completed(input, await options.instructionLoader.read(args.path));
         }
@@ -1757,7 +1792,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           if (args.method !== 'backups' && args.method !== 'resolve') await selections.cache(args);
         } else if (input.tool === 'mcp_invoke' || input.tool === 'mcp_discover') {
           const args = object.parse(input.args);
-          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await actingFor(ctx.storage, input.conversationId), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
+          if (typeof args.connectionId === 'string' && await createCloudRuntimeMcp(env, identity, await connectionUser(ctx.storage, input.requestId, input.conversationId), delivered, mcpHost).onAttachment(args)) await selections.cache(args);
         }
       },
       // An `environment` run whose executions are not approved waits on a card listing them; a dispatched one never asks again.

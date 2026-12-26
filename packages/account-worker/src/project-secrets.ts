@@ -2,21 +2,25 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
   approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, scriptDeclarationRefusal, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
   scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
-  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView, type ScriptVersionView,
+  type ApprovedScriptView, type OpenedScriptFile, type ScriptAsk, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView,
+  type ScriptPrompt, type ScriptScope, type ScriptScopeKind, type ScriptSecretView, type ScriptStanding, type ScriptVersionView,
 } from '@gitspace/protocol/approved-scripts';
+import { filesNamed, type ScriptFileContent } from '@gitspace/protocol/script-files';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { PROJECT_HOME_SCRIPT, projectHomeRefusal, type ProjectHomeResult } from '@gitspace/protocol/project-home';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
-import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
+import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  botSecretSubject, legacyRule, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
+  askRule, botSecretRule, botSecretSubject, entryReaches, legacyRule, namesNoRole, narrowRule, ruleLine, ruleRefusal, ruleAdmits, secretRefusal, secretRuleSubject, SecretRuleSchema, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
-import { ScriptLibrary, type ScriptConversation, type ScriptDecision, type ScriptPromptRecord, type ScriptSecretRefusal, type ScriptSecretUse } from './approved-scripts.js';
+import { ScriptLibrary, type ScriptConversation, type ScriptDecision, type ScriptFileRecord, type ScriptPromptRecord, type ScriptSecretRefusal, type ScriptSecretUse } from './approved-scripts.js';
+import { ScriptAskList, type ScriptAskRecord } from './script-asks.js';
+import { SecretAskReplies, type SecretAskAnswer, type SecretAskReply } from './secret-ask-replies.js';
+import { secretUses, type NamedUse } from './secret-uses.js';
 import { SponsorRequests, type SponsorRequestRecord } from './sponsor-requests.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -265,15 +269,29 @@ export interface ScriptDecisionInput {
   readonly by: ScriptDeciderContext;
   readonly people: Readonly<Record<string, string>>;
 }
+/** A project's ask with who asked, who set a value for it (never one) and what others said about having none. */
+export interface SecretAskRecord {
+  readonly projectId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly rule: SecretRule;
+  readonly askedBy: string;
+  readonly set: readonly string[];
+  readonly replies: readonly SecretAskReply[];
+}
 
 export class ProjectSecretsDO extends BudgetedDurableObject {
   private readonly scripts: ScriptLibrary;
+  private readonly scriptAsks: ScriptAskList;
   private readonly sponsorRequests: SponsorRequests;
+  private readonly askReplies: SecretAskReplies;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.scripts = new ScriptLibrary(ctx.storage);
+    this.scriptAsks = new ScriptAskList(ctx.storage);
     this.sponsorRequests = new SponsorRequests(ctx.storage);
+    this.askReplies = new SecretAskReplies(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS project_secret_config (
@@ -381,6 +399,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(secrets)').toArray().some((column) => column.name === 'description')) {
         this.ctx.storage.sql.exec('ALTER TABLE secrets ADD COLUMN description TEXT');
       }
+      // Who made an ask, whom an answer goes back to. One made before this column was its last editor's, `updated_by`.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(secret_asks)').toArray().some((column) => column.name === 'asked_by')) {
+        this.ctx.storage.sql.exec('ALTER TABLE secret_asks ADD COLUMN asked_by TEXT');
+      }
       await this.moveToSecrets();
     });
   }
@@ -418,19 +440,23 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** Stores `rule` for a team or project secret once it parses (`SecretRuleSchema`) and passes the checks every rule
-   * passes (`ruleRefusal`), naming only known project roles, and only its own project's for a project secret. */
+   * passes (`ruleRefusal`), naming only known project roles, and only its own project's for a project secret. A project a
+   * team secret is on in with no project role of its own stays on: a page from before such projects leaves them out. */
   setRule(input: { target: SecretRuleTarget; rule: unknown; roleIds: readonly string[]; updatedBy: string }): ResolvedRule {
     const target = this.requireSecret(input.target);
     const parsed = SecretRuleSchema.safeParse(input.rule);
     if (!parsed.success) throw new Error(`The rule for ${target.name} is invalid: ${parsed.error.issues[0]?.message ?? 'unknown field'}`);
     const rule = parsed.data;
     const subject = secretRuleSubject(target);
-    const refused = ruleRefusal(subject, rule);
+    // A team secret nobody has limited names no role until it is on somewhere; the rest of its rule can still change.
+    const unlimited = target.scope === 'team' && namesNoRole(rule) && namesNoRole(this.ruleView(target, input.roleIds).rule);
+    const refused = ruleRefusal(subject, unlimited ? { ...rule, accountRoles: ['owner'] } : rule);
     if (refused) throw new Error(refused);
     if (target.scope === 'project' && rule.projectRoles.some((entry) => entry.projectId !== target.projectId)) throw new Error(`${target.name} is a project secret: its rule names only its own project’s roles`);
     const unknown = rule.projectRoles.flatMap((entry) => entry.roles).find((role) => !input.roleIds.includes(role));
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
-    this.writeRule(subject, rule, input.updatedBy);
+    const left = target.scope === 'team' ? (this.storedRule(subject)?.projectRoles ?? []).filter((entry) => entry.roles.length === 0 && !rule.projectRoles.some((kept) => kept.projectId === entry.projectId)) : [];
+    this.writeRule(subject, { ...rule, projectRoles: [...rule.projectRoles, ...left] }, input.updatedBy);
     return this.ruleView(target, input.roleIds);
   }
 
@@ -480,9 +506,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
-  /** Lets a team secret reach `projectId`, as a grant did before rules: its rule gains that project with every role in
-   * `roleIds`, or keeps the roles it names there; the base/workspace flags become the entry's `applies` when either is
-   * off. A team secret with no rule gets today's behaviour for its one project (`legacyRule`). */
+  /** Turns a team secret on in `projectId` for its project agent, its workspaces or both, or off there with neither. One
+   * nobody has limited is for every role there (`roleIds`: all there are); a limited one stays as limited (`turnedOn`). */
   grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; roleIds: readonly string[]; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
@@ -492,12 +517,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const workspaces = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
     if (typeof base !== 'boolean' || typeof workspaces !== 'boolean') throw new Error('Secret grant applicability must be boolean');
     const subject = secretRuleSubject({ scope: 'team', name });
-    const stored = this.storedRule(subject);
-    this.writeRule(subject, stored === null ? legacyRule(subject, { roleIds: input.roleIds, grants: [{ projectId, base, workspaces }] }) : grantedRule(stored, { projectId, base, workspaces }, input.roleIds), input.updatedBy);
+    const rule = this.storedRule(subject) ?? legacyRule(subject, { roleIds: input.roleIds, grants: [] });
+    this.writeRule(subject, turnedOn(rule, projectId, { base, workspaces }, input.roleIds), input.updatedBy);
     return this.accountMetadata(row);
   }
 
-  /** Stops a team secret reaching `projectId`: its rule drops that project. */
+  /** Turns a team secret off in `projectId`. Its rule keeps who may use it there, for when it is turned on again. */
   revokeAccount(input: { name: string; projectId: string; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
@@ -505,8 +530,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (!row) throw new Error('Team secret does not exist');
     const subject = secretRuleSubject({ scope: 'team', name });
     const stored = this.storedRule(subject);
-    if (stored?.projectRoles.some((entry) => entry.projectId === projectId)) {
-      this.writeRule(subject, { ...stored, projectRoles: stored.projectRoles.filter((entry) => entry.projectId !== projectId) }, input.updatedBy);
+    if (stored?.projectRoles.some((entry) => entry.projectId === projectId && entryReaches(entry))) {
+      this.writeRule(subject, turnedOn(stored, projectId, { base: false, workspaces: false }, []), input.updatedBy);
     }
     return this.accountMetadata(row);
   }
@@ -556,21 +581,83 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }));
   }
 
-  /** Adds an ask with the project's starting rule for it (its Leads and Engineers, only while holding), or changes an
-   * ask's description, keeping its rule. */
-  setAsk(input: { projectId: string; name: string; description: string; updatedBy: string }): SecretAsk {
+  /** Adds an ask by `updatedBy` for `holderRoles`, the project roles that may hold a workspace (`askRule`), or changes an
+   * ask's description, keeping its rule and who asked. */
+  setAsk(input: { projectId: string; name: string; description: string; holderRoles: readonly string[]; updatedBy: string }): SecretAsk {
     const projectId = validateProjectId(input.projectId);
     const name = validateSecretName(input.name);
     const description = input.description.trim();
     if (!description || description.length > 500) throw new Error(`Say what each holder sets as ${name}, in up to 500 characters`);
-    const rule = startingRule(secretRuleSubject({ scope: 'project', projectId, name }), false);
+    const rule = SecretRuleSchema.parse(askRule(projectId, input.holderRoles));
     this.ctx.storage.sql.exec(`
-      INSERT INTO secret_asks(project_id, name, description, rule_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(project_id, name) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-    `, projectId, name, description, JSON.stringify(rule), new Date().toISOString(), input.updatedBy);
+      INSERT INTO secret_asks(project_id, name, description, rule_json, updated_at, updated_by, asked_by) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_id, name) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at, updated_by = excluded.updated_by,
+        asked_by = COALESCE(secret_asks.asked_by, secret_asks.updated_by)
+    `, projectId, name, description, JSON.stringify(rule), new Date().toISOString(), input.updatedBy, input.updatedBy);
     const saved = this.listAsks(projectId).find((ask) => ask.name === name);
     if (!saved) throw new Error(`The ask for ${name} was not saved`);
     return saved;
+  }
+
+  /** What `projectIds` ask for, each with who asked, who set theirs and what others said, by principal id. */
+  askRecords(projectIds: readonly string[]): SecretAskRecord[] {
+    const wanted = JSON.stringify(projectIds);
+    const set = this.ctx.storage.sql.exec<{ project_id: string; name: string; owner_principal: string }>('SELECT project_id, name, owner_principal FROM personal_secrets WHERE project_id IN (SELECT value FROM json_each(?))', wanted).toArray();
+    const replies = this.askReplies.list(projectIds);
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; description: string; rule_json: string; asked_by: string }>(`
+      SELECT project_id, name, description, rule_json, COALESCE(asked_by, updated_by) AS asked_by FROM secret_asks
+      WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id, name
+    `, wanted).toArray().map((row) => ({
+      projectId: row.project_id, name: row.name, description: row.description, rule: SecretRuleSchema.parse(JSON.parse(row.rule_json)), askedBy: row.asked_by,
+      set: set.filter((value) => value.project_id === row.project_id && value.name === row.name).map((value) => value.owner_principal),
+      replies: replies.filter((reply) => reply.projectId === row.project_id && reply.name === row.name),
+    }));
+  }
+
+  /** Records that `owner` has no value for what `projectId` asks as `name` (`SecretAskReplies.tell`). */
+  declineAsk(input: { owner: string; projectId: string; name: string; note: string }): void {
+    const owner = validateOwner(input.owner);
+    const projectId = validateProjectId(input.projectId);
+    const name = validateSecretName(input.name);
+    const ask = this.personalRows(owner).find((row) => row.project_id === projectId && row.name === name);
+    if (ask === undefined) throw new Error(`The project doesn’t ask holders for ${name}`);
+    if (ask.revision !== null) throw new Error(`You already added your ${name}`);
+    this.askReplies.tell({ projectId, name, principalId: owner, note: input.note });
+  }
+
+  /** Answers `principalId` about `projectId`'s ask `name`, as `by` (`SecretAskReplies.answer`). */
+  answerAsk(input: { projectId: string; name: string; principalId: string; answer: SecretAskAnswer; by: string }): void {
+    this.askReplies.answer({ ...input, projectId: validateProjectId(input.projectId), name: validateSecretName(input.name) });
+  }
+
+  /** What uses the team's secrets and those of `projects`: the approved scripts `principals` and `projects` see that a
+   * version waits for or stands approved in, and `others`. A bot's script gets the bot's own secret of a name first, so
+   * it uses none here by that name. */
+  secretUses(input: { projects: readonly string[]; principals: Readonly<Record<string, string>>; others: readonly NamedUse[] }): SecretUses[] {
+    const { projects, principals } = input;
+    const scripts = this.scripts.list({ projects, principals: Object.keys(principals) }).flatMap((script): NamedUse[] => {
+      const live = script.revokedAt === null ? script.versions.filter((version) => version.state === 'approved' || version.state === 'pending') : [];
+      const names = [...new Set(live.flatMap((version) => version.manifest.secrets))];
+      if (names.length === 0) return [];
+      const personal = script.scope === 'personal';
+      const own = new Set(personal ? this.botSecretRows(script.scopeId, names).map((row) => row.name) : []);
+      return [{
+        view: {
+          kind: 'script', id: script.id, name: script.name, projectId: script.scope === 'project' ? script.scopeId : null,
+          owner: personal ? { principalId: script.scopeId, name: principals[script.scopeId] ?? script.scopeId } : null,
+          ranAt: this.scripts.runs(script.id, 1, projects)[0]?.startedAt ?? null,
+        },
+        names: names.filter((name) => !own.has(name)), projects: script.scope === 'project' ? [script.scopeId] : projects,
+      }];
+    });
+    const byProject = (rows: readonly { project_id: string; name: string }[]) => new Map(projects.map((projectId) => [projectId, new Set(rows.filter((row) => row.project_id === projectId).map((row) => row.name))]));
+    const team = this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM secrets WHERE scope = 'team'").toArray().map(({ name }): [string, Set<string>] =>
+      [name, new Set((this.storedRule(secretRuleSubject({ scope: 'team', name }))?.projectRoles ?? []).filter(entryReaches).map((entry) => entry.projectId))]);
+    return secretUses([...scripts, ...input.others], {
+      project: byProject(this.ctx.storage.sql.exec<{ project_id: string; name: string }>("SELECT scope_id AS project_id, name FROM secrets WHERE scope = 'project'").toArray()),
+      team: new Map(team),
+      asks: byProject(this.ctx.storage.sql.exec<{ project_id: string; name: string }>('SELECT project_id, name FROM secret_asks').toArray()),
+    });
   }
 
   /** Sets the project's rule for what it asks as `name`, once it parses and passes the checks every project secret's
@@ -590,7 +677,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
     const names: SecretNames = { person: (id) => id, project: (id) => id, projectRole: (id) => id };
     const cleared = this.ctx.storage.transactionSync(() => {
-      const updated = this.ctx.storage.sql.exec('UPDATE secret_asks SET rule_json = ?, updated_at = ?, updated_by = ? WHERE project_id = ? AND name = ? RETURNING name',
+      const updated = this.ctx.storage.sql.exec('UPDATE secret_asks SET rule_json = ?, updated_at = ?, asked_by = COALESCE(asked_by, updated_by), updated_by = ? WHERE project_id = ? AND name = ? RETURNING name',
         JSON.stringify(rule), new Date().toISOString(), input.updatedBy, projectId, name).toArray();
       if (updated.length === 0) throw new Error(`The project doesn’t ask holders for ${name}`);
       const narrowings = this.ctx.storage.sql.exec<{ owner_principal: string; rule_json: string }>(
@@ -604,11 +691,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return { ask, cleared };
   }
 
-  /** Removes an ask and every person's value for it. */
+  /** Removes an ask, every person's value for it and what they said about it. */
   deleteAsk(projectIdInput: string, nameInput: string): boolean {
     const projectId = validateProjectId(projectIdInput);
     const name = validateSecretName(nameInput);
     return this.ctx.storage.transactionSync(() => {
+      this.askReplies.forget(projectId, name, null);
       this.ctx.storage.sql.exec('DELETE FROM personal_secrets WHERE project_id = ? AND name = ?', projectId, name);
       return this.ctx.storage.sql.exec('DELETE FROM secret_asks WHERE project_id = ? AND name = ? RETURNING name', projectId, name).toArray().length > 0;
     });
@@ -643,6 +731,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         INSERT INTO personal_secrets(owner_principal, project_id, name, sealed_value, revision, rule_json, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?)
         ON CONFLICT(owner_principal, project_id, name) DO UPDATE SET sealed_value = excluded.sealed_value, revision = excluded.revision, updated_at = excluded.updated_at
       `, owner, projectId, name, sealedValue, revision, new Date().toISOString());
+      this.askReplies.forget(projectId, name, owner);
       return this.personalEntry(owner, projectId, name);
     });
   }
@@ -651,6 +740,32 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   deletePersonal(ownerInput: string, projectIdInput: string, nameInput: string): boolean {
     return this.ctx.storage.sql.exec('DELETE FROM personal_secrets WHERE owner_principal = ? AND project_id = ? AND name = ? RETURNING name',
       validateOwner(ownerInput), validateProjectId(projectIdInput), validateSecretName(nameInput)).toArray().length > 0;
+  }
+
+  /** The names of what `owner` stored for themself: their scripts, the values they set for what projects ask, their saved
+   * site logins (by site) and, a bot's, its own secrets. Never a value. */
+  personalStored(ownerInput: string): { scripts: string[]; secrets: string[] } {
+    const owner = validateOwner(ownerInput);
+    const { sql } = this.ctx.storage;
+    const values = sql.exec<{ name: string }>('SELECT name FROM personal_secrets WHERE owner_principal = ? ORDER BY name, project_id', owner).toArray().map((row) => row.name);
+    const own = sql.exec<{ name: string; site: string | null }>("SELECT name, site FROM secrets WHERE scope = 'personal' AND scope_id = ? ORDER BY site, name", owner).toArray()
+      .map((row) => row.site === null ? row.name : new URL(row.site).host);
+    return { scripts: this.scripts.ownedBy(owner).map((script) => script.name), secrets: [...values, ...own] };
+  }
+
+  /** Deletes everything `personalStored` names, for good. Answers how many there were and the scripts' ids, whose open
+   * approvals the caller closes. */
+  deletePersonalStored(ownerInput: string): { deleted: number; scriptIds: string[] } {
+    const owner = validateOwner(ownerInput);
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      const values = sql.exec('DELETE FROM personal_secrets WHERE owner_principal = ? RETURNING name', owner).toArray().length;
+      const own = sql.exec("DELETE FROM secrets WHERE scope = 'personal' AND scope_id = ? RETURNING name", owner).toArray().length;
+      sql.exec("DELETE FROM secret_rules WHERE scope = 'personal' AND scope_id = ?", owner);
+      const scriptIds = this.scripts.deleteOwnedBy(owner);
+      this.scriptAsks.forget(scriptIds);
+      return { deleted: values + own + scriptIds.length, scriptIds };
+    });
   }
 
   /** Narrows the ask's rule for `owner`'s own value (`narrowRule`: never wider than the project's), or returns it to
@@ -676,10 +791,13 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.personalEntry(owner, projectId, name);
   }
 
-  /** What `projectId` asks each holder for, and whether `owner` set theirs. */
-  askedStates(projectIdInput: string, ownerInput: string): AskedSecretState[] {
+  /** What `projectId` asks `owner` for, and whether they set it: not what they were told they don't need, nor what its
+   * rule doesn't let their roles (`who`) use. A Worker from before asks followed `who` here sends none. */
+  askedStates(projectIdInput: string, ownerInput: string, who?: Pick<SecretActor, 'accountRole' | 'projectRole'>): AskedSecretState[] {
     const projectId = validateProjectId(projectIdInput);
-    return this.personalRows(validateOwner(ownerInput)).filter((row) => row.project_id === projectId)
+    const owner = validateOwner(ownerInput);
+    const excused = new Set(this.askReplies.list([projectId]).filter((reply) => reply.principalId === owner && reply.answer?.kind === 'excused').map((reply) => reply.name));
+    return this.personalRows(owner).filter((row) => row.project_id === projectId && !excused.has(row.name) && (who === undefined || ruleAdmits(SecretRuleSchema.parse(JSON.parse(row.bound_json)), projectId, who)))
       .map((row) => ({ name: row.name, description: row.description, filled: row.revision !== null }));
   }
 
@@ -1016,10 +1134,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
 
   /** Saves a submitted version as pending (`ScriptLibrary.submit`) once it parses, reads no variable it doesn't
    * declare, holds no credential, and each secret it names is set for `projectId` (by the project, the team or as an
-   * ask). `projectName` names the project in a refusal. */
+   * ask). `projectName` names the project in a refusal. `files`: the files of the working copy it runs, which its hash
+   * covers; absent from an object still on the former release. */
   async submitScript(input: {
     name: string; description: string; declaration: unknown; scope: ScriptScopeKind; submittedBy: string; submittedVia: string | null;
-    projectId: string; projectName: string; workspaceId: string | null; conversationId: string | null;
+    projectId: string; projectName: string; workspaceId: string | null; conversationId: string | null; files?: readonly ScriptFileContent[];
   }): Promise<{ scriptId: string; n: number; state: 'pending' | 'approved' }> {
     const projectId = validateProjectId(input.projectId);
     const name = ScriptNameSchema.safeParse(input.name);
@@ -1032,15 +1151,121 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     // A bot submitting may name its own secrets; a person has none of that kind.
     const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null, input.submittedBy).length === 0 && this.askRule(projectId, secret) === null);
     if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
-    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    const secretFile = input.files?.find((file) => credentialMaterial.test(file.text));
+    if (secretFile !== undefined) throw new Error(`${secretFile.path}, which the script runs, holds what looks like a credential: name it as a secret instead`);
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration, input.files)]);
     return this.scripts.submit({
-      name: name.data, description, body: declaration.body, manifest: declaration.manifest, contentHash, versionHash, scope: input.scope,
+      name: name.data, description, body: declaration.body, manifest: declaration.manifest, contentHash, versionHash, scope: input.scope, files: input.files ?? null,
       submittedBy: input.submittedBy, submittedVia: input.submittedVia, projectId, workspaceId: input.workspaceId, conversationId: input.conversationId,
     });
   }
 
   script(scriptId: string): ApprovedScriptView | null {
     return this.scripts.get(scriptId);
+  }
+
+  /** The files version `n` runs (`ScriptLibrary.files`), which its machine checks before a run. */
+  scriptFiles(scriptId: string, n: number): ScriptFileRecord[] | null {
+    return this.scripts.files(scriptId, n);
+  }
+
+  /** The files version `n` runs as `principalId` sees them (`ScriptStandingSchema`). */
+  scriptFilesFor(input: { scriptId: string; n: number; principalId: string }): Pick<ScriptStanding, 'files' | 'unkept'> {
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    const files = this.scripts.files(input.scriptId, input.n);
+    if (files === null) return { files: null, unkept: version === undefined ? [] : filesNamed(version.body, version.manifest.inputs) };
+    const opened = new Set(this.scripts.opened(input.scriptId, input.n, input.principalId));
+    const inUse = script.versions.find((entry) => entry.state === 'approved' && entry.n < input.n);
+    const before = inUse === undefined ? null : this.scripts.files(input.scriptId, inUse.n);
+    return { unkept: [], files: files.map((file) => {
+      const was = before?.find((entry) => entry.path === file.path);
+      return { ...file, opened: opened.has(file.path), change: before === null ? null : was === undefined ? 'new' : was.hash === file.hash ? 'same' : 'changed' };
+    }) };
+  }
+
+  /** What file `path` of version `n` holds, once it is recorded that `principalId` opened it (`ScriptLibrary.openFile`). */
+  openScriptFile(input: { scriptId: string; n: number; path: string; principalId: string }): OpenedScriptFile {
+    return this.scripts.openFile(input);
+  }
+
+  /** The live requests `principalId` sent or got (`ScriptAskList`). */
+  scriptAsksOf(principalId: string): ScriptAskRecord[] {
+    return this.scriptAsks.of(principalId);
+  }
+
+  /** The live requests about script `scriptId`. */
+  scriptAsksAbout(scriptId: string): ScriptAskRecord[] {
+    return this.scriptAsks.about(scriptId);
+  }
+
+  /** Records what `by` asks `to` about waiting version `n`. Someone who could approve it for a scope asks for a check or
+   * for a value it names; someone who can't get on with it (`scriptStuck`) asks for a value, or for help from those who
+   * could approve it (`candidates`). `colleagues`: who is in the version's project. */
+  askAboutScript(input: { scriptId: string; n: number; kind: ScriptAsk['kind']; about: string | null; to: readonly string[]; note: string | null; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; colleagues: readonly string[]; people: Readonly<Record<string, string>> }): ScriptAskRecord {
+    const { by, people } = input;
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    if (version === undefined || version.state !== 'pending') throw new Error(`${script.name} v${input.n} isn’t waiting for approval`);
+    const from = by.decider.principalId;
+    const could = this.scriptReview({ scriptId: script.id, n: version.n, by, people }).scopes.some((scope) => scope.refusal === null);
+    const stuck = this.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: input.candidates, people });
+    if (input.kind === 'check' && !could) throw new Error('Only someone who could approve the script asks a colleague to check it');
+    if (input.kind === 'help' && stuck === null) throw new Error(could ? 'You can approve this script yourself' : 'Only someone whose agent waits for the script, or whom only a secret keeps from approving it, asks for help with it');
+    if (input.kind === 'value') {
+      if (!could && stuck === null) throw new Error('Only someone who could approve the script, or whose agent waits for it, asks for a value it needs');
+      if (input.about === null || ![...version.manifest.secrets, ...version.manifest.prompts.map((prompt) => prompt.name)].includes(input.about)) throw new Error(`${script.name} v${version.n} asks for no value ${input.about ?? ''}`.trimEnd());
+    }
+    const allowed = input.kind === 'help' ? stuck?.helpers ?? [] : input.colleagues;
+    const outside = input.to.find((principalId) => principalId === from || !allowed.includes(principalId));
+    if (outside !== undefined) throw new Error(outside === from ? 'Ask somebody else' : `${people[outside] ?? outside} ${input.kind === 'help' ? `can’t approve ${script.name}` : `isn’t in ${by.user.projectName}`}`);
+    this.scriptAsks.ask({ scriptId: script.id, n: version.n, versionHash: version.versionHash, kind: input.kind, about: input.kind === 'value' ? input.about : null, from, to: [...new Set(input.to)], note: input.note });
+    const asked = this.scriptAsks.about(script.id).find((ask) => ask.from === from && ask.kind === input.kind);
+    if (asked === undefined) throw new Error('The request was not kept');
+    return asked;
+  }
+
+  /** Answers a request (`ScriptAskList.answer`); a no says why, and a value where it is. */
+  answerScriptAsk(input: { askId: string; by: string; answer: 'yes' | 'no'; note: string | null }): ScriptAskRecord {
+    const ask = this.scriptAsks.of(input.by).find((entry) => entry.id === input.askId);
+    if (input.note === null && (input.answer === 'no' || ask?.kind === 'value')) throw new Error('Say why, or where to get it: whoever asked reads this');
+    if (ask?.kind === 'help' && input.answer === 'yes') throw new Error('Approve the script to help with it, or say no');
+    return this.scriptAsks.answer(input);
+  }
+
+  /** Why `by` can't get on with waiting version `n`, and who of `candidates` could approve it: their own agent waits for
+   * it (`personalFor`), or their role decides it and only a secret refuses them. Null when neither is so, it waits no
+   * longer, or they could approve it for some scope. With nobody
+   * able to use every secret it needs, the helpers are those whose role decides it. */
+  scriptStuck(input: { scriptId: string; n: number; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; people: Readonly<Record<string, string>> }): { why: string; helpers: string[] } | null {
+    const { by, people } = input;
+    const script = this.scripts.get(input.scriptId);
+    const version = script?.versions.find((entry) => entry.n === input.n);
+    if (script === null || version === undefined || version.state !== 'pending') return null;
+    const { scopes, secrets } = this.scriptReview({ scriptId: input.scriptId, n: input.n, by, people });
+    if (scopes.some((scope) => scope.refusal === null) || (by.decider.personalFor === null && !scopes.some((scope) => scope.secretBlock))) return null;
+    const scope = version.requestedScope === 'team' ? 'team' : 'project';
+    const { projectName, roleNames, actor } = by.user;
+    const others = input.candidates.filter((candidate) => candidate.decider.principalId !== by.decider.principalId);
+    const able = this.scriptApprovers({ scriptId: input.scriptId, n: input.n, scope, projectName, candidates: others, people });
+    const refused = secrets.find((secret) => secret.refusal !== null);
+    const role = actor.projectRole === null ? null : roleNames[actor.projectRole] ?? actor.projectRole;
+    return {
+      why: refused === undefined ? `needs ${scope === 'team' ? 'an Owner or Admin' : 'a Lead, an Owner or an Admin'} to approve this script`
+        : refused.rule === null ? `needs ${refused.name}, which isn’t set in ${projectName}` : `needs ${refused.name}, which ${role === null ? 'you' : `${role}s`} can’t use`,
+      helpers: able.length > 0 ? able : others.filter((candidate) => scopeRoleRefusal(candidate.decider, scope, projectName) === null).map((candidate) => candidate.decider.principalId),
+    };
+  }
+
+  /** Of `entries`, approved scripts, those `by` (resolved in each one's project) couldn't run there: a secret it needs
+   * refuses them. */
+  scriptsBlocked(input: { entries: readonly { scriptId: string; by: ScriptDeciderContext }[]; people: Readonly<Record<string, string>> }): string[] {
+    return input.entries.flatMap(({ scriptId, by }) => {
+      const version = this.scripts.get(scriptId)?.versions.find((entry) => entry.state === 'approved');
+      if (version === undefined || version.manifest.secrets.length === 0) return [];
+      const { projectId, workspaceId, submittedBy } = version;
+      return this.approverRefusal(by, input.people)({ secrets: version.manifest.secrets, projectId, workspaceId, submittedBy }) === null ? [] : [scriptId];
+    });
   }
 
   /** The scripts `visible` reaches (`ScriptLibrary.list`). */
@@ -1178,6 +1403,20 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return { name: version.name, n: version.n, delivered };
   }
 
+  /** Of run `runId`'s secrets, the first that `user` may not use in a script there, and whose rule refuses them (the
+   * team's or the project's); null when none does, or a person's own does. Read to say whom to ask. */
+  scriptRunRefusal(input: { runId: string; projectId: string; workspaceId: string; user: SecretUser }): { name: string; scope: 'team' | 'project' } | null {
+    const run = this.scripts.run(input.runId);
+    const version = run === null ? undefined : this.requireScript(run.scriptId).versions.find((entry) => entry.n === run.n);
+    const place = input.workspaceId === input.projectId ? null : input.workspaceId;
+    for (const name of version?.manifest.secrets ?? []) {
+      const entry = this.effectiveRows(input.projectId, place, [name], input.user.actor.principalId, null)[0];
+      if (entry === undefined || this.refusal(entry, input.projectId, place, input.user, { channel: 'script' }) === null) continue;
+      return entry.scope === 'personal' ? null : { name, scope: entry.scope };
+    }
+    return null;
+  }
+
   /** The scripts holding a version submitted from `conversation` (`ScriptLibrary.submittedFrom`). */
   scriptsSubmittedIn(conversation: ScriptConversation): ApprovedScriptView[] {
     return this.scripts.submittedFrom(conversation);
@@ -1244,7 +1483,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const newest = script.versions[0];
     if (newest === undefined) throw new Error(`${script.name} has no version to edit`);
     const declaration = this.scriptDeclaration({ body: input.body, manifest: newest.manifest });
-    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    const files = this.scripts.files(script.id, newest.n);
+    // An edit is made away from the working copy, so it runs only files its version has.
+    const other = files === null ? undefined : filesNamed(declaration.body, declaration.manifest.inputs).find((path) => !files.some((file) => file.path === path));
+    if (other !== undefined) throw new Error(`It runs ${other}, which v${newest.n} doesn’t, so nobody could read it here: an agent has to submit that`);
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration, files ?? [])]);
     return this.scripts.edit({
       scriptId: input.scriptId, scope: input.scope, decider: input.by.decider, projectName: input.projectName, sponsor: input.sponsor,
       owner: input.people[script.scopeId] ?? script.scopeId, base: newest.n, body: declaration.body, contentHash, versionHash,
@@ -1315,7 +1558,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (botOwn !== undefined) {
       const subject = botSecretSubject(submittedBy, name);
       const sponsor = by.sponsors[submittedBy];
-      return { secret: subject, rule: this.storedRule(subject) ?? startingRule(subject, true), ...(sponsor === undefined ? {} : { sponsor }) };
+      return { secret: subject, rule: this.storedRule(subject) ?? botSecretRule(), ...(sponsor === undefined ? {} : { sponsor }) };
     }
     const entry = this.effectiveRows(projectId, workspaceId, [name], by.user.actor.principalId, null)[0];
     if (entry !== undefined && entry.scope !== 'personal') {
@@ -1421,8 +1664,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     `, subject.scope, subject.scopeId, subject.name, JSON.stringify(rule), new Date().toISOString(), updatedBy);
   }
 
-  /** Sets or replaces a secret's value, sealed under its scope at its next revision. Nothing runs between reading the
-   * revision and the write, which `blockConcurrencyWhile` keeps alone. */
+  /** Sets or replaces a secret's value, sealed under its scope at its next revision. A new one has no rule, so everyone
+   * in its project may use it (`legacyRule`); replacing one leaves its rule, or that it has none, as it is. Nothing runs
+   * between reading the revision and the write, which `blockConcurrencyWhile` keeps alone. */
   private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null; description?: string }): Promise<SecretRow> {
     const value = validateSecretValue(input.value);
     const config = this.config();
@@ -1501,9 +1745,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.secretRow('team', '', name);
   }
 
-  /** A team secret's metadata, its `grants` the projects its rule reaches. */
+  /** A team secret's metadata, its `grants` the projects it is on in. */
   private accountMetadata(row: SecretRow): AccountSecretMetadata {
-    const reach = this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles ?? [];
+    const reach = (this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles ?? []).filter(entryReaches);
     return {
       name: row.name,
       revision: row.revision,
@@ -1532,7 +1776,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (owner === null && bot === null) return shared.sort(byName);
     const botOwn = bot === null ? [] : this.botSecretRows(bot, names).map((row): EffectiveRow => {
       const subject = botSecretSubject(bot, row.name);
-      return { scope: 'personal', row, bound: this.storedRule(subject) ?? startingRule(subject, true), narrowed: null, subject };
+      return { scope: 'personal', row, bound: this.storedRule(subject) ?? botSecretRule(), narrowed: null, subject };
     });
     const wanted = new Set(names);
     const sealedUnder = `${PERSONAL_SECRET_SCOPE}${owner}:${projectId}`;
@@ -1563,7 +1807,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const subject = botSecretSubject(bot, row.name);
     return {
       name: row.name, description: row.description ?? '', revision: row.revision, updatedAt: row.updated_at, updatedBy: row.updated_by,
-      rule: this.storedRule(subject) ?? startingRule(subject, true),
+      rule: this.storedRule(subject) ?? botSecretRule(),
     };
   }
 

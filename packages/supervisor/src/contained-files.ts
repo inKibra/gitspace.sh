@@ -167,7 +167,7 @@ export class ContainedFiles {
       return await file.readFile();
     } finally { await file.close(); }
   }
-  async readText(path: string, limit?: number): Promise<string> { return (await this.read(path, limit)).toString('utf8'); }
+  async readText(path: string, limit?: number): Promise<string> { return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await this.read(path, limit)); }
 
   /** Makes the file whole or not at all, replacing what stands there, a link itself included. It keeps the replaced
    * file's mode unless `mode` is given. `exclusive`: fails when something stands there. `durable`: on disk before this

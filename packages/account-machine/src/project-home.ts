@@ -24,6 +24,7 @@ import { sanitizeLifecycleOutput } from '@gitspace/protocol-environment';
 import type { RuntimeWorkspaceHome } from '@gitspace/protocol-runtime';
 import { checkoutTerminalEnvironment, machinePlatformEnvironment, workspaceTempDir } from '@gitspace/runtime-machine';
 import { CommandSandbox, commandSandbox, ContainedFiles, hardenedGitEnvironment, inheritedCommandEnvironment } from '@gitspace/supervisor';
+import { changedScriptFile } from './approved-scripts.js';
 import { ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { killPathsProcesses } from './checkout-gc.js';
 import { coalesced } from './coalesced.js';
@@ -51,7 +52,7 @@ const StateSchema = z.object({
   /** The project home new workspaces get a copy of. */
   current: z.object({ runId: z.string().min(1), madeAt: z.iso.datetime(), bytes: z.number() }).nullable(),
   /** The last run, `at` when it began or was last found not to be due. */
-  last: z.object({ contentHash: z.string(), commits: ProjectHomeCommitsSchema, at: z.number(), ok: z.boolean() }).nullable(),
+  last: z.object({ versionHash: z.string(), commits: ProjectHomeCommitsSchema, at: z.number(), ok: z.boolean() }).nullable(),
   /** When a workspace of the project was last opened here. */
   usedAt: z.number(),
 });
@@ -376,7 +377,7 @@ export class ProjectHomes {
     if (script === null) return this.forget(projectId);
     const due = () => {
       const last = this.states.get(projectId)?.last;
-      return !last || last.contentHash !== script.contentHash || this.now() - last.at >= (last.ok ? this.limits.everyMs : this.limits.retryMs);
+      return !last || last.versionHash !== script.versionHash || this.now() - last.at >= (last.ok ? this.limits.everyMs : this.limits.retryMs);
     };
     if (!due()) return;
     const running = this.runs.catch(() => undefined).then(async () => {
@@ -385,11 +386,11 @@ export class ProjectHomes {
       // The run's home and the version made of it are on the disk at once.
       if (!await this.serial(() => this.room((current?.bytes ?? 0) * 2, projectId))) return;
       const at = this.now();
-      const start = await this.options.cloud.startProjectHome({ projectId, last: last?.ok && current ? { contentHash: last.contentHash, commits: last.commits } : null });
+      const start = await this.options.cloud.startProjectHome({ projectId, last: last?.ok && current ? { versionHash: last.versionHash, commits: last.commits } : null });
       switch (start.state) {
         case 'none': return this.forget(projectId);
         case 'current': if (last) await this.save(projectId, { last: { ...last, at } }); return;
-        case 'refused': await this.save(projectId, { last: { contentHash: script.contentHash, commits: {}, at, ok: false } }); return;
+        case 'refused': await this.save(projectId, { last: { versionHash: script.versionHash, commits: {}, at, ok: false } }); return;
         case 'run': return this.run(projectId, start, at);
       }
     });
@@ -397,9 +398,9 @@ export class ProjectHomes {
     await running;
   }
 
-  /** One run: a checkout of the base branch and the approved script, in a sandbox and home folder of their own. The base
-   * branch's code runs with the script's secrets, and all it leaves is shared: the approval says so, and nothing here
-   * looks for them. */
+  /** One run: a checkout of the base branch and the approved script, in a sandbox and home folder of their own. The files
+   * the script runs must hold what was approved; the packages it installs, and what those run, have its secrets too, and
+   * all it leaves is shared. The approval says so, and nothing here looks for them. */
   private async run(projectId: string, { runId, script, secrets, repositories }: ProjectHomeRun, at: number): Promise<void> {
     const values = Object.values(secrets);
     const folder = join(this.folder(projectId), 'runs', runId);
@@ -428,6 +429,9 @@ export class ProjectHomes {
         const git = await inside(box, root, ['git', 'checkout', '--quiet', '--detach', result.commits[repository.repoId] ?? ''], hardenedGitEnvironment({ ...environment, GIT_LFS_SKIP_SMUDGE: '1' }), signal);
         if (git.exitCode !== 0) throw new Error(`the base branch could not be checked out: ${git.output.trim().slice(-400)}`);
       }
+      // Nothing of the base branch ran yet. What the approval covers is what runs, its files included.
+      const changed = await changedScriptFile(checkout, '.', script.files);
+      if (changed !== null) throw new Error(`it runs ${changed.path}, which ${changed.gone ? 'isn’t on the base branch' : 'changed on the base branch since a person approved the script. Submit the script again, so a person can read what it holds now'}`);
       const file = join(await box.handoff(runWorkspace(runId)), `${PROJECT_HOME_SCRIPT}.sh`);
       await writeFile(file, script.body, { mode: 0o600 });
       const command = await checkoutTerminalEnvironment({ workspace: checkout, firstRepository: roots[0]?.root ?? checkout }, await this.options.environmentRevision(projectId), environment);
@@ -448,7 +452,7 @@ export class ProjectHomes {
         signal.throwIfAborted();
         await mkdir(join(this.folder(projectId), 'versions'), { recursive: true, mode: 0o700 });
         await rename(staged, this.version(projectId, runId));
-        await this.save(projectId, { current: { runId, madeAt: new Date(this.now()).toISOString(), bytes }, last: { contentHash: script.contentHash, commits: result.commits, at, ok: true } });
+        await this.save(projectId, { current: { runId, madeAt: new Date(this.now()).toISOString(), bytes }, last: { versionHash: script.versionHash, commits: result.commits, at, ok: true } });
         result.made = { bytes, files };
         await this.serial(() => this.clearOld(projectId));
       }
@@ -456,7 +460,7 @@ export class ProjectHomes {
       result.error = redactKnown(message(signal.aborted ? signal.reason : error), values).slice(0, 2_000);
     } finally { clearInterval(watch); clearTimeout(tooLong); }
     // A stopped machine makes it when it is next due, as if this had not run.
-    if (result.made === null && !this.stopping.signal.aborted) await this.save(projectId, { last: { contentHash: script.contentHash, commits: result.commits, at, ok: false } });
+    if (result.made === null && !this.stopping.signal.aborted) await this.save(projectId, { last: { versionHash: script.versionHash, commits: result.commits, at, ok: false } });
     await this.clearRun(this.folder(projectId), runId).catch(failed(projectId));
     if (staged !== null) await removeOwn(staged).catch(failed(projectId));
     await this.options.cloud.finishProjectHome({ projectId, runId, exitCode: result.error === null ? exitCode : null, result }).catch(failed(projectId));

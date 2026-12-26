@@ -35,9 +35,10 @@ import { contextSize, workingDirectorySources, type ContextSize } from './workin
 export const PROJECT_INSTRUCTIONS_SECTION = 'project-instructions';
 /** The system section holding a conversation's pinned repository instructions (`ToolServices.repositoryInstructions`). */
 export const REPOSITORY_INSTRUCTIONS_SECTION = 'repository-instructions';
-/** `role` is the profile role the model came from, when it came from one. `withoutTools` are the tools the profile's
+/** The model as pi knows it, by its company; `connection` is the provider when the company has two (`StoredModel`).
+ * `role` is the profile role the model came from, when it came from one. `withoutTools` are the tools the profile's
  * Services turn off (`SERVICE_TOOLS`): the conversation is not offered them. */
-export type InferenceModelAdmission = ModelRef & { thinking?: ModelRoleSelector['thinking']; role?: string; withoutTools?: readonly string[] };
+export type InferenceModelAdmission = ModelRef & { connection?: string; thinking?: ModelRoleSelector['thinking']; role?: string; withoutTools?: readonly string[] };
 export type RuntimeHarnessOptions = {
   identity: Pick<RuntimeSnapshot, 'projectId' | 'workspaceId'>;
   storage: Storage;
@@ -451,7 +452,7 @@ export async function createRuntimeHarness(options: RuntimeHarnessOptions) {
     let newest = 0;
     // Subagents spawned before roles were validated stored a role label ("Deep") where admission needs its id
     // ("deep"); every resume of such a conversation failed. Rewrites only those values. Remove once every workspace has opened.
-    const roleIds: Record<string, string> = Object.fromEntries(Object.entries(MODEL_ROLE_LABELS).map(([id, label]) => [label, id]));
+    const roleIds: Record<string, string> = { ...Object.fromEntries(Object.entries(MODEL_ROLE_LABELS).map(([id, label]) => [label, id])), Default: 'default' };
     const relabel = (selection: ModelSelectionIntent) => {
       if (selection.kind !== 'role') return;
       selection.role = roleIds[selection.role] ?? selection.role;

@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
 import type { ProjectHomeFinishInput, ProjectHomeScript, ProjectHomeStart, ProjectHomeStartInput } from '@gitspace/protocol/project-home';
+import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { CommandSandbox, configureCommandSandbox, measureCommandSandbox, sandboxLevel, type SandboxMeasurement } from '@gitspace/supervisor';
 import { trickleRemoveTree } from '../src/checkout-gc.js';
 import { ProjectHomes, type ProjectHomesOptions } from '../src/project-home.js';
@@ -56,12 +57,12 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
     temporaryFolder: async workspaceId => { const folder = join(root, 't', workspaceId.replace(/\W/gu, '-')); await mkdir(folder, { recursive: true, mode: 0o700 }); return folder; },
   });
   configureCommandSandbox(sandbox);
-  /** `body`: the approved one, null with none; `sent`: what the account hands out in its place. `second`: where a second
-   * repository lies in the checkout. */
-  const account: { body: string | null; sent: string | null; second: string | null; unreachable: boolean; n: number; secrets: Record<string, string>; starts: ProjectHomeStartInput[]; ends: ProjectHomeFinishInput[] } = { body: null, sent: null, second: null, unreachable: false, n: 1, secrets: {}, starts: [], ends: [] };
+  /** `body`: the approved one, null with none; `sent`: what the account hands out in its place. `files`: what those the
+   * body runs held when it was approved. `second`: where a second repository lies in the checkout. */
+  const account: { body: string | null; sent: string | null; files: Record<string, string>; second: string | null; unreachable: boolean; n: number; secrets: Record<string, string>; starts: ProjectHomeStartInput[]; ends: ProjectHomeFinishInput[] } = { body: null, sent: null, files: {}, second: null, unreachable: false, n: 1, secrets: {}, starts: [], ends: [] };
   const approved = async (): Promise<ProjectHomeScript | null> => {
     if (account.unreachable) throw new Error('The account did not answer');
-    return account.body === null ? null : { scriptId: 'script', n: account.n, contentHash: await scriptContentHash(account.body) };
+    return account.body === null ? null : { scriptId: 'script', n: account.n, contentHash: await scriptContentHash(account.body), versionHash: JSON.stringify([account.body, account.files]) };
   };
   const clock = { now: Date.now() };
   const options: ProjectHomesOptions = {
@@ -72,9 +73,10 @@ async function machine(level: SandboxMeasurement = measured, more: Partial<Proje
         const script = await approved();
         if (script === null || account.body === null) return { state: 'none' };
         account.starts.push(input);
-        if (input.last?.contentHash === script.contentHash && input.last.commits.origin === await git(base, 'rev-parse', 'HEAD')) return { state: 'current' };
+        if (input.last?.versionHash === script.versionHash && input.last.commits.origin === await git(base, 'rev-parse', 'HEAD')) return { state: 'current' };
         const repositories = ['.', ...account.second === null ? [] : [account.second]].map((path, index) => ({ repoId: index === 0 ? 'origin' : 'second', path, ref: 'refs/heads/main', remote: 'https://code.example/origin', plaintext: 'token', expiresAt: new Date().toISOString() }));
-        return { state: 'run', runId: crypto.randomUUID(), script: { ...script, body: account.sent ?? account.body }, secrets: account.secrets, repositories };
+        const files = await Promise.all(Object.entries(account.files).map(async ([path, text]) => ({ path, hash: await scriptFileHash(new TextEncoder().encode(text)) })));
+        return { state: 'run', runId: crypto.randomUUID(), script: { ...script, body: account.sent ?? account.body, files }, secrets: account.secrets, repositories };
       },
       finishProjectHome: async input => { account.ends.push(input); },
     },
@@ -220,6 +222,28 @@ describe.skipIf(sandboxLevel(measured) !== 'full').each(levels)('project homes, 
     expect(await m.workspace('two')).toMatchObject({ state: 'copied' });
     expect(await m.run('two', 'cat ~/.cache/pkg/recipe; ls ~/half')).toMatch(/^sourdough/u);
     expect(existsSync(join(m.home('two'), 'half'))).toBe(false);
+  }, 60_000);
+
+  test('it runs only while the base branch holds each file it runs as approved', async () => {
+    const m = await machine(level);
+    m.account.body = FILL;
+    m.account.files = { 'recipe.txt': 'sourdough' };
+    await m.workspace('one');
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[0]?.result.made).not.toBeNull();
+    await m.commit('rye');
+    m.clock.now += 25 * 60 * 60_000;
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[1]).toMatchObject({ exitCode: null, result: { made: null, output: '', error: expect.stringContaining('it runs recipe.txt, which changed on the base branch since a person approved the script') } });
+    expect(await m.workspace('two')).toMatchObject({ state: 'copied' });
+    expect(await m.run('two', 'cat ~/.cache/pkg/recipe')).toBe('sourdough');
+    // The same body approved again with the file as it is now runs at once.
+    m.account.files = { 'recipe.txt': 'rye' };
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[2]?.result.made).not.toBeNull();
+    m.account.files = { 'mill.sh': 'grind' };
+    await m.homes.keep(PROJECT);
+    expect(m.account.ends[3]?.result).toMatchObject({ made: null, error: 'it runs mill.sh, which isn’t on the base branch' });
   }, 60_000);
 });
 

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
+import type { SettingsNeed } from '@gitspace/protocol/needs-you';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
 import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
 import { UNDO_MS } from './held.js';
@@ -16,10 +17,9 @@ const rpc = vi.hoisted(() => ({
   topicAct: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   clear: vi.fn(async (_input: unknown) => ({ status: 'ok', value: { cleared: 1 } })),
   retryRun: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
-  reassign: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
   decide: vi.fn(async (_input: unknown) => ({ status: 'ok', value: {} })),
 }));
-vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { reassign: rpc.reassign, secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
+vi.mock('../rpc-client.js', () => ({ rpcClient: { runtime: { session: rpc.session, answer: rpc.answer }, chatter: { topicAct: rpc.topicAct }, needsYou: { clear: rpc.clear }, automations: { retryRun: rpc.retryRun }, bots: { secretRequests: { decide: rpc.decide } } }, stepUpRpcClient: () => ({}) }));
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
@@ -29,7 +29,9 @@ const hash = (letter: string) => `sha256:${letter.repeat(64)}`;
 function row(projectId: string, workspaceId: string, items: WaitingItem[]): WorkspaceStatusRow {
   return { projectId, workspaceId, status: { ...emptyWorkspaceStatus, primaryColor: 'orange' }, preview: null, waiting: { items, more: 0 }, goal: null, since: null };
 }
-function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}): InboxSources {
+/** A row of Settings about nothing in particular; a test names what it is about. */
+const NEED: SettingsNeed = { id: 'need', page: 'my-secrets', item: null, projectIds: null, since: null, title: 'Something waits', text: 'It waits.', note: null, action: { label: 'Open…', does: 'read' }, more: null, ask: null, waitsFor: null };
+function sources(rows: WorkspaceStatusRow[], changes: Partial<Omit<InboxSources, 'needsYou'>> & { needsYou?: Partial<InboxSources['needsYou']> } = {}): InboxSources {
   const stamp = '2026-11-01T00:00:00.000Z';
   return {
     rows,
@@ -39,7 +41,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, sponsors: new Map(), ...changes, needsYou: { items: [], notices: [], settings: [], unread: [], ...changes.needsYou },
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -280,25 +282,6 @@ it('shows a failing automation with who enabled it and counts it; Run again runs
   expect(rpc.retryRun).toHaveBeenCalledExactlyOnceWith({ projectId: 'crumb', runId: 'run-9' });
 });
 
-it('shows a blocked bot in every project’s scope, says why and when its sign-ins expire, and Take it over makes the viewer its sponsor after Undo runs out', async () => {
-  const bot = { principalId: 'b-release', name: 'Release bot', formerSponsor: { principalId: 'p-theo', name: 'Theo' }, reason: 'lost Admin' as const, blockedAt: minutesAgo(60), expiresAt: '2026-12-23T11:00:00.000Z' };
-  const blocked = { id: 'row-3', kind: 'bot' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, bot: { ...bot, stage: 'blocked' as const } };
-  const value = sources([], { viewer: 'p-maya', needsYou: { items: [blocked], notices: [] } });
-  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-3"]')?.textContent;
-  expect(card).toContain('Release bot is blocked');
-  expect(card).toContain('Team · bots · its sponsor Theo lost Admin · its sign-ins are refused and expire Dec 23');
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-
-  act(() => button('Take it over').click());
-  expect(container.textContent).toContain('Taking it over · Release bot');
-  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
-  expect(rpc.reassign).toHaveBeenCalledExactlyOnceWith({ principalId: 'b-release', sponsorId: 'p-maya' });
-
-  render(sources([], { viewer: 'p-maya', needsYou: { items: [{ ...blocked, id: 'row-4', bot: { ...bot, stage: 'expired' } }], notices: [] } }), <AccountRows scope={null} onOpen={() => {}} />);
-  expect(container.querySelector('[data-needs-you="row-4"]')?.textContent).toContain('its sign-ins expired Dec 23');
-});
-
 it('shows a bot’s request to use its own secret once, naming the workspace and the use, and Deny sends the reason', async () => {
   const ask = { requestId: 'req-1', bot: { principalId: 'b-release', name: 'Release bot' }, name: 'NPM_PUBLISH_TOKEN', workspaceId: 'ws-1', workspace: 'release-2026-11', use: { kind: 'script' as const, label: 'publish v2' }, expiresAt: '2026-11-23T12:50:00.000Z' };
   const value = sources([], { viewer: 'p-theo', needsYou: { items: [{ id: 'row-9', kind: 'bot-secret', projectId: 'crumb', since: minutesAgo(10), updatedAt: minutesAgo(10), count: 1, botSecret: ask }], notices: [] } });
@@ -323,6 +306,20 @@ it('shows a bot’s request to use its own secret once, naming the workspace and
   expect(document.body.textContent).toContain('Release bot’s next try of this use fails with your reason.');
 });
 
+it('shows what waits for the viewer in Settings, counted, in its project’s scope, and its button opens it there; what waits for others is not listed', () => {
+  const told: SettingsNeed = { ...NEED, id: 'none:crumb:NPM_TOKEN:p-mina', page: 'secrets', item: 'ask:crumb:NPM_TOKEN', projectIds: ['crumb'], title: 'Mina has no NPM_TOKEN', note: '“I have no npm account”', action: { label: 'Answer…', does: 'answer:p-mina' } };
+  const value = sources([], { viewer: 'p-theo', needsYou: { settings: [told, { ...NEED, id: 'mine:crumb:OVEN_TOKEN', title: 'Your OVEN_TOKEN', waitsFor: 'Maya' }] } });
+  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
+  const cards = [...container.querySelectorAll('[data-account-row="settings"]')].map((card) => card.textContent);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toContain('Mina has no NPM_TOKENCrumb · Team secrets & values“I have no npm account”');
+  expect(inboxCount(value, null, () => false, NOW)).toBe(1);
+  act(() => button('Answer…').click());
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=secrets&item=ask%3Acrumb%3ANPM_TOKEN&do=answer%3Ap-mina');
+  render(value, <AccountRows scope={new Set(['other'])} onOpen={() => {}} />);
+  expect(container.querySelector('[data-account-row="settings"]')).toBeNull();
+});
+
 it('shows the legacy API clients revoked soon in every project’s scope, each with who it acts as, and opens them in Settings', () => {
   const row = { id: 'row-5', kind: 'api-clients' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, apiClients: { revokesAt: '2026-12-23T11:00:00.000Z', clients: [
     { deviceId: 'd-1', label: 'release-ci', holder: { principalId: 'p-theo', name: 'Theo' } }, { deviceId: 'd-2', label: 'nightly', holder: { principalId: 'p-maya', name: 'Maya' } },
@@ -337,30 +334,16 @@ it('shows the legacy API clients revoked soon in every project’s scope, each w
   expect(new URLSearchParams(window.location.search).get('page')).toBe('passkeys');
 });
 
-it('shows the Slack app update an Owner or Admin is sent in every project’s scope, and opens Slack settings', () => {
+it('lists a kind that Settings settles only as its Settings row, and not twice', () => {
   const row = { id: 'row-6', kind: 'slack-update' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, slackUpdate: { scopes: ['channels:history', 'im:history'] } };
-  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], notices: [] } });
+  const need: SettingsNeed = { ...NEED, id: 'row-6', page: 'team-slack', title: 'Reinstall the Slack app', action: { label: 'Reinstall…', does: 'update' } };
+  const value = sources([], { viewer: 'p-maya', needsYou: { items: [row], settings: [need] } });
   render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-6"]')?.textContent;
-  expect(card).toContain('Update GitSpace’s Slack app');
-  expect(card).toContain('Team · Slack · open the app’s settings in Slack, paste the new manifest, then reinstall it · its install lacks channels:history, im:history');
+  expect(container.querySelectorAll('[data-account-row="settings"]')).toHaveLength(1);
+  expect(container.querySelector('[data-needs-you]')).toBeNull();
   expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-  act(() => button('Open Slack settings').click());
-  expect(new URLSearchParams(window.location.search).get('page')).toBe('plugins');
-});
-
-it('asks to connect a model provider while none is signed in, in every scope, and Connect a provider opens Inference › Providers', () => {
-  const value = sources([], { providerConnected: false });
-  render(value, <AccountRows scope={null} onOpen={() => {}} />);
-  const card = container.querySelector('[data-account-row="inference"]')?.textContent;
-  expect(card).toContain('Connect a model provider');
-  expect(card).toContain('so agents on the Default profile can’t run until one is connected');
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-  act(() => button('Connect a provider').click());
-  const opened = new URLSearchParams(window.location.search);
-  expect([window.location.pathname, opened.get('page'), opened.get('tab')]).toEqual(['/settings', 'inference', 'providers']);
-  // Unknown (not read yet, or the read failed) and connected show nothing.
-  for (const providerConnected of [null, true]) expect(inboxCount(sources([], { providerConnected }), null, () => false, NOW)).toBe(0);
+  act(() => button('Reinstall…').click());
+  expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=team-slack&do=update');
 });
 
 it('shows an Environment proposal in its project’s scope, naming the proposer, base and sections, and Review opens its diff', () => {
@@ -378,29 +361,13 @@ it('shows an Environment proposal in its project’s scope, naming the proposer,
   expect([opened.get('project'), opened.get('page'), opened.get('revision')]).toEqual(['crumb', 'environment', '4']);
 });
 
-it('shows an approved-script request in its project’s scope, naming the scope and submitter, and Review opens its /approve page', () => {
-  const row = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
-    script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: true, refusal: null } };
-  const value = sources([], { needsYou: { items: [row], notices: [] } });
-  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-  render(value, <AccountRows scope={null} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-9"]')?.textContent;
-  expect(card).toContain('Approve script seed-staging-db v2');
-  expect(card).toContain('Crumb · for Crumb · Seeds the staging database · submitted by Theo in slot-holds · forwarded to you');
-  expect(inboxCount(value, new Set(['crumb']), () => false, NOW)).toBe(1);
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(0);
-  act(() => button('Review').click());
-  expect(String(assign.mock.calls[0]?.[0])).toBe(`${window.location.origin}/approve/script-1/2`);
-  assign.mockRestore();
-});
-
 it('counts a script waiting in a workspace once, as its approver’s row, and marks that workspace for them; its holder who can’t approve it gets no row', () => {
   const waiting: WaitingItem = { kind: 'script', key: 'script:script-1@2', since: minutesAgo(5), title: 'seed-staging-db v2 is waiting for approval to run by name.', characters: 57, conversation: main, scriptId: 'script-1', n: 2, name: 'seed-staging-db' };
   const approval = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
     script: { scriptId: 'script-1', n: 2, name: 'seed-staging-db', description: 'Seeds the staging database', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: false, refusal: null } };
   const held = { ...row('crumb', 'slot-holds', [waiting]), holders: ['p-maya'] };
   // The approver: one row (the approval's), and the workspace is among those that need them.
-  const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], notices: [] } });
+  const approver = sources([held], { viewer: 'p-sam', needsYou: { items: [approval], settings: [{ ...NEED, id: 'script:script-1@2', page: 'my-scripts', item: 'script-1', projectIds: ['crumb'], title: 'Approve seed-staging-db v2' }] } });
   expect(inboxCount(approver, new Set(['crumb']), () => false, NOW)).toBe(1);
   expect([...needsYou(approver, () => false, NOW)]).toEqual(['slot-holds']);
   // Its holder, who can't approve it: the workspace's open item is no row of theirs.

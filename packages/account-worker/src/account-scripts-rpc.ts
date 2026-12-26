@@ -5,11 +5,11 @@
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptScopeKind, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
+import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptAsk, type ScriptAsks, type ScriptScopeKind, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
 import type { AuditDetail, DirectAuditAction } from '@gitspace/protocol/audit';
 import {
-  approveScriptContract, declineScriptContract, editScriptContract, forwardScriptContract, getApprovedScriptContract, listApprovedScriptsContract,
-  requestScriptChangesContract, revokeScriptContract, scriptApproversContract, scriptReviewContract, type PersonView,
+  answerScriptAskContract, approveScriptContract, askAboutScriptContract, declineScriptContract, editScriptContract, forwardScriptContract, getApprovedScriptContract, listApprovedScriptsContract,
+  openScriptFileContract, requestScriptChangesContract, revokeScriptContract, scriptApproversContract, scriptAsksContract, scriptReviewContract, scriptStandingContract, type PersonView,
 } from '@gitspace/protocol/rpc-contract';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { PROJECT_HOME_SCRIPT, type ProjectHomeResult } from '@gitspace/protocol/project-home';
@@ -18,10 +18,18 @@ import type { AuditConfirmation } from './audit-batch.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectHomeDecided } from './project-home.js';
 import type { ScriptDeciderContext } from './project-secrets.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
+import type { ScriptAskRecord } from './script-asks.js';
 import { secretUserAmong } from './secret-delivery.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** Whose own scripts `viewer` sees: theirs and their bots', every bot's for Owners and Admins. */
+export function scriptPrincipals(viewer: ProjectViewer, people: readonly PersonView[]): string[] {
+  const everywhere = whyAccount(viewer.accountRole, 'account.instructions') === null;
+  return [viewer.principalId, ...people.filter((person) => person.bot !== null && (everywhere || person.bot.sponsor?.principalId === viewer.principalId)).map((person) => person.principalId)];
+}
 
 /** `principalId` as a decider of a version submitted in `place`: their roles there, whose library "For me" puts it
  * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it), and each bot's sponsor. Read
@@ -61,8 +69,9 @@ export async function tellScriptSubmitter(env: Env, userId: string, script: Pick
 }
 
 /** Brings `script`'s Needs-you rows in line with its versions, as `by`: each pending version's row is raised (again,
- * with whom it was forwarded to), and the rows of every other version resolve with `resolution`. A version whose row
- * resolved is no longer pending: the conversation that submitted it is told (`tellScriptSubmitter`). */
+ * with whom it was forwarded to and who is asked about it), and the rows of every other version resolve with
+ * `resolution`. A version whose row resolved is no longer pending: the conversation that submitted it is told
+ * (`tellScriptSubmitter`). */
 export async function syncScriptAttention(env: Env, userId: string, script: ApprovedScriptView, by: string, resolution: string): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, userId);
   const pending = script.versions.filter((version) => version.state === 'pending');
@@ -70,33 +79,95 @@ export async function syncScriptAttention(env: Env, userId: string, script: Appr
   for (const version of script.versions) {
     if (version.state !== 'pending' && closed.includes(version.n)) await tellScriptSubmitter(env, userId, script, version, version.state, `${script.name} v${version.n} ${DECIDED[version.state]}.`);
   }
+  const asks = pending.length === 0 ? [] : await acrossRelease(() => accountObject(env.PROJECT_SECRETS, userId).scriptAsksAbout(script.id));
   for (const version of pending) {
+    const asked = asks.filter((ask) => ask.n === version.n && ask.state === 'open').flatMap((ask) => ask.to);
     await vault.raiseScriptApproval({
       projectId: version.projectId,
       script: { scriptId: script.id, n: version.n, name: script.name, description: script.description, scope: version.requestedScope, workspaceId: version.workspaceId, by: version.submittedBy },
-      forwardedTo: [...new Set(version.forwardedTo.map((forward) => forward.to))],
+      forwardedTo: [...new Set([...version.forwardedTo.map((forward) => forward.to), ...asked])],
     });
   }
+}
+
+/** What `viewer` reads of the team's scripts, for its procedures and for Needs you. */
+export function scriptReads(env: Env, userId: string, viewer: ProjectViewer) {
+  const library = accountObject(env.PROJECT_SECRETS, userId);
+  const index = accountObject(env.USER_PROJECTS, userId);
+  const namesOf = (people: readonly PersonView[]): Record<string, string> => Object.fromEntries(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
+  const deciderIn = (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }) => scriptDeciderIn(env, userId, people, principalId, place);
+  /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), those of
+   * `scriptPrincipals`, and one somebody asks them about, whosever it is. */
+  const visibility = async (people: readonly PersonView[]) => {
+    const everywhere = whyAccount(viewer.accountRole, 'account.instructions') === null;
+    return { projects: everywhere ? null : (await index.visibleProjects(viewer)).map((project) => project.id), principals: scriptPrincipals(viewer, people) };
+  };
+  const visibleScripts = async (people: readonly PersonView[]): Promise<ApprovedScriptView[]> => {
+    const [listed, asks] = await Promise.all([library.scriptList(await visibility(people)), onEitherRelease(async (): Promise<ScriptAskRecord[]> => library.scriptAsksOf(viewer.principalId), () => [])]);
+    const others = await Promise.all(asks.filter((ask) => ask.to.includes(viewer.principalId) && !listed.some((script) => script.id === ask.scriptId)).map(async (ask) =>
+      // Someone asked who has left the project since sees it no longer.
+      (await index.projectAccess(viewer, ask.projectId)).status === 'member' ? library.script(ask.scriptId) : null));
+    const asked = new Map(others.flatMap((script): [string, ApprovedScriptView][] => script === null ? [] : [[script.id, script]]));
+    return [...listed, ...asked.values()];
+  };
+  /** Everyone active who could approve: people only, bots never. */
+  const candidates = (people: readonly PersonView[], place: { projectId: string; workspaceId: string | null }) =>
+    Promise.all(people.filter((person) => person.kind === 'person' && person.status === 'active').map((person) => deciderIn(people, person.principalId, place)));
+  const named = (names: Readonly<Record<string, string>>, principalId: string) => ({ principalId, name: names[principalId] ?? principalId });
+  /** `asks` as their people read them. */
+  const askViews = async (asks: readonly ScriptAskRecord[], names: Readonly<Record<string, string>>): Promise<ScriptAsk[]> => {
+    const places = new Map<string, Promise<string | null>>();
+    const placeName = (projectId: string, workspaceId: string | null) => {
+      const key = JSON.stringify([projectId, workspaceId]);
+      const authority = accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`);
+      const found = places.get(key) ?? (workspaceId === null ? authority.getProject().then((project) => project?.name ?? null) : authority.getWorkspace(workspaceId).then((workspace) => workspace?.name ?? null));
+      places.set(key, found);
+      return found;
+    };
+    return Promise.all(asks.map(async ({ workspaceId, from, to, by, ...ask }) => ({
+      ...ask, projectName: await placeName(ask.projectId, null) ?? ask.projectId, workspaceName: workspaceId === null ? null : await placeName(ask.projectId, workspaceId) ?? workspaceId,
+      from: named(names, from), to: to.map((principalId) => named(names, principalId)), by: by === null ? null : named(names, by),
+    })));
+  };
+  const once = <T,>(known: Map<string, Promise<T>>, place: { projectId: string; workspaceId: string | null }, read: () => Promise<T>): Promise<T> => {
+    const key = JSON.stringify([place.projectId, place.workspaceId]);
+    const found = known.get(key) ?? read();
+    known.set(key, found);
+    return found;
+  };
+  /** The caller's requests, and the waiting versions of `scripts` their agents are stuck on. `mine`: the caller in each
+   * place a version came from, read once per place. */
+  const waits = async (people: readonly PersonView[], scripts: readonly ApprovedScriptView[], mine = new Map<string, Promise<ScriptDeciderContext>>()): Promise<Pick<ScriptAsks, 'asks' | 'stuck'>> => {
+    const names = namesOf(people), everyone = new Map<string, Promise<ScriptDeciderContext[]>>();
+    const waiting = scripts.flatMap((script) => script.versions.filter((version) => version.state === 'pending').map((version) => ({ script, version })));
+    const [asks, stuck] = await Promise.all([library.scriptAsksOf(viewer.principalId).then((found) => askViews(found, names)), Promise.all(waiting.map(async ({ script, version }) => {
+      const by = await once(mine, version, () => deciderIn(people, viewer.principalId, version));
+      if (by.decider.personalFor === null) return [];
+      const found = await library.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: await once(everyone, version, () => candidates(people, version)), people: names });
+      return found === null ? [] : [{ scriptId: script.id, n: version.n, why: found.why, helpers: found.helpers.map((principalId) => named(names, principalId)) }];
+    }))]);
+    return { asks, stuck: stuck.flat() };
+  };
+  /** `waits`, and the project scripts in use that a secret keeps the caller's agents from running there. */
+  const asksFor = async (people: readonly PersonView[]): Promise<ScriptAsks> => {
+    const scripts = await visibleScripts(people), mine = new Map<string, Promise<ScriptDeciderContext>>();
+    const waiting = await waits(people, scripts, mine);
+    const entries = await Promise.all(scripts.filter((script) => script.scope === 'project' && script.revokedAt === null && script.versions.some((version) => version.state === 'approved' && version.manifest.secrets.length > 0)).map(async (script) => {
+      const place = { projectId: script.scopeId, workspaceId: null };
+      return { scriptId: script.id, by: await once(mine, place, () => deciderIn(people, viewer.principalId, place)) };
+    }));
+    return { ...waiting, blocked: entries.length === 0 ? [] : await library.scriptsBlocked({ entries, people: namesOf(people) }) };
+  };
+  return { namesOf, deciderIn, visibility, visibleScripts, candidates, named, askViews, waits, asksFor };
 }
 
 export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectViewer, through: { via: string | null; viaDevice: string | null }, confirmation: AuditConfirmation | null) {
   const server = serverRpc.context<GitSpaceRpcContext>();
   const library = accountObject(env.PROJECT_SECRETS, userId);
-  const index = accountObject(env.USER_PROJECTS, userId);
   const vault = accountObject(env.CREDENTIALS, userId);
-  const namesOf = (people: readonly PersonView[]): Record<string, string> => Object.fromEntries(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
-
-  const deciderIn = (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }) => scriptDeciderIn(env, userId, people, principalId, place);
-  /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), their own and
-   * their bots' (every bot's for Owners and Admins). */
-  const visibility = async (people: readonly PersonView[]) => {
-    const everywhere = whyAccount(viewer.accountRole, 'account.instructions') === null;
-    const projects = everywhere ? null : (await index.visibleProjects(viewer)).map((project) => project.id);
-    const bots = people.filter((person) => person.bot !== null && (everywhere || person.bot.sponsor?.principalId === viewer.principalId)).map((person) => person.principalId);
-    return { projects, principals: [viewer.principalId, ...bots] };
-  };
+  const { namesOf, deciderIn, visibility, visibleScripts, candidates, named, askViews, asksFor } = scriptReads(env, userId, viewer);
   const visibleScript = async (scriptId: string, people: readonly PersonView[]): Promise<ApprovedScriptView> => {
-    const script = (await library.scriptList(await visibility(people))).find((entry) => entry.id === scriptId);
+    const script = (await visibleScripts(people)).find((entry) => entry.id === scriptId);
     if (script === undefined) throw new Error('No approved script you can see has that id');
     return script;
   };
@@ -114,12 +185,9 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
     ({ scriptId: input.scriptId, scope: input.scope, ...(input.projectId === undefined ? {} : { projectId: input.projectId }) });
   const audit = (action: Extract<DirectAuditAction, `script.${string}`>, projectId: string | null, detail: AuditDetail) =>
     appendAuditBestEffort(env, { actor: viewer.principalId, action, subject: null, projectId, detail, ...(confirmation ?? through) });
-  /** Everyone active who could approve: people only, bots never. */
-  const candidates = (people: readonly PersonView[], place: { projectId: string; workspaceId: string | null }) =>
-    Promise.all(people.filter((person) => person.kind === 'person' && person.status === 'active').map((person) => deciderIn(people, person.principalId, place)));
 
   const list = server.implement(listApprovedScriptsContract).handler(async ({ errors }) => {
-    try { return ok(await library.scriptList(await visibility(await vault.teamPeople()))); }
+    try { return ok(await visibleScripts(await vault.teamPeople())); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list approved scripts', message: message(error) })); }
   });
   /** A script the caller sees, with its last `SCRIPT_USAGE_MAX` runs in projects they see: who ran each and where, by
@@ -268,5 +336,65 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
       return ok(edited.script);
     } catch (error) { return err(errors.OperationFailed({ operation: 'edit script', message: message(error) })); }
   });
-  return { list, get, approvers, review, approve, decline, requestChanges, forward, revoke, edit };
+  const standing = server.implement(scriptStandingContract).handler(async ({ input, errors }) => {
+    try {
+      const people = await vault.teamPeople();
+      const script = await visibleScript(input.scriptId, people);
+      const version = script.versions.find((entry) => entry.n === input.n);
+      if (version === undefined) throw new Error(`${script.name} has no version ${input.n}`);
+      const names = namesOf(people);
+      const [files, asks, there] = await Promise.all([
+        acrossRelease(() => library.scriptFilesFor({ scriptId: script.id, n: version.n, principalId: viewer.principalId })), acrossRelease(() => library.scriptAsksOf(viewer.principalId)),
+        version.state === 'pending' ? candidates(people, version) : [],
+      ]);
+      const by = there.find((candidate) => candidate.decider.principalId === viewer.principalId);
+      const stuck = by === undefined ? null : await library.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: there, people: names });
+      return ok({
+        viewer: viewer.principalId, ...files, asks: await askViews(asks.filter((ask) => ask.scriptId === script.id && ask.n === version.n), names),
+        colleagues: there.filter(isColleague).map((candidate) => named(names, candidate.decider.principalId)),
+        stuck: stuck === null ? null : { why: stuck.why, helpers: stuck.helpers.map((principalId) => named(names, principalId)) },
+      });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read what surrounds a script', message: message(error) })); }
+  });
+  /** Whom the caller may ask about a version: anyone else in its project. */
+  const isColleague = ({ decider }: ScriptDeciderContext): boolean => decider.principalId !== viewer.principalId && decider.projectActions !== null;
+  const openFile = server.implement(openScriptFileContract).handler(async ({ input, errors }) => {
+    try {
+      const script = await visibleScript(input.scriptId, await vault.teamPeople());
+      return ok(await acrossRelease(() => library.openScriptFile({ scriptId: script.id, n: input.n, path: input.path, principalId: viewer.principalId })));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'open a script’s file', message: message(error) })); }
+  });
+  const asks = server.implement(scriptAsksContract).handler(async ({ errors }) => {
+    try { const people = await vault.teamPeople(); return ok(await acrossRelease(() => asksFor(people))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'read requests about scripts', message: message(error) })); }
+  });
+  const ask = server.implement(askAboutScriptContract).handler(async ({ input, errors }) => {
+    try {
+      const people = await vault.teamPeople();
+      const script = await visibleScript(input.scriptId, people);
+      const version = script.versions.find((entry) => entry.n === input.n);
+      if (version === undefined) throw new Error(`${script.name} has no version ${input.n}`);
+      const names = namesOf(people);
+      const there = await candidates(people, version);
+      const by = there.find((candidate) => candidate.decider.principalId === viewer.principalId);
+      if (by === undefined) throw new Error('Only a person asks about a script');
+      const asked = await library.askAboutScript({
+        scriptId: script.id, n: version.n, kind: input.kind, about: input.about ?? null, to: input.to, note: input.note ?? null, by, candidates: there, people: names,
+        colleagues: there.filter(isColleague).map((candidate) => candidate.decider.principalId),
+      });
+      await audit('script.ask', version.projectId, { script: script.name, scriptId: script.id, n: String(version.n), kind: asked.kind, to: [...asked.to], ...(asked.about === null ? {} : { about: asked.about }), ...(asked.note === null ? {} : { note: asked.note }) });
+      await syncScriptAttention(env, userId, script, viewer.principalId, 'asked');
+      return ok(await asksFor(people));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'ask about a script', message: message(error) })); }
+  });
+  const answer = server.implement(answerScriptAskContract).handler(async ({ input, errors }) => {
+    try {
+      const answered = await library.answerScriptAsk({ askId: input.askId, by: viewer.principalId, answer: input.answer, note: input.note ?? null });
+      await audit('script.answer', answered.projectId, { script: answered.script, scriptId: answered.scriptId, n: String(answered.n), kind: answered.kind, from: answered.from, answer: input.answer, ...(answered.answer === null ? {} : { note: answered.answer }) });
+      const script = await library.script(answered.scriptId);
+      if (script !== null) await syncScriptAttention(env, userId, script, viewer.principalId, 'answered');
+      return ok(await asksFor(await vault.teamPeople()));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'answer about a script', message: message(error) })); }
+  });
+  return { list, get, approvers, review, approve, decline, requestChanges, forward, revoke, edit, standing, openFile, asks, ask, answer };
 }

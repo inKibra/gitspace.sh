@@ -15,7 +15,7 @@ import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gits
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
-import { holderRepositoryToken, personRepositoryToken } from './github-person.js';
+import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
 import { notifyBrowsers } from './live-notices.js';
 import { notifyMachines } from './machine-notices.js';
 import { AUTOMATION_DEFAULTS_REVISION } from './project-automations.js';
@@ -221,7 +221,7 @@ export async function readWebhookBody(request: Request): Promise<Uint8Array<Arra
 }
 
 /** GitHub's requests to the tenant: signed webhooks and the browser callbacks that end in Settings → GitHub, or, for a
- * person's sign-in with the App, in Settings › Git identity, whose page finishes it (`github.person.connect`). */
+ * person's sign-in with the App, in Settings › Profile, whose page finishes it (`github.person.connect`). */
 export async function githubRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
   const route = `${request.method} ${url.pathname}`;
   if (route !== 'POST /github/webhook' && route !== 'GET /github/app/created' && route !== 'GET /github/installed' && route !== 'GET /github/callback') return null;
@@ -231,16 +231,18 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
   if (route === 'GET /github/callback') {
     const state = url.searchParams.get('state') ?? '';
     const code = url.searchParams.get('code') ?? '';
-    if (!await acrossRelease(() => github.receivePersonSignIn(state, code))) {
+    const answer = await acrossRelease(() => github.receivePersonAnswer(state, code));
+    if (answer === null) {
       const serviceShare = await completeServiceGitHubSignIn(request, env, url);
       return serviceShare ?? completeGuideReaderSignIn(request, env, url);
     }
     const target = new URL('/settings', env.ACCOUNT_URL);
-    target.searchParams.set('page', 'git');
+    target.searchParams.set('page', 'profile');
+    target.searchParams.set('part', 'github');
     if (code === '') {
       target.searchParams.set('github', 'error');
       target.searchParams.set('message', 'GitHub did not authorize the sign-in.');
-    } else target.searchParams.set('github-sign-in', state);
+    } else target.searchParams.set('github-sign-in', answer);
     return new Response(null, { status: 303, headers: { location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
   if (route === 'POST /github/webhook') {
@@ -393,6 +395,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
     }
   }
 
+  /** Whether the App is installed on any organization or account. */
+  isInstalled(): boolean {
+    return this.ctx.storage.sql.exec('SELECT 1 FROM installations LIMIT 1').toArray().length > 0;
+  }
+
+  /** The installs waiting for somebody to say they are the account's, oldest first. */
+  unconfirmedInstalls(): GitHubState['unconfirmed'] {
+    return GitHubStateSchema.shape.unconfirmed.parse(this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE confirm = 1 ORDER BY installed_at, installation_id').toArray().map((row) => ({
+      id: row.installation_id, account: { login: row.account_login, kind: row.account_kind },
+      installedBy: row.installed_by, installedAt: new Date(row.installed_at ?? row.deadline).toISOString(), removeAt: new Date(row.deadline).toISOString(),
+      repositorySelection: row.repository_selection, repositories: JSON.parse(row.repositories_json ?? '[]'),
+    })));
+  }
+
   async state(): Promise<GitHubState> {
     const projects = await this.repositoryProjects();
     const app = this.app();
@@ -404,11 +420,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
       } : null,
       installations: this.installationViews(projects),
       requests: this.requestViews(projects),
-      unconfirmed: this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE confirm = 1 ORDER BY installed_at, installation_id').toArray().map((row) => ({
-        id: row.installation_id, account: { login: row.account_login, kind: row.account_kind },
-        installedBy: row.installed_by, installedAt: new Date(row.installed_at ?? row.deadline).toISOString(), removeAt: new Date(row.deadline).toISOString(),
-        repositorySelection: row.repository_selection, repositories: JSON.parse(row.repositories_json ?? '[]'),
-      })),
+      unconfirmed: this.unconfirmedInstalls(),
       removed: this.ctx.storage.sql.exec<{ account_login: string; installed_by: string; removed_at: number }>('SELECT * FROM removed_installations ORDER BY removed_at DESC, rowid DESC').toArray()
         .map((row) => ({ account: row.account_login, installedBy: row.installed_by, removedAt: new Date(row.removed_at).toISOString() })),
       uninstalled: this.ctx.storage.sql.exec<{ id: number; account_login: string; account_kind: string; uninstalled_by: string; uninstalled_at: number; projects_json: string }>('SELECT * FROM uninstalled_installations ORDER BY uninstalled_at DESC').toArray()
@@ -447,7 +459,7 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   /** Starts a person's sign-in with the App: GitHub's authorization page, whose answer `/github/callback` records
-   * (`receivePersonSignIn`) for the same person to finish (`connectPerson`). */
+   * (`receivePersonAnswer`) for the same person to finish (`connectPerson`). */
   startPersonSignIn(principalId: string): { url: string } {
     const app = this.app();
     if (!app) throw new Error('This team has no GitHub App to sign in with. An Admin creates it in Settings › GitHub App.');
@@ -461,17 +473,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return { url: url.href };
   }
 
-  /** Records GitHub's `code` for a person's open sign-in; false when `state` is none (a shared guide's reader). The
-   * callback is GitHub's redirect and proves no one, so only `connectPerson`, from the person who started it, uses it. */
-  receivePersonSignIn(state: string, code: string): boolean {
+  /** Records GitHub's `code` for a person's open sign-in, and answers what finishes it (`connectPerson`); null when `state`
+   * is none of theirs (a shared guide's reader). The callback is GitHub's redirect and proves no one, so what finishes it
+   * is made here: only the browser GitHub sent back has it, and only the person who started may use it. */
+  receivePersonAnswer(state: string, code: string): string | null {
     const row = this.ctx.storage.sql.exec<{ expires_at: number }>('SELECT expires_at FROM person_sign_ins WHERE state = ? AND code IS NULL', state).toArray()[0];
-    if (!row) return false;
-    if (row.expires_at > Date.now() && code !== '') this.ctx.storage.sql.exec('UPDATE person_sign_ins SET code = ? WHERE state = ?', code, state);
-    return true;
+    if (!row) return null;
+    if (row.expires_at <= Date.now() || code === '') return state;
+    const answer = base64url(crypto.getRandomValues(new Uint8Array(32)));
+    this.ctx.storage.sql.exec('UPDATE person_sign_ins SET code = ?, state = ? WHERE state = ?', code, answer, state);
+    return answer;
   }
 
-  /** Finishes `principalId`'s own sign-in `state`, once: their App user token is kept as theirs, and its login saved as
-   * theirs. */
+  /** Finishes `principalId`'s own sign-in, once, with what `receivePersonAnswer` gave their browser: their App user token is
+   * kept as theirs, and its login saved as theirs. */
   async connectPerson(principalId: string, state: string): Promise<GitHubPerson> {
     const app = this.app();
     const row = this.ctx.storage.sql.exec<{ principal_id: string; code: string | null; expires_at: number }>('SELECT principal_id, code, expires_at FROM person_sign_ins WHERE state = ?', state).toArray()[0];
@@ -480,6 +495,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const code = row.code;
     const { login } = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).connectGitHubPerson(principalId, app.client_id, code, new URL('/github/callback', this.env.ACCOUNT_URL).href));
     return this.setPerson(principalId, login);
+  }
+
+  /** The private address GitHub gives the account a person connected (`githubPrivateEmail`), asked of GitHub with their
+   * token, App user token first, so it names the account's current login. */
+  async personEmail(principalId: string): Promise<string> {
+    const clientId = this.app()?.client_id ?? null;
+    const tokens = await acrossRelease(() => accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).openGitHubPersonTokens(principalId, clientId));
+    return githubPrivateEmail(tokens, token => githubRequest('/user', { token: token.token, schema: z.object({ id: z.number().int().positive(), login: GitHubLoginSchema }) }).catch((error: unknown) => {
+      // A token that expired or was revoked on GitHub.
+      if (error instanceof GitHubApiError && error.status === 401) return null;
+      throw error;
+    }));
   }
 
   /** The token an agent command uses for `repository` (`personRepositoryToken`): its person's, else, and always for a
@@ -1392,6 +1419,6 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   private changed(): void {
-    this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('github'), version: Date.now() }]));
+    this.ctx.waitUntil(notifyBrowsers(this.env, [accountLiveKey('github'), accountLiveKey('needs-you')].map((key) => ({ ...key, version: Date.now() }))));
   }
 }

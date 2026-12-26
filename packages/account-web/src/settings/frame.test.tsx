@@ -5,13 +5,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { UserSettings } from '@gitspace/protocol';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
+import { CanvasTop, NavItem, SettingsCanvas } from './frame.js';
 import { HandleContext, type HandleApi } from '../handle.js';
 
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
-// The Profile page lists the viewer's Slack links; Agent preferences reads the viewer's own; Approved scripts the library.
-vi.mock('../rpc-client.js', () => ({ rpcClient: { people: { list: rpc.peopleList }, scripts: { list: rpc.scriptsList }, settings: { agent: { get: rpc.agentGet } }, slack: { links: { get: async () => ({ status: 'ok', value: { links: [] } }) } } }, botRpcClient: rpc.botRpcClient }));
+// The Profile page reads the viewer's GitHub, SSH key and Slack links; Agent preferences the viewer's own; Approved scripts the library.
+vi.mock('../rpc-client.js', () => ({ rpcClient: {
+  people: { list: rpc.peopleList, get: async () => ({ status: 'ok', value: { projects: [] } }) }, scripts: { list: rpc.scriptsList, asks: async () => ({ status: 'ok', value: { asks: [], stuck: [], blocked: [] } }) }, needsYou: { list: async () => ({ status: 'ok', value: { items: [], notices: [] } }) }, github: { person: { get: rpc.githubGet } },
+  settings: { agent: { get: rpc.agentGet }, git: { get: async () => ({ status: 'ok', value: null }) } },
+  slack: { get: async () => ({ status: 'ok', value: { app: null } }), links: { get: async () => ({ status: 'ok', value: { links: [] } }) } },
+}, botRpcClient: rpc.botRpcClient }));
 /** The viewer `useViewer` answers. */
 const session = vi.hoisted(() => {
   const state: { role: AccountRole } = { role: 'admin' };
@@ -25,17 +30,14 @@ const settings: UserSettings = { version: 1, revision: 4, onboardingComplete: tr
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by these pages'); };
 const props: SettingsPageProps = {
-  settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, inferenceSetup: null, inferenceGate: 'ready', teamGitIdentity: null,
+  settings, machines: [], runtimeSettings: [], runtimeGeneration: 1, teamGitIdentity: null,
   onChange: () => undefined, onSave: noop, onSetRuntimeSetting: noop, onUpdateMachine: noop, onSetMachineAgentAttach: noop, onSetMachineCommandSandbox: noop, onCreateSandbox: noop,
   cloudImages: [], cloudImageDefault: null, cloudImageError: null, onChangeCloudImage: noop, onRecoverCloudImage: noop, onSetCloudImageDefault: noop,
-  onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
-  composioSetup: null, onPutComposioSetup: noop, onDeleteComposioSetup: noop,
+  onControlMachine: noop, onDestroyMachine: noop, onRemoveMachine: noop, machineViewer: null, machinePeople: [], viewerEmail: null, onSetMachineOwner: noop, devices: [], onRevokeDevice: noop, onSignOut: noop,
   canManageMcp: false, canCreateMcp: false, onMcpStatus: unused, onMcpCreate: unused, onMcpRotate: unused, onMcpDisable: unused, onMcpRegrant: unused,
   canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
-  projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onBackToDefault: noop, onCheckCanonical: noop,
-  github: null, onStartGitHubApp: unused, onStartGitHubInstall: unused, onRotateGitHubKey: unused, onGitHubAction: unused, saving: false, error: null,
+  projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onRefreshDeployment: noop, saving: false, error: null,
 };
-const surfaces: SettingsFrameProps['surfaces'] = { 'my-plugins': <p>My plugins surface</p>, 'my-browsers': <p>My browsers surface</p>, 'my-skills': <p>My skills surface</p>, inference: <p>Inference surface</p>, plugins: <p>Plugins surface</p>, browsers: <p>Browsers surface</p>, skills: <p>Skills surface</p>, secrets: <p>Secrets surface</p> };
 const person = (principalId: string, displayName: string, accountRole: AccountRole): PersonView => ({
   principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null,
 });
@@ -76,11 +78,24 @@ async function click(element: Element | null | undefined) {
 }
 async function render(page: SettingsFrameProps['page'], bot: string | null) {
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
+  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} atMenu={false} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
   await settle();
 }
 const labels = (group: string) => [...document.body.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 const options = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+
+it('counts what needs the viewer in a page’s nav entry, in words too, and heads the page with it', async () => {
+  const entry = (id: string, count: number) => <NavItem id={id} label="Secrets & values" icon={() => null} href={`/settings?page=${id}`} active={false} count={count} onOpen={() => undefined} />;
+  await act(() => root.render(<>
+    {entry('none', 0)}{entry('one', 1)}{entry('three', 3)}
+    <NavItem id="steps" label="Get ready" icon={() => null} href="/settings?page=start" active={false} note="2 of 7" onOpen={() => undefined} />
+    <CanvasTop.Provider value={<p>Three things wait</p>}><SettingsCanvas kicker="You" title="Secrets & values"><p>The list</p></SettingsCanvas></CanvasTop.Provider>
+  </>));
+  const names = ['none', 'one', 'three', 'steps'].map((id) => { const link = document.body.querySelector(`[data-settings-nav="${id}"]`); return link?.getAttribute('aria-label') ?? link?.textContent; });
+  expect(names).toEqual(['Secrets & values', 'Secrets & values, 1 needs you', 'Secrets & values, 3 need you', 'Get ready, 2 of 7']);
+  expect(document.body.querySelector('[data-settings-nav="three"] [data-count]')?.textContent).toBe('3');
+  expect(document.body.textContent).toMatch(/Secrets & valuesThree things waitThe list$/);
+});
 
 it('hides Settings for from someone who manages no bot (Q-B9)', async () => {
   session.role = 'member';
@@ -112,24 +127,24 @@ it('shows a Member their own Agent preferences under You, with no Settings for',
 it('switches Settings to a bot the viewer manages: its own pages in place of yours, then back', async () => {
   await render('mcp', null);
   await click(document.body.querySelector('[aria-label="Settings for"]'));
-  expect(options().map((option) => option.textContent)).toEqual(['Robin Meadowlark (you)', 'Release bot · sponsored by Theo Park']);
+  expect(options().map((option) => option.textContent)).toEqual(['Robin Meadowlark (you)', 'Release bot, a bot of Theo Park’s']);
   // MCP clients are part of a bot's Sign-ins.
   await click(options()[1]);
   expect(onOpenPage).toHaveBeenLastCalledWith('passkeys', 'b-release');
 
-  await render('git', 'b-release');
+  await render('profile', 'b-release');
   expect(document.body.querySelector('[data-settings-group="you"]')).toBeNull();
-  expect(labels('bot')).toEqual(['Profile', 'Git identity', 'Defaults', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Sign-ins']);
+  expect(labels('bot')).toEqual(['Profile', 'Agent preferences', 'Inference', 'Release bot’s secrets', 'Approved scripts', 'Machines', 'Sign-ins']);
   expect(document.body.querySelector('[data-settings-group="bot"]')?.textContent).toContain('Bot · Release bot');
-  expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Git identity');
+  expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Profile');
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
-  expect(document.body.querySelector('[data-settings-nav="defaults"]')?.getAttribute('href')).toBe('/settings?page=defaults&bot=b-release');
+  expect(document.body.querySelector('[data-settings-nav="my-machines"]')?.getAttribute('href')).toBe('/settings?page=my-machines&bot=b-release');
   // The team's pages stay the team's.
   await click(document.body.querySelector('[data-settings-group="team"] [data-settings-nav="people"]'));
   expect(onOpenPage).toHaveBeenLastCalledWith('people', null);
   await click(document.body.querySelector('[aria-label="Settings for"]'));
   await click(options()[0]);
-  expect(onOpenPage).toHaveBeenLastCalledWith('git', null);
+  expect(onOpenPage).toHaveBeenLastCalledWith('profile', null);
 });
 
 it('lists a bot’s approved scripts on its Approved scripts page, through the viewer’s own library', async () => {
@@ -141,8 +156,8 @@ it('lists a bot’s approved scripts on its Approved scripts page, through the v
   await render('approved-scripts', 'b-release');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"]')?.getAttribute('data-settings-page')).toBe('my-scripts');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Approved scripts');
-  expect([...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))]).toEqual(['s-bot']);
-  expect(document.body.textContent).toContain('Release bot’s approved scripts');
+  expect([...document.body.querySelectorAll('[data-item]')].map((row) => row.getAttribute('data-item'))).toEqual(['s-bot']);
+  expect(document.body.textContent).toContain('Settings for Release bot');
 });
 
 it('tells someone who manages no bot why its pages don’t open', async () => {
@@ -153,25 +168,23 @@ it('tells someone who manages no bot why its pages don’t open', async () => {
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
 });
 
-it('lists only the viewer’s own approved scripts (and those they may run) on You › Approved scripts, and the team’s with everyone else’s on Team', async () => {
+it('lists an Owner’s own approved scripts on You and everyone’s on Team, and a Member’s with those they may run on You', async () => {
   const version = { n: 1, state: 'approved', contentHash: `sha256:${'2'.repeat(64)}`, versionHash: 'sha256:v1', body: 'echo hi', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null },
     requestedScope: 'team', submittedBy: 'robin', submittedVia: 'agent in crumb', projectId: 'crumb', workspaceId: 'crumb', conversationId: null, submittedAt: stamp, forwardedTo: [], decidedBy: 'theo', decidedAt: stamp, note: null };
   const script = (id: string, name: string, scope: 'team' | 'personal', scopeId: string) => ({ id, name, description: name, scope, scopeId, createdBy: 'robin', createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions: [version] });
   rpc.scriptsList.mockResolvedValue(ok([script('s-team', 'deploy', 'team', 'team'), script('s-robin', 'tail-logs', 'personal', 'robin'), script('s-bot', 'cut-release', 'personal', 'b-release')]));
-  const rows = () => [...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))];
+  const rows = () => [...document.body.querySelectorAll('[data-item]')].map((row) => row.getAttribute('data-item'));
   for (const role of ['owner', 'member'] as const) {
     session.role = role;
     await act(() => root.unmount());
     root = createRoot(container);
     await render('my-scripts', null);
-    // The viewer's own first, then the team's they may run; never another person's.
-    expect(rows(), role).toEqual(['s-robin', 's-team']);
-    expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('User · You (Robin Meadowlark)');
+    expect(rows(), role).toEqual(role === 'owner' ? ['s-robin'] : ['s-bot', 's-team', 's-robin']);
+    expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('You · Robin Meadowlark');
   }
   session.role = 'owner';
   await act(() => root.unmount());
   root = createRoot(container);
   await render('approved-scripts', null);
-  expect(rows()).toEqual(['s-team', 's-bot']);
-  expect(document.body.querySelector('[aria-label="Everyone"] [data-script-row="s-bot"]')).not.toBeNull();
+  expect(rows()).toEqual(['s-bot', 's-team', 's-robin']);
 });

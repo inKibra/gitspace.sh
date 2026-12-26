@@ -36,7 +36,7 @@ export class CloudFilesRepositoriesProof extends DurableObject {
         listed.push(repository);
         return tree === library.worktreeTree ? ['util.txt', 'big.bin'] : ['main.txt'];
       },
-      changedSnapshotPaths: async () => null,
+      changedSnapshotPaths: async () => [],
       mergeSnapshot: async (input: { repository: string; machine: typeof workspace }) => { merges.push(input.repository); return Result.ok(input.machine); },
       // Each write is a new commit; a write that settles conflicts leaves the list it names.
       writeSnapshot: async (input: WriteSnapshotInput) => { writes.push(input); return Result.ok({ ...input.previous, worktreeCommit: writes.length.toString(16).padStart(40, '9'), ...(input.conflicts ? { conflicts: input.conflicts } : {}) }); },

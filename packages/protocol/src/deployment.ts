@@ -278,14 +278,19 @@ export type TenantDesired = z.infer<typeof tenantDesiredSchema>;
 /** Native executor protocol, independent of relay framing and cloud inference. */
 export const MACHINE_EXECUTION_PROTOCOL_VERSION = 1;
 export const machineNativePlatformSchema = z.enum(['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']);
+/** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
+ * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
+export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
 /** `features`: what the machine's executor supports beyond the protocol version, such as `repositories` (it checks out
  * workspaces whose repositories sit in subfolders). Free strings, so a cloud older than a feature keeps parsing the
- * report. Absent from machines that predate it. */
+ * report. `waiting`: the release whose update waits for work on the machine to end, and since when. Each is absent from
+ * machines that predate it. */
 export const machineProtocolInputSchema = z.object({
   version: z.number().int().positive().nullable(),
   blocker: z.string().max(4_096).nullable().optional(),
   platform: machineNativePlatformSchema.nullable().optional(),
   features: z.array(z.string().min(1).max(64)).max(32).optional(),
+  waiting: z.object({ sha: idSchema, since: z.string().datetime() }).optional(),
 });
 /** The feature of a machine that commits an agent command's work as its turn's people: the dispatch's `principal` as
  * author, GitSpace as committer, `Co-authored-by` and `GitSpace-Conversation` trailers. The cloud sends those fields only
@@ -331,9 +336,13 @@ export const APPROVED_SCRIPTS_FEATURE = 'approved-scripts';
  * and the account's answer comes back through the relay (`/runtime/script-input`) to that one process. The cloud runs a
  * version that declares prompts only on a machine that reports it. */
 export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
+/** The feature of a machine that checks the files of the working copy an approved version runs: a `script` dispatch names
+ * each with its hash, and one that no longer holds what was approved refuses the run before its secrets are pulled. The
+ * cloud runs a version that names files only on a machine that reports it. */
+export const SCRIPT_FILES_FEATURE = 'approved-script-files';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE, SCRIPT_FILES_FEATURE];
 /** What keeps a workspace's commands on a machine to their own workspace (#173), as the machine reports it:
  * - `full`: its files, the programs it can see and the services it can reach are its own and the system's;
  * - `partial`: the same for files and services, with the gaps `commandSandboxDetail` names;
@@ -470,11 +479,13 @@ export const machineExecutionAdmissionSchema = z.object({
 });
 export type MachineExecutionAdmission = z.infer<typeof machineExecutionAdmissionSchema>;
 /** A machine moving to a release it does not run yet: `updating` while it has not reported the release, `failed`
- * with the machine's reason once it reported failing it. */
+ * with the machine's reason once it reported failing it. `waitingSince`: while `updating`, when the machine began to
+ * wait for work the update would cut short; absent once the update starts, and from a machine that doesn't report it. */
 export const machineReleaseUpdateSchema = z.object({
   sha: z.string(),
   state: z.enum(['updating', 'failed']),
   error: z.string().nullable(),
+  waitingSince: z.string().datetime().optional(),
 });
 export type MachineReleaseUpdate = z.infer<typeof machineReleaseUpdateSchema>;
 /** A machine in deployment status: `admission` is the execution protocol's (`ready` means the machine speaks the
@@ -539,6 +550,8 @@ export const deploymentStatusSchema = z.object({
     machines: z.record(idSchema, z.object({ sha: z.string().nullable(), generation: z.string().nullable() })),
   }),
   releases: z.array(releaseRecordSchema),
+  /** By release: why it can't be launched any more, for those that can't. */
+  refusals: z.record(idSchema, z.string()).optional(),
   machineExecution: z.record(idSchema, machineExecutionStatusSchema).optional(),
   /** The features each current machine last reported (`MACHINE_FEATURES` of its build); a machine that reported none is absent. */
   machineFeatures: z.record(idSchema, z.array(z.string())).optional(),

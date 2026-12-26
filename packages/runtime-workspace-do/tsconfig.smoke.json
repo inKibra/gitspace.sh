@@ -2,7 +2,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "lib": ["ES2024", "DOM"],
-    "types": ["bun"]
+    "types": ["bun", "@cloudflare/workers-types"]
   },
-  "include": ["smoke/run.ts", "smoke/draft.test.ts", "smoke/cloud-files.test.ts", "smoke/cloud-search.test.ts", "smoke/history-search.test.ts", "smoke/cache-checkpoint.test.ts", "smoke/transcript.test.ts", "smoke/notices.test.ts", "smoke/workspace-status.test.ts", "smoke/cloud-search-benchmark.ts"]
+  "include": ["smoke/run.ts", "smoke/*.test.ts", "smoke/cloud-search-benchmark.ts"],
+  "exclude": ["smoke/artifacts-*.test.ts"]
 }

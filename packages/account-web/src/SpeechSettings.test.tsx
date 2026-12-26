@@ -2,25 +2,22 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_INFERENCE_PROFILE_ID, INFERENCE_PROFILE_VERSION, inferenceSettingMetadata, type AiServices, type InferenceProfile, type InferenceState } from '@gitspace/protocol/inference';
+import type { AiServices } from '@gitspace/protocol/inference';
 import { InferenceContext, type InferenceController } from './InferenceContext.js';
-import { RuntimeSettingsEditor, type RuntimeSettingView } from './SettingsPage.js';
-import { SPEECH_SAMPLE_TEXT, VoiceSetup } from './SpeechSettings.js';
+import { oneProfile, readOnlyInference } from './settings/inference-fixture.js';
+import { SPEECH_SAMPLE_TEXT, SpeechServicePicker, VoiceSetup } from './SpeechSettings.js';
 
 const clip = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ status: 'ok' as const, value: { url: 'data:audio/mpeg;base64,AAAA', durationMs: 1200, duration: 'measured' as const } })));
 vi.mock('./rpc-client.js', () => ({ rpcClient: { speech: { clip } } }));
 
-const stamp = '2026-11-15T00:00:00.000Z';
 let root: Root;
 let container: HTMLDivElement;
 let played: string[];
-let animationDescriptor: PropertyDescriptor | undefined;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   played = [];
   vi.stubGlobal('Audio', class { constructor(readonly src: string) {} addEventListener() {} pause() {} async play() { played.push(this.src); } });
-  animationDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
-  if (!animationDescriptor) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
+  if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -28,87 +25,87 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(() => root.unmount());
-  container.remove();
-  if (!animationDescriptor) Reflect.deleteProperty(Element.prototype, 'getAnimations');
+  document.body.innerHTML = '';
   vi.unstubAllGlobals();
 });
 
-const speechItem = (value: string): RuntimeSettingView => {
-  const item = inferenceSettingMetadata.find((entry) => entry.path === 'speech')!;
-  return { path: item.path, label: item.label, tab: item.tab, description: item.description ?? null, kind: 'string', valueJson: JSON.stringify(value), options: [], credential: false };
-};
-async function choose(trigger: string, option: string): Promise<void> {
-  await act(() => document.body.querySelector<HTMLElement>(`[aria-label="${trigger}"]`)!.click());
-  const item = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].findLast((element) => element.textContent === option);
+const ATHENA = 'cloudflare/@cf/deepgram/aura-2-en:athena', LUNA = 'cloudflare/@cf/deepgram/aura-2-en:luna', ZEUS = 'cloudflare/@cf/deepgram/aura-2-en:zeus';
+const none = { models: [], refused: [] };
+const noSpeech: AiServices = { dictation: none, speech: none, images: none, decisions: none };
+const options = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+async function press(label: string): Promise<void> {
+  const found = document.body.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+  if (!found) throw new Error(`Nothing is called ${label}`);
+  await act(async () => found.click());
+}
+async function choose(option: string): Promise<void> {
+  await press('Voice');
+  const item = options().findLast((element) => element.textContent === option);
   if (!item) throw new Error(`No option ${option}`);
   await act(() => item.click());
 }
-const button = (label: string) => document.body.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+/** The picker over one stored value, and what it saves. */
+async function picker(value: string, more: { openAiKey?: boolean; ai?: AiServices } = {}): Promise<string[]> {
+  const saved: string[] = [];
+  await act(() => root.render(<></>));
+  await act(() => root.render(<SpeechServicePicker value={value} profileId="work" openAiKey={more.openAiKey ?? false} ai={more.ai ?? null} onChange={(next) => { saved.push(next); }} />));
+  return saved;
+}
 
-it('offers Speech on the Services tab: model, voice with its description, a sample, and Off, saving the choice', async () => {
-  const saved: Array<[string, unknown]> = [];
-  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" profileId="work" runtimeSettings={[speechItem('cloudflare/@cf/deepgram/aura-2-en:athena')]} runtimeGeneration={1} saving={false}
-    onSetRuntimeSetting={async (path, value) => { saved.push([path, value]); }} />));
-  expect(container.textContent).toContain('Athena: Feminine, American, mature: calm, smooth, professional');
-  await choose('Speech voice', 'Zeus');
-  expect(saved.at(-1)).toEqual(['speech', 'cloudflare/@cf/deepgram/aura-2-en:zeus']);
-  await act(async () => button('Play the Athena sample')!.click());
-  expect(clip).toHaveBeenCalledWith({ workspace: null, profileId: 'work', text: SPEECH_SAMPLE_TEXT, voice: 'cloudflare/@cf/deepgram/aura-2-en:athena' });
+it('says how the voice sounds, plays a sample of it, and saves another voice or none', async () => {
+  const saved = await picker(ATHENA);
+  expect(container.textContent).toContain('Feminine, American, mature: calm, smooth, professional');
+  await press('Play Athena');
+  expect(clip).toHaveBeenCalledWith({ workspace: null, profileId: 'work', text: SPEECH_SAMPLE_TEXT, voice: ATHENA });
   expect(played).toEqual(['data:audio/mpeg;base64,AAAA']);
-  await choose('Speech', 'Off · captions only');
-  expect(saved.at(-1)).toEqual(['speech', 'off']);
+  await press('Choose a voice. Now Athena');
+  await press('Use Zeus');
+  expect(saved).toEqual([ZEUS]);
+  await choose('Off: captions only');
+  expect(saved.at(-1)).toBe('off');
 });
 
-it('shows Speech stored as off with no voice to pick, and turning it on chooses the default voice', async () => {
-  const saved: unknown[] = [];
-  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('off')]} runtimeGeneration={1} saving={false} onSetRuntimeSetting={async (_path, value) => { saved.push(value); }} />));
-  expect(button('Speech voice')).toBeNull();
-  await choose('Speech', '@cf/deepgram/aura-2-en');
-  expect(saved).toEqual(['cloudflare/@cf/deepgram/aura-2-en:athena']);
+it('offers no voice to choose while it is off, and starts with the default one when turned on', async () => {
+  const saved = await picker('off');
+  expect(container.textContent).not.toContain('Voice:');
+  await choose('Aura 2 English · Cloudflare');
+  expect(saved).toEqual([ATHENA]);
 });
 
-it('the onboarding Voice step lists the voices with samples and Off, and saves the choice to the Default profile', async () => {
-  const profile: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 3, settings: {}, createdAt: stamp, updatedAt: stamp };
-  const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 3, profiles: [profile], assignments: [] };
-  const update = vi.fn(async (_profile: InferenceProfile, _name: string, _settings: InferenceProfile['settings']) => state);
-  const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update, remove: async () => state, assign: async () => state };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><VoiceSetup /></InferenceContext.Provider>));
-  expect(container.textContent).toContain('Agents can narrate walkthroughs; pick the voice you’ll hear.');
-  expect(button('Narrate with Athena')?.getAttribute('aria-pressed')).toBe('true');
-  await act(async () => button('Play the Luna sample')!.click());
-  expect(clip).toHaveBeenCalledWith({ workspace: null, profileId: DEFAULT_INFERENCE_PROFILE_ID, text: SPEECH_SAMPLE_TEXT, voice: 'cloudflare/@cf/deepgram/aura-2-en:luna' });
-  await act(async () => button('Narrate with Luna')!.click());
-  expect(update).toHaveBeenLastCalledWith(profile, 'Default', { speech: 'cloudflare/@cf/deepgram/aura-2-en:luna' });
-  await act(async () => button('Captions only, no voice')!.click());
-  expect(update).toHaveBeenLastCalledWith(profile, 'Default', { speech: 'off' });
-});
-
-const none = { models: [], refused: [] };
-const noSpeech: AiServices = { dictation: { models: [{ model: '@cf/deepgram/nova-3', label: 'deepgram/nova-3', live: true }], refused: [] }, speech: none, images: none, decisions: none };
-
-it("offers the speech models the install's AI does, a model whose voices GitSpace doesn't know in its own voice, and labels a saved voice it does not offer with the reason", async () => {
-  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('off')]} runtimeGeneration={1} ai={noSpeech} saving={false} onSetRuntimeSetting={async () => undefined} />));
-  await act(() => document.body.querySelector<HTMLElement>('[aria-label="Speech"]')!.click());
-  expect([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent)).toEqual(['Off · captions only']);
-  await act(() => root.render(<></>));
-  const saved: unknown[] = [];
-  const polly: AiServices = { ...noSpeech, speech: { models: [{ model: 'polly/generative', label: 'polly/generative' }], refused: [] } };
-  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('off')]} runtimeGeneration={1} ai={polly} saving={false} onSetRuntimeSetting={async (_path, value) => { saved.push(value); }} />));
-  await choose('Speech', 'polly/generative');
+it('offers what the install’s AI does, OpenAI’s with a key, and says why a saved voice can’t be used', async () => {
+  await picker('off', { ai: noSpeech });
+  await press('Voice');
+  expect(options().map(({ textContent }) => textContent)).toEqual(['Off: captions only']);
+  await picker('off', { ai: noSpeech, openAiKey: true });
+  await press('Voice');
+  expect(options().map(({ textContent }) => textContent)).toEqual(['GPT-4o mini TTS · OpenAI API', 'Off: captions only']);
+  // A model whose voices GitSpace doesn't know speaks in its own.
+  const saved = await picker('off', { ai: { ...noSpeech, speech: { models: [{ model: 'polly/generative', label: 'polly/generative' }], refused: [] } } });
+  await choose('Polly Generative · Cloudflare');
   expect(saved).toEqual(['cloudflare/polly/generative:default']);
-  await act(() => root.render(<></>));
-  await act(() => root.render(<RuntimeSettingsEditor sections={['Services']} tab="Services" runtimeSettings={[speechItem('cloudflare/@cf/deepgram/aura-2-en:athena')]} runtimeGeneration={1} ai={noSpeech} saving={false} onSetRuntimeSetting={async () => undefined} />));
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe("This install's AI doesn't offer @cf/deepgram/aura-2-en for spoken narration.");
-  expect(button('Play the Athena sample')).toBeNull();
-  await act(() => document.body.querySelector<HTMLElement>('[aria-label="Speech"]')!.click());
-  expect([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent)).toEqual(['Off · captions only', 'cloudflare/@cf/deepgram/aura-2-en (not available here)']);
+  await picker(ATHENA, { ai: noSpeech });
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('This install\'s AI doesn\'t offer @cf/deepgram/aura-2-en for spoken narration.');
+  expect(document.body.querySelector('[aria-label="Play Athena"]')).toBeNull();
+  await press('Voice');
+  expect(options().map(({ textContent }) => textContent)).toEqual(['Aura 2 English · can’t be used now', 'Off: captions only']);
 });
 
-it("the onboarding Voice step offers only Off when the install's AI offers no voice", async () => {
-  const profile: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 3, settings: {}, createdAt: stamp, updatedAt: stamp };
-  const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 3, profiles: [profile], assignments: [] };
-  const inference: InferenceController = { state, ai: noSpeech, loading: false, pending: false, error: null, refresh: async () => undefined, create: async () => state, update: async () => state, remove: async () => state, assign: async () => state };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><VoiceSetup /></InferenceContext.Provider>));
-  expect(button('Narrate with Athena')).toBeNull();
-  expect(button('Captions only, no voice')?.getAttribute('aria-pressed')).toBe('true');
+it('lists the voices in setup, each with a sample, and saves the choice to the team’s default profile', async () => {
+  const state = oneProfile({ enabledModels: ['anthropic/*'] }), [profile] = state.profiles;
+  if (!profile) throw new Error('There is a default profile');
+  const saved: unknown[] = [];
+  const save: InferenceController['save'] = async (id, change) => { const after = change(profile); saved.push([id, after.settings]); return { before: profile, after }; };
+  await act(() => root.render(<InferenceContext.Provider value={readOnlyInference(state, { save })}><VoiceSetup /></InferenceContext.Provider>));
+  expect(document.body.querySelector('[aria-label="Narrate with Athena"]')?.getAttribute('aria-pressed')).toBe('true');
+  await press('Play Luna');
+  expect(clip).toHaveBeenCalledWith({ workspace: null, profileId: 'main', text: SPEECH_SAMPLE_TEXT, voice: LUNA });
+  await press('Narrate with Luna');
+  await press('Captions only, no voice');
+  expect(saved).toEqual([['main', { enabledModels: ['anthropic/*'], speech: LUNA }], ['main', { enabledModels: ['anthropic/*'], speech: 'off' }]]);
+});
+
+it('offers captions only in setup when the install’s AI has no voice', async () => {
+  await act(() => root.render(<InferenceContext.Provider value={readOnlyInference(oneProfile({}), { ai: noSpeech })}><VoiceSetup /></InferenceContext.Provider>));
+  expect(document.body.querySelector('[aria-label="Narrate with Athena"]')).toBeNull();
+  expect(document.body.querySelector('[aria-label="Captions only, no voice"]')?.getAttribute('aria-pressed')).toBe('true');
 });

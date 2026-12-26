@@ -62,7 +62,7 @@ it("generates images with the profile's Images service: a FLUX model on Workers 
   // FLUX.1 [schnell] takes the task's JSON, and no input images.
   await admitted(3, 'cloudflare/@cf/black-forest-labs/flux-1-schnell');
   await expect(runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map', images: [drawn] } }))
-    .rejects.toThrow('Image generation uses cloudflare/@cf/black-forest-labs/flux-1-schnell: @cf/black-forest-labs/flux-1-schnell takes no input images. Change it in Inference → Services.');
+    .rejects.toThrow('Image generation uses cloudflare/@cf/black-forest-labs/flux-1-schnell: @cf/black-forest-labs/flux-1-schnell takes no input images. Change it in Inference → Other models.');
 
   await admitted(4, 'openrouter/black-forest-labs/flux.2-klein-4b');
   expect(await runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map' } })).toEqual([drawn]);
@@ -71,6 +71,6 @@ it("generates images with the profile's Images service: a FLUX model on Workers 
 
   // Off: the profile's conversations are not offered generate_image, and a call made anyway is refused.
   expect(await admitted(5, 'off')).toMatchObject({ withoutTools: ['generate_image'] });
-  await expect(runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map' } })).rejects.toThrow('Image generation is off in this inference profile. Turn it on in Inference → Services.');
+  await expect(runtime.generateImage({ conversationId: 'conversation', args: { prompt: 'a folded map' } })).rejects.toThrow('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
   expect(run).toHaveBeenCalledTimes(1);
 });

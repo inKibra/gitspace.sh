@@ -15,7 +15,7 @@ import { FiledIssueListInputSchema, FiledIssueResolveInputSchema } from '@gitspa
 import { beginLogin, respondLogin, pollLogin, publicLogin, loginStateSchema, storedOAuthCredentialSchema, workerOAuthProviderSchema, gitspaceOAuthProviderSchema, type LoginState, type UpstreamOAuthProvider } from '@gitspace/provider-auth';
 import { isUpstreamOAuthProvider, tokenEmail, loopbackCallback, refreshUpstreamCredential, storedUpstreamCredential, upstreamLoginEvent, upstreamOAuth, upstreamPromptText, upstreamRequestAuth } from './upstream-oauth.js';
 import { collectUsage, ProviderUsageError, providerUsageReportSchema, usageObservation, type UsageObservation } from '@gitspace/provider-auth';
-import { describeCloudProviders, listCloudModels, listCloudModelsOfType, publishedProviderSource, withListedModels, createDurableModelsStore, noAmbientAuth } from '@gitspace/runtime-core/inference';
+import { connectionAccount, describeCloudProviders, describeModelProviders, listCloudModels, listCloudModelsOfType, ProfileCatalogSchema, publishedProviderSource, withListedModels, createDurableModelsStore, noAmbientAuth } from '@gitspace/runtime-core/inference';
 import type { AccountFailure, CredentialAccount, ProfileCatalog, ResolvedCredential } from '@gitspace/runtime-core/inference';
 import { createModels, type AnyModel } from '@earendil-works/pi-ai';
 import { listAccountModels, accountModelSchema, ACCOUNT_MODEL_PROVIDERS, type AccountModel } from '@gitspace/provider-auth';
@@ -34,7 +34,7 @@ import { serveTraceSyncBundle, serveTraceSyncIngest, serveTraceSyncManifest } fr
 import { TRACE_SYNC_BUNDLE_PATH, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_MANIFEST_PATH } from '@gitspace/protocol/trace-sync';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
-import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
+import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation, type PasskeyView } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView, type McpConnectionKind } from '@gitspace/protocol/mcp-access';
@@ -62,6 +62,7 @@ import {
   type SignedCredentialAuthorityGrant,
   deviceBindingSchema,
   deviceGrantExpiresAt,
+  MAX_DELEGATION_DEPTH,
   signedDeviceInviteSchema,
   deviceInvitePayload,
   verifyDeviceInvite,
@@ -89,9 +90,14 @@ import {
 } from '@gitspace/protocol';
 import {
   DEFAULT_INFERENCE_PROFILE_ID, applyInferenceSettings, inferenceCreateInputSchema, inferenceUpdateInputSchema, personalCredentialsId, personalCredentialsOwner,
-  inferenceDeleteInputSchema, inferenceAssignInputSchema,
+  inferenceDeleteInputSchema, inferenceAssignInputSchema, inferenceProfileSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
+import { assistantInferenceInputSchema, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference } from '@gitspace/protocol/inference-profiles';
+import { accountsIn } from '@gitspace/protocol/inference-model';
+import type { InferenceAccounts } from './needs-you/inference.js';
+import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
+import { InferenceProfileStore, inferenceProfileTables, type ProfileWrite } from './inference-profile-store.js';
 import { HostedIngressRegistrationSchema, LifecycleMutationSchema, SERVICE_TOKEN_MAX_TTL_S, ServiceTokenRequestSchema, authorizeLifecycleMachineMutation, environmentFailure, executionHash, parseServiceIngressContent, serviceIngressGroupsContent, type LifecycleState } from '@gitspace/protocol-environment';
 import { createManagedKey, ManagedKeySchema, mintServiceToken, sha256Hex, signManagedToken, type ManagedKey, type SignedServiceToken } from './service-tokens.js';
 import { LiveChanges } from './live-changes.js';
@@ -120,6 +126,8 @@ import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp
 import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
+import { finishLeavings } from './leaving.js';
+import { LEAVING_LEASE_MS, LEAVING_TABLES, LeavingRecords, type Leaving, type LeavingKey, type LeftItem, type TeamLeaving } from './leaving-records.js';
 import { SlackApp, escaped, migrateSlackTables, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
@@ -166,7 +174,8 @@ import { hostnameServesWorkspace } from './service-access.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
-import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
+import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, SIGN_IN_LINK_WAIT_MS, type CutOff, type LeftStep } from '@gitspace/protocol/people-contract';
+import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, SignInLinkWait, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
 import { releaseMachineAttachments } from './runtime-machine-loss.js';
@@ -417,6 +426,8 @@ const profileDeclinedNoticeDetailSchema = z.object({ profile: z.object({ name: z
 const chromesUnpairedNoticeDetailSchema = z.object({ count: z.number().int().positive() });
 /** A `chrome.unpaired` notice's detail: the name of the reader's Chrome that was unpaired. */
 const chromeUnpairedNoticeDetailSchema = z.object({ name: z.string() });
+/** A `sign-in-link.made` or `sign-in-link.used` notice's detail: whom the link signs in, and the browser it did on. */
+const signInLinkNoticeDetailSchema = z.object({ person: z.object({ principalId: z.string(), name: z.string() }), browser: z.string().nullable() });
 /** A handle or note notice's detail, by kind (TEAMS-DESIGN §6). */
 const handleNoticeDetailSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handle.requested'), workspace: noticeWorkspaceSchema, note: z.string() }),
@@ -585,16 +596,18 @@ interface InferenceProfileRow extends Record<string, SqlStorageValue> {
   deleted_at: string | null;
   credential_generation: number;
 }
+/** `profile` is in the form releases before the four providers read, for a workspace still running one; `form` is what
+ * it holds, and `choices` the viewer's own models for its roles. */
 export interface CloudInferenceCatalog {
   profile: InferenceProfile;
+  form: ProfileForm;
+  choices: Record<string, string>;
   assignmentRevision: number;
   /** The profile's last built source models as JSON (`cloudProfileCatalog`); null before the first build. */
   catalogJson: string | null;
   accounts: CredentialAccount[];
 }
-export type InferenceWriteResult =
-  | { status: 'ok'; value: InferenceState }
-  | { status: 'conflict'; resource: 'inference-profile' | 'inference-assignment'; expected: number; actual: number };
+export type InferenceWriteResult = ProfileWrite<InferenceState>;
 
 interface ProfileCredentialRow extends CredentialRow {
   row_id: number;
@@ -765,6 +778,8 @@ function teamInviteView(row: TeamInviteRow): TeamInvite {
 export class CredentialVaultDO extends BudgetedDurableObject {
   private inferenceMigration: Promise<InferenceState> | null = null;
   private readonly inferenceChanges: LiveChanges;
+  /** The team's inference profiles, which one is the default, and people's own models. */
+  private readonly profiles: InferenceProfileStore;
   private readonly activeLoginAttempts = new Set<string>();
   /** Pi sign-in flows run in this object's memory; a restart abandons them (the row then reports an interruption). */
   private readonly upstreamLogins = new Map<string, UpstreamLogin>();
@@ -789,6 +804,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.inferenceChanges = new LiveChanges(ctx.storage, (notices) => { ctx.waitUntil(notifyBrowsers(env, notices)); });
+    this.profiles = new InferenceProfileStore(ctx.storage, {
+      changed: () => this.inferenceChanged(),
+      knownProviders: () => describeCloudProviders().flatMap(({ id }) => providersNamed(id)),
+      modelIds: provider => describeModelProviders({}, {}).find(({ id }) => id === provider)?.models.map(({ id }) => id) ?? [],
+    });
     const vaultKey = () => {
       const config = this.config();
       if (!config) throw new Error('This team has no credential vault');
@@ -1007,6 +1027,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
+      this.ctx.storage.sql.exec(LEAVING_TABLES);
+      // Which browser invitations are sign-in links an Owner made for somebody without a passkey (`createSignInLink`).
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sign_in_links (invite_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)');
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
       migrateSlackTables(this.ctx.storage.sql);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
@@ -1024,6 +1047,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (!principalColumns.some(column => column.name === 'former_sponsor')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN former_sponsor TEXT');
       if (!principalColumns.some(column => column.name === 'blocked_at')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_at INTEGER');
       if (!principalColumns.some(column => column.name === 'blocked_reason')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN blocked_reason TEXT');
+      // When they got the account role they have (`signInLinkWait`); null for whoever had theirs before this was kept.
+      if (!principalColumns.some(column => column.name === 'role_since')) this.ctx.storage.sql.exec('ALTER TABLE principals ADD COLUMN role_since INTEGER');
       this.ctx.storage.sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS principals_handle ON principals(handle)');
       this.seedOwnerPrincipal();
       // Passkeys, browser invitations and secure-input audit rows name a principal; older rows hold none (owner, or the device's).
@@ -1031,6 +1056,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const tableColumns = this.ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray();
         if (!tableColumns.some(column => column.name === 'principal_id')) this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN principal_id TEXT`);
       }
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(passkeys)').toArray().some(column => column.name === 'ended_by_principal')) this.ctx.storage.sql.exec('ALTER TABLE passkeys ADD COLUMN ended_by_principal TEXT');
       // The audit table became the audit log's outbox.
       const auditColumns = this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(account_audit)').toArray();
       if (!auditColumns.some(column => column.name === 'context_json')) this.ctx.storage.sql.exec('ALTER TABLE account_audit ADD COLUMN context_json TEXT');
@@ -1076,6 +1102,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const settings = migratedRoleSettings(profile.settings);
         if (JSON.stringify(settings) === JSON.stringify(profile.settings)) continue;
         this.ctx.storage.sql.exec('UPDATE inference_profiles SET profile_json = ? WHERE profile_id = ?', JSON.stringify({ ...profile, settings, revision: profile.revision + 1, updatedAt: new Date().toISOString() }), row.profile_id);
+      }
+      inferenceProfileTables(this.ctx.storage.sql);
+      if (this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version === 1) {
+        this.profiles.reconcile();
+        this.takeSlackAssistantModel();
       }
       // OAuth connections have no bearer of their own: `token_hash` became nullable and `oauth_json` names the client.
       if (this.ctx.storage.sql.exec<{ name: string; notnull: number }>('PRAGMA table_info(mcp_connections)').toArray().some(column => column.name === 'token_hash' && column.notnull === 1)) {
@@ -1229,7 +1260,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.sql.exec('SELECT project_id FROM inference_deleted_projects WHERE project_id = ?', projectId).toArray().length) return;
       this.ensureDefaultProfile();
-      if (this.ctx.storage.sql.exec('INSERT OR IGNORE INTO inference_assignments(project_id, profile_id, revision) VALUES (?, ?, 0)', projectId, DEFAULT_INFERENCE_PROFILE_ID).rowsWritten) this.inferenceChanged();
+      if (this.profiles.assignNew(projectId)) this.inferenceChanged();
     });
   }
 
@@ -1296,6 +1327,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await settings.finishInferenceMigration(prepared.generation);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec('UPDATE inference_migration SET version = 1 WHERE id = 1');
+      this.profiles.reconcile();
       this.inferenceChanged();
     });
     return this.inferenceState();
@@ -1305,22 +1337,27 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return {
       version: 1,
       revision: this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_migration WHERE id = 1').one().revision,
-      profiles: this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE deleted_at IS NULL ORDER BY rowid').toArray().map(row => JSON.parse(row.profile_json) as InferenceProfile),
+      // A profile this release could not read is left out, not the reason nothing opens.
+      profiles: this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE deleted_at IS NULL AND hidden_since IS NULL ORDER BY rowid').toArray().flatMap(row => inferenceProfileSchema.safeParse(JSON.parse(row.profile_json)).data ?? []),
       assignments: this.ctx.storage.sql.exec<{ project_id: string; profile_id: string; revision: number }>('SELECT project_id, profile_id, revision FROM inference_assignments ORDER BY project_id').toArray()
         .map(row => ({ projectId: row.project_id, profileId: row.profile_id, revision: row.revision })),
     };
   }
 
+  /** A profile as releases before the four providers read it. */
   private requireInferenceProfile(profileId: string): InferenceProfile {
-    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', profileId).toArray()[0];
+    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL AND hidden_since IS NULL', profileId).toArray()[0];
     if (!row) throw new Error('Inference profile is unavailable');
-    return JSON.parse(row.profile_json) as InferenceProfile;
+    return inferenceProfileSchema.parse(JSON.parse(row.profile_json));
   }
 
-  /** The profile whose settings describe a credential store's providers: the profile itself, or the default profile for
-   * a person's own credentials (`personal:<principalId>`), which are no profile. */
+  /** The profile whose settings describe a credential store's providers: the profile itself, or for a person's own
+   * credentials (`personal:<principalId>`), which are no profile, the default one with every profile's model servers. */
   private credentialProfile(profileId: string): InferenceProfile {
-    return this.requireInferenceProfile(personalCredentialsOwner(profileId) === null ? profileId : DEFAULT_INFERENCE_PROFILE_ID);
+    if (personalCredentialsOwner(profileId) === null) return this.requireInferenceProfile(profileId);
+    const defined = z.object({ providers: z.object({ models: z.record(z.string(), runtimeSettingValueSchema).optional() }).optional() });
+    const models = Object.fromEntries(this.inferenceState().profiles.flatMap(({ settings }) => Object.entries(defined.parse(applyInferenceSettings({}, settings)).providers?.models ?? {})));
+    return { ...this.requireInferenceProfile(this.profiles.defaultProfileId()), settings: { providers: { models } } };
   }
 
   private inferenceChanged(): void {
@@ -1336,64 +1373,88 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
   }
 
+  // `inference.create`, `update`, `delete` and `assign` take and answer the form of the releases before the four providers.
   async createInferenceProfile(input: z.infer<typeof inferenceCreateInputSchema>): Promise<InferenceState> {
-    const parsed = inferenceCreateInputSchema.parse(input);
+    const { name, sourceProfileId } = inferenceCreateInputSchema.parse(input);
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const source = this.requireInferenceProfile(parsed.sourceProfileId ?? DEFAULT_INFERENCE_PROFILE_ID);
-      const now = new Date().toISOString();
-      const profile: InferenceProfile = { ...source, id: crypto.randomUUID(), name: parsed.name, revision: 0, createdAt: now, updatedAt: now };
-      this.ctx.storage.sql.exec('INSERT INTO inference_profiles(profile_id, profile_json, credential_generation) VALUES (?, ?, 0)', profile.id, JSON.stringify(profile));
-      this.inferenceChanged();
-      return this.inferenceState();
-    });
+    this.profiles.copy(name, sourceProfileId);
+    return this.inferenceState();
   }
-
   async updateInferenceProfile(input: z.infer<typeof inferenceUpdateInputSchema>): Promise<InferenceWriteResult> {
     const validated = inferenceUpdateInputSchema.safeParse(input);
     if (!validated.success) throw new Error('Inference settings are invalid; keep credentials in the profile provider vault');
-    const parsed = validated.data;
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const profile = this.requireInferenceProfile(parsed.profileId);
-      if (profile.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-profile', expected: parsed.expectedRevision, actual: profile.revision };
-      const next: InferenceProfile = { ...profile, name: parsed.name, settings: parsed.settings, revision: profile.revision + 1, updatedAt: new Date().toISOString() };
-      this.ctx.storage.sql.exec('UPDATE inference_profiles SET profile_json = ? WHERE profile_id = ?', JSON.stringify(next), profile.id);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    const written = this.profiles.saveFormer(validated.data);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
   }
-
   async deleteInferenceProfile(input: z.infer<typeof inferenceDeleteInputSchema>): Promise<InferenceWriteResult> {
-    const parsed = inferenceDeleteInputSchema.parse(input);
+    const { profileId, expectedRevision } = inferenceDeleteInputSchema.parse(input);
     await this.ensureInference();
-    return this.ctx.storage.transactionSync(() => {
-      const profile = this.requireInferenceProfile(parsed.profileId);
-      if (profile.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-profile', expected: parsed.expectedRevision, actual: profile.revision };
-      if (profile.id === DEFAULT_INFERENCE_PROFILE_ID) throw new Error('Default inference profile cannot be deleted');
-      // Projects that used this profile move to Default rather than refusing the delete.
-      this.ctx.storage.sql.exec('UPDATE inference_assignments SET profile_id = ?, revision = revision + 1 WHERE profile_id = ?', DEFAULT_INFERENCE_PROFILE_ID, profile.id);
-      this.ctx.storage.sql.exec('UPDATE inference_profiles SET deleted_at = ?, credential_generation = credential_generation + 1 WHERE profile_id = ?', new Date().toISOString(), profile.id);
-      this.ctx.storage.sql.exec("UPDATE inference_credentials SET state = 'disabled' WHERE profile_id = ?", profile.id);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    const written = this.profiles.remove(profileId, expectedRevision);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
+  }
+  async assignInferenceProfile(input: z.infer<typeof inferenceAssignInputSchema>): Promise<InferenceWriteResult> {
+    const written = await this.setProjectProfile(inferenceAssignInputSchema.parse(input));
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.inferenceState() };
   }
 
-  async assignInferenceProfile(input: z.infer<typeof inferenceAssignInputSchema>): Promise<InferenceWriteResult> {
-    const parsed = inferenceAssignInputSchema.parse(input);
+  async teamInference(): Promise<TeamInference> {
     await this.ensureInference();
-    await this.requireInferenceProject(parsed.projectId);
-    return this.ctx.storage.transactionSync(() => {
-      this.requireInferenceProfile(parsed.profileId);
-      if (this.ctx.storage.sql.exec('SELECT project_id FROM inference_deleted_projects WHERE project_id = ?', parsed.projectId).toArray().length) throw new Error('Project has been deleted');
-      const current = this.ctx.storage.sql.exec<{ revision: number }>('SELECT revision FROM inference_assignments WHERE project_id = ?', parsed.projectId).toArray()[0];
-      if (!current) throw new Error('Project inference assignment is unavailable');
-      if (current.revision !== parsed.expectedRevision) return { status: 'conflict', resource: 'inference-assignment', expected: parsed.expectedRevision, actual: current.revision };
-      this.ctx.storage.sql.exec('UPDATE inference_assignments SET profile_id = ?, revision = revision + 1 WHERE project_id = ?', parsed.profileId, parsed.projectId);
-      this.inferenceChanged();
-      return { status: 'ok', value: this.inferenceState() };
-    });
+    return this.profiles.team();
+  }
+  async createProfile(input: unknown): Promise<{ profileId: string; team: TeamInference }> {
+    await this.ensureInference();
+    const profileId = this.profiles.create(input);
+    return { profileId, team: this.profiles.team() };
+  }
+  async saveProfile(input: unknown): Promise<ProfileWrite<TeamInference>> {
+    await this.ensureInference();
+    const written = this.profiles.save(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.profiles.team() };
+  }
+  async setDefaultProfile(input: unknown): Promise<TeamInference> {
+    await this.ensureInference();
+    this.profiles.setDefault(input);
+    this.syncSlackAssistantModel();
+    return this.profiles.team();
+  }
+  async setProjectProfile(input: { projectId: string; profileId: string | null; expectedRevision: number }): Promise<ProfileWrite<TeamInference>> {
+    await this.ensureInference();
+    await this.requireInferenceProject(input.projectId);
+    const written = this.profiles.setProject(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: this.profiles.team() };
+  }
+  /** Renames or deletes a profile's role; `projects` use the profile, so their automations may name it. */
+  async changeProfileRole(input: unknown): Promise<ProfileWrite<{ team: TeamInference; projects: string[] }>> {
+    await this.ensureInference();
+    const written = this.profiles.changeRole(input);
+    return written.status === 'conflict' ? written : { status: 'ok', value: { team: this.profiles.team(), projects: written.value } };
+  }
+  personModels(principalId: string): PersonModel[] { return this.profiles.personModels(principalId); }
+  setPersonModel(principalId: string, input: unknown): PersonModel[] { return this.profiles.setPersonModel(principalId, input); }
+
+  /** What the GitSpace assistant answers with: a profile (null: the default) and a model in it (null: its Main). */
+  async setAssistantInference(input: unknown): Promise<TeamInference> {
+    await this.ensureInference();
+    const { profileId, model } = assistantInferenceInputSchema.parse(input);
+    this.profiles.setAssistant(profileId, model);
+    this.syncSlackAssistantModel();
+    return this.profiles.team();
+  }
+  /** The assistant's model as the Slack app's row keeps it for a former release: by the company's name, and only while
+   * the assistant answers from the first profile, the one it uses there. */
+  private formerAssistantModel(): string | null {
+    const { profileId, model } = this.profiles.team().assistant;
+    return model === null || (profileId ?? this.profiles.defaultProfileId()) !== DEFAULT_INFERENCE_PROFILE_ID ? null : model.replace(/^[^/]+/u, companyProvider);
+  }
+  private syncSlackAssistantModel(): void {
+    if (this.slack.state().app) this.slack.setAssistantModel({ model: this.formerAssistantModel() });
+  }
+  /** Takes the assistant's model a former release, or a tab of one, chose on the Slack page. */
+  private takeSlackAssistantModel(): void {
+    if (!this.slack.state().app) return;
+    const model = this.slack.assistantModel();
+    if (model !== this.formerAssistantModel()) this.profiles.setAssistant(this.profiles.team().assistant.profileId, model === null ? null : this.profiles.namedModel(model));
   }
 
   private async requireInferenceProject(projectId: string): Promise<void> {
@@ -1629,38 +1690,39 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
-   * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked as
-   * a removal, so the team machines they paired and the browsers of people who joined on their invitations keep working
-   * (`issuerVouching`). The row stays, so history keeps their name. A bot's sign-ins act as the bot, so they stay. */
-  async removePrincipal(input: { principalId: string; actor: TeamActor; handBotsTo?: Readonly<Record<string, string>> }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
-    const changed = this.changePrincipal(input.principalId, 'removed', input.actor, input.handBotsTo ?? {});
+   * pending browser invitations cancelled in the same transaction, with a record of the leaving; then each device grant
+   * acting as them is revoked as a removal, so the team machines they paired and the browsers of people who joined on
+   * their invitations keep working (`issuerVouching`). The row stays, so history keeps their name. A bot's sign-ins act as
+   * the bot, so they stay. The caller does the other steps (`leaveTeam`); should it stop, the alarm does. */
+  async removePrincipal(input: { principalId: string; actor: TeamActor; handBotsTo?: Readonly<Record<string, string>>; stopAgents?: boolean }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
+    const { principalId } = input;
+    const changed = this.changePrincipal(principalId, 'removed', input.actor, input.handBotsTo ?? {}, input.stopAgents);
     if (changed.status === 'error') return changed;
-    const verifier = this.verifier();
-    const devices = this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === input.principalId);
-    for (const record of devices) {
-      const revoked = await this.revokeDeviceGrant(record.binding.deviceId, undefined, true);
-      if (revoked.status === 'error') return revoked;
-    }
-    return { status: 'ok', value: { principalId: input.principalId, revokedDevices: devices.length, revokedPasskeys: changed.value.revokedPasskeys } };
+    const signedOut = await this.signOutLeaver(principalId);
+    const leaving = this.leavings.find({ principalId, projectId: null });
+    if (leaving) this.leavings.record(leaving, 'signed-out', signedOut.items, signedOut.failed === 0);
+    return { status: 'ok', value: { principalId, revokedDevices: signedOut.items.length, revokedPasskeys: changed.value.revokedPasskeys } };
   }
 
   /**
    * One account-role change or removal, decided and written in one transaction, so two changes cannot each leave the
    * other Owner last: the actor's role (read here) must allow it (`whyChangeAccountRole`), the last active Owner stays,
    * a promotion or any Owner's change spends the actor's step-up, and the change is audited. Setting the role a person
-   * already holds changes nothing.
+   * already holds changes nothing. A removal also records the leaving (`leavings`), with the steps `leaving.ts` does next.
+   * `stopAgents` false leaves the turns in workspaces only they were driving running.
    */
-  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor, handBotsTo: Readonly<Record<string, string>>): CredentialVaultResult<{ revokedPasskeys: number }> {
+  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor, handBotsTo: Readonly<Record<string, string>>, stopAgents = true): CredentialVaultResult<{ revokedPasskeys: number }> {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const { sql } = this.ctx.storage;
     let blocked = 0;
+    let begun = false;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
       const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
       if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
+      const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
       const actorRole = this.activeRole(actor.principalId);
       if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not on this team');
-      const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
       const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
       if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
       const botRole = row.kind === 'bot' && next !== 'removed' ? botAccountRoleRefusal(next) : null;
@@ -1687,23 +1749,82 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           confirmedWith = stepUpConfirmation(stepped.value);
         }
       }
-      let revokedPasskeys = 0;
+      let passkeys: PasskeyView[] = [];
+      let logins: string[] = [];
       if (next === 'removed') {
         sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
-        revokedPasskeys = sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId).rowsWritten;
-        sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ?', principalId);
+        passkeys = this.passkeys.activeFor(config.user_id, principalId);
+        sql.exec('UPDATE passkeys SET revoked_at = ?, ended_by_principal = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), actor.principalId, config.user_id, principalId);
+        logins = [...new Set(sql.exec<{ login: string }>('DELETE FROM github_person_tokens WHERE principal_id = ? RETURNING login', principalId).toArray().map((token) => token.login))];
+        this.profiles.forgetPerson(principalId);
         sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
       } else {
-        sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
+        sql.exec('UPDATE principals SET account_role = ?, role_since = ? WHERE principal_id = ?', next, Date.now(), principalId);
       }
+      if (current === 'owner') this.cancelSignInLinks('created_by', principalId);
       this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
       if (reason && bots) blocked = this.lapseSponsor(principalId, reason, bots.value, actor.principalId);
-      return { status: 'ok', value: { revokedPasskeys } };
+      // Someone invited who never came leaves nothing.
+      if (next === 'removed' && (row.status === null || row.status === 'active')) {
+        this.leavings.begin({
+          principalId, projectId: null, actor: actor.principalId,
+          unfinished: LEFT_STEPS.filter((step) => step !== 'bots' && step !== 'github' && (step !== 'agents' || stopAgents)),
+          ended: {
+            'signed-out': passkeys.map((passkey) => ({ key: passkey.credentialId, name: passkey.label, projectId: null })),
+            bots: (bots?.value ?? []).map((bot) => ({ key: bot.principalId, name: bot.name, projectId: null })),
+            github: logins.map((login) => ({ key: login, name: login, projectId: null })),
+          },
+        }, Date.now());
+        begun = true;
+      }
+      return { status: 'ok', value: { revokedPasskeys: passkeys.length } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
     if (blocked > 0) this.ctx.waitUntil(this.scheduleAlarm(Date.now() + BLOCKED_WARNING_MS));
+    if (begun) this.ctx.waitUntil(this.scheduleAlarm(Date.now() + LEAVING_LEASE_MS));
     return result;
   }
+
+  /** Signs somebody who left out everywhere: each device grant acting as them is revoked as a removal. Answers the
+   * devices signed out, and how many still stand; calling it again tries those. */
+  async signOutLeaver(principalId: string): Promise<{ items: LeftItem[]; failed: number }> {
+    const verifier = this.verifier();
+    const live = () => this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === principalId);
+    const devices = live();
+    for (const record of devices) {
+      try { await this.revokeDeviceGrant(record.binding.deviceId, undefined, true); }
+      catch (error) { console.error(JSON.stringify({ event: 'leaver_sign_out_failed', principalId, deviceId: record.binding.deviceId, message: error instanceof Error ? error.message : String(error) })); }
+    }
+    const standing = new Set(live().map((record) => record.binding.deviceId));
+    return {
+      items: devices.filter((record) => !standing.has(record.binding.deviceId)).map((record) => ({ key: record.binding.deviceId, name: record.binding.label, projectId: null })),
+      failed: standing.size,
+    };
+  }
+
+  /** Somebody (`actor`) takes `principalId` out of a project: what is to end there (`leaving.ts`). */
+  beginProjectLeaving(input: { principalId: string; projectId: string; actor: string }): Leaving | null {
+    this.ctx.storage.transactionSync(() => this.leavings.begin({ ...input, unfinished: ['handles', 'automations', 'agents', 'shares'], ended: {} }, Date.now()));
+    this.ctx.waitUntil(this.scheduleAlarm(Date.now() + LEAVING_LEASE_MS));
+    return this.leavings.find(input);
+  }
+  leavingOf(key: LeavingKey): Leaving | null { return this.leavings.find(key); }
+  /** Everyone whose leaving of the team is recorded, and the unfinished leavings no worker is at, which are the caller's
+   * to finish now (`finishLeavings`). */
+  claimLeavings(): { recorded: string[]; unfinished: Leaving[] } {
+    return { recorded: this.leavings.team().map((leaving) => leaving.principalId), unfinished: this.leavings.claim(Date.now(), 'any') };
+  }
+  recordLeft(input: { leaving: LeavingKey & { leftAt: number }; what: LeftStep; items: LeftItem[]; done: boolean }): void {
+    this.leavings.record(input.leaving, input.what, input.items, input.done);
+  }
+  async settleLeaving(leaving: LeavingKey & { leftAt: number }): Promise<void> {
+    this.leavings.settle(leaving, Date.now());
+    await this.scheduleAlarm(this.leavings.nextAt());
+    this.needsYouChanged();
+  }
+  dropLeaving(leaving: LeavingKey & { leftAt: number }): void { this.leavings.drop(leaving); }
+  /** Everyone who left the team, the latest first, with what ended. */
+  teamLeavings(): TeamLeaving[] { return this.leavings.team(); }
 
   /** The active bots `sponsorId` sponsors, each with the Owner or Admin `handBotsTo` names for it, or `block`; refused
    * when a named heir can't sponsor (`sponsorRefusal`) or is `sponsorId`. Read before anything is written. */
@@ -1896,8 +2017,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** What `principalId` connected that the vault holds: their active device grants other than MCP clients, their
-   * active passkeys, and their MCP connections whose client grant is active. `askingDeviceId` is marked current. */
-  personConnections(principalId: string, askingDeviceId: string): Omit<PersonConnections, 'pluginSignIns'> {
+   * active passkeys, and their MCP connections whose client grant is active. `askingDeviceId` is marked current.
+   * `signInLink`: with why a sign-in link for them has to wait (`signInLinkWait`). */
+  personConnections(principalId: string, askingDeviceId: string, signInLink = false): Omit<PersonConnections, 'pluginSignIns'> {
     const config = this.config();
     if (!config) throw new Error('Vault is not configured');
     const { sql } = this.ctx.storage;
@@ -1917,6 +2039,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const record = this.deviceGrant(row.device_id);
         return record ? [{ connectionId: row.id, label: row.label, capabilities: [...record.invite.invite.capabilities], projectIds: sliceProjectIds(record.invite.invite.scope)?.slice() ?? null, createdAt: row.created_at, expiresAt: iso(deviceGrantExpiresAt(record)), oauth: row.oauth_json !== null }] : [];
       }),
+      ...(signInLink ? { signInLinkWait: this.signInLinkWait(principalId) } : {}),
     };
   }
 
@@ -1953,7 +2076,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }
       const revokedAt = Date.now();
       if (input.kind === 'passkey') {
-        const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id);
+        const label = this.passkeys.revokeFor(config.user_id, input.principalId, input.id, input.actor.principalId);
         if (label === null) return notFound;
         this.recordCredentialRevocation({ ...input, actor: input.actor.principalId, label, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
         return { status: 'ok', value: { revokedAt, deviceId: null } };
@@ -1991,6 +2114,74 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const targetRole = this.activeRole(principalId);
     if (!targetRole) return 'No such person is on this team';
     return whyRevokeCredential({ actor: actorRole, target: targetRole, own: actor === principalId });
+  }
+
+  /**
+   * Cuts off what a lost device of `principalId`'s held, as `actor`, decided and written in one transaction: the actor's
+   * role must allow it (`whyRevokeCredential`), the browser asking is never cut off, every browser, passkey and MCP
+   * client of `cut` must be the person's, and one `team.device.lost` step-up names all of it. Each is revoked, audited
+   * and noticed as `revokePrincipalCredential` does one, beside a `device.lost` row counting everything in `cut`; the
+   * caller has checked its machines and Chromes, and ends those next.
+   */
+  async cutOffCredentials(input: { principalId: string; cut: CutOff; actor: TeamActor }): Promise<CredentialVaultResult<{ passkeysLeft: number }>> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const { principalId, cut, actor } = input;
+    const { sql } = this.ctx.storage;
+    const verifier = this.verifier(), paired = this.pairedMachines();
+    const decided = this.ctx.storage.transactionSync((): CredentialVaultResult<string[]> => {
+      const refusal = this.credentialRevokeRefusal(actor.principalId, principalId);
+      if (refusal) return publicError('ACCOUNT_ROLE_FORBIDDEN', refusal);
+      const count = CUT_OFF_KINDS.reduce((sum, kind) => sum + new Set(cut[kind]).size, 0);
+      if (count === 0) return publicError('NOTHING_TO_CUT_OFF', 'Name what the device held');
+      const theirs = (deviceId: string) => this.deviceGrant(deviceId)?.revokedAt === null && verifier.authorPrincipal(deviceId) === principalId;
+      const missing = (what: string) => publicError('CREDENTIAL_NOT_FOUND', `No such ${what} is connected for this person: nothing was cut off`);
+      const clients: { id: string; label: string; deviceId: string }[] = [];
+      for (const id of new Set(cut.mcpClients)) {
+        const row = sql.exec<{ label: string; device_id: string }>('SELECT label, device_id FROM mcp_connections WHERE id = ?', id).toArray()[0];
+        if (!row || !theirs(row.device_id)) return missing('MCP client');
+        clients.push({ id, label: row.label, deviceId: row.device_id });
+      }
+      const devices: { id: string; label: string }[] = [];
+      for (const id of new Set(cut.devices)) {
+        const record = this.deviceGrant(id);
+        if (!record || !theirs(id) || sql.exec('SELECT 1 FROM mcp_connections WHERE device_id = ?', id).toArray().length) return missing('device');
+        devices.push({ id, label: record.binding.label });
+      }
+      if (devices.some((device) => device.id === actor.deviceId) || clients.some((client) => client.deviceId === actor.deviceId)) return publicError('CURRENT_DEVICE', 'This is the browser you’re using: it is never cut off. Sign out of it here instead');
+      const held = new Map(this.passkeys.activeFor(config.user_id, principalId).map((passkey) => [passkey.credentialId, passkey.label]));
+      if (cut.passkeys.some((id) => !held.has(id))) return missing('passkey');
+      let confirmedWith = actor.confirmedWith ?? null;
+      if (confirmedWith === null) {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: actor.deviceId, action: { purpose: 'team.device.lost', targets: [principalId, cutOffDigest(cut)] }, proof: actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
+      const by = { actor: actor.principalId, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null };
+      this.audit({ ...by, action: 'device.lost', subject: principalId, detail: { count: String(count) } });
+      for (const id of new Set(cut.passkeys)) {
+        const label = this.passkeys.revokeFor(config.user_id, principalId, id, actor.principalId);
+        if (label !== null) this.recordCredentialRevocation({ ...by, principalId, kind: 'passkey', id, label });
+      }
+      for (const client of clients) {
+        this.recordDeviceRevocation(client.deviceId);
+        sql.exec('DELETE FROM mcp_connections WHERE id = ?', client.id);
+        sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', client.id);
+        this.recordCredentialRevocation({ ...by, principalId, kind: 'mcp-client', id: client.id, label: client.label });
+      }
+      if (clients.length > 0) this.advanceMcpAccessRevision();
+      for (const device of devices) {
+        this.recordDeviceRevocation(device.id);
+        this.recordCredentialRevocation({ ...by, principalId, kind: 'device', id: device.id, label: device.label });
+      }
+      return { status: 'ok', value: [...devices.map((device) => device.id), ...clients.map((client) => client.deviceId)] };
+    });
+    if (decided.status === 'error') return decided;
+    // They are refused from here on; the relay also checks its open sessions against the registry (`deviceCredentialsChanged`).
+    await this.endRevokedDevices(decided.value, paired, actor.principalId).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'cut_off_sessions_failed', principalId, message: error instanceof Error ? error.message : String(error) }));
+    });
+    return { status: 'ok', value: { passkeysLeft: this.passkeys.activeFor(config.user_id, principalId).length } };
   }
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
@@ -2046,14 +2237,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     this.needsYouChanged();
   }
 
+  /** Tells every Owner, and `principalId` themself for when they are in, that `actor` made a sign-in link for them, or that
+   * it signed `browser` in. Runs in the caller's transaction. */
+  private leaveSignInLinkNotices(actor: string, principalId: string, browser: string | null): void {
+    const [person] = this.personRows(principalId);
+    const detail = JSON.stringify(signInLinkNoticeDetailSchema.parse({ person: { principalId, name: person?.displayName ?? person?.email ?? principalId }, browser }));
+    for (const reader of new Set([...this.activeOwners(), principalId])) {
+      this.ctx.storage.sql.exec('INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, ?, ?, ?)', reader, Date.now(), browser === null ? 'sign-in-link.made' : 'sign-in-link.used', actor, detail);
+    }
+    this.needsYouChanged();
+  }
+
   /** `principalId`'s notices, newest first, or only those not cleared; the actor is named by display name, else email,
-   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. */
-  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all'): PrincipalNotice[] {
+   * else id, and GitSpace's own changes (`SYSTEM_ACTOR`) as GitSpace. Those about sign-in links only with `signInLinks`:
+   * a page of an earlier release can't read a list with a kind it doesn't know. */
+  principalNotices(principalId: string, only: 'all' | 'uncleared' = 'all', signInLinks = false): PrincipalNotice[] {
     return this.ctx.storage.sql.exec<{ id: number; at: number; kind: string; detail_json: string; actor: string }>(`
       SELECT n.id, n.at, n.kind, n.detail_json, CASE WHEN n.actor_principal = ? THEN 'GitSpace' ELSE COALESCE(p.display_name, p.email, n.actor_principal) END AS actor
       FROM principal_notices n LEFT JOIN principals p ON p.principal_id = n.actor_principal
-      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) ORDER BY n.id DESC LIMIT 100
-    `, SYSTEM_ACTOR, principalId, only).toArray().map((row): PrincipalNotice => {
+      WHERE n.principal_id = ? AND (? = 'all' OR n.cleared_at IS NULL) AND (? = 1 OR n.kind NOT IN ('sign-in-link.made', 'sign-in-link.used')) ORDER BY n.id DESC LIMIT 100
+    `, SYSTEM_ACTOR, principalId, only, signInLinks ? 1 : 0).toArray().map((row): PrincipalNotice => {
       const base = { id: row.id, at: new Date(row.at).toISOString(), actor: row.actor };
       const detail: unknown = JSON.parse(row.detail_json);
       if (row.kind === 'credential.revoked') {
@@ -2065,6 +2268,11 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       if (row.kind === 'machine-profile.declined') return { ...base, kind: 'machine-profile.declined', ...profileDeclinedNoticeDetailSchema.parse(detail) };
       if (row.kind === 'chromes.unpaired') return { ...base, kind: 'chromes.unpaired', ...chromesUnpairedNoticeDetailSchema.parse(detail) };
       if (row.kind === 'chrome.unpaired') return { ...base, kind: 'chrome.unpaired', ...chromeUnpairedNoticeDetailSchema.parse(detail) };
+      if (row.kind === 'sign-in-link.made' || row.kind === 'sign-in-link.used') {
+        const { person, browser } = signInLinkNoticeDetailSchema.parse(detail);
+        const link = { ...base, person, yours: person.principalId === principalId };
+        return browser === null ? { ...link, kind: 'sign-in-link.made' } : { ...link, kind: 'sign-in-link.used', browser };
+      }
       return { ...base, ...handleNoticeDetailSchema.parse({ ...z.object({}).loose().parse(detail), kind: row.kind }) };
     });
   }
@@ -2360,7 +2568,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.audit({ actor: input.actor.principalId, action: 'invite.resend', subject: row.value.principal_id, detail: { from: input.inviteId, to: next }, confirmedWith, via: input.actor.via ?? null, viaDevice: input.actor.viaDevice ?? null });
       return { status: 'ok', value: null };
     });
-    return result.status === 'error' ? result : this.teamInvite(next);
+    if (result.status === 'error') return result;
+    this.needsYouChanged();
+    return this.teamInvite(next);
   }
 
   /** Revokes a pending or expired invitation (`closeTeamInvites`). */
@@ -2374,6 +2584,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     });
     if (result.status === 'error') return result;
     this.deviceCredentialsChanged();
+    this.needsYouChanged();
     return this.teamInvite(input.inviteId);
   }
 
@@ -2394,6 +2605,83 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE invite_id = ? AND status IN ('pending', 'expired')", row.invite_id);
       this.ctx.storage.sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ? AND status = 'invited'", row.principal_id);
     }
+  }
+
+  /** The active Owners. */
+  private activeOwners(): string[] {
+    return this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE kind = 'person' AND COALESCE(account_role, 'owner') = 'owner' AND COALESCE(status, 'active') = 'active' ORDER BY created_at, principal_id").toArray().map((row) => row.principal_id);
+  }
+
+  /**
+   * Why a sign-in link for `principalId` has to wait: somebody else ended their last passkey less than
+   * `SIGN_IN_LINK_WAIT_MS` ago. Until then no one person both ends somebody's last passkey and makes the link that signs
+   * in as them: the link takes one of `owners`, confirming with their own passkey, or the recovery key. `owners` leaves
+   * out whoever ended the passkey, and is empty unless both sides have had their team role for that long, since somebody
+   * given it now is no second person yet. Null when nothing waits: they have a passkey, never had one, or ended it themself.
+   */
+  private signInLinkWait(principalId: string): SignInLinkWait | null {
+    const config = this.config();
+    const ended = config ? this.passkeys.lastEnded(config.user_id, principalId) : null;
+    const now = Date.now();
+    if (ended === null || ended.by === principalId || ended.at + SIGN_IN_LINK_WAIT_MS <= now) return null;
+    const name = (id: string): string => this.ctx.storage.sql.exec<{ name: string }>('SELECT COALESCE(display_name, email, principal_id) AS name FROM principals WHERE principal_id = ?', id).toArray()[0]?.name ?? id;
+    const settled = (id: string): boolean => this.ctx.storage.sql.exec('SELECT 1 FROM principals WHERE principal_id = ? AND COALESCE(role_since, 0) <= ?', id, now - SIGN_IN_LINK_WAIT_MS).toArray().length > 0;
+    const owners = ended.by !== null && settled(ended.by) ? this.activeOwners().filter((id) => id !== ended.by && id !== principalId && settled(id)) : [];
+    return {
+      until: new Date(ended.at + SIGN_IN_LINK_WAIT_MS).toISOString(),
+      endedBy: ended.by === null ? null : { principalId: ended.by, name: ended.by === SYSTEM_ACTOR ? 'GitSpace' : name(ended.by) },
+      owners: owners.map((id) => ({ principalId: id, name: name(id) })),
+    };
+  }
+
+  /**
+   * Registers a sign-in link: `invite`, a link the actor's browser signed, signs `principalId` in on one browser, once,
+   * within a day, so a person with no passkey left can add one. Only an Owner makes one, for an active person who has no
+   * passkey and is not themself, and it spends the `team.sign-in-link.create` step-up naming both. While it has to wait
+   * (`signInLinkWait`), only another Owner's passkey or the recovery key makes one. Every Owner and the person are told. A
+   * link made for them before ends, and so does this one when they add a passkey or leave (`cancelSignInLinks`).
+   */
+  createSignInLink(input: { principalId: string; invite: SignedDeviceInvite; actor: TeamActor }): CredentialVaultResult<{ expiresAt: string }> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const { principalId, actor } = input, { invite } = input.invite;
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync((): CredentialVaultResult<{ expiresAt: string }> => {
+      if (this.activeRole(actor.principalId) !== 'owner') return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Only an Owner makes a sign-in link');
+      const [person] = this.personRows(principalId);
+      if (!person || person.status !== 'active') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
+      const name = person.displayName ?? person.email ?? principalId;
+      if (person.kind === 'bot') return publicError('SIGN_IN_LINK_REFUSED', `${name} is a bot: it signs in with its own client, not with a link`);
+      if (principalId === actor.principalId) return publicError('SIGN_IN_LINK_REFUSED', 'You’re signed in: add a passkey for yourself instead');
+      if (person.passkeys > 0) return publicError('SIGN_IN_LINK_REFUSED', `${name} has a passkey: they sign in with it`);
+      if (!invite.canDelegate || !invite.capabilities.includes('devices.manage')) return publicError('INVALID_DEVICE_INVITE', 'A sign-in link must let its browser add a passkey: sign it delegating, with devices.manage');
+      const invalid = this.delegatedInviteRefusal(input.invite, actor.deviceId, { ttlMs: SIGN_IN_LINK_TTL_MS, lifetime: 'one day' }, Date.now());
+      if (invalid) return invalid;
+      let confirmedWith = actor.confirmedWith ?? null;
+      if (confirmedWith === null) {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: actor.deviceId, action: { purpose: 'team.sign-in-link.create', targets: [principalId, invite.inviteId] }, proof: actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
+      const wait = this.signInLinkWait(principalId);
+      if (wait !== null && confirmedWith !== 'root' && !wait.owners.some((owner) => owner.principalId === actor.principalId)) {
+        const ended = wait.endedBy === null ? `${name}’s last passkey was ended` : wait.endedBy.principalId === actor.principalId ? `You ended ${name}’s last passkey` : `${wait.endedBy.name} ended ${name}’s last passkey`;
+        const others = wait.owners.map((owner) => owner.name).join(' or ');
+        return publicError('SIGN_IN_LINK_WAITS', `${ended}: you can make them a sign-in link from ${wait.until.slice(0, 16).replace('T', ' ')} UTC. Until then ${others ? `${others}, another Owner, can make it, or you ` : 'you '}confirm it with the recovery key`);
+      }
+      this.cancelSignInLinks('principal_id', principalId);
+      sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
+        invite.inviteId, actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt, principalId);
+      sql.exec('INSERT INTO sign_in_links(invite_id, principal_id, created_by, created_at) VALUES (?, ?, ?, ?)', invite.inviteId, principalId, actor.principalId, Date.now());
+      this.audit({ actor: actor.principalId, action: 'sign-in-link.create', subject: principalId, detail: { inviteId: invite.inviteId }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
+      this.leaveSignInLinkNotices(actor.principalId, principalId, null);
+      return { status: 'ok', value: { expiresAt: new Date(invite.expiresAt).toISOString() } };
+    });
+  }
+
+  /** Ends the unused sign-in links for a person (`principal_id`), or those an Owner made (`created_by`). */
+  private cancelSignInLinks(whose: 'principal_id' | 'created_by', principalId: string): void {
+    this.ctx.storage.sql.exec(`UPDATE browser_invitations SET status = 'cancelled' WHERE status = 'pending' AND invite_id IN (SELECT invite_id FROM sign_in_links WHERE ${whose} = ?)`, principalId);
   }
 
   /** Every team invitation, newest first. */
@@ -2576,7 +2864,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     devicePrincipal: (deviceId) => this.verifier().authorPrincipal(deviceId),
     admitDevice: (input) => this.admitDevice(input),
     audit: (change) => this.audit(change),
+    passkeyAdded: (principalId) => this.cancelSignInLinks('principal_id', principalId),
   });
+  /** People leaving the team or a project (`leaving-records.ts`), whose steps `leaving.ts` does. */
+  private readonly leavings = new LeavingRecords({ storage: this.ctx.storage, audit: (change) => this.audit(change) });
 
   /** `POST /v1/passkeys/<operation>`: list, challenge, register and revoke, from a signed-in account-wide browser. */
   passkeyRequest(input: { operation: PasskeyOperation; header: string | null; stepUp: string | null; target: string; body: Uint8Array; accountName: string }) {
@@ -3166,7 +3457,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     const issuerChain: DeviceGrantRecord[] = [];
     let issuerId: string | null = row.creator_device_id;
-    while (issuerId && issuerChain.length < 4) {
+    while (issuerId && issuerChain.length < MAX_DELEGATION_DEPTH) {
       const issuer = this.deviceGrant(issuerId);
       if (!issuer || issuerChain.some((record) => record.binding.deviceId === issuerId)) return publicError('PAIRING_FORBIDDEN', 'Browser issuer chain is unavailable');
       issuerChain.push(issuer);
@@ -3300,8 +3591,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         const principalId = (invitation ? invitation.principal_id : input.principalId) ?? config.user_id;
         if (principalId !== config.user_id) this.ctx.storage.sql.exec('INSERT INTO device_principal(device_id, principal_id) VALUES (?, ?)', input.binding.deviceId, principalId);
         // Only a team invitation admits an invited principal: redeeming it makes them a person of the account.
-        this.ctx.storage.sql.exec("UPDATE principals SET status = 'active' WHERE principal_id = ? AND status = 'invited'", principalId);
-        if (invitation) this.audit({ actor: principalId, action: 'device.join', subject: principalId, detail: { inviteId: invite.inviteId, deviceId: input.binding.deviceId, label: input.binding.label } });
+        this.ctx.storage.sql.exec("UPDATE principals SET status = 'active', role_since = ? WHERE principal_id = ? AND status = 'invited'", now, principalId);
+        if (invitation) {
+          // A browser that joins by a sign-in link is the act of the Owner who made it.
+          const maker = this.ctx.storage.sql.exec<{ created_by: string }>('SELECT created_by FROM sign_in_links WHERE invite_id = ?', invite.inviteId).toArray()[0]?.created_by ?? null;
+          this.audit({ actor: maker ?? principalId, action: 'device.join', subject: principalId, detail: { inviteId: invite.inviteId, deviceId: input.binding.deviceId, label: input.binding.label, ...(maker === null ? {} : { signInLink: invite.inviteId }) } });
+          if (maker !== null) this.leaveSignInLinkNotices(maker, principalId, input.binding.label);
+        }
       });
     } catch {
       return publicError('DEVICE_INVITE_USED', 'Device invite was already redeemed');
@@ -3327,8 +3623,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   async revokeDeviceGrant(deviceId: string, actor?: string, removal = false): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
     // Machines paired through this browser lose their credential with it, unless a removal revokes it
     // (`issuerVouching`): detach them like any revoked machine.
-    const paired = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
-      .map((row) => row.machine_id).filter((machineId) => this.verifier().machine(machineId, Date.now()) !== null);
+    const paired = this.pairedMachines();
     const result = this.ctx.storage.transactionSync(() => {
       const before = this.deviceGrant(deviceId);
       const holder = this.verifier().authorPrincipal(deviceId);
@@ -3339,7 +3634,20 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return revoked;
     });
     if (result.status === 'error') return result;
-    await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
+    await this.endRevokedDevices([deviceId], paired, actor ?? SYSTEM_ACTOR);
+    return result;
+  }
+  /** The machines paired through a browser whose credential is valid now. */
+  private pairedMachines(): string[] {
+    const verifier = this.verifier(), now = Date.now();
+    return this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
+      .map((row) => row.machine_id).filter((machineId) => verifier.machine(machineId, now) !== null);
+  }
+  /** After `by` revoked `deviceIds`: their live service sessions end, and of `paired`, the machines whose credential was
+   * valid before, those that lost it with them are detached. */
+  private async endRevokedDevices(deviceIds: readonly string[], paired: readonly string[], by: string): Promise<void> {
+    const relay = this.env.RELAY.getByName(this.env.RELAY_NAME);
+    const ended = await Promise.allSettled(deviceIds.map((deviceId) => relay.serviceRevokeDevice(deviceId)));
     for (const machineId of paired) {
       if (this.verifier().machine(machineId, Date.now())) continue;
       // The revocation stands either way: the catalog's sweep of every workspace releases what this left.
@@ -3349,8 +3657,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     }
     // The legacy API clients' Needs-you row goes with the last of them.
-    if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by: actor ?? SYSTEM_ACTOR, resolution: 'none left' });
-    return result;
+    if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by, resolution: 'none left' });
+    for (const outcome of ended) if (outcome.status === 'rejected') throw outcome.reason;
   }
   private recordDeviceRevocation(deviceId: string, removal = false): CredentialVaultResult<{ deviceId: string; revokedAt: number }> {
     const revokedAt = Date.now();
@@ -3560,8 +3868,12 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   setSlackChannel(principalId: string, input: unknown) { return this.slack.setChannel(principalId, input); }
   removeSlackChannel(channelId: string) { return this.slack.removeChannel(channelId); }
   setSlackAssistantView(principalId: string, input: unknown) { return this.slack.setAssistantView(principalId, input); }
-  slackAssistantModel() { return this.slack.assistantModel(); }
-  setSlackAssistantModel(input: unknown) { return this.slack.setAssistantModel(input); }
+  setSlackAssistantModel(input: unknown) {
+    this.slack.setAssistantModel(input);
+    this.takeSlackAssistantModel();
+    this.syncSlackAssistantModel();
+    return this.slack.state();
+  }
   /** Posts to the Slack channels subscribed to the post's project and kind; how many took it. */
   slackPost(post: SlackPost) { return this.slack.post(post); }
   slackUpdateChannels(projectId: string) { return this.slack.updateChannels(projectId); }
@@ -3865,14 +4177,26 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
   }
 
+  /** What says for whom inference doesn't run, in one call and without the models the providers have: the team's
+   * profiles with the accounts in each, `principalId`'s own accounts and the models they chose. `names`: each company's
+   * provider as `providers.*` names it. */
+  async inferenceAccounts(principalId: string): Promise<InferenceAccounts> {
+    const team = await this.teamInference();
+    const [own, ...views] = await Promise.all([personalCredentialsId(principalId), ...team.profiles.map(({ id }) => id)].map((id) => this.cloudProviders(id)));
+    return {
+      team, accounts: Object.fromEntries(team.profiles.map(({ id }, at) => [id, accountsIn(views[at] ?? [])])), own: accountsIn(own ?? []), choices: this.personModels(principalId),
+      names: Object.fromEntries(views.flat().map(({ credentialProvider, name }) => [credentialProvider, name])),
+    };
+  }
+
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
-  cloudInferenceCatalog(projectId: string, people: readonly string[] = []): CloudInferenceCatalog | null {
+  cloudInferenceCatalog(projectId: string, people: readonly string[] = [], viewer: string | null = null): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
     if (!assignment) return null;
-    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL', assignment.profile_id).toArray()[0];
+    const row = this.ctx.storage.sql.exec<InferenceProfileRow>('SELECT * FROM inference_profiles WHERE profile_id = ? AND deleted_at IS NULL AND hidden_since IS NULL AND four_provider_json IS NOT NULL', assignment.profile_id).toArray()[0];
     if (!row) return null;
-    const profile = JSON.parse(row.profile_json) as InferenceProfile;
+    const profile = inferenceProfileSchema.parse(JSON.parse(row.profile_json));
     // The profile's last built catalog and each account's stored list and health, read only where they were recorded:
     // a passive read creates no table.
     const recorded = new Set(this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cloud_account_health', 'credential_models', 'profile_catalogs', 'principals')").toArray().map(table => table.name));
@@ -3907,27 +4231,31 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     return {
       profile,
+      form: this.profiles.form(profile.id),
+      choices: viewer === null ? {} : this.profiles.choicesIn(viewer, projectId, profile.id),
       assignmentRevision: assignment.revision,
       catalogJson: stored?.rows_json ?? null,
       accounts,
     };
   }
 
-  async resolveCloudInference(projectId: string, profileId?: string) {
+  /** A project's profile (or `profileId`'s): `form` is what it holds, `choices` the models `principalId` chose for its
+   * roles, and `profile` the same as a workspace still running a former release reads it. */
+  async resolveCloudInference(projectId: string, profileId?: string, principalId: string | null = null) {
     await this.ensureInference();
-    const config = this.config();
-    if (!config) throw new Error('Vault is not configured');
+    if (!this.config()) throw new Error('Vault is not configured');
     const assignment = this.ctx.storage.sql.exec<{ profile_id: string; revision: number }>('SELECT profile_id, revision FROM inference_assignments WHERE project_id = ?', projectId).toArray()[0];
-    if (!assignment && !profileId) throw new Error('Project inference assignment is unavailable');
-    const profile = this.requireInferenceProfile(profileId ?? assignment!.profile_id);
-    this.assertProfileAccess(profile.id);
-    return { projectId, assignmentRevision: assignment?.revision ?? null, profile };
+    const id = profileId ?? assignment?.profile_id;
+    if (id === undefined) throw new Error('Project inference assignment is unavailable');
+    const profile = this.requireInferenceProfile(id);
+    this.assertProfileAccess(id);
+    return { projectId, assignmentRevision: assignment?.revision ?? null, profile, form: this.profiles.form(id), choices: principalId === null ? {} : this.profiles.choicesIn(principalId, projectId, id) };
   }
 
-  /** The profile's active accounts, `provider`'s only when named; then the own accounts of `people` (TEAMS-DESIGN §7)
-   * of the kinds the profile lets pay (`providers.personal`: `<provider>:subscription` or `<provider>:api_key`), each
-   * with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who is not an
-   * active member of the team brings none. */
+  /** The profile's active accounts, `provider`'s only when named, each under its company's name; then the own accounts
+   * of `people` (TEAMS-DESIGN §7) of every provider the profile allows (the profile store writes `providers.personal`
+   * so), each with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who
+   * is not an active member of the team brings none. */
   async cloudCredentialAccounts(profileId: string, provider?: string, people: readonly string[] = []): Promise<CredentialAccount[]> {
     await this.ensureInference();
     this.assertProfileAccess(profileId);
@@ -3956,7 +4284,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         if (!member) continue;
         const used = this.ctx.storage.sql.exec<{ spent: number; tokens: number }>(`SELECT COALESCE(SUM(cost_usd), 0) AS spent, COALESCE(SUM(input + output), 0) AS tokens FROM (${CREDENTIAL_SPEND_ROWS}) WHERE day = ? AND owner_principal = ?`, today, owner).one();
         for (const account of await accounts(personalCredentialsId(owner))) {
-          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${account.provider} account` });
+          if (kinds.includes(`${account.provider}:${account.type === 'oauth' ? 'subscription' : 'api_key'}`)) { const provider = connectionProvider(account.provider, account.type); result.push({ ...account, owner, spentToday: used.spent, tokensToday: used.tokens, label: `${member.name}’s ${MODEL_PROVIDER_NAMES[provider] ?? provider} account` }); }
         }
       }
     }
@@ -4052,7 +4380,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * sealed credential is a marker: the gateway is read from the offer each time it resolves. */
   async cloudEnableCredits(profileId: string): Promise<void> {
     await this.ensureInference();
-    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not among your own accounts (Inference, Yours).');
+    if (personalCredentialsOwner(profileId) !== null) throw new Error('GitSpace credits pay for the team, so they go in a team profile, not among your own connections.');
     this.credentialProfile(profileId);
     if (!await this.creditsOffer()) throw new Error(creditRefusalSentence({ kind: 'not-offered' }));
     const rows = this.ctx.storage.sql.exec<{ row_id: number; state: string }>('SELECT rowid AS row_id, state FROM inference_credentials WHERE profile_id = ? AND provider = ? ORDER BY rowid', profileId, GITSPACE_PROVIDER).toArray();
@@ -4202,12 +4530,13 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const owner = personalCredentialsOwner(profileId);
     const refused = this.ctx.storage.sql.exec<{ signin_reason: string | null }>('SELECT signin_reason FROM cloud_account_health WHERE profile_id = ? AND credential_id = ?', profileId, credentialId).toArray()[0]?.signin_reason;
     this.ctx.storage.sql.exec('INSERT INTO cloud_account_health(profile_id, credential_id, signin_reason) VALUES (?, ?, ?) ON CONFLICT(profile_id, credential_id) DO UPDATE SET signin_reason = excluded.signin_reason', profileId, credentialId, reason.slice(0, 200) || 'refused');
-    if (owner === null || refused) return;
+    if (refused) return;
+    this.needsYouChanged();
+    if (owner === null) return;
     const account = this.ctx.storage.sql.exec<{ provider: string; account_json: string | null }>('SELECT provider, account_json FROM inference_credentials WHERE profile_id = ? AND rowid = ?', profileId, Number(credentialId)).toArray()[0];
     if (!account) return;
     const detail = { provider: account.provider, label: accountLabel(credentialId, account.account_json ? SignedInAccountSchema.parse(JSON.parse(account.account_json)) : null) };
     this.ctx.storage.sql.exec("INSERT INTO principal_notices(principal_id, at, kind, actor_principal, detail_json) VALUES (?, ?, 'provider.signin-refused', ?, ?)", owner, Date.now(), SYSTEM_ACTOR, JSON.stringify(detail));
-    this.needsYouChanged();
   }
 
   /** Takes an account out until the provider's reset when it named one, up to a week (a used-up weekly window), else
@@ -4245,11 +4574,24 @@ export class CredentialVaultDO extends BudgetedDurableObject {
    * the model, or while it has answered no listing. */
   async cloudModels(profileId: string) {
     const catalog = await this.profileCatalog(profileId);
-    const accounts = await this.cloudCredentialAccounts(profileId);
-    const settings = this.requireInferenceProfile(profileId).settings;
+    const accounts = (await this.cloudCredentialAccounts(profileId)).map(connectionAccount);
+    const { settings } = this.profiles.form(profileId);
     const offer = await aiOffers.models(this.env.AI);
     const now = Date.now();
     return { models: offeredChatModels(listCloudModels(settings, catalog, accounts, now), offer), imageModels: listCloudModelsOfType('image', settings, catalog, accounts, now), decisionModels: listCloudModelsOfType('classifier', settings, catalog, accounts, now) };
+  }
+
+  /** Every provider a profile may allow, with its models (`inference.models`): those of `profileId`'s accounts as it
+   * last read them, with the model servers it defines; the default profile's when null. GitSpace's own only while the
+   * platform offers credits. */
+  async modelProviders(profileId: string | null): Promise<ModelProvider[]> {
+    await this.ensureInference();
+    this.ensureCredentialModels();
+    const id = profileId ?? this.profiles.defaultProfileId(), { settings } = this.profiles.form(id);
+    const stored = this.ctx.storage.sql.exec<{ rows_json: string }>('SELECT rows_json FROM profile_catalogs WHERE profile_id = ?', id).toArray()[0];
+    const credits = await this.creditsOffer().catch(() => null), offer = await aiOffers.models(this.env.AI);
+    return describeModelProviders(settings, stored ? ProfileCatalogSchema.parse(JSON.parse(stored.rows_json)) : {}).filter(provider => !provider.connect.credits || credits !== null)
+      .map(provider => { const kept = new Set(offeredChatModels(provider.models.map(model => ({ provider: provider.id, id: model.id })), offer).map(model => model.id)); return { ...provider, models: provider.models.filter(model => kept.has(model.id)) }; });
   }
 
   /** pi.dev's published rows, by provider shard, shared by every profile of the account (pi keeps their 4-hour TTL). */
@@ -4349,8 +4691,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.scheduleAlarm(Math.min(Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity));
   }
 
-  /** Forwards the audit outbox, moves blocked bots and the legacy API clients on, advances provider logins, and sets the
-   * next alarm while any has work left. */
+  /** Forwards the audit outbox, moves blocked bots and the legacy API clients on, tries the unfinished steps of people's
+   * leavings again, advances provider logins, and sets the next alarm while any has work left. */
   async alarm(): Promise<void> {
     await this.forwardAudit();
     const bots = await this.advanceBlockedBots();
@@ -4364,6 +4706,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         console.error(JSON.stringify({ event: 'slack_pulse_failed', channel: item.channelId, threadTs: item.threadTs, message: error instanceof Error ? error.message : String(error) }));
       }));
     }
+    // Claimed here, so the next alarm set below already counts each as being worked on.
+    const leavings = this.leavings.claim(Date.now(), 'due');
+    if (leavings.length > 0) this.ctx.waitUntil(finishLeavings(this.env, leavings));
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -4378,7 +4723,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       const config = this.config();
       const pending = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
-      let next = Math.min(bots, apiClients);
+      let next = Math.min(bots, apiClients, this.leavings.nextAt());
       for (const row of pending) {
         if (row.status === 'busy') { next = Math.min(next, Date.now() + 30_000); continue; }
         if (isUpstreamOAuthProvider(row.provider)) { next = Math.min(next, Date.now() + 20_000, row.expires_at); continue; }
@@ -4773,11 +5118,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       // Retain row ids on an identity upsert, but never reuse a disabled row: a delayed
       // logout from another client must not disable a subsequently uploaded key.
       await this.storeCredential(target?.id ?? crypto.randomUUID(), credential, profileId);
-      for (const { row, credential: current } of existing) {
-        if (row.id !== target?.id && (matches.some((match) => match.row.id === row.id) || (credential.type !== 'api_key' && current.type === 'api_key'))) {
-          this.disableCredentialRow(profileId, row.row_id);
-        }
+      for (const { row } of existing) {
+        if (row.id !== target?.id && matches.some((match) => match.row.id === row.id)) this.disableCredentialRow(profileId, row.row_id);
       }
+      if (!target && personalCredentialsOwner(profileId) === null) this.profiles.allowConnected(profileId, credential.provider, credential.type === 'api_key' ? 'api_key' : 'oauth');
       return target ? 'refreshed' : 'added';
   }
 
@@ -4814,6 +5158,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private credentialsChanged(profileId = DEFAULT_INFERENCE_PROFILE_ID): void {
     this.ctx.storage.sql.exec('UPDATE inference_profiles SET credential_generation = MAX(credential_generation + 1, ?) WHERE profile_id = ?', Date.now(), profileId);
     if (profileId === DEFAULT_INFERENCE_PROFILE_ID) this.ctx.storage.sql.exec('UPDATE credential_snapshot SET generation = MAX(generation + 1, ?) WHERE id = 1', Date.now());
+    this.needsYouChanged();
   }
 
   private assertProfileAccess(profileId: string): void {
@@ -5158,6 +5503,13 @@ export async function launchPublishedRelease(env: Env, userId: string, tag: stri
   requireLaunchable(accountHost(env), targets);
   const sha = await holdPublishedRelease(env, userId, { tag });
   await tenantReleases(env, userId).startHeldLaunch(sha, targets);
+  return readTenantDeployment(env, userId);
+}
+/** Launches a release the account already holds to `targets`, with no machine. A direct install refuses a Worker or
+ * frontend target (`InstallManagedReleases`). */
+export async function launchHeldRelease(env: Env, userId: string, sha: string, targets: readonly ReleaseTarget[]): Promise<DeploymentStatus> {
+  requireLaunchable(accountHost(env), targets);
+  await tenantReleases(env, userId).startHeldLaunch(sha, [...targets]);
   return readTenantDeployment(env, userId);
 }
 export async function discardTenantLaunch(env: Env, userId: string, launchId: string): Promise<DeploymentStatus> {
@@ -6577,8 +6929,11 @@ const worker = {
       }
       const { inviter, ...invitation } = preview.value;
       // The vault holds no name for the account's first Owner: their profile does.
-      const name = inviter.name ?? ((await principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite')).profile.displayName || null);
-      return Response.json({ status: 'ok', value: { team: account.value.handle, ...invitation, inviter: name } }, { headers: cors });
+      const [name, teamName] = await Promise.all([
+        inviter.name ?? principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite').then(({ profile }) => profile.displayName || null),
+        accountObject(env.USER_SETTINGS, env.ACCOUNT_ID).teamName(),
+      ]);
+      return Response.json({ status: 'ok', value: { team: account.value.handle, teamName, ...invitation, inviter: name } }, { headers: cors });
     }
     // GitHub reaches these without a GitSpace credential: webhooks carry the App's signature, callbacks a one-time state.
     if (url.pathname.startsWith('/github/')) {
@@ -7043,7 +7398,7 @@ const worker = {
               value = await authority.listWorkspaces();
               break;
             case 'project.mcp.grants.list':
-              value = await authority.listMcpGrants();
+              value = await onEitherRelease(() => authority.machineMcpGrants(), () => authority.listMcpGrants());
               break;
             case 'project.routes.list':
               value = { routes: await authority.listHostedRoutes(), pointers: await authority.listHostedPointers() };

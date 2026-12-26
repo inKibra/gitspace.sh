@@ -5,7 +5,7 @@ import { useResultQuery } from 'result-rpc/react';
 import { AUTOMATION_EVENT_ACTIONS, AUTOMATION_EVENT_LABEL, AUTOMATION_GITHUB_EVENTS, AUTOMATION_MODES, AUTOMATION_START_LABELS, AUTOMATION_START_MODES, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, automationAuthorEvents, automationConditionKinds, automationErrors, automationFields, describeAutomationSchedule, nextAutomationRunAt, parseAutomationSchedule, unknownAutomationPlaceholders, type AutomationAction, type AutomationCondition, type AutomationDraft, type AutomationGitHub, type AutomationMode, type AutomationRunView, type AutomationTest, type AutomationTrigger, type AutomationTriggerKind, type AutomationWatchEvery, type AutomationWatchOn, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { describeBoardCondition, type BoardCondition } from '@gitspace/protocol/board-watch';
 import { WORKSPACE_STATES, WORKSPACE_STATE_TEXT, type BoardState } from '@gitspace/protocol-runtime/workspace-board';
-import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
+import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { analyzeCodemodeScript, type CodemodeAllow } from '@gitspace/protocol/codemode-unit';
 import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
 import { formatRelativeTime } from '../relative-time.js';
@@ -162,7 +162,7 @@ export function AutomationEditor({ projectId, mayEnable, workspaces, github, mod
   const conditionsReadback = `Runs for ${triggerKind === 'watch' ? WATCH_NOUN[watchOn] : events.length === 1 && onlyEvent ? EVENT_NOUN[onlyEvent.event] : 'events'}${completeConditions.length ? ` ${completeConditions.map(condition => conditionPhrase(condition, bot)).join(', ')}` : ' of every kind'}.`;
   const modeChoices = [...(triggerKind === 'label' ? [{ value: LABEL_MODE, label: 'The label\'s mode' }] : []), ...AUTOMATION_START_MODES.map(entry => ({ value: entry, label: MODE_LABEL[entry] }))];
   // A saved role the profile no longer offers stays chosen until changed; saving it is refused.
-  const roleChoices = [...modelRoles, ...(modelRoles.includes(role) ? [] : [role])].map(entry => ({ value: entry, label: MODEL_ROLE_LABELS[entry] ?? entry }));
+  const roleChoices = [...modelRoles, ...(modelRoles.includes(role) ? [] : [role])].map(entry => ({ value: entry, label: roleLabel(entry) }));
 
   const chosenDelivery = deliveryChoice ?? recorded[0]?.deliveryId ?? RECENT_EVENTS;
   const delivery = eventTrigger && chosenDelivery !== RECENT_EVENTS ? chosenDelivery : null;

@@ -107,7 +107,8 @@ describe('Cloud inference credential authority', () => {
     expect(replacement.id).not.toBe(original.id);
     await vault.removeProviderAccount('default', 'openai', original.id);
     expect((await vault.cloudResolveCredential({ profileId: 'default', credentialId: replacement.id, forceRefresh: true })).credential).toEqual({ type: 'api_key', key: 'replacement' });
-    await vault.deleteInferenceProfile({ profileId: profile.id, expectedRevision: 0 });
+    // Connecting put OpenAI on the profile's list, a revision further.
+    expect(await vault.deleteInferenceProfile({ profileId: profile.id, expectedRevision: 1 })).toMatchObject({ status: 'ok' });
     await runInDurableObject(vault, async instance => {
       await expect(instance.cloudResolveCredential({ profileId: profile.id, credentialId: client.id })).rejects.toThrow();
     });
@@ -291,7 +292,7 @@ describe('Cloud inference credential authority', () => {
     );
     await vault.cloudUsage('default', 'anthropic', true);
     const { models } = await vault.cloudModels('default');
-    expect(models.find(entry => entry.id === 'claude-mythos-5-2')).toMatchObject({ provider: 'anthropic', contextWindow: 1_000_000, unavailable: { until: reset, reason: 'Fable limit used up' } });
+    expect(models.find(entry => entry.id === 'claude-mythos-5-2')).toMatchObject({ provider: 'claude-subscription', contextWindow: 1_000_000, unavailable: { until: reset, reason: 'Fable limit used up' } });
     expect(models.find(entry => entry.id === 'claude-fable-5-2')).toMatchObject({ unavailable: null });
     expect(models.find(entry => entry.id === 'claude-opus-5-5')).toMatchObject({ unavailable: null });
     // In pi-ai's catalog, but neither account lists it.
@@ -379,7 +380,7 @@ describe('Cloud inference credential authority', () => {
     await refusedRefresh();
     expect(await state()).toMatchObject({ signIn: 'HTTP 400, invalid_grant', row: { outUntil: null, outReason: 'The provider refused its sign-in (HTTP 400, invalid_grant)' } });
     expect(await orderedAccounts({ profileId: 'default', provider: 'anthropic', providerName: 'Anthropic', workspaceId: 'workspace', vault: selection(vault) }).catch((error: Error) => error.message))
-      .toBe('No Anthropic account could be used: person@example.com was refused (HTTP 400, invalid_grant). Sign it in again in Inference → Providers.');
+      .toBe('No Anthropic account could be used: person@example.com was refused (HTTP 400, invalid_grant). Sign it in again in Inference → Connections.');
     // Signing the account in again ends the refusal.
     await login();
     expect(await state()).toMatchObject({ signIn: null, row: { outUntil: null, outReason: null } });
@@ -637,15 +638,13 @@ describe('Cloud inference credential authority', () => {
       const profile = z.looseObject({ settings: z.record(z.string(), z.unknown()) }).parse(JSON.parse(row.profile_json));
       state.storage.sql.exec("UPDATE inference_profiles SET profile_json = ? WHERE profile_id = 'default'", JSON.stringify({ ...profile, settings: { ...profile.settings, 'providers.personal': kinds } }));
     });
-    // The profile pays with no one's own account until it names that account's kind.
-    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null]);
-    await pays(['anthropic:subscription']);
-    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null]);
-    await pays(['anthropic:api_key']);
+    // Everybody's own account of a provider on the profile's list pays; one of a provider off it does not.
     const listed = await vault.cloudCredentialAccounts('default', 'anthropic', people);
     expect(listed.map(account => [account.owner ?? null, account.label, account.spentToday ?? null])).toEqual([
-      [null, team!.label, null], ['p-maya', 'Maya’s anthropic account', 0], ['p-rina', 'Rina’s anthropic account', 0],
+      [null, team!.label, null], ['p-maya', 'Maya’s Anthropic API account', 0], ['p-rina', 'Rina’s Anthropic API account', 0],
     ]);
+    await pays(['anthropic:subscription']);
+    expect((await vault.cloudCredentialAccounts('default', 'anthropic', people)).map(account => account.owner ?? null)).toEqual([null]);
     // The UI's extractInferenceSettings stores the Providers subtree nested under `providers: { personal }`:
     // both cloudCredentialAccounts and cloudInferenceCatalog must read that shape too.
     await runInDurableObject(vault, (_instance, state) => {

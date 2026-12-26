@@ -8,7 +8,7 @@ import type { UserRelayDO } from '../../src/index.js';
 export const OWNER_VIEWER: BrowserViewer = { principalId: env.ACCOUNT_ID, accountRole: 'owner' };
 export const OWNER_USE: BrowserUse = { actor: env.ACCOUNT_ID, holders: [] };
 /** A team with no people, told nothing, recording no unpair. */
-export const TEST_TEAM: BrowserTeam = { people: async () => [], chromesUnpaired: async () => {}, chromeUnpaired: async () => {} };
+export const TEST_TEAM: BrowserTeam = { people: async () => [], chromesUnpaired: async () => {}, chromeUnpaired: async () => {}, chromeWaits: async () => {} };
 
 /** The value of a relay answer; a refusal throws its message. */
 export async function answered<T>(answer: Promise<BrowserRelayAnswer<T>>): Promise<T> {

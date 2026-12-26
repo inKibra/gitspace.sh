@@ -1,7 +1,7 @@
 import { accountObject } from './account-objects.js';
 import { createHash } from 'node:crypto';
 import { deviceHasCapability, type GitSpaceRpcContext } from '@gitspace/protocol';
-import { DEFAULT_INFERENCE_PROFILE_ID, SERVICE_OFF, aiModelFormat, defaultServiceSelector, parseSpeechSelector, speechVoices, type AiServices, type InferenceProfile, type SpeechClipResult } from '@gitspace/protocol/inference';
+import { SERVICE_OFF, aiModelFormat, defaultServiceSelector, parseSpeechSelector, speechVoices, type AiServices, type InferenceProfile, type SpeechClipResult } from '@gitspace/protocol/inference';
 import { speechClipContract } from '@gitspace/protocol/rpc-contract';
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
@@ -31,7 +31,7 @@ import { workspaceDrive, type WorkspaceDrive } from './workspace-drive.js';
 /** Where a workspace's drive keeps narration clips; the Drive surface does not list dot folders. */
 export const SPEECH_CLIP_FOLDER = '.speech/';
 const OPENAI_SPEECH_URL = 'https://api.openai.com/v1/audio/speech';
-const OFF_MESSAGE = 'Speech is off in this inference profile, so walkthroughs show captions only. Turn it on in Inference → Services → Speech.';
+const OFF_MESSAGE = 'Speech is off in this inference profile, so walkthroughs show captions only. Turn it on in Inference → Other models → Voice.';
 
 export type Speaker = { provider: string; model: string; voice: string };
 /** `text` spoken by `speaker`, as MP3. */
@@ -145,7 +145,7 @@ export function speechCloudProcedures(env: Env, userId: string, deviceId: string
         if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
         const device = view.device(deviceId, Date.now());
         if (!device || device.scope.kind !== 'user' || !deviceHasCapability(device, 'rpc.write')) throw new Error('A voice sample needs a device of this team that may make changes');
-        const profileId = input.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
+        const profileId = input.profileId ?? (await vault.teamInference()).defaultProfileId;
         profile = (await vault.ensureInference()).profiles.find(entry => entry.id === profileId);
         if (!profile) throw new Error(`Inference profile ${profileId} does not exist`);
       }

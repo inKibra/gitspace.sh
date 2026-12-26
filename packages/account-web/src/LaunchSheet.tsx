@@ -97,7 +97,7 @@ export interface LaunchStep {
 
 /** Sheet step each launcher phase belongs to; `restart` / `reload` are appended by the browser. */
 const PHASE_STEP: Record<string, number> = { queued: 0, install: 0, build: 1, upload: 2, stage: 3, launch: 4, launched: 4, restart: 5, reload: 6 };
-const STEP_LABELS = ['Install', 'Build', 'Upload', 'Stage', 'Launch', 'Restart this machine', 'Reload'] as const;
+const STEP_LABELS = ['Install', 'Build', 'Upload', 'Stage', 'Launch', 'Restart machines', 'Reload'] as const;
 const DOT_COLOR: Record<LaunchStepState, { color: 'green' | 'blue' | 'dim' | 'red'; pulse: boolean }> = {
   done: { color: 'green', pulse: false },
   active: { color: 'blue', pulse: true },
@@ -147,7 +147,7 @@ export function launchSteps(track: LaunchTrack): LaunchStep[] {
     const detail = state === 'failed'
       ? track.error ?? track.log.find((entry) => entry.phase === 'failed')?.message ?? 'Launch failed'
       : state === 'active' && index !== 1
-        ? (latest && (PHASE_STEP[latest.phase] ?? 0) === index ? latest.message : index === 5 ? 'Waiting for the machine to swap' : null)
+        ? (latest && (PHASE_STEP[latest.phase] ?? 0) === index ? latest.message : index === 5 ? 'Waiting for the machines to restart' : null)
         : null;
     return { id: label, label, state, detail, sub };
   });

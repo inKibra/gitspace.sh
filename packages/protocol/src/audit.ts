@@ -24,9 +24,19 @@ const DIRECT_ACTIONS = {
   'credential.revoke': 'team',
   'domain.add': 'team',
   'domain.remove': 'team',
+  /** The team named, or its name taken away: `name` and `before`, each null for none. */
+  'team.name': 'team',
   'invite.create': 'team',
   'invite.resend': 'team',
   'invite.revoke': 'team',
+  /** Someone's stored scripts, skills and secrets deleted after they left: `count`. */
+  'person.stored-delete': 'team',
+  /** An Owner made a sign-in link for `subject`, who had no passkey left. */
+  'sign-in-link.create': 'team',
+  /** What a lost device of `subject`'s held was cut off: `count`; each thing has its own row too. */
+  'device.lost': 'team',
+  /** An automation paused because the person who turned it on left: `automation` its name. */
+  'automation.pause': 'setting',
   'project.member.add': 'team',
   'project.member.role': 'team',
   'project.member.remove': 'team',
@@ -36,6 +46,8 @@ const DIRECT_ACTIONS = {
   'project-role.delete': 'team',
   'passkey.enroll': 'team',
   'passkey.revoke': 'team',
+  /** A browser joined by an invitation, as the person themself; by a sign-in link (`signInLink`: its id) it is the act of
+   * the Owner who made the link, and `subject` the person it signs in. */
   'device.join': 'team',
   'device.revoke': 'team',
   'mcp-token.create': 'team',
@@ -98,9 +110,12 @@ const DIRECT_ACTIONS = {
   'machine-profile.machine-decline': 'setting',
   /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,
    * `personal`) with `for` the principal of a personal library, `revokedOld` the versions an approval revoked, `to`
-   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. A run
-   * (`script.run`) names its `runId`, `machine`, typed `inputs` as `NAME=value` (never a secret) and its `exit` code,
-   * or `failed` with why. */
+   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. A request
+   * about a version (`script.ask`) names its `kind` and `to`, `about` the value it is for and its `note`; its answer
+   * (`script.answer`) `yes` or `no`, `from` who asked, and the `note`. A run (`script.run`) names its `runId`,
+   * `machine`, typed `inputs` as `NAME=value` (never a secret) and its `exit` code, or `failed` with why. */
+  'script.ask': 'approval',
+  'script.answer': 'approval',
   'script.submit': 'approval',
   'script.approve': 'approval',
   'script.decline': 'approval',
@@ -216,6 +231,12 @@ export const PROCEDURE_AUDIT = {
   'scripts.forward': handler('approval'),
   'scripts.revoke': handler('approval'),
   'scripts.edit': handler('approval'),
+  // A request about a version and its answer write their own `script.*` rows; opening a file is the reader's own.
+  'scripts.standing': null,
+  'scripts.asks': null,
+  'scripts.openFile': unrecorded('Which files a person has read of a script waiting for approval'),
+  'scripts.ask': handler('approval'),
+  'scripts.answer': handler('approval'),
   'settings.get': null,
   'settings.git.get': null,
   'settings.update': unrecorded('A person’s own preferences'),
@@ -225,11 +246,21 @@ export const PROCEDURE_AUDIT = {
   'settings.state': null,
   'settings.agent.get': null,
   'settings.agent.set': handler('setting'),
+  'settings.steps.get': null,
+  'settings.steps.set': own,
   'inference.list': null,
   'inference.create': resource,
   'inference.update': resource,
   'inference.delete': resource,
   'inference.assign': resource,
+  'inference.team': null,
+  'inference.models': null,
+  'inference.profile.create': resource,
+  'inference.profile.save': resource,
+  'inference.profile.default': resource,
+  'inference.profile.project': resource,
+  'inference.role.change': resource,
+  'inference.assistant.set': resource,
   'speech.clip': own,
   'providers.list': null,
   'providers.login.start': resource,
@@ -256,6 +287,8 @@ export const PROCEDURE_AUDIT = {
   'personal.providers.account.remove': resource,
   'personal.providers.apiKey.set': resource,
   'personal.providers.usage': null,
+  'personal.models.list': null,
+  'personal.models.set': own,
   'devices.list': null,
   'devices.revoke': team,
   'people.list': null,
@@ -268,6 +301,12 @@ export const PROCEDURE_AUDIT = {
   'people.notices': null,
   'people.stars': null,
   'people.setStar': resource,
+  'people.left.list': null,
+  'people.left.leaveWorkspaces': unrecorded('The workspaces stay as they are, free to take'),
+  'people.left.leaveProject': unrecorded('The project stays as it is, run by the Owners'),
+  'people.left.deleteStored': team,
+  'people.signInLink': team,
+  'people.cutOff': team,
   'bots.create': handler('bot'),
   'bots.update': handler('bot'),
   'bots.reassign': handler('bot'),
@@ -287,6 +326,7 @@ export const PROCEDURE_AUDIT = {
   'projectRoles.create': team,
   'projectRoles.update': team,
   'projectRoles.delete': team,
+  'team.name.set': team,
   'team.domains.list': null,
   'team.domains.add': team,
   'team.domains.remove': team,
@@ -302,6 +342,7 @@ export const PROCEDURE_AUDIT = {
   'deployment.discardLaunch': resource,
   'deployment.backToDefault': resource,
   'deployment.launchPublished': resource,
+  'deployment.launchRelease': resource,
   'secrets.list': null,
   'secrets.put': resource,
   'secrets.delete': resource,
@@ -317,6 +358,8 @@ export const PROCEDURE_AUDIT = {
   'secrets.personal.set': resource,
   'secrets.personal.delete': resource,
   'secrets.personal.rule.set': resource,
+  'secrets.personal.asked': null,
+  'secrets.personal.decline': resource,
   'secrets.bot.list': null,
   'secrets.bot.set': resource,
   'secrets.bot.delete': resource,
@@ -326,6 +369,10 @@ export const PROCEDURE_AUDIT = {
   'secrets.asks.delete': resource,
   // `secret.rule.set` with scope `ask`, with the step-up that confirmed it.
   'secrets.asks.rule.set': handler('resource'),
+  'secrets.asks.people': null,
+  'secrets.asks.waiting': null,
+  'secrets.asks.answer': resource,
+  'secrets.uses': null,
   'configuration.values.get': null,
   'configuration.values.put': setting,
   'configuration.values.delete': setting,
@@ -360,6 +407,7 @@ export const PROCEDURE_AUDIT = {
   'mcp.connections.list': null,
   'mcp.connections.create': resource,
   'mcp.connections.update': resource,
+  'mcp.connections.setEnabled': resource,
   'mcp.connections.delete': resource,
   'mcp.connections.status': null,
   'mcp.connections.signIn': resource,
@@ -390,6 +438,7 @@ export const PROCEDURE_AUDIT = {
   'github.removed.clear': resource,
   'github.person.set': resource,
   'github.person.get': null,
+  'github.person.email': null,
   'github.person.signIn': unrecorded('Starts a sign-in on GitHub; github.person.connect, which completes it, is recorded'),
   'github.person.connect': resource,
   'github.person.token.set': resource,
@@ -411,6 +460,7 @@ export const PROCEDURE_AUDIT = {
   'slack.link.remove': handler('resource'),
   'assistant.ask': unrecorded('The asker’s own assistant thread; its tools only read'),
   'mcp.grants.list': null,
+  'mcp.grants.own': null,
   'mcp.grants.put': setting,
   'mcp.grants.delete': setting,
   'mcp.discover': unrecorded('Probes a server address before anything is connected'),
@@ -419,6 +469,7 @@ export const PROCEDURE_AUDIT = {
   'automations.update': setting,
   'automations.delete': setting,
   'automations.approve': approval,
+  'automations.settlePaused': approval,
   'automations.runNow': setting,
   'automations.cancelRun': setting,
   'automations.retryRun': setting,
@@ -460,6 +511,13 @@ export const PROCEDURE_AUDIT = {
   'chatter.digestPreview': null,
   'skills.list': null,
   'skills.update': setting,
+  'skills.library': null,
+  'skills.read': null,
+  'skills.create': setting,
+  'skills.edit': setting,
+  'skills.configure': setting,
+  'skills.assign': setting,
+  'skills.delete': setting,
   'inspector.view': null,
   'inspector.transcript': null,
   'inspector.transcriptPage': null,
@@ -731,6 +789,11 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       : `Revoked ${possessive(subject)} ${text(detail, 'kind').replace('-', ' ')} ${text(detail, 'label')}`; break;
     case 'domain.add': said = `Allowed invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
     case 'domain.remove': said = `Stopped allowing invitations to ${allowedEntryLabel(text(detail, 'domain'))}`; break;
+    case 'team.name': {
+      const name = text(detail, 'name'), before = text(detail, 'before');
+      said = name ? `Named the team ${name}${before ? `, before that ${before}` : ''}` : `Took the team’s name ${before} away`;
+      break;
+    }
     case 'invite.create': {
       const projects = projectsOf(detail.projects);
       said = `Invited ${text(detail, 'email')} with team role ${accountRoleLabel(text(detail, 'accountRole'))}${projects.map((entry) => ` · ${entry}`).join('')}`;
@@ -739,6 +802,10 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     }
     case 'invite.resend': said = `Resent ${possessive(subject)} invitation`; break;
     case 'invite.revoke': said = `Revoked ${possessive(subject)} invitation`; break;
+    case 'person.stored-delete': said = `Deleted what ${subject} had stored: ${text(detail, 'count')} ${text(detail, 'count') === '1' ? 'thing' : 'things'}`; break;
+    case 'sign-in-link.create': said = `Made a sign-in link for ${subject}`; break;
+    case 'device.lost': said = entry.subject === entry.actor ? 'Cut off a device they lost' : `Cut off a device ${subject} lost`; break;
+    case 'automation.pause': said = `Paused the automation ${text(detail, 'automation')}: ${subject}, who turned it on, left`; break;
     case 'project.member.add': said = `Added ${subject} to ${project ?? ''} as ${role('roleId')}${text(detail, 'inviteId') ? ' (invitation accepted)' : ''}`; namesProject = true; break;
     case 'project.member.role': said = `Changed ${possessive(subject)} project role in ${project ?? ''}: ${role('from')} → ${role('to')}`; namesProject = true; break;
     case 'project.member.remove': said = `Removed ${subject} from ${project ?? ''}`; namesProject = true; break;
@@ -748,7 +815,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
     case 'project-role.delete': said = `Deleted project role ${role('roleId')}`; break;
     case 'passkey.enroll': said = `Added a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
     case 'passkey.revoke': said = `Removed a passkey${text(detail, 'label') ? ` (${text(detail, 'label')})` : ''}`; break;
-    case 'device.join': said = `Connected ${text(detail, 'label') || 'a device'}`; break;
+    case 'device.join': said = text(detail, 'signInLink') ? `Made the sign-in link that signed ${text(detail, 'label') || 'a browser'} in as ${subject}` : `Connected ${text(detail, 'label') || 'a device'}`; break;
     case 'device.revoke': said = `Signed out ${text(detail, 'label') || 'a device'}`; break;
     case 'mcp-token.create': said = `Created an MCP token${text(detail, 'label') ? ` for ${text(detail, 'label')}` : ''}`; break;
     case 'mcp-oauth.grant': said = `Connected ${text(detail, 'label') || 'an MCP client'}`; break;
@@ -800,6 +867,14 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       namesProject = scope === 'project';
       break;
     }
+    case 'script.ask': {
+      const to = (Array.isArray(detail.to) ? detail.to : []).map((principalId: string) => names.person(principalId)).join(', ');
+      const named = `script ${text(detail, 'script')} v${text(detail, 'n')}`;
+      const kind = text(detail, 'kind');
+      said = `${kind === 'check' ? `Asked ${to} to check ${named}` : kind === 'help' ? `Asked ${to} for help with ${named}` : `Told ${to} they have no ${text(detail, 'about')} for ${named}`}${text(detail, 'note') ? `: “${text(detail, 'note')}”` : ''}`;
+      break;
+    }
+    case 'script.answer': said = `Answered ${names.person(text(detail, 'from'))} about script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'answer')}${text(detail, 'note') ? `, “${text(detail, 'note')}”` : ''}`; break;
     case 'script.decline': said = `Declined script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
     case 'script.changes': said = `Asked for changes to script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'note')}`; break;
     case 'script.edit': said = `Edited script ${text(detail, 'script')} as v${text(detail, 'n')}`; break;

@@ -77,7 +77,7 @@ async function runGit(args: string[], run: GitRun): Promise<string> {
     const said = gitSaid(stderr);
     const remote = args[0] === 'ls-remote' || args[0] === 'fetch';
     const detail = /Permission denied \(publickey\)/iu.test(stderr)
-      ? " SSH authentication failed. The machine's SSH key needs read access to this repository on its Git host: a team machine's public key is in Settings › GitHub, your own computer's in Settings › Git identity."
+      ? " SSH authentication failed. The machine's SSH key needs read access to this repository on its Git host: a team machine's public key is in Settings › GitHub, your own computer's in Settings › Profile."
       : /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(stderr)
         ? " SSH host verification failed: this machine does not trust the host's key. Connect to the host with ssh once in a terminal on this machine, check the key it shows and accept it; host verification has not been disabled."
         : /Repository not found|repository .* does not exist/iu.test(stderr)

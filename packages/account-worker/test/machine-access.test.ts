@@ -721,7 +721,7 @@ describe('a teammate’s command on someone’s laptop', () => {
       await secrets().put({ projectId: OVEN, name, value: `${name}-value`, updatedBy: env.ACCOUNT_ID });
       await rule(name, [...roles], { kind: 'shell', minutes: 15 });
     }
-    await secrets().setAsk({ projectId: OVEN, name: 'OWN_LOGIN', description: 'Your own login', updatedBy: env.ACCOUNT_ID });
+    await secrets().setAsk({ projectId: OVEN, name: 'OWN_LOGIN', description: 'Your own login', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
     await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_LOGIN', value: 'maya-login' });
     await secrets().setAskRule({ projectId: OVEN, name: 'OWN_LOGIN', rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId: OVEN, roles: ['engineer'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false }, roleIds: ['engineer'], updatedBy: env.ACCOUNT_ID });
     const maya: SecretUser = { actor: { principalId: env.ACCOUNT_ID, kind: 'person', accountRole: 'owner', projectRole: 'lead', holding: true, device: 'browser' }, name: 'Maya', roleIds: [], projectName: 'Oven Ops', roleNames: {} };
@@ -779,8 +779,8 @@ describe('a teammate’s command on someone’s laptop', () => {
 describe('project homes', () => {
   const secrets = () => env.PROJECT_SECRETS.getByName(env.ACCOUNT_ID);
   const commit = 'a'.repeat(40), moved = 'b'.repeat(40);
-  const submit = (body: string, more: { secrets?: string[]; scope?: 'project' | 'team' | 'personal'; inputs?: unknown[]; name?: string } = {}) => secrets().submitScript({
-    name: more.name ?? 'project-home', description: 'Downloads packages', scope: more.scope ?? 'project', submittedBy: 'p-mina', submittedVia: null,
+  const submit = (body: string, more: { secrets?: string[]; scope?: 'project' | 'team' | 'personal'; inputs?: unknown[]; name?: string; files?: { path: string; hash: string; text: string }[] } = {}) => secrets().submitScript({
+    name: more.name ?? 'project-home', description: 'Downloads packages', scope: more.scope ?? 'project', submittedBy: 'p-mina', submittedVia: null, files: more.files ?? [],
     declaration: { body, manifest: { secrets: more.secrets ?? [], inputs: more.inputs ?? [], prompts: [], network: [], profile: null } }, projectId: OVEN, projectName: 'Oven Ops', workspaceId: TIMERS, conversationId: null,
   });
   /** Maya approves version `n`, as `scripts.approve` records it. */
@@ -805,12 +805,12 @@ describe('project homes', () => {
     await attach('team-mac', OVEN, TIMERS);
     expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ http: 200, value: null });
     expect(await start('team-mac')).toMatchObject({ http: 200, value: { state: 'none' } });
-    const { scriptId } = await submit('fetch-packages');
+    const { scriptId } = await submit('bash fetch.sh', { files: [{ path: 'fetch.sh', hash: `sha256:${'f'.repeat(64)}`, text: 'echo packages' }] });
     expect(await start('team-mac')).toMatchObject({ value: { state: 'none' } });
     await approve(scriptId);
     expect(await control('team-mac', 'project.home.get', { projectId: OVEN })).toMatchObject({ value: { scriptId, n: 1 } });
     const run = await start('team-mac');
-    expect(run).toMatchObject({ http: 200, value: { state: 'run', script: { scriptId, n: 1, body: 'fetch-packages' }, secrets: {}, repositories: [{ repoId: 'origin', path: '.', ref: 'refs/heads/main', plaintext: 'oven-repository-token' }] } });
+    expect(run).toMatchObject({ http: 200, value: { state: 'run', script: { scriptId, n: 1, body: 'bash fetch.sh', files: [{ path: 'fetch.sh', hash: `sha256:${'f'.repeat(64)}` }] }, secrets: {}, repositories: [{ repoId: 'origin', path: '.', ref: 'refs/heads/main', plaintext: 'oven-repository-token' }] } });
     expect(vi.mocked(ArtifactsCodeStore.prototype.credentials).mock.lastCall).toEqual([`project-${OVEN}`, 'read']);
     // Another project's machine, and a Viewer's laptop that holds nothing here, get none of it.
     await attach('maya-laptop', STOREFRONT, TILL);
@@ -826,7 +826,7 @@ describe('project homes', () => {
     await attach('mina-laptop', OVEN, LABELS);
     const { scriptId } = await submit('fetch-packages');
     await approve(scriptId);
-    const contentHash = (await secrets().projectHomeScript(OVEN))?.version.contentHash;
+    const versionHash = (await secrets().projectHomeScript(OVEN))?.version.versionHash;
     const { runId } = RunSchema.parse(await start('team-mac')).value;
     expect(await runs(scriptId)).toEqual([{ state: 'running', exitCode: null, principalId: env.ACCOUNT_ID, result: null }]);
     const end = { projectId: OVEN, runId, exitCode: 0, result: made };
@@ -837,7 +837,7 @@ describe('project homes', () => {
     expect(await start('team-mac')).toMatchObject({ http: 403 });
     await catalog().attachMachineWorkspace('team-mac', { projectId: OVEN, workspaceId: TIMERS });
     expect(await runs(scriptId)).toEqual([{ state: 'ended', exitCode: 0, principalId: env.ACCOUNT_ID, result: made }]);
-    const last = { contentHash, commits: { origin: commit } };
+    const last = { versionHash, commits: { origin: commit } };
     expect(await start('team-mac', last)).toMatchObject({ value: { state: 'current' } });
     expect(await runs(scriptId)).toHaveLength(1);
     vi.mocked(ArtifactsCodeStore.prototype.resolveRef).mockResolvedValue(moved);
@@ -856,7 +856,7 @@ describe('project homes', () => {
     await secret('REGISTRY_TOKEN', 'registry-value', false);
     await secret('HELD_TOKEN', 'held-value', true);
     // Maya's own value for what the project asks each holder for.
-    await secrets().setAsk({ projectId: OVEN, name: 'REGISTRY_TOKEN', description: 'Your own token', updatedBy: env.ACCOUNT_ID });
+    await secrets().setAsk({ projectId: OVEN, name: 'REGISTRY_TOKEN', description: 'Your own token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
     await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'REGISTRY_TOKEN', value: 'mayas-own' });
     const { scriptId } = await submit('fetch-packages', { secrets: ['REGISTRY_TOKEN'] });
     await approve(scriptId);
@@ -866,7 +866,7 @@ describe('project homes', () => {
     await approve(scriptId, second.n);
     expect(await start('team-mac')).toMatchObject({ value: { state: 'run', secrets: { HELD_TOKEN: 'held-value' } } });
     // Only each person has a value: the run says so instead of starting without one.
-    await secrets().setAsk({ projectId: OVEN, name: 'OWN_TOKEN', description: 'Your own token', updatedBy: env.ACCOUNT_ID });
+    await secrets().setAsk({ projectId: OVEN, name: 'OWN_TOKEN', description: 'Your own token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
     await secrets().putPersonal({ owner: env.ACCOUNT_ID, projectId: OVEN, name: 'OWN_TOKEN', value: 'mayas-second' });
     const third = await submit('fetch-own', { secrets: ['OWN_TOKEN'] });
     await approve(scriptId, third.n);

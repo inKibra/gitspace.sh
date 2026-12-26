@@ -5,8 +5,8 @@ import { contractDigest, ok } from 'result-rpc';
 import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { deviceProtocolBase64, encodeApiKey } from '@gitspace/protocol/device-grant';
 import { procedureJsonRepresentation } from '@gitspace/protocol/json-representation';
-import { DEFAULT_GITSPACE_SKILLS } from '@gitspace/protocol/skills-contract';
-import { gitspaceContract, inspectorGuideRevisionsContract, listSkillsContract, runtimeSubmitContract } from '@gitspace/protocol/rpc-contract';
+import { DEFAULT_SKILLS } from '@gitspace/protocol/default-skills';
+import { gitspaceContract, inspectorGuideRevisionsContract, readSkillContract, runtimeSubmitContract, skillLibraryContract } from '@gitspace/protocol/rpc-contract';
 import { buildToolCatalog, normalizeToolInput } from '../src/catalog.js';
 import { deriveBranchFromName } from '../src/ergonomics.js';
 import { createGitSpaceMcpHandler } from '../src/index.js';
@@ -182,11 +182,12 @@ describe('MCP tool ergonomics & schema hygiene', () => {
       seen.push({ path: 'inspector.guide.revisions', input });
       return ok([]);
     });
-    const listSkills = server.implement(listSkillsContract).handler(async () =>
-      ok(DEFAULT_GITSPACE_SKILLS.map((skill) => ({ ...skill, revision: 1 }))),
-    );
+    const library = server.implement(skillLibraryContract).handler(async ({ input }) => ok(input.scope === 'personal' ? [] : Object.keys(DEFAULT_SKILLS).map((id) => ({
+      id, description: id, source: 'gitspace' as const, enabled: true, standard: { projectSpaceEnabled: true, workspacesEnabled: true }, assignments: [], offered: true, revision: 1, written: null,
+    }))));
+    const read = server.implement(readSkillContract).handler(async ({ input }) => ok({ id: input.id, text: DEFAULT_SKILLS[input.id] ?? '' }));
     const rpc = createFetchHandler({
-      router: server.router({ runtime: { submit }, inspector: { guide: { revisions } }, skills: { list: listSkills } }),
+      router: server.router({ runtime: { submit }, inspector: { guide: { revisions } }, skills: { library, read } }),
       endpoint: '/rpc',
       contractVersion: contractDigest(gitspaceContract),
       createContext: () => ({}),

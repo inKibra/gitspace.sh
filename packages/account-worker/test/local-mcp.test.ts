@@ -1,12 +1,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ComposioPluginGateway } from '../src/composio-plugins.js';
-import { DEFAULT_COMPOSIO_TOOL_POLICY, type McpConnectionDraft } from '@gitspace/protocol';
+import type { McpConnectionDraft } from '@gitspace/protocol';
 import {
   McpConnectionRevisionConflictError,
   UserMcpConnectionsDO,
 } from '../src/local-mcp.js';
 import {
+  connectionGrant,
   ProjectAuthorityDO,
   ProjectMcpGrantRevisionConflictError,
 } from '../src/project-authority.js';
@@ -112,16 +113,27 @@ describe('UserMcpConnectionsDO', () => {
     }));
     expect(created).toMatchObject({
       target: { kind: 'cloud' },
-      transport: { type: 'composio', toolkit: 'github', connectedAccountId: 'ca_test', toolPolicy: DEFAULT_COMPOSIO_TOOL_POLICY },
+      // Whoever connected it chose nothing: what deletes things starts off.
+      transport: { type: 'composio', toolkit: 'github', connectedAccountId: 'ca_test', toolPolicy: { groups: { readOnly: true, write: true, destructive: false }, allow: [], deny: [] } },
       status: 'connecting',
     });
     expect(JSON.stringify(created)).not.toContain('oauth-token');
+    const chosen = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.createComposio('principal-a', 'personal', {
+      id: 'composio-linear-a', label: 'Linear', toolkit: 'linear', connectedAccountId: 'ca_linear', state: 'state-linear', expiresAt: new Date(Date.now() + 60_000).toISOString(), groups: { readOnly: true, write: false, destructive: true },
+    }));
+    expect(chosen.transport).toMatchObject({ toolPolicy: { groups: { readOnly: true, write: false, destructive: true } } });
     await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.consumeComposioAuthorization('principal-a', 'state-test'));
     await expect(runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.consumeComposioAuthorization('principal-a', 'state-test'))).rejects.toThrow(/already used/u);
     const ready = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.updateComposioStatus('principal-a', created.id, 'ready', null));
     const toolPolicy = { groups: { readOnly: true, write: true, destructive: false }, allow: ['GITHUB_DELETE_REPO'], deny: ['GITHUB_CREATE_ISSUE'] };
     const updated = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => authority.updateComposioTools('principal-a', created.id, ready.revision, toolPolicy));
     expect(updated.transport).toMatchObject({ toolPolicy });
+    // Off everywhere and on again, it is still signed in, with the same tools.
+    const toggled = await runInDurableObject(stub, (authority: UserMcpConnectionsDO) => {
+      const off = authority.setEnabled('principal-a', created.id, updated.revision, false);
+      return [off, authority.setEnabled('principal-a', created.id, off.revision, true)];
+    });
+    expect(toggled.map(({ enabled, status, transport }) => ({ enabled, status, transport }))).toEqual([false, true].map((enabled) => ({ enabled, status: 'ready', transport: updated.transport })));
   });
 
   it('migrates stored allow-lists: untouched plugins allow everything, curated plugins keep exactly their tools', async () => {
@@ -138,7 +150,7 @@ describe('UserMcpConnectionsDO', () => {
       authority.migrateLegacyComposioTransports();
       return { untouched: authority.get('principal-a', 'untouched'), curated: authority.get('principal-a', 'curated') };
     });
-    expect(migrated.untouched).toMatchObject({ revision: 4, transport: { toolPolicy: DEFAULT_COMPOSIO_TOOL_POLICY } });
+    expect(migrated.untouched).toMatchObject({ revision: 4, transport: { toolPolicy: { groups: { readOnly: true, write: true, destructive: true }, allow: [], deny: [] } } });
     expect(migrated.curated?.transport).toEqual({
       type: 'composio', toolkit: 'notion', connectedAccountId: 'ca_curated',
       toolPolicy: { groups: { readOnly: false, write: false, destructive: false }, allow: ['NOTION_SEARCH_NOTION_PAGE'], deny: [] },
@@ -230,5 +242,32 @@ describe('ProjectAuthorityDO MCP grants', () => {
       'local-stdio',
       enabled.revision,
     ))).rejects.toBeInstanceOf(ProjectMcpGrantRevisionConflictError);
+  });
+
+  it('gives a project from before people could turn their own plugins on a place for that, and keeps what it had on', async () => {
+    const stub = mcpEnv.PROJECT_AUTHORITY.getByName('mcp-own-grants');
+    const own = { id: 'tracker', principalId: 'p-mina', scope: 'personal' } as const;
+    const read = await runInDurableObject(stub, async (authority: ProjectAuthorityDO, state) => {
+      authority.bootstrap({ id: 'project-own', name: 'Riverbend Bakery', repositoryReference: null, baseBranch: 'main', createdBy: 'maya' });
+      authority.putMcpGrant({ connectionId: 'tracker', enabled: true, projectSpaceEnabled: true, workspacesEnabled: false, expectedRevision: 0, createdBy: 'maya' });
+      state.storage.sql.exec('DROP TABLE own_mcp_grants');
+      const reopened = new ProjectAuthorityDO(state, mcpEnv);
+      await state.blockConcurrencyWhile(async () => {});
+      const decides = () => { const grant = connectionGrant(reopened.connectionGrants(['p-mina', 'p-sam']), own); return [grant?.projectSpaceEnabled, grant?.workspacesEnabled, grant?.revision]; };
+      const before = decides();
+      const set = reopened.putOwnMcpGrant({ principalId: 'p-mina', connectionId: 'tracker', projectSpaceEnabled: false, workspacesEnabled: true, expectedRevision: 1 });
+      return {
+        before, set, after: decides(), project: reopened.listMcpGrants(), sams: connectionGrant(reopened.connectionGrants(['p-mina', 'p-sam']), { ...own, principalId: 'p-sam' })?.projectSpaceEnabled,
+        machine: reopened.machineMcpGrants().map(({ connectionId, projectSpaceEnabled, workspacesEnabled }) => ({ connectionId, projectSpaceEnabled, workspacesEnabled })),
+      };
+    });
+    // Until they set it, a person's own follows the project's grant of the same id, as before.
+    expect(read.before).toEqual([true, false, 1]);
+    expect(read.set).toMatchObject({ connectionId: 'tracker', createdBy: 'p-mina', enabled: true, revision: 2 });
+    expect(read.after).toEqual([false, true, 2]);
+    expect(read.project).toMatchObject([{ connectionId: 'tracker', projectSpaceEnabled: true, workspacesEnabled: false, revision: 1 }]);
+    expect(read.sams).toBe(true);
+    // A machine looks a grant up by its connection alone, so it reads one, on wherever anyone has it on.
+    expect(read.machine).toEqual([{ connectionId: 'tracker', projectSpaceEnabled: true, workspacesEnabled: true }]);
   });
 });

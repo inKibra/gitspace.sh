@@ -72,8 +72,8 @@ function guideRepositories(source: InspectorCloudContext, guide: Pick<ChangeGuid
 
 /** Pins the workspace's current Review Guide, with the base commits its diffs compare against, behind a new link. It
  * covers every repository the guide's content comes from: anyone with the link reads it when all of them are public;
- * otherwise readers sign in with GitHub and must be able to read every one. */
-export async function createGuideShare(env: Env, source: InspectorCloudContext, expiresAt: string | null): Promise<GuideShareView> {
+ * otherwise readers sign in with GitHub and must be able to read every one. `by`: who shares it, whose leaving ends it. */
+export async function createGuideShare(env: Env, source: InspectorCloudContext, expiresAt: string | null, by: string): Promise<GuideShareView> {
   if (expiresAt !== null && !(Date.parse(expiresAt) > Date.now())) throw new Error('Choose an expiry in the future');
   const guide = await source.context.getChangeGuide(source.identity);
   if (!guide) throw new Error('This workspace has no Review Guide to share');
@@ -97,7 +97,7 @@ export async function createGuideShare(env: Env, source: InspectorCloudContext, 
       ...(guide.state === undefined ? {} : { state: guide.state }),
     },
     createdAt: new Date().toISOString(), expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
-  });
+  }, by);
   return guideShareView(env, source.project.id, record);
 }
 

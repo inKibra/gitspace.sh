@@ -82,13 +82,13 @@ describe('durable inference selection intent', () => {
     expect(second).toBeDefined();
     profile = { ...profile, settings: { 'modelRoles.default': `openai/${first.id}:high`, 'modelRoles.fast': [`other/${first.id}:high`, 'pi/selected'], 'modelRoles.selected': `openai/${first.id}:low` } };
     const admitted = await runtime.admitInference({ conversationId: 'conversation', requestId: 'first', selection: { kind: 'role', role: 'fast' } });
-    expect(admitted).toEqual({ provider: 'openai', modelId: first.id, thinking: 'low', role: 'fast', withoutTools: [] });
+    expect(admitted).toEqual({ provider: 'openai', connection: 'openai', modelId: first.id, thinking: 'low', role: 'fast', withoutTools: [] });
     expect((await runtime.session.catalog()).roles.find(role => role.id === 'fast')).toMatchObject({ provider: 'openai', model: first.id, thinking: 'low' });
     await runtime.bindInferenceConversation('conversation', new AbortController().signal, [], ['first'], { fastMode: false });
     profile = { ...profile, revision: 2, settings: { 'modelRoles.default': `openai/${second.id}:high`, 'modelRoles.fast': `openai/${second.id}:medium` } };
     assignmentRevision = 2;
     const next = await runtime.admitInference({ conversationId: 'conversation', requestId: 'second', selection: { kind: 'role', role: 'fast' } });
-    expect(next).toEqual({ provider: 'openai', modelId: second.id, thinking: 'medium', role: 'fast', withoutTools: [] });
+    expect(next).toEqual({ provider: 'openai', connection: 'openai', modelId: second.id, thinking: 'medium', role: 'fast', withoutTools: [] });
     expect(await runtime.admitInference({ conversationId: 'child', requestId: 'child', parentConversationId: 'conversation' })).toEqual(admitted);
     expect(await runtime.admitInference({ conversationId: 'conversation', requestId: 'first' })).toEqual(admitted);
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'removed', selection: { kind: 'explicit', provider: 'openai', modelId: 'removed' } })).rejects.toThrow('openai/removed is not available');
@@ -131,15 +131,15 @@ describe('durable inference selection intent', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json([]));
     const runtime = await createCloudRuntimeInference(state, { ACCOUNT_ID: 'account', CREDENTIALS: { idFromName: (name: string) => name, get: () => vault } } as unknown as Env, RuntimeIdentitySchema.parse({ projectId: 'project', workspaceId: 'workspace' }), [], noImages, noPrompts, noHeldSettles);
     const historical = await runtime.session.catalog();
-    expect(historical.models.some(model => model.provider === 'anthropic')).toBe(true);
+    expect(historical.models.some(model => model.provider === 'claude-subscription')).toBe(true);
     expect(historical.roles).toEqual([]);
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'unsupported' })).rejects.toThrow('Inference profile has no admitted model for role default');
     await expect(runtime.admitInference({ conversationId: 'conversation', requestId: 'unsupported-default-role', selection: { kind: 'role', role: 'default' } })).rejects.toThrow('Inference profile has no admitted model for role default');
     expect(bodies.has(`runtime-inference:${JSON.stringify(['admission', 'conversation', 'unsupported'])}`)).toBe(false);
     accounts.push({ id: 'fresh', provider: 'openai', type: 'oauth', revision: 1, expiresAt: Date.now() + 3600000, identity: null });
-    const supported = (await runtime.session.catalog()).models.find(model => model.provider === 'openai')!;
+    const supported = (await runtime.session.catalog()).models.find(model => model.provider === 'chatgpt-subscription')!;
     profile = { ...profile, revision: 2, settings: { modelRoles: { default: `openai/${supported.id}:medium` } } };
-    expect(await runtime.admitInference({ conversationId: 'conversation', requestId: 'reselected' })).toEqual({ provider: 'openai', modelId: supported.id, thinking: 'medium', role: 'default', withoutTools: [] });
+    expect(await runtime.admitInference({ conversationId: 'conversation', requestId: 'reselected' })).toEqual({ provider: 'openai', connection: 'chatgpt-subscription', modelId: supported.id, thinking: 'medium', role: 'default', withoutTools: [] });
     expect(resolveCredential).not.toHaveBeenCalled();
   });
 
@@ -171,7 +171,7 @@ describe('durable inference selection intent', () => {
     const catalog = await runtime.session.catalog();
     expect(catalog).toEqual({
       models: [{ provider: 'studio', id: 'custom-chat:0', name: 'Custom Chat', contextWindow: 32768, unavailable: null }],
-      roles: [{ id: 'custom', label: 'custom', provider: 'studio', model: 'custom-chat:0', thinking: 'high', current: false }],
+      roles: [{ id: 'custom', label: 'Custom', provider: 'studio', model: 'custom-chat:0', thinking: 'high', current: false }],
       inference: { profileId: 'configured', profileName: 'Configured', profileRevision: 3, assignmentRevision: 4 },
     });
     expect(runtime.models.getModel('studio', 'custom-chat:0')).toMatchObject({ name: 'Custom Chat', contextWindow: 32768 });
@@ -383,6 +383,7 @@ describe('the person an admission runs as', () => {
         seenPeople.push([...people]);
         return {
           profile: { version: 1, id: 'default', name: 'Default', settings: { providers: { personal: ['anthropic:subscription'] } }, revision: 1, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+          form: { settings: { enabledModels: ['claude-subscription/*'] }, roleNotes: {}, ownModels: true }, choices: {},
           assignmentRevision: 1,
           catalogJson: null,
           accounts: people.includes('person-maya') ? [{ id: 'maya-anth', provider: 'anthropic', type: 'oauth', revision: 1, expiresAt: null, identity: null, label: 'Maya' }] : [],
@@ -391,8 +392,8 @@ describe('the person an admission runs as', () => {
       const withoutViewer = await inference.session.catalog();
       const withViewer = await inference.session.catalog('person-maya');
       expect(seenPeople).toEqual([[], ['person-maya']]);
-      expect(withoutViewer.models.some(m => m.provider === 'anthropic')).toBe(false);
-      expect(withViewer.models.some(m => m.provider === 'anthropic')).toBe(true);
+      expect(withoutViewer.models.some(m => m.provider === 'claude-subscription')).toBe(false);
+      expect(withViewer.models.some(m => m.provider === 'claude-subscription')).toBe(true);
     });
   });
 });

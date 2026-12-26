@@ -124,7 +124,9 @@ GitSpace runs the script by itself, on each machine where the project is in use:
 
 It runs in a sandbox of its own, on a fresh checkout of the base branch without [submodules](#submodules) or Git LFS contents, for at most 30 minutes. It gets no one's logins, and only the secrets its approval names. What it leaves in its home folder becomes the project's home on that machine. Until a run succeeds, new workspaces keep getting the last good one.
 
-Its runs are listed under **Approved scripts** › `project-home` › **Usage**: when each ran, on which machine and commit, how large the result is, and why a run changed nothing.
+If the script runs files of the repository, they are approved with it, and must be on the base branch as they were approved. When one changes there, the run is refused until the script is submitted and approved again. New workspaces keep the last good home meanwhile. What installed packages run is not part of the approval.
+
+Its runs are listed in **Settings › Approved scripts** › `project-home` › **History**: when each ran, on which machine and commit, how large the result is, and why a run changed nothing.
 
 ### What a workspace gets
 
@@ -144,7 +146,7 @@ So give the script only tokens that can do no more than read:
 
 Give the token an expiry date, and replace it when someone who shouldn't keep it leaves the project. If the packages need no token, name none.
 
-The approval card names each secret and says the same. Nobody holds a workspace while GitSpace runs this script, so approving it also lets it use a secret whose rule is **Only while holding the workspace**. That is for this script only, and the rule stays as it is for everything else. The approver's role must allow the secret, and is checked again at each run. The run never uses anyone's own value: set the secret for the project or the team.
+The approval card names each secret and says the same. Nobody holds a workspace while GitSpace runs this script, so approving it also lets it use a secret whose rule is **Only while that person is driving**. That is for this script only, and the rule stays as it is for everything else. The approver's role must allow the secret, and is checked again at each run. The run never uses anyone's own value: set the secret for the project or the team.
 
 ### Submodules
 
@@ -194,30 +196,43 @@ Secrets are set outside the Environment page:
 
 | Where | Holds |
 | --- | --- |
-| **Settings › Secrets & values** | Team secrets, managed by Owners and Admins. |
-| **Project settings › Secrets** | The project's secrets, managed by roles with **Add, rotate and replace project secrets**. |
-| **Settings › My secrets** | Your own values for what your projects ask each holder for. Only you see them, and GitSpace uses them only in workspaces you hold, for your runs. |
+| **Settings › Secrets & values**, under **Team** | The team's secrets, managed by Owners and Admins, and the secrets of the projects they are in. |
+| **Settings › Secrets & values**, under **You** | What your projects ask you for. For a Member, also their projects' secrets, managed by roles with **Add, rotate and replace project secrets**. |
 | A bot's secrets, under **Settings for** | The bot's own secrets. See [Bots](/teams#bots). |
 
-Values are write-only: nobody sees a stored value, only its name, rule and use.
+Nobody can view a secret after it is saved, only its name, who can use it and what uses it. **Values** are plain text that anyone in the project can read.
+
+Open a secret to see:
+
+- **On in**, for a team secret: the projects it is on in, for the project agent, the workspaces or both. Everyone in a project it is on in can use it, unless somebody limited it: then it stays limited in any other project it is turned on in.
+- **Who can use it**.
+- **Used by**: the scripts, plugins, automations and repository setup that get it, among those you can see.
+
+**Delete** asks you to type the secret's name and lists what stops working.
+
+### Asking each person for their own
+
+A project's Leads choose **Add › Ask each person for their own** and say what the secret is and where to get it. It asks everyone whose role can hold a workspace in the project, so not Viewers; Leads can limit it to some roles. Whoever it asks finds it at the top of their own **Secrets & values** page. What they save is used only in work they start, in workspaces they hold, instead of a shared secret with the same name.
+
+Leads and Owners see who has added theirs and who hasn't, never what was saved. Someone who has none chooses **I don't have one**. That goes back to whoever asked, in their **Needs you**, who says where to get one or that the person doesn't need it.
 
 ### Rules
 
-Each secret has a **rule**, changed with **Edit rule** in three steps, **Who**, **Handle and delivery** and **Review**, and saved with your passkey:
+Each secret has a **rule**. A new project secret is for everyone in the project. A new team secret is on in no project; once it is turned on in one, it is for everyone there. To limit a secret to some roles, choose **Change who can use it**. It has three steps, **Who**, **When and how** and **Review**, and is saved with your passkey:
 
-- **Who** may use it, by team role and project role.
-- **Only while holding the workspace**, or for whoever holds it.
-- **Delivery**, how the value reaches work:
+- **Who** can use it, by team role and project role.
+- **Only while that person is driving**, which means they hold the workspace.
+- **Given to**, how it reaches work:
 
-| Delivery | What happens |
+| Given to | What happens |
 | --- | --- |
-| **Only to approved scripts** | The value goes only into an [approved script](/approvals)'s own process. The default for sensitive secrets. |
-| **Browser autofill on named sites** | The workspace's browser fills it on the HTTPS sites you list. The transcript reads that it was filled, without the value. Approved scripts get it too. |
-| **In a cleared shell, with a passkey** | The holder opens a cleared shell in the workspace's **Inspector › Environment** for 1 to 60 minutes with their passkey. During that time, the value is in the commands of the turns they start. Never for bots. |
+| **Scripts and plugins** | It goes only into [approved scripts](/approvals) and plugins that name it. Every new secret starts this way. |
+| **Those, and browser autofill on sites you name** | The workspace's browser also fills it on the HTTPS sites you list. The transcript reads that it was filled, without the value. |
+| **Those, and a shell after a passkey** | The holder can also open a cleared shell in the workspace's **Inspector › Environment** for 1 to 60 minutes with their passkey. During that time, the value is in the commands of the turns they start. Never for bots. |
 
 A bot's own secret can instead require its sponsor to approve each use. There is no network or proxy delivery.
 
-Owners and Admins can **Forbid shell delivery** for any team or project secret. Team secrets' rules are edited by Owners and Admins; project secrets' rules by roles with **Edit the rules of project secrets** (Lead by default).
+Owners and Admins can turn on **Never in a shell** for any team or project secret. Owners and Admins change who can use a team secret, and roles with **Edit the rules of project secrets** (Lead by default) a project's.
 
 Known values of 8 characters or more are replaced with `[redacted]` in command output, as best it can be. Values derived from a secret are not caught.
 

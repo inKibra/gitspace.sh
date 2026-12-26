@@ -1,16 +1,16 @@
 // One question to the GitSpace assistant (map §2), from any surface: Slack (`slack-answers.ts`) or MCP
 // (`account-assistant-rpc.ts`). The asker's thread gives the question its subject. A question that names a workspace or
 // project exactly picks it without a model (`assistant-subject.ts`); one that is only that name is answered with its
-// status and no model. Otherwise the team's Decisions service (the Default inference profile, paid by the team's
+// status and no model. Otherwise the team's Decisions service (the team's default inference profile, paid by the team's
 // accounts) reads what is asked: what is waiting on the asker, how one workspace or one project is going, or an
 // overview is answered in sentences GitSpace writes from its records (`assistant-fixed.ts`); why something is so, an
 // explanation, advice and anything else go to the agent in the thread's object (`assistant-agent.ts`) with the
-// subject's status already read, where the surface runs it. With no model on the Default profile the agent cannot run,
+// subject's status already read, where the surface runs it. With no model on the assistant's profile the agent cannot run,
 // and the answer says so. The thread keeps its subject and the answers GitSpace wrote, never the question.
 import { z } from 'zod';
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { botSponsors } from '@gitspace/protocol/bots';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { teamDefaults } from './vault-inference.js';
 import { accountObject } from './account-objects.js';
 import { needsYouFor } from './account-needs-you-rpc.js';
 import type { AssistantActor } from './assistant-caller.js';
@@ -99,7 +99,7 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
     const ran = await acrossRelease(async () => (await assistantThread(env, key)).answer({ principalId: viewer.principalId, actor: asked.actor, surface: key.surface, publicChannel: asked.publicChannel === true, question: asked.question, brief, context: asked.context }));
     reply = {
       text: ran.status === 'answered' ? ran.text
-        : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the team's Default inference profile has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
+        : ran.status === 'no-model' ? `The assistant needs a model provider to answer this: the inference profile it uses has no model available. An Owner or Admin connects a provider in ${format.link(inferenceProvidersUrl(env), 'Settings › Inference')}.`
         : `I could not finish: ${ran.reason}.`,
       subject: classified.subject, suggestions: ran.suggestions,
     };
@@ -115,18 +115,16 @@ export async function askAssistant(env: Env, asked: AssistantQuestion): Promise<
   return { ...reply, subjectName, answerId };
 }
 
-/** Settings › Inference on its Providers tab, where an Owner or Admin connects the Default profile's providers. */
+/** Settings › Inference, where an Owner or Admin connects what the assistant's profile allows. */
 function inferenceProvidersUrl(env: Env): string {
   const url = new URL('/settings', env.ACCOUNT_URL);
   url.searchParams.set('page', 'inference');
-  url.searchParams.set('tab', 'providers');
   return url.href;
 }
 
-/** The team's Decisions service: the Default inference profile, paid by its own (the team's) accounts. */
+/** The team's Decisions service: the default inference profile, paid by its own (the team's) accounts. */
 async function teamDecider(env: Env): Promise<DigestDecide> {
-  const profile = (await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
-  if (!profile) throw new Error('This team has no default inference profile');
+  const { profile } = await teamDefaults(() => accountObject(env.CREDENTIALS, env.ACCOUNT_ID));
   return profileDecider(env, profile, env.ACCOUNT_ID);
 }
 

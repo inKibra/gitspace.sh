@@ -19,6 +19,8 @@ import {
   automationFields,
   automationSubjectKey,
   automationSubjectName,
+  describeAutomationAction,
+  describeAutomationTrigger,
   nextAutomationRunAt,
   parseAutomationSchedule,
   renderAutomationInstruction,
@@ -52,7 +54,8 @@ import {
   type PullRequestState,
 } from '@gitspace/protocol/automations-contract';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
-import { BUILT_IN_MODEL_ROLES, MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
+import { BUILT_IN_MODEL_ROLES } from '@gitspace/protocol/inference';
+import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { cloudResourceId, projectRepositories, type CloudWorkspaceDefinition } from '@gitspace/protocol/project-authority';
 import { profileModelRoles } from '@gitspace/runtime-core/inference';
@@ -61,6 +64,7 @@ import { describeBoardCondition, type BoardRow } from '@gitspace/protocol/board-
 import { AutomationEventSchema, automationEventName, automationMessageEvent, describeAutomationEvent, foldsIntoComments, globMatches, triggerMatches, watchedEvent, type AutomationEvent } from './automation-events.js';
 import { workspaceUrl } from './board-rows.js';
 import type { BoardAutomation, BoardFiring } from './board-watches.js';
+import type { PausedForLeaver } from './project-authority.js';
 import { completedOperation, createCloudWorkspace, restoreCloudWorkspace, retryCloudWorkspaceCreation } from './cloud-workspace-lifecycle.js';
 import type { PullRequestCheckSuite, PullRequestSettling } from './github-app.js';
 import { notifyBrowsers } from './live-notices.js';
@@ -456,6 +460,10 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
    * and for an automation no person enabled (a default, a proposal). */
   enabled_by: string | null;
   enabled_by_name: string | null;
+  /** Whose leaving paused it, with their name then: it is off until someone saves, approves or settles it. Null while it
+   * is not paused. */
+  paused_for: string | null;
+  paused_for_name: string | null;
   /** 1 while its latest ended run failed: Needs you has its row open. */
   failing: number;
 }
@@ -641,7 +649,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           phases_json TEXT,
           enabled_by TEXT,
           enabled_by_name TEXT,
-          failing INTEGER NOT NULL DEFAULT 0
+          failing INTEGER NOT NULL DEFAULT 0,
+          paused_for TEXT,
+          paused_for_name TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -770,6 +780,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (automations.length > 0 && !automations.includes('phases_json')) sql.exec('ALTER TABLE automations ADD COLUMN phases_json TEXT');
     // Objects written before Needs you lack who enabled each automation and whether it is failing.
     if (automations.length > 0 && !automations.includes('enabled_by')) sql.exec('ALTER TABLE automations ADD COLUMN enabled_by TEXT; ALTER TABLE automations ADD COLUMN enabled_by_name TEXT; ALTER TABLE automations ADD COLUMN failing INTEGER NOT NULL DEFAULT 0');
+    // Objects written before people's leaving paused their automations lack whose leaving did.
+    if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     const recorded = columns('automation_runs');
     if (recorded.length > 0 && !recorded.includes('phase')) sql.exec('ALTER TABLE automation_runs ADD COLUMN phase TEXT');
     if (recorded.length > 0 && !recorded.includes('skip_reason')) sql.exec('ALTER TABLE automation_runs ADD COLUMN skip_reason TEXT');
@@ -908,7 +920,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const automation = this.requiredAutomation(input.automationId);
       if (automation.revision !== input.revision) refuse('revision', `This automation changed since revision ${input.revision}; review revision ${automation.revision} before approving it`);
       if (automation.proposal_json !== null) {
-        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=? WHERE id=?',
+        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?',
           automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
         await this.changed(projectId);
       }
@@ -916,15 +928,74 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
-  /** Switches an automation off at once; a proposal stays a proposal. */
+  /** Somebody (`principalId`, `name` then) left the team or this project: every automation they turned on is off, waiting
+   * for someone to decide it (`settlePaused`), and its queued runs are skipped; a run already working finishes. Answers
+   * every automation paused for them, those of an earlier call included, so calling it again changes nothing. */
+  async pauseEnabledBy(input: { projectId: string; principalId: string; name: string }): Promise<{ automationId: string; name: string }[]> {
+    const projectId = this.ensureProject(input.projectId);
+    const now = Date.now();
+    const paused = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql.exec<{ id: string }>('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=?, paused_for=?, paused_for_name=? WHERE enabled=1 AND enabled_by=? RETURNING id',
+        now, input.principalId, input.name, input.principalId).toArray();
+      for (const { id } of rows) {
+        for (const run of this.rows<RunRow>("SELECT * FROM automation_runs WHERE automation_id=? AND state='queued'", id)) this.finish(run, 'skipped', `Skipped: ${input.name}, who turned it on, left`, now);
+      }
+      return rows.length;
+    });
+    if (paused > 0) await this.changed(projectId);
+    return this.rows<{ id: string; name: string }>('SELECT id, name FROM automations WHERE paused_for=? ORDER BY name, id', input.principalId).map((row) => ({ automationId: row.id, name: row.name }));
+  }
+
+  /** The automations still paused for `principalId`, each with what starts it and what it does in one line. */
+  pausedAutomations(input: { projectId: string; principalId: string }): { automationId: string; revision: number; name: string; when: string; does: string }[] {
+    this.ensureProject(input.projectId);
+    return this.rows<AutomationRow>('SELECT * FROM automations WHERE paused_for=? ORDER BY name, id', input.principalId).map((row) => {
+      const automation = this.automation(row);
+      return { automationId: row.id, revision: row.revision, name: row.name, when: describeAutomationTrigger(automation.trigger), does: describeAutomationAction(automation.action, row.target_name) };
+    });
+  }
+
+  /** A person (`by`) decides an automation paused when whoever turned it on left, at the revision they reviewed: `keep`
+   * turns it on in their own name; otherwise it stays off. A later change refuses it, and so does one not paused. */
+  async settlePaused(input: { projectId: string; automationId: string; revision: number; keep: boolean; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
+    return settled(async () => {
+      const projectId = this.ensureProject(input.projectId);
+      const automation = this.requiredAutomation(input.automationId);
+      if (automation.revision !== input.revision) refuse('revision', `This automation changed since revision ${input.revision}; review revision ${automation.revision} before deciding it`);
+      if (automation.paused_for === null) refuse('paused', 'This automation is not paused: someone decided it already');
+      const now = Date.now();
+      if (input.keep) {
+        this.ctx.storage.sql.exec('UPDATE automations SET enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?',
+          automation.cron === null ? null : nextAutomationRunAt(automation.cron, now), now, input.by.principalId, input.by.name, automation.id);
+      } else this.ctx.storage.sql.exec('UPDATE automations SET updated_at=?, paused_for=NULL, paused_for_name=NULL WHERE id=?', now, automation.id);
+      await this.changed(projectId);
+      return this.automationView(projectId, this.requiredAutomation(automation.id));
+    });
+  }
+
+  /** Switches an automation off at once; a proposal stays a proposal, and one paused by a leaving is decided: off. */
   async disable(input: { projectId: string; automationId: string }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const automation = this.requiredAutomation(input.automationId);
-      this.ctx.storage.sql.exec('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=? WHERE id=?', Date.now(), automation.id);
+      this.ctx.storage.sql.exec('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=?, paused_for=NULL, paused_for_name=NULL WHERE id=?', Date.now(), automation.id);
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(automation.id));
     });
+  }
+
+  /** The model role `role` of the project's inference profile is called `to` now, or is deleted (null): the automations
+   * that start a workspace with it, and their runs still queued, start with that, or with the main role. Answers how
+   * many automations changed. */
+  async renameRole(input: { projectId: string; role: string; to: string | null }): Promise<number> {
+    const projectId = this.ensureProject(input.projectId);
+    const changed = this.ctx.storage.transactionSync(() => {
+      const { sql } = this.ctx.storage;
+      sql.exec("UPDATE automation_runs SET start_json=json_set(start_json, '$.role', ?) WHERE state='queued' AND json_extract(start_json, '$.role')=?", input.to, input.role);
+      return sql.exec("UPDATE automations SET revision=revision+1, updated_at=?, action_json=CASE WHEN ?2 IS NULL THEN json_remove(action_json, '$.role') ELSE json_set(action_json, '$.role', ?2) END WHERE json_extract(action_json, '$.role')=?3 RETURNING id", Date.now(), input.to, input.role).toArray().length;
+    });
+    if (changed > 0) await this.changed(projectId);
+    return changed;
   }
 
   /** Deletes an automation, or dismisses a proposal, with its workspace exceptions. Its queued runs are skipped; a run
@@ -1535,7 +1606,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (current?.state !== 'running') return;
     // A link a person or agent made meanwhile stays; one found by branch gives way to the started workspace.
     const linked = this.putLink(start.subject, start.repository, workspaceId, 'started', start.detail, now);
-    const timeline = [...TimelineSchema.parse(JSON.parse(current.timeline_json)), { at: now, label: `Started workspace ${start.name} in ${MODE_LABEL[start.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` },
+    const timeline = [...TimelineSchema.parse(JSON.parse(current.timeline_json)), { at: now, label: `Started workspace ${start.name} in ${MODE_LABEL[start.mode]} with model role ${roleLabel(start.role ?? 'default')}` },
       { at: now, label: linked ? `Linked to ${automationSubjectName(start.subject)}` : `${automationSubjectName(start.subject)} stays linked to another workspace` }];
     this.ctx.storage.sql.exec('UPDATE automation_runs SET start_json=?, timeline_json=? WHERE id=?', JSON.stringify({ ...start, created: true }), JSON.stringify(timeline), run.id);
   }
@@ -1734,7 +1805,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
             return { ...failedPlan(`Skipped: workspace ${name} already exists`, 'skipped'), checks, timeline };
           }
           const start: Start = { name, mode: action.mode, role: action.role ?? null, subject: own, repository: null, created: false, sourceKind: 'base', sourceRef: '', detail: automation.name };
-          return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}` };
+          return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[action.mode]} with model role ${roleLabel(start.role ?? 'default')}` };
         }
         if (!subject) return { ...failedPlan('Skipped: the event names no pull request, issue or branch', 'skipped'), checks, timeline };
         const linked = await context.linked();
@@ -1759,7 +1830,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           sourceRef: subject.kind === 'pullRequest' ? String(number) : subject.kind === 'issue' ? '' : subject.branch ?? '',
           detail: event.label === null ? automation.name : `${automation.name} · ${event.label}`,
         };
-        return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[mode]} with model role ${MODEL_ROLE_LABELS[start.role ?? 'default'] ?? start.role}, linked to ${automationSubjectName(subject)}` };
+        return { ...plan, kind: 'start', start, workspaceId: cloudResourceId(name), targetName: name, would: `Would start workspace ${name} in ${MODE_LABEL[mode]} with model role ${roleLabel(start.role ?? 'default')}, linked to ${automationSubjectName(subject)}` };
       }
       case 'sendToLinked': {
         const linked = await context.linked();
@@ -2021,7 +2092,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       }
       this.ctx.storage.sql.exec(`
         UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?,
-          enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name)
+          enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name), paused_for=NULL, paused_for_name=NULL
         WHERE id=?
       `, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, input.id);
       return input.id;
@@ -2060,7 +2131,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
   /** The model roles the project's inference profile offers: those every profile has, and its own. */
   private async modelRoles(projectId: string): Promise<string[]> {
     const catalog = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).cloudInferenceCatalog(projectId);
-    return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.profile.settings) : [])])];
+    return [...new Set([...BUILT_IN_MODEL_ROLES, ...(catalog ? profileModelRoles(catalog.form.settings) : [])])];
   }
 
   /** The project's repositories as GitHub `owner/name`, first first; `''` for one not on GitHub. */
@@ -2202,7 +2273,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       failedToday: this.count("SELECT COUNT(*) AS count FROM automation_runs WHERE state='failed' AND finished_at >= ?", day),
     };
     const runs = this.rows<RunRow>('SELECT * FROM automation_runs ORDER BY created_at DESC, rowid DESC LIMIT ?', INDEXED_RUNS).map(row => runRecord(projectId, row));
-    try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs }); }
+    const paused = this.rows<{ id: string; name: string; paused_for: string; paused_for_name: string | null }>('SELECT id, name, paused_for, paused_for_name FROM automations WHERE paused_for IS NOT NULL ORDER BY name, id')
+      .map((row): PausedForLeaver => ({ automationId: row.id, name: row.name, principalId: row.paused_for, by: row.paused_for_name ?? row.paused_for }));
+    try { await accountObject(this.env.USER_PROJECTS, this.env.ACCOUNT_ID).setAutomationSummary({ summary, day, runs, paused }); }
     catch (error) { console.error(JSON.stringify({ event: 'automation_summary_unsent', projectId, error: errorMessage(error) })); }
     await notifyBrowsers(this.env, [{ ...accountLiveKey('automations'), version: now }]);
   }
@@ -2337,6 +2410,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       ...(automation.phases === undefined ? {} : { phases: automation.phases }),
       createdBy: row.created_by,
       enabledBy: row.enabled_by === null ? null : { principalId: row.enabled_by, name: row.enabled_by_name ?? row.enabled_by },
+      ...(row.paused_for === null ? {} : { pausedFor: { principalId: row.paused_for, name: row.paused_for_name ?? row.paused_for } }),
       isDefault: row.default_key !== null,
       proposal: proposal === null ? null : { ...proposal, proposedAt: new Date(proposal.proposedAt) },
       nextRunAt: row.next_run_at === null ? null : new Date(row.next_run_at),
@@ -2733,6 +2807,15 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       secretName: automation.trigger.secretName ?? null,
       signatureHeader: automation.trigger.signatureHeader,
     };
+  }
+
+  /** The webhook automations on in the project whose deliveries a secret signs, each with that secret's name. */
+  webhookSecrets(projectId: string): { id: string; name: string; secretName: string }[] {
+    this.ensureProject(projectId);
+    return this.rows<AutomationRow>('SELECT * FROM automations WHERE enabled=1 AND proposal_json IS NULL ORDER BY name').flatMap((row) => {
+      const { id, name, trigger } = this.automation(row);
+      return trigger.kind === 'webhook' && trigger.secretName ? [{ id, name, secretName: trigger.secretName }] : [];
+    });
   }
 
   /** Delivers an edge-authenticated inbound HTTP webhook into one `trigger: webhook` automation.

@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/conte
 import { Result } from 'better-result';
 import { credentialProtocolBase64, signRpcRequest, STEP_UP_HEADER } from '@gitspace/protocol';
 import { RuntimeAttachInputSchema, RuntimeGitCheckpointSchema, RuntimeIdentitySchema, RuntimeScriptDispatchArgumentsSchema, RuntimeToolDispatchSchema, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
+import { scriptFileHash } from '@gitspace/protocol/script-files';
 import type { SecretRule } from '@gitspace/protocol/secret-rules';
 import { procedureStepUp } from '@gitspace/protocol/teams';
 import { AttachmentStore, createWorkspaceRuntime, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
@@ -76,11 +77,12 @@ type Pull = { readonly dispatch: RuntimeToolDispatch; readonly values: Record<st
 /** A workspace runtime on the real services whose machine is a fake: for a `script` dispatch it pulls the run's secrets
  * through the account (`deliverScriptRunSecrets`, after `beforePull`) and answers exit code 0 naming what it received,
  * or fails with the pull's refusal. `machine(capabilities)` attaches it ready, reporting those features. `script(as,
- * args)` calls the script tool acting as `as` (`null`: no person), answering its text or the error it failed with. */
-async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }) {
+ * args)` calls the script tool acting as `as` (`null`: no person), answering its text or the error it failed with. `files`:
+ * what the workspace's working copy holds. */
+async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity: { projectId: string; workspaceId: string }, files: Readonly<Record<string, string>> = {}) {
   const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/checkpoints', headCommit: 'a'.repeat(40), branch: 'main', indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'c'.repeat(40), indexTree: 'd'.repeat(40), worktreeTree: 'e'.repeat(40) });
   const code: WorkspaceRuntimeOptions['code'] = {
-    readFile: async () => null, listSnapshotPaths: async () => [], changedSnapshotPaths: async () => [],
+    readFile: async (_repository, _commit, path) => files[path] === undefined ? null : new Blob([files[path]]), listSnapshotPaths: async () => Object.keys(files), changedSnapshotPaths: async () => [],
     reader: () => ({ readTree: async () => null, readBlob: async () => null, close: async () => {} }),
     mergeSnapshot: unsupported, async writeSnapshot() { return Result.ok(checkpoint); },
   };
@@ -168,11 +170,13 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
 }
 
 const Submitted = z.object({ scriptId: z.string(), n: z.number() });
-const seed = { method: 'submit', name: 'seed-staging-db', description: 'Seeds the staging database', body: 'psql "$DATABASE_URL" -v target="$TARGET" -f seed.sql', secrets: ['DATABASE_URL'], inputs: [{ name: 'TARGET', kind: 'enum', values: ['staging', 'preview'] }], scope: 'project' };
-/** Approves version `n` of `scriptId` as `by` for `scope` (with `projectId` for a project), with their passkey. */
+const seed = { method: 'submit', name: 'seed-staging-db', description: 'Seeds the staging database', body: 'psql "$DATABASE_URL" -v target="$TARGET" -c "call seed_menu()"', secrets: ['DATABASE_URL'], inputs: [{ name: 'TARGET', kind: 'enum', values: ['staging', 'preview'] }], scope: 'project' };
+/** Approves version `n` of `scriptId` as `by` for `scope` (with `projectId` for a project), with their passkey, once they
+ * opened every file it runs. */
 async function approve(by: Caller, scriptId: string, n: number, scope: 'project' | 'personal', projectId?: string): Promise<void> {
   const versionHash = (await secrets().script(scriptId))?.versions.find(version => version.n === n)?.versionHash ?? '';
   const input = { scriptId, n, versionHash, scope, revokeOld: true, ...(projectId === undefined ? {} : { projectId }) };
+  for (const file of await secrets().scriptFiles(scriptId, n) ?? []) await call(by, 'scripts.openFile', { scriptId, n, path: file.path });
   const stepUp = procedureStepUp('scripts.approve', input);
   if (!stepUp) throw new Error('scripts.approve takes a step-up');
   await call(by, 'scripts.approve', input, await recoveryProof(by, stepUp.action));
@@ -217,6 +221,49 @@ describe('script run', () => {
     ]);
   }, 60_000);
 
+  it('gives a Contributor’s run a new project secret, and a team one turned on in their project, with no rule changed', async () => {
+    const [contributor, owner] = await Promise.all([caller(), caller('owner')]);
+    const place = await project([[contributor, 'contributor']]);
+    const shared = `SHARED_${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    await call(owner, 'secrets.put', { projectId: place.projectId, name: 'DATABASE_URL', value: 'project-value' });
+    await call(owner, 'secrets.account.put', { name: shared, value: 'team-value' });
+    await call(owner, 'secrets.account.grant', { name: shared, projectId: place.projectId, projectSpaceEnabled: true, workspacesEnabled: true });
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(contributor.principalId, { ...seed, body: `${seed.body} -v key="$${shared}"`, secrets: ['DATABASE_URL', shared] })));
+        await approve(owner, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        expect(await f.script(contributor.principalId, { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'staging' } })).toContain('Exit code: 0');
+        expect(f.pulls.map(pull => pull.values)).toEqual([{ DATABASE_URL: 'project-value', [shared]: 'team-value' }]);
+      } finally { await f.close(); }
+    });
+  }, 60_000);
+
+  it('asks a Contributor, and a custom role that may hold a workspace, for their own value and gives it to their script; asks no Viewer', async () => {
+    const [contributor, viewer, tester, poster, owner] = await Promise.all([caller(), caller(), caller(), caller(), caller('owner')]);
+    const custom = async (allowed: string[]) => (await index().createProjectRole({ name: `Oven ${crypto.randomUUID()}`, description: 'Bakes', allowed })).roleId;
+    const place = await project([[contributor, 'contributor'], [viewer, 'viewer'], [tester, await custom(['workspace.claim'])], [poster, await custom(['chatter.post'])]]);
+    const ask = { projectId: place.projectId, name: 'DATABASE_URL' };
+    await call(owner, 'secrets.asks.set', { ...ask, description: 'Your own staging database' });
+    const Asked = z.array(z.object({ name: z.string(), wanted: z.boolean() }));
+    const wanted = async (from: Caller) => Asked.parse(await call(from, 'secrets.personal.asked', {})).filter(entry => entry.wanted).map(entry => entry.name);
+    expect(await Promise.all([contributor, tester, viewer, poster].map(wanted))).toEqual([['DATABASE_URL'], ['DATABASE_URL'], [], []]);
+    await call(contributor, 'secrets.personal.set', { ...ask, value: 'contributor-value' });
+    expect(await wanted(contributor)).toEqual(['DATABASE_URL']);
+    await index().claimHandle({ workspaceId: place.workspaceId, principalId: contributor.principalId, via: 'claim' });
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place);
+      try {
+        const { scriptId } = Submitted.parse(JSON.parse(await f.script(contributor.principalId, seed)));
+        await approve(owner, scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        expect(await f.script(contributor.principalId, { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'staging' } })).toContain('Exit code: 0');
+        expect(f.pulls.map(pull => pull.values)).toEqual([{ DATABASE_URL: 'contributor-value' }]);
+      } finally { await f.close(); }
+    });
+  }, 60_000);
+
   it('refuses before anything is sent: a machine from before approved scripts, with the update message, and an input off its declared type', async () => {
     const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
     const place = await project([[engineer, 'engineer']]);
@@ -250,8 +297,36 @@ describe('script run', () => {
         await f.machine(['approved-scripts']);
         const refused = await f.script(designer.principalId, { method: 'run', name: 'seed-staging-db', inputs: { TARGET: 'preview' } });
         expect(refused).toContain(`’s project role in ${place.name} (Designer) can’t use DATABASE_URL`);
+        // The agent reads whom its person can ask.
+        expect(refused).toMatch(/Tell them to ask .+ to change who can use DATABASE_URL/u);
         expect(f.pulls.map(pull => pull.values)).toEqual([null]);
         expect(await secrets().scriptRuns(scriptId, 10, null)).toEqual([expect.objectContaining({ principalId: designer.principalId, state: 'failed', exitCode: null })]);
+      } finally { await f.close(); }
+    });
+  }, 60_000);
+
+  it('sends the files it runs with the hashes they were approved with, only to a machine that checks them, and a submission after one changed waits for approval again', async () => {
+    const [engineer, owner] = await Promise.all([caller(), caller('owner')]);
+    const place = await project([[engineer, 'engineer']]);
+    const files: Record<string, string> = { 'tools/photos.sh': 'source tools/names.sh\necho "$FIRST"', 'tools/names.sh': 'FIRST=rye' };
+    await runInDurableObject(room(), async (instance, ctx) => {
+      const f = await fixture(instance, ctx, place, files);
+      try {
+        const photos = { method: 'submit', name: 'photos', description: 'Lists the menu photos', body: './tools/photos.sh', scope: 'project' };
+        const first = z.object({ scriptId: z.string(), files: z.array(z.string()) }).parse(JSON.parse(await f.script(engineer.principalId, photos)));
+        expect(first.files).toEqual(['tools/names.sh', 'tools/photos.sh']);
+        expect(await f.script(engineer.principalId, { ...photos, name: 'gone', body: 'bash tools/gone.sh' })).toContain('The script runs tools/gone.sh, which GitSpace can’t read');
+        await approve(owner, first.scriptId, 1, 'project', place.projectId);
+        await f.machine(['approved-scripts']);
+        expect(await f.script(engineer.principalId, { method: 'run', name: 'photos' })).toContain('needs a machine release to run scripts that run other files');
+        await f.machine(['approved-scripts', 'approved-script-files']);
+        expect(await f.script(engineer.principalId, { method: 'run', name: 'photos' })).toContain('Ran photos v1');
+        const hash = async (path: string) => scriptFileHash(new TextEncoder().encode(files[path]));
+        expect(f.pulls[0]?.dispatch.args).toMatchObject({ files: [{ path: 'tools/names.sh', hash: await hash('tools/names.sh') }, { path: 'tools/photos.sh', hash: await hash('tools/photos.sh') }] });
+        // The same body with a file that holds something else is a version nobody approved.
+        expect(JSON.parse(await f.script(engineer.principalId, photos))).toMatchObject({ n: 1, state: 'approved' });
+        files['tools/names.sh'] = 'FIRST=spelt';
+        expect(JSON.parse(await f.script(engineer.principalId, photos))).toMatchObject({ n: 2, state: 'pending' });
       } finally { await f.close(); }
     });
   }, 60_000);

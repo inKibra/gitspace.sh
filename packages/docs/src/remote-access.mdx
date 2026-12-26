@@ -27,13 +27,13 @@ To let agents use Chrome on that computer, run `gitspace browser install`. It pu
 
 ### With a passkey
 
-Visit your team's URL, such as `https://your-handle.gitspace.sh`, in the new browser and choose **Sign in with a passkey**. Use a passkey synced to this device (iCloud Keychain, Google Password Manager), a security key such as a YubiKey over USB or NFC, or a phone nearby through the browser's QR code. The new browser creates its own key, and the passkey signs an invitation naming that key. Browsers a passkey connected keep working if you later revoke the passkey; revoke them under **Browsers**.
+Visit your team's URL, such as `https://your-handle.gitspace.sh`, in the new browser and choose **Sign in with a passkey**. Use a passkey synced to this device (iCloud Keychain, Google Password Manager), a security key such as a YubiKey over USB or NFC, or a phone nearby through the browser's QR code. The new browser creates its own key, and the passkey signs an invitation naming that key. Browsers a passkey connected keep working if you later revoke the passkey; revoke them under **Signed-in browsers**.
 
-Enroll passkeys under **Settings › Passkeys and devices** in a connected browser. **Enroll this device** creates the first one. Adding or revoking a passkey once you have one asks for a passkey you already have, or your recovery key. With one passkey, add a second from another provider (a security key, or another platform), or keep your recovery key: losing every passkey, every browser and the recovery key leaves no way back in.
+Add passkeys under **Settings › Passkeys and devices** in a connected browser. **Enroll this device…** creates the first one, **Add a passkey…** another. Adding or revoking a passkey once you have one asks for a passkey you already have, or your recovery key. With one passkey, add a second from another provider (a security key, or another platform), or keep your recovery key: losing every passkey, every browser and the recovery key leaves no way back in.
 
 ### From a connected browser
 
-Open **Settings › Passkeys and devices › Browsers › Connect another browser**. Create an invitation, then copy its link or scan its QR code in the new browser. Only a browser with permission to enroll devices can create an invitation. Once you have a passkey, creating the link asks you to confirm with it (or with your recovery key).
+Open **Settings › Passkeys and devices** and choose **Connect another browser…** under **Signed-in browsers**. Create an invitation, then copy its link or scan its QR code in the new browser. Only a browser with permission to enroll devices can create an invitation. Once you have a passkey, creating the link asks you to confirm with it (or with your recovery key).
 
 The link works once and expires after five minutes. Anyone holding it can connect a browser to your team before it expires. **Cancel link** invalidates the link, including copies you already shared. After someone redeems it, revoke that browser from the device list instead.
 

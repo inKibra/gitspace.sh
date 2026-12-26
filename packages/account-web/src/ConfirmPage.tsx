@@ -9,7 +9,9 @@ import { rpcClient } from './rpc-client.js';
 import { StepUpPrompt, stepUpErrorMessage, TAP, useStepUp } from './StepUpPrompt.js';
 import { STANDALONE_PAGE } from './standalonePage.js';
 import { SCRIPT_SCOPES } from '@gitspace/protocol/approved-scripts';
-import { liveScriptActions, ScriptApprovalCard, useScriptReview, type ScriptCardActions } from './scripts/ScriptApprovalCard.js';
+import { liveScriptActions, type ScriptActions } from './scripts/script-actions.js';
+import { ScriptApprovalCard } from './scripts/ScriptApprovalCard.js';
+import { unread, useScriptVersion } from './scripts/ScriptVersion.js';
 
 const signedFetch = createDeviceSignedFetch(loadDevice, code => { throw new DeviceRejectedError(code); });
 const ErrorSchema = z.object({ status: z.literal('error'), error: z.object({ code: z.string().optional(), message: z.string() }) });
@@ -65,23 +67,27 @@ function Ended({ confirmation, expired }: { confirmation: ConfirmationView; expi
 const ScriptCallSchema = z.looseObject({ scriptId: z.string().min(1), n: z.number().int().positive().optional(), scope: z.enum(SCRIPT_SCOPES).optional(), revokeOld: z.boolean().optional() });
 
 /** For `scripts.approve` and `scripts.revoke`, the version's whole approval card (approvals map Q-V9), read-only: this
- * page's Confirm makes the decision. Nothing for any other procedure. */
-function ScriptConfirmation({ procedure, input, actions }: { procedure: string; input: string; actions: ScriptCardActions }) {
+ * page's Confirm makes the decision. Nothing for any other procedure. `onGate`: what keeps an approval from being
+ * confirmed, the files the viewer hasn't opened, or null. */
+function ScriptConfirmation({ procedure, input, actions, onGate }: { procedure: string; input: string; actions: ScriptActions; onGate(gate: string | null): void }) {
   let call: z.infer<typeof ScriptCallSchema> | null = null;
   if (procedure === 'scripts.approve' || procedure === 'scripts.revoke') {
     try { call = ScriptCallSchema.safeParse(JSON.parse(input)).data ?? null; } catch { call = null; }
   }
-  const { review, error } = useScriptReview(call?.scriptId ?? null, call?.n ?? null, actions);
+  const read = useScriptVersion(call?.scriptId ?? null, call?.n ?? null, actions);
+  const { review, error } = read;
+  const gate = procedure === 'scripts.approve' ? unread(read) : null;
+  useEffect(() => onGate(gate), [gate]);
   if (call === null) return null;
   const scope = call.scope === 'team' ? 'for the team' : call.scope === 'project' ? `for ${review?.projectName ?? 'the project'}` : call.scope === 'personal' ? 'for the holder only' : null;
   const what = procedure === 'scripts.approve'
-    ? `Approves ${call.n === undefined ? 'it' : `version ${call.n}`}${scope ? ` ${scope}` : ''}${call.revokeOld && review?.previous ? `, revoking version ${review.previous.n}` : ''}.`
-    : call.n === undefined ? 'Revokes the whole script: its approved versions are revoked and pending ones declined.' : `Revokes version ${call.n}.`;
+    ? `Approves ${call.n === undefined ? 'it' : `version ${call.n}`}${scope ? ` ${scope}` : ''}${call.revokeOld && review?.previous ? `, and stops version ${review.previous.n}` : ''}.`
+    : call.n === undefined ? 'Stops agents running the script: every approved version stops, and a waiting one is declined.' : `Stops agents running version ${call.n}.`;
   return <div className="flex flex-col gap-2" data-confirmation-script={call.scriptId}>
     <p className="text-body text-foreground">{what}</p>
-    {error !== null ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p>
-      : review === null ? <p role="status" className="text-caption text-muted-foreground">Loading the script…</p>
-        : <ScriptApprovalCard review={review} actions={actions} decide={false} />}
+    {review !== null ? <ScriptApprovalCard read={read} review={review} actions={actions} decide={false} />
+      : error !== null ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p>
+        : <p role="status" className="text-caption text-muted-foreground">Loading the script…</p>}
   </div>;
 }
 
@@ -102,10 +108,11 @@ async function liveSignInvite(): Promise<string> {
   return (await signTeamInvitation(new URL(window.location.origin), current)).token;
 }
 
-export function ConfirmPage({ id, scripts = liveScriptActions, signInvite = liveSignInvite }: { id: string; scripts?: ScriptCardActions; signInvite?: () => Promise<string> }) {
+export function ConfirmPage({ id, scripts = liveScriptActions, signInvite = liveSignInvite }: { id: string; scripts?: ScriptActions; signInvite?: () => Promise<string> }) {
   const [view, setView] = useState<{ confirmation: ConfirmationView } | { error: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [gate, setGate] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const confirmation = view && 'confirmation' in view ? view.confirmation : null;
   const left = confirmation ? Date.parse(confirmation.expiresAt) - now : 0;
@@ -158,7 +165,7 @@ export function ConfirmPage({ id, scripts = liveScriptActions, signInvite = live
                 <dt className="text-muted-foreground">Asked</dt><dd className="text-foreground">{ASKED_AT.format(new Date(confirmation.createdAt))}</dd>
                 <dt className="text-muted-foreground">Expires</dt><dd className="tabular-nums text-foreground">{open ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} left` : ASKED_AT.format(new Date(confirmation.expiresAt))}</dd>
               </dl>
-              <ScriptConfirmation procedure={confirmation.procedure} input={confirmation.input} actions={scripts} />
+              <ScriptConfirmation procedure={confirmation.procedure} input={confirmation.input} actions={scripts} onGate={setGate} />
               <div className="flex flex-col gap-1">
                 <span className="text-caption text-muted-foreground">The call, in full</span>
                 <pre className="max-h-64 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-caption text-foreground [overflow-wrap:anywhere] whitespace-pre-wrap" data-confirmation-input>{indented(confirmation.input)}</pre>
@@ -166,12 +173,13 @@ export function ConfirmPage({ id, scripts = liveScriptActions, signInvite = live
               {open ? <>
                 <p className="text-caption text-muted-foreground [text-wrap:pretty]">Confirming runs this call once, as you, through {confirmation.client}. Nothing runs until you confirm.</p>
                 {error ?? confirming.error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error ?? confirming.error}</p> : null}
+                {gate === null ? null : <p data-script-gate="" className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{gate}</p>}
                 <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
                   <Button type="button" variant="secondary" className={TAP} disabled={busy} onClick={() => void send('cancel', null)}>Cancel</Button>
                   {challenge?.passkeyAvailable === false ? null
-                    : <Button type="button" className={TAP} disabled={busy || !challenge} loading={busy} onClick={() => { if (challenge) void send('confirm', challenge.withPasskey()); }}>Confirm with passkey</Button>}
+                    : <Button type="button" className={TAP} disabled={busy || !challenge || gate !== null} loading={busy} onClick={() => { if (challenge) void send('confirm', challenge.withPasskey()); }}>Confirm with passkey</Button>}
                 </div>
-                {challenge?.required ? <StepUpPrompt stepUp={challenge} recoveryOnly onProof={proof => send('confirm', Promise.resolve(proof))} /> : null}
+                {challenge?.required && gate === null ? <StepUpPrompt stepUp={challenge} recoveryOnly onProof={proof => send('confirm', Promise.resolve(proof))} /> : null}
               </> : <>
                 <Ended confirmation={confirmation} expired={confirmation.state === 'open'} />
                 {error ? <p role="alert" className="text-caption text-destructive [overflow-wrap:anywhere]">{error}</p> : null}

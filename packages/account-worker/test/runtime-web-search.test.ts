@@ -69,11 +69,11 @@ it("searches with the profile's search selector: Cloudflare's Web Search API, or
   expect(websearch).toHaveBeenCalledTimes(1);
 
   reply = 'refused';
-  await expect(runtime.webSearch({ conversationId: 'conversation', args: { query: 'claude shannon' } })).rejects.toThrow(`Web search uses anthropic/${chat.id}: 400 web search is not enabled for this organization. Change it in Inference → Services.`);
+  await expect(runtime.webSearch({ conversationId: 'conversation', args: { query: 'claude shannon' } })).rejects.toThrow(`Web search uses anthropic/${chat.id}: 400 web search is not enabled for this organization. Change it in Inference → Other models.`);
 
   // Off: the profile's conversations are not offered web_search, and a call made anyway is refused.
   expect(await admitted(4, 'off')).toMatchObject({ withoutTools: ['web_search'] });
-  await expect(runtime.webSearch({ conversationId: 'conversation', args: { query: 'claude shannon' } })).rejects.toThrow('Web search is off in this inference profile. Turn it on in Inference → Services.');
+  await expect(runtime.webSearch({ conversationId: 'conversation', args: { query: 'claude shannon' } })).rejects.toThrow('Web search is off in this inference profile. Turn it on in Inference → Other models.');
 
   // Unset: web_search is offered and searches with Cloudflare's default provider.
   expect(await admitted(5)).toMatchObject({ withoutTools: [] });

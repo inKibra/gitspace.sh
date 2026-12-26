@@ -401,7 +401,7 @@ export class SlackApp {
     return this.state();
   }
 
-  /** Explicit team-provider model override for Slack's @GitSpace assistant, or null for Default profile roles. */
+  /** Explicit team-provider model override for Slack's @GitSpace assistant, or null for the roles of the team's default profile. */
   assistantModel(): string | null {
     return this.row()?.assistant_model ?? null;
   }
@@ -599,7 +599,7 @@ export class SlackApp {
     const channels = this.updateChannels(input.projectId);
     const describe = (list: readonly SlackUpdateChannel[]) => list.map((ch) => ch.description ? `#${ch.name} (${ch.description})` : `#${ch.name}`).join(', ');
     if (channels.length === 0) {
-      return { status: 'none', channels, message: 'No Slack channels have Workspace updates enabled for this project. Turn on Workspace updates on a channel in Settings › Plugins › Slack app.' };
+      return { status: 'none', channels, message: 'No Slack channels have Workspace updates enabled for this project. Turn on Workspace updates on a channel in Settings › Slack.' };
     }
     let targets: SlackUpdateChannel[];
     const wanted = input.channel?.trim().replace(/^#/u, '').toLowerCase();
@@ -692,7 +692,7 @@ export class SlackApp {
     this.vault.sql.exec('DELETE FROM slack_link_offers WHERE expires_at <= ?', now);
     this.vault.sql.exec('INSERT INTO slack_link_offers(token, team_id, slack_user_id, name, expires_at) VALUES (?, ?, ?, ?, ?)', token, teamId, slackUserId, name, now + SLACK_LINK_TTL_MS);
     const linkUrl = new URL('/settings', this.vault.env.ACCOUNT_URL);
-    linkUrl.searchParams.set('page', 'slack');
+    linkUrl.searchParams.set('page', 'profile');
     linkUrl.searchParams.set(SLACK_LINK_PARAM, token);
     return linkUrl.href;
   }
@@ -1212,7 +1212,7 @@ async function slackEvents(request: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 200, headers });
 }
 
-/** `GET /slack/oauth/callback`: Slack's redirect after the install, back to Settings › Plugins with the outcome.
+/** `GET /slack/oauth/callback`: Slack's redirect after the install, back to Settings › Slack with the outcome.
  * `POST /slack/events`: Slack's events (`slackEvents`). `POST /slack/interactivity`: button clicks (`slack-actions.ts`). */
 export async function slackRoute(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (request.method === 'POST' && url.pathname === INTERACTIVITY_PATH) {
@@ -1227,7 +1227,7 @@ export async function slackRoute(request: Request, env: Env, url: URL): Promise<
   const denied = accountAccessResponse(await activeAccount(env, env.ACCOUNT_ID));
   if (denied) return denied;
   const target = new URL('/settings', env.ACCOUNT_URL);
-  target.searchParams.set('page', 'plugins');
+  target.searchParams.set('page', 'team-slack');
   try {
     const refused = url.searchParams.get('error');
     if (refused !== null) throw new Error(refused === 'access_denied' ? 'The install was cancelled in Slack.' : `Slack refused the install: ${refused}`);

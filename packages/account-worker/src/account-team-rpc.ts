@@ -7,25 +7,28 @@ import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
 import { decodeDeviceInviteToken, type GitSpaceRpcContext, type SignedDeviceInvite } from '@gitspace/protocol';
 import {
-  listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract,
+  listPeopleContract, getPersonContract, setPersonAccountRoleContract, removePersonContract, createSignInLinkContract, cutOffContract,
+  listLeftContract, leaveLeftWorkspacesContract, leaveLeftProjectContract, deleteLeftStoredContract,
   listPresenceContract, getPersonConnectionsContract, revokePersonCredentialContract, listPrincipalNoticesContract, listPersonalStarsContract, setPersonalStarContract,
   listProjectMembersContract, addProjectMemberContract, setProjectMemberRoleContract, removeProjectMemberContract, joinProjectContract,
   listProjectRolesContract, createProjectRoleContract, updateProjectRoleContract, deleteProjectRoleContract,
-  listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
+  setTeamNameContract, listAllowedDomainsContract, addAllowedDomainContract, removeAllowedDomainContract,
   listTeamInvitesContract, createTeamInviteContract, resendTeamInviteContract, revokeTeamInviteContract,
   createBotContract, updateBotContract, reassignBotContract,
   type PersonView, type ProjectMember, type TeamInvite,
 } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES, isProjectAction, whyAccount, whyChangeMemberRole, whyMembers, type AccountRole } from '@gitspace/protocol/teams';
 import { botRoleRefusal, defaultBotEmail } from '@gitspace/protocol/bots';
-import { ComposioPluginGateway } from './composio-plugins.js';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { accountObject, principalObject } from './account-objects.js';
 import { acrossRelease } from './release-worker.js';
-import type { CredentialVaultResult, InviteProject, TeamActor } from './application.js';
+import { removePairedMachine, type CredentialVaultResult, type InviteProject, type TeamActor } from './application.js';
 import type { ProjectViewer } from './project-authority.js';
 import { invalidateDeviceAuthority } from './device-authority.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import { sponsorRequestProcedures } from './account-sponsor-requests-rpc.js';
+import { deleteStored, finishOpenLeavings, leaveProject, leaveTeam, leftBehind, signOutPlugin } from './leaving.js';
+import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
@@ -108,21 +111,19 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     return { invite, link: link.href };
   };
 
-  /** Records each handle a removed person let go of: by `by` (who removed them), or by `system` when a later read
-   * retried the release. */
-  const auditReleased = async (released: readonly { principalId: string; workspaceId: string; projectId: string }[], by: string, removedFrom: 'project' | 'account'): Promise<void> => {
-    for (const handle of released) {
-      const workspace = (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
-      await vault.appendAccountAudit({ actor: by, action: 'handle.release', subject: handle.principalId, detail: { workspace, removedFrom }, projectId: handle.projectId, workspaceId: handle.workspaceId });
-    }
-  };
-  /** People removed from the account let go of their handles. Removal does it right after the vault commits; a failure
-   * there is retried by the next read of the account's people, which passes every removed person (a no-op once
-   * released). A failed retry leaves the read answering. */
-  const releaseRemoved = async (principalIds: readonly string[], by: string): Promise<void> => {
-    if (principalIds.length === 0) return;
-    try { await auditReleased(await index.releaseHandles(principalIds), by, 'account'); }
-    catch (error) { console.error(JSON.stringify({ event: 'handle_release_failed', principalIds, message: message(error) })); }
+  /** Tries again what a person's leaving left unfinished (`finishOpenLeavings`), in a read of `people`, which answers
+   * whatever becomes of it. People removed before leavings were recorded have none: those let go of their handles here,
+   * a no-op once released, each recorded as GitSpace's. */
+  const finishRemovals = async (people: readonly PersonView[]): Promise<void> => {
+    try {
+      const recorded = await finishOpenLeavings(env);
+      const earlier = people.filter((entry) => entry.status === 'removed' && !recorded.has(entry.principalId)).map((entry) => entry.principalId);
+      if (earlier.length === 0) return;
+      for (const handle of await index.releaseHandles(earlier)) {
+        const workspace = (await accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(handle.workspaceId))?.name ?? handle.workspaceId;
+        await vault.appendAccountAudit({ actor: SYSTEM_ACTOR, action: 'handle.release', subject: handle.principalId, detail: { workspace, removedFrom: 'account' }, projectId: handle.projectId, workspaceId: handle.workspaceId });
+      }
+    } catch (error) { console.error(JSON.stringify({ event: 'handle_release_failed', message: message(error) })); }
   };
   /** Ends what people share outside the team and may no longer (`UserProjectIndexDO.endLostShares`), after a change of
    * role. The next read of the account's people, `known`, tries again what failed. */
@@ -136,7 +137,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const list = server.implement(listPeopleContract).handler(async ({ errors }) => {
     try {
       const people = await vault.teamPeople();
-      await releaseRemoved(people.filter((entry) => entry.status === 'removed').map((entry) => entry.principalId), 'system');
+      await finishRemovals(people);
       await endLostShares(people);
       return ok(people);
     } catch (error) { return err(errors.OperationFailed({ operation: 'list people', message: message(error) })); }
@@ -164,13 +165,88 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       return ok(changed);
     } catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
   });
-  /** Removes a person (the vault commits it), then they let go of every handle they hold. */
+  /** Removes a person: the vault commits it, then what was theirs ends (`leaveTeam`). */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
     try {
-      const removed = unwrap(await vault.removePrincipal({ principalId: input.principalId, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }));
-      await releaseRemoved([input.principalId], actor.principalId);
-      return ok(removed);
+      return ok(unwrap(await leaveTeam(env, { principalId: input.principalId, actor: vaultActor, stopAgents: input.stopAgents ?? true, handBotsTo: input.handBotsTo ?? {} })));
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove person', message: message(error) })); }
+  });
+  /** What the people who left left behind (`leftBehind`), after another try at any step still unfinished. */
+  const left = server.implement(listLeftContract).handler(async ({ errors }) => {
+    try {
+      await finishOpenLeavings(env).catch((error: unknown) => { console.error(JSON.stringify({ event: 'leaving_unfinished', message: message(error) })); });
+      return ok(await leftBehind(env, viewer));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'list what people left', message: message(error) })); }
+  });
+  /** Leaves the workspaces somebody was driving free to take: for an Admin, those in the projects they are in. */
+  const leaveWorkspaces = server.implement(leaveLeftWorkspacesContract).handler(async ({ input, errors }) => {
+    try {
+      const projectIds = actor.accountRole === 'owner' ? null : (await index.visibleProjects(viewer)).map((project) => project.id);
+      await acrossRelease(() => index.leaveLeftWorkspaces(input.principalId, projectIds));
+      return ok({ principalId: input.principalId });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'leave workspaces free', message: message(error) })); }
+  });
+  /** Leaves a project whose only Lead left to the Owners; an Admin, one they are in. */
+  const leaveLeaderless = server.implement(leaveLeftProjectContract).handler(async ({ input, errors }) => {
+    try {
+      const access = await index.projectAccess(viewer, input.projectId);
+      if (access.status === 'refused') throw new Error(access.reason);
+      await acrossRelease(() => index.leaveLeftProject(input.principalId, input.projectId));
+      return ok({ principalId: input.principalId, projectId: input.projectId });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'leave project to the Owners', message: message(error) })); }
+  });
+  const deleteLeftStored = server.implement(deleteLeftStoredContract).handler(async ({ input, errors }) => {
+    try { return ok({ principalId: input.principalId, deleted: await deleteStored(env, { principalId: input.principalId, actor: actor.principalId }) }); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'delete what they stored', message: message(error) })); }
+  });
+  /** A link that signs a person without a passkey in, once: the vault decides and registers it (`createSignInLink`). */
+  const signInLink = server.implement(createSignInLinkContract).handler(async ({ input, errors }) => {
+    try {
+      const invite = signedLink(input.invite);
+      const { expiresAt } = unwrap(await acrossRelease<CredentialVaultResult<{ expiresAt: string }>>(async () => vault.createSignInLink({ principalId: input.principalId, invite, actor: vaultActor })));
+      const link = new URL('/', env.ACCOUNT_URL);
+      link.hash = new URLSearchParams({ enroll: input.invite }).toString();
+      return ok({ principalId: input.principalId, link: link.href, expiresAt });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'make a sign-in link', message: message(error) })); }
+  });
+  /** Cuts off what a lost device held. Everything named must be the person's before anything ends: the machines and
+   * Chromes are checked here, the rest by the vault, which revokes it (`cutOffCredentials`). A computer or Chrome that
+   * then can't be reached is answered as failed and stays theirs, to try again. */
+  const cutOff = server.implement(cutOffContract).handler(async ({ input, errors }) => {
+    try {
+      const { principalId, ...cut } = input;
+      const refusal = await vault.credentialRevokeRefusal(actor.principalId, principalId);
+      if (refusal) throw new Error(refusal);
+      const catalog = accountObject(env.FLEET_CATALOG, userId), relay = env.RELAY.getByName(env.RELAY_NAME);
+      const machines = await Promise.all([...new Set(cut.machines)].map(async (machineId) => {
+        const machine = await catalog.getMachine(machineId);
+        if (machine?.owner !== principalId) throw new Error('No such computer is this person’s: nothing was cut off');
+        if (machine.provider !== 'physical') throw new Error(`${machine.label} is a cloud machine, not a computer: nothing was cut off`);
+        return machine;
+      }));
+      const chromes = [...new Set(cut.chromes)];
+      const paired: readonly string[] = chromes.length === 0 ? [] : await acrossRelease(() => relay.browserRelayPairingsOf(principalId));
+      if (chromes.some((pairingId) => !paired.includes(pairingId))) throw new Error('No such Chrome is this person’s: nothing was cut off');
+      const { passkeysLeft } = unwrap(await acrossRelease<CredentialVaultResult<{ passkeysLeft: number }>>(async () => vault.cutOffCredentials({ principalId, cut, actor: vaultActor })));
+      const failed: string[] = [];
+      const end = async (id: string, run: () => Promise<void>): Promise<void> => {
+        try { await run(); } catch (error) {
+          failed.push(id);
+          console.error(JSON.stringify({ event: 'cut_off_failed', principalId, id, message: message(error) }));
+        }
+      };
+      await Promise.all([
+        ...machines.map((machine) => end(machine.id, async () => {
+          await removePairedMachine(env, userId, machine.id);
+          await vault.appendAccountAudit({ actor: actor.principalId, action: 'machine.remove', subject: principalId, detail: { machine: machine.label }, confirmedWith: vaultActor.confirmedWith ?? null });
+        })),
+        ...chromes.map((pairingId) => end(pairingId, async () => {
+          const unpaired = await relay.browserRelayUnpair(viewer, pairingId);
+          if (!unpaired.ok) throw new Error(unpaired.message);
+        })),
+      ]);
+      return ok({ principalId, passkeysLeft, failed });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'cut off the device', message: message(error) })); }
   });
   /** Everyone on the account, as the caller may see them (`UserProjectIndexDO.presence`). */
   const presence = server.implement(listPresenceContract).handler(async ({ errors }) => {
@@ -186,7 +262,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const why = input.principalId === actor.principalId ? null : whyAccount(actor.accountRole, 'account.team');
       if (why) throw new Error(why);
       await principal(input.principalId);
-      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId, 'personal')]);
+      const [held, plugins] = await Promise.all([vault.personConnections(input.principalId, actor.deviceId, input.signInLink ?? false), principalObject(env.USER_MCP_CONNECTIONS, input.principalId).list(input.principalId, 'personal')]);
       const signedIn = new Set(await vault.mcpSignedIn(plugins.filter((plugin) => plugin.transport.type === 'http' || plugin.transport.type === 'sse').map((plugin) => plugin.id)));
       return ok({ ...held, pluginSignIns: plugins.flatMap((plugin) => {
         const via: 'composio' | 'oauth' | null = plugin.transport.type === 'composio' ? 'composio' : signedIn.has(plugin.id) ? 'oauth' : null;
@@ -196,8 +272,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
   /** The vault decides and revokes a device, passkey or MCP client. A plugin sign-in lives in the person's connection
    * store, and only their own plugins' are theirs (the team's, in the first Owner's store too, are not): once the vault
-   * allows it, a Composio plugin is disconnected and removed, and an OAuth plugin forgets its sign-in; then the vault
-   * records it. */
+   * allows it, the plugin is signed out (`signOutPlugin`); then the vault records it. */
   const revokeCredential = server.implement(revokePersonCredentialContract).handler(async ({ input, errors }) => {
     try {
       if (input.kind !== 'plugin') {
@@ -206,24 +281,16 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       }
       const refusal = await vault.credentialRevokeRefusal(actor.principalId, input.principalId);
       if (refusal) throw new Error(refusal);
-      const store = principalObject(env.USER_MCP_CONNECTIONS, input.principalId);
-      const plugin = await store.get(input.principalId, input.id);
+      const plugin = await principalObject(env.USER_MCP_CONNECTIONS, input.principalId).get(input.principalId, input.id);
       const missing = new Error('No such plugin sign-in is connected for this person');
       if (plugin?.scope !== 'personal') throw missing;
-      if (plugin.transport.type === 'composio') {
-        await new ComposioPluginGateway(env, await vault.getProviderSecret('composio')).disconnect(plugin.transport.connectedAccountId);
-        await store.delete(input.principalId, input.id, plugin.revision);
-      } else {
-        if ((await vault.mcpSignedIn([input.id])).length === 0) throw missing;
-        await vault.deleteMcpOAuth(input.id);
-        await store.recordStatus({ principalId: input.principalId, connectionId: input.id, observedRevision: plugin.revision, status: 'sign-in-required', message: 'Sign in to connect' });
-      }
+      if (!await signOutPlugin(env, input.principalId, plugin)) throw missing;
       await vault.recordCredentialRevocation({ principalId: input.principalId, kind: 'plugin', id: input.id, label: plugin.label, actor: actor.principalId, confirmedWith: null });
       return ok({ kind: input.kind, id: input.id, revokedAt: new Date().toISOString() });
     } catch (error) { return err(errors.OperationFailed({ operation: 'revoke', message: message(error) })); }
   });
-  const notices = server.implement(listPrincipalNoticesContract).handler(async ({ errors }) => {
-    try { return ok(await vault.principalNotices(actor.principalId)); }
+  const notices = server.implement(listPrincipalNoticesContract).handler(async ({ input, errors }) => {
+    try { return ok(await vault.principalNotices(actor.principalId, 'all', input.signInLinks ?? false)); }
     catch (error) { return err(errors.OperationFailed({ operation: 'read notices', message: message(error) })); }
   });
   const stars = server.implement(listPersonalStarsContract).handler(async ({ errors }) => {
@@ -277,7 +344,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const access = await index.projectAccess(viewer, input.projectId);
       if (access.status === 'refused') throw new Error(access.reason);
       const [rows, people] = await Promise.all([index.projectMembers(input.projectId), vault.teamPeople()]);
-      await releaseRemoved(people.filter((entry) => entry.status === 'removed').map((entry) => entry.principalId), 'system');
+      await finishRemovals(people);
       const current = new Map(people.filter((entry) => entry.status !== 'removed').map((entry) => [entry.principalId, entry]));
       const owners: ProjectMember[] = [...current.values()].filter((entry) => entry.accountRole === 'owner').map((entry) => ({
         principalId: entry.principalId, displayName: entry.displayName, accountRole: entry.accountRole, roleId: DEFAULT_PROJECT_ROLES.lead.id, role: DEFAULT_PROJECT_ROLES.lead.name, joinedVia: 'owner', addedBy: null, addedAt: null,
@@ -316,10 +383,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try {
       const target = await principal(input.principalId);
       const project = await manageable(input.projectId, target);
-      const released = await index.removeProjectMember(input.projectId, input.principalId);
-      if (released === null) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
-      await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.remove', subject: input.principalId, detail: { projectId: input.projectId } });
-      await auditReleased(released.map((handle) => ({ principalId: input.principalId, ...handle })), actor.principalId, 'project');
+      if (!await leaveProject(env, { projectId: input.projectId, principalId: input.principalId, actor: actor.principalId })) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
       return ok({ projectId: input.projectId, principalId: input.principalId });
     } catch (error) { return err(errors.OperationFailed({ operation: 'remove project member', message: message(error) })); }
   });
@@ -362,6 +426,13 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'delete project role', message: message(error) })); }
   });
 
+  const setName = server.implement(setTeamNameContract).handler(async ({ input, errors }) => {
+    try {
+      const { name, before } = await accountObject(env.USER_SETTINGS, userId).setTeamName(input.name);
+      if (name !== before) await appendAuditBestEffort(env, { actor: actor.principalId, action: 'team.name', subject: null, detail: { name, before }, via: vaultActor.via, viaDevice: vaultActor.viaDevice });
+      return ok({ name });
+    } catch (error) { return err(errors.OperationFailed({ operation: 'name the team', message: message(error) })); }
+  });
   const domains = server.implement(listAllowedDomainsContract).handler(async ({ errors }) => {
     try { return ok(await vault.allowedDomains()); }
     catch (error) { return err(errors.OperationFailed({ operation: 'list allowed domains', message: message(error) })); }
@@ -403,11 +474,14 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   });
 
   return {
-    people: { list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar },
+    people: {
+      list, get, setAccountRole, remove, presence, connections, revoke: revokeCredential, notices, stars, setStar,
+      left: { list: left, leaveWorkspaces, leaveProject: leaveLeaderless, deleteStored: deleteLeftStored }, signInLink, cutOff,
+    },
     bots: { create: createBot, update: updateBot, reassign: reassignBot, secretRequests: sponsorRequestProcedures(env, userId, viewer, actor.deviceId, confirmation) },
     projects: { members: { list: members, add, setRole, remove: removeMember, join } },
     projectRoles: { list: roles, create: createRole, update: updateRole, delete: deleteRole },
-    team: { domains: { list: domains, add: addDomain, remove: removeDomain } },
+    team: { name: { set: setName }, domains: { list: domains, add: addDomain, remove: removeDomain } },
     invites: { list: invites, create: invite, resend, revoke: revokeInvite },
   };
 }
@@ -415,8 +489,8 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 /**
  * Finishes joins through accepted team invitations (one invitation's, or one person's): puts the person in the
  * invitation's projects, marks their onboarding done, since a person joining a team uses its inference (TEAMS-DESIGN
- * question 23), then marks the invitation applied. Each step is safe to repeat. A failure is logged and the join stays
- * pending, so the person's next request (`handleAccountCloudRpc`) applies it.
+ * question 23), and gives them their first steps, then marks the invitation applied. Each step is safe to repeat. A
+ * failure is logged and the join stays pending, so the person's next request (`handleAccountCloudRpc`) applies it.
  */
 export async function applyTeamJoins(env: Env, userId: string, select: { inviteId: string } | { principalId: string }): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -430,6 +504,7 @@ export async function applyTeamJoins(env: Env, userId: string, select: { inviteI
         const written = await settings.update('team-invite', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: current.git, defaults: current.defaults });
         if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
       }
+      await settings.beginFirstSteps();
       await vault.completeTeamJoin({ inviteId: join.inviteId, applied });
     }
     // This isolate's registry marked these joins pending (on a person's request, it marked theirs): it reads them again.

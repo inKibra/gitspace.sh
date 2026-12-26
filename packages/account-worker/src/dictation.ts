@@ -226,8 +226,8 @@ async function transcriber(socket: WebSocket, env: Env, models: DictationModels,
   const { profile } = await vault.resolveCloudInference(projectId);
   const configured = profile.settings.dictation;
   const value = configured ?? defaultServiceSelector('dictation', await aiOffers.services(env.AI));
-  if (configured === undefined && value === SERVICE_OFF) throw new Error("This install's AI offers no speech recognition model for dictation. Choose OpenAI in Inference → Services.");
-  if (value === SERVICE_OFF) throw new Error('Dictation is off in this inference profile. Turn it on in Inference → Services.');
+  if (configured === undefined && value === SERVICE_OFF) throw new Error("This install's AI offers no speech recognition model for dictation. Choose OpenAI in Inference → Other models.");
+  if (value === SERVICE_OFF) throw new Error('Dictation is off in this inference profile. Turn it on in Inference → Other models.');
   const selector = typeof value === 'string' ? parseServiceSelector(value) : null;
   if (selector?.provider === 'cloudflare') {
     // Refused before recording starts, not after the model is handed the recording.

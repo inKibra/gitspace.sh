@@ -1,11 +1,14 @@
-// Your Slack links on Settings › Slack (TEAMS-DESIGN §7, Q-K3): the Slack users @GitSpace answers with what you can
+// Your Slack links, on Settings › Profile (TEAMS-DESIGN §7, Q-K3): the Slack users @GitSpace answers with what you can
 // see in GitSpace. A reply to a Slack user GitSpace did not know links here with `?slack-link=<token>`, a one-time link
 // that works for 10 minutes. The page shows which Slack user and workspace it names, and only confirming links them, so
 // opening a forwarded link links nothing.
 import { Button } from '@gitspace/ui';
 import { useEffect, useState } from 'react';
 import { SLACK_LINK_PARAM, slackLinkConsequence, type SlackLink, type SlackLinkOffer } from '@gitspace/protocol/slack';
+import { whyAccount } from '@gitspace/protocol/teams';
+import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
+import { useViewer } from '../SynchronizationProvider.js';
 import { useConfirmedChange } from './team-flows.js';
 import { Facts, FlowDialog, FlowError, Row, Rows, Section, refusalOf } from './team-kit.js';
 
@@ -20,16 +23,21 @@ function takeLinkToken(): string | null {
   return token;
 }
 
-export function SlackLinkSettings() {
+/** `onSaid`: what a change did, for the page's change line. */
+export function SlackLinks({ onSaid }: { onSaid(text: string): void }) {
   const [token] = useState(takeLinkToken);
   const [links, setLinks] = useState<readonly SlackLink[] | null>(null);
+  // Null until read; a team whose app can't be read reads as one that has it.
+  const [installed, setInstalled] = useState<boolean | null>(null);
   const [offer, setOffer] = useState<SlackLinkOffer | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const viewer = useViewer();
   useEffect(() => {
     void rpcClient.slack.links.get({}).then((result) => {
       if (result.status === 'error') setProblem(refusalOf(result.error, 'Read your Slack links'));
       else setLinks(result.value.links);
     });
+    void rpcClient.slack.get({}).then((result) => setInstalled(result.status === 'error' || Boolean(result.value.app?.installation)));
     if (token !== null) void rpcClient.slack.link.preview({ token }).then((result) => {
       if (result.status === 'error') setProblem(refusalOf(result.error, 'Read the Slack link'));
       else setOffer(result.value);
@@ -37,17 +45,25 @@ export function SlackLinkSettings() {
   }, []);
   const unlink = async (link: SlackLink) => {
     const result = await rpcClient.slack.link.remove({ slackUserId: link.slackUserId });
-    if (result.status === 'error') setProblem(refusalOf(result.error, 'Unlink the Slack account'));
-    else { setProblem(null); setLinks(result.value.links); }
+    if (result.status === 'error') { setProblem(refusalOf(result.error, 'Unlink the Slack account')); return; }
+    setProblem(null);
+    setLinks(result.value.links);
+    onSaid(`@${link.slackName} is unlinked.`);
   };
-  return <Section title="Linked Slack users" description="Mention @GitSpace or message it in Slack: when it doesn’t know you, it sends you a link to confirm here.">
+  const maySetUp = viewer !== null && whyAccount(viewer.accountRole, 'account.connections') === null;
+  return <Section part="slack" title="Slack" description="Mention @GitSpace in Slack. When it doesn’t know you, it sends you a link to confirm here.">
     {problem ? <FlowError>{problem}</FlowError> : null}
-    <Rows label="Slack links">{links?.length ? links.map((link, index) => <Row key={link.slackUserId} index={index}
+    <Rows label="Slack links">{links?.length ? links.map((link) => <Row key={link.slackUserId}
       title={<span data-slack-link={link.slackUserId}>@{link.slackName}</span>}
       description={`${link.teamName} · linked ${new Date(link.linkedAt).toLocaleDateString()}`}>
-      <Button variant="secondary" size="compact" onClick={() => void unlink(link)}>Unlink</Button>
-    </Row>) : <Row title={links === null ? 'Loading…' : 'No Slack links'} description="@GitSpace also knows you when your Slack account’s confirmed email is your email here." />}</Rows>
-    {offer && token !== null ? <SlackLinkConfirm offer={offer} token={token} onLinked={(next) => { setLinks(next); setOffer(null); }} onClose={() => setOffer(null)} /> : null}
+      <Button variant="tertiary" size="compact" onClick={() => void unlink(link)}>Unlink</Button>
+    </Row>)
+      : links === null || installed === null ? <Row title="Loading…" />
+      : installed ? <Row title="No Slack links" description="@GitSpace also knows you when your Slack account’s confirmed email is your email here." />
+      : <Row title="Your team hasn’t connected Slack yet." description={maySetUp ? undefined : `${viewer?.owner.name ?? 'An Owner'} can set it up.`}>
+        {maySetUp ? <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl('team-slack', null))}>Set it up</Button> : null}
+      </Row>}</Rows>
+    {offer && token !== null ? <SlackLinkConfirm offer={offer} token={token} onLinked={(next) => { setLinks(next); setOffer(null); onSaid(`@${offer.slackName} is linked to you.`); }} onClose={() => setOffer(null)} /> : null}
   </Section>;
 }
 

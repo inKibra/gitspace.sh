@@ -1,19 +1,21 @@
 // The GitSpace assistant's agent (map §4b, §4c, A4): one answer to one question in the asker's thread object, modelled on
-// a ghost's (`ghost-session.ts`). It runs on the team's Default inference profile, its `default` role, else `fast`
-// (Q5), acting as the asker through `assistant-tools.ts`. Each answer runs at most ASSISTANT_MAX_ROUNDS tool rounds,
+// a ghost's (`ghost-session.ts`). It runs on the inference profile the team chose for it, the default one until then: the
+// model chosen for it, else the profile's main role, else `fast` (Q5), acting as the asker through `assistant-tools.ts`. Each answer runs at most ASSISTANT_MAX_ROUNDS tool rounds,
 // then answers from what it read, within ASSISTANT_RUN_MS. What it spends is the account's `service_usage` under
 // `assistant`. Nothing it holds outlives the answer: the thread keeps its tool calls and suggestions.
 import type { AssistantMessage, Context, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { isRecord } from '@gitspace/protocol/inference';
+import { rootSettings } from '@gitspace/protocol/inference-profiles';
 import type { ServiceUsage } from '@gitspace/protocol-runtime';
-import { ProfileCatalogSchema, createRequestGate, createVaultModels, resolveModelSelection, type CredentialPin, type CredentialPins } from '@gitspace/runtime-core/inference';
+import { createRequestGate, createVaultModels, resolveModelSelection, type CredentialPin, type CredentialPins } from '@gitspace/runtime-core/inference';
 import { accountObject } from './account-objects.js';
 import { gatewayFetch } from './gateway-fetch.js';
 import { accountCreditMeter } from './gitspace-credits.js';
 import { assistantCaller, type AssistantActor } from './assistant-caller.js';
 import { createAssistantTools, type AssistantLedger, type AssistantSuggested, type AssistantTools } from './assistant-tools.js';
 import { acrossRelease } from './release-worker.js';
+import { teamDefaults, vaultAccess } from './vault-inference.js';
 
 export type { AssistantSuggested } from './assistant-tools.js';
 
@@ -32,7 +34,7 @@ export interface AssistantModel { name: string; profileId: string; respond(conte
  * GitSpace's records already say (`brief`, written by `assistant.ts`), and the conversation it was asked in as the
  * surface read it (`context`, untrusted; null when the surface read none). */
 export interface AssistantAgentRequest { principalId: string; actor: AssistantActor; surface: 'slack' | 'mcp'; publicChannel?: boolean; question: string; brief: string; context: string | null }
-/** How the answer ended: its text, why it could not finish, or that the team's Default inference profile has no model
+/** How the answer ended: its text, why it could not finish, or that the assistant's inference profile has no model
  * available (no provider signed in to it); the suggestions it recorded either way. */
 export type AssistantAgentResult =
   | { status: 'answered'; text: string; rounds: number; suggestions: AssistantSuggested[] }
@@ -126,41 +128,31 @@ export async function runAssistantAgent(input: {
   return result;
 }
 
-/** The model on the team's Default inference profile: its `default` role, else `fast`; null when the profile has no
- * model available. Credential pins live in memory. */
+/** The model the assistant answers with: the one the team chose, while an account serves it, else its profile's main
+ * role, else `fast`; null when the profile has no model available. Only the team's accounts pay. Credential pins live
+ * in memory. */
 export async function prepareAssistantModel(env: Env): Promise<AssistantModel | null> {
-  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const profile = (await vault.ensureInference()).profiles.find((entry) => entry.id === DEFAULT_INFERENCE_PROFILE_ID);
-  if (!profile) throw new Error('This team has no default inference profile');
+  const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  const { assistant: { profile, model } } = await teamDefaults(vault);
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async (provider) => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
     // No workspace starts these requests: the account's id stands for it, as the Decisions service's does.
     profileId: profile.id, workspaceId: env.ACCOUNT_ID, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), pins, gatewayFetch: gatewayFetch(env, env.ACCOUNT_ID),
-    vault: {
-      list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
-      resolve: (request) => { request.signal?.throwIfAborted(); return vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }); },
-      recordFailure: (failure) => vault.cloudCredentialFailure(failure),
-      recordSpend: (spend) => vault.recordSpend(spend),
-      catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
-      meter: accountCreditMeter(env, null),
-    },
+    vault: vaultAccess(vault, accountCreditMeter(env, null)),
   });
   await catalog.refresh({ allowNetwork: true });
   const available = await catalog.getAvailable();
   if (available.length === 0) return null;
-  const configuredModel = await vault.slackAssistantModel().catch(() => null);
+  const settings = rootSettings(profile.settings), roles = isRecord(settings.modelRoles) ? settings.modelRoles : {}, main = roles.default;
+  const chosen = model === null ? settings : { ...settings, modelRoles: { ...roles, default: [model, ...(typeof main === 'string' ? [main] : Array.isArray(main) ? main : [])] } };
   let selected;
-  if (configuredModel) {
-    selected = await resolveModelSelection({ ...profile.settings, modelRoles: { default: configuredModel } }, catalog, { kind: 'role', role: 'default' });
-  } else {
-    try {
-      selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Inference profile has no admitted model for role ')) {
-        selected = { model: available[0]!, thinking: null };
-      } else throw error;
-    }
+  try {
+    selected = await resolveModelSelection(chosen, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Inference profile has no admitted model for role ')) {
+      selected = { model: available[0]!, thinking: null };
+    } else throw error;
   }
   const models = await catalog.scope({ pins, pinnedModels: [selected.model] });
   const reasoning = selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking };

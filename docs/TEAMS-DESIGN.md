@@ -53,30 +53,34 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
 | Where | A Member | An Owner or Admin |
 |---|---|---|
 | Settings › **User · You** | Their own setup | Their own setup |
-| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, and an **Everyone** section on the pages where other people's own items belong |
+| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, with other people's own items on the pages where they belong |
 | Top-level pages (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage) | Their own and the team's | The team's and everyone's |
 
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
-- **The personal section**, titled "User · You (<name>)" (e.g. "User · You (Brad)"): Profile (your name and
-  appearance), Git identity (author, the SSH key your own machines use, your GitHub), Defaults (your default machine),
-  Agent preferences, Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome offers
-  Mine first), Skills, Secrets & values, Approved scripts, Machines (your own, and your decisions on machine profiles
-  for them), Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy API clients of yours),
-  MCP clients, Slack (your Slack links). Each lists only the viewer's own. For a bot, see section 10.
+- **The personal section**, titled "You · <name>" (e.g. "You · Maya"): Profile (your name and appearance, who signs your
+  commits, your GitHub, the SSH key your own machines use, and your Slack links, on one page), Agent preferences,
+  Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome offers Mine first), Skills,
+  Secrets & values, Approved scripts, Machines (your own, with your decisions on machine profiles for them and which
+  machine your new work starts on; a Member sees the team's there too, and can't change them), Passkeys and devices
+  (your passkeys, your **signed-in browsers** and any legacy API clients of yours), MCP clients. Each other page lists
+  only the viewer's own. For a bot, see section 10. On a phone the menu and the page show one at a time.
 - **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"), for Owners and Admins only: People &
   roles (with Bots, and everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential`
-  allows), Inference (profiles and team accounts), Plugins (with the Composio setup and the Slack app), Browsers (team
-  Chromes and the cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the
-  App and the team machines' SSH key), Domains (with the team's GitSpace handle), Source, Runtime (with Run setup
-  again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages shows "Owners and
-  Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the
-  role refusal.
-- **Everyone**, on Team › Machines, Browsers and Approved scripts: other people's own machines, Chromes and personal
-  scripts, each named, with the controls an Owner or Admin has on them (Give to, Forget). Team › Inference, Plugins and
-  Skills list no one's own items.
+  allows), Inference (profiles and team accounts), Plugins (with the Composio setup), Browsers (team Chromes and the
+  cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, Slack (the app and its
+  channels), GitHub (the App and the team machines' SSH key), Domains (with the team's GitSpace handle), Releases,
+  Runtime (with Run setup again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages
+  shows "Owners and Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders
+  disabled with the role refusal.
+- **Everyone else's**, for Owners and Admins: Team › Machines, Browsers and Approved scripts are one list each, with
+  whose an item is and tabs by whom it belongs to: other people's own Chromes and personal scripts are there too, with
+  the controls an Owner or Admin has on them (Forget). Team › Inference, Plugins and Skills list no one's own items.
 - **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
   names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
+- **The team's name** is set by an Owner or Admin beside the title of Team › People & roles (`team.name.set`, audited
+  `team.name`). Until somebody does, the team goes by its Owner's name, else its handle; on an invitation, by its
+  handle. The name changes no address and no handle.
 - **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
   GitSpace with a passkey or a link, with its own device key; `devices.list` returns each with its `principalId`,
   every person's to an Owner or Admin and only the caller's own to anyone else. A paired Chrome is the extension agents
@@ -127,10 +131,10 @@ is the pattern that works: one page, "All projects" above the title, a project p
 
 | Group | Pages | Who |
 |---|---|---|
-| **You** | Profile, Git identity, Defaults, Agent preferences, Passkeys and devices, MCP clients, Slack link | Everyone |
+| **You** | Profile (with Git identity and the Slack link), Agent preferences, Passkeys and devices, MCP clients | Everyone |
 | **Library** | Skills, Approved scripts, Plugins, Secrets & values | Everyone; each sees what reaches them |
 | **Fleet** | Machines, Browsers, Machine profiles | Everyone; each sees their own and the team's |
-| **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Source, Runtime, Audit log | Owners and Admins |
+| **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Releases, Runtime, Audit log | Owners and Admins |
 
 - **A Library or Fleet page is one list.** Above the title, the scope: **All · Mine · Team · <project>** (the
   Automations picker, with Mine and Team beside the projects). Each row carries its scope badge (Yours, Team, the
@@ -141,7 +145,7 @@ is the pattern that works: one page, "All projects" above the title, a project p
   projects (decided 2026-12-15). They change only their own. Owners and Admins see and manage every scope; a project's
   Leads manage the project scope.
 - **Slack is a Team page**: the Slack app (install, update, Agents & AI Apps, the assistant's model) and its
-  channels, which today sit at the bottom of Team › Plugins. A person's Slack link stays under You.
+  channels. A person's Slack link stays under You.
 - **Inference** stays split by what it is: a person's provider accounts move to the AI page (above), the team's
   profiles and accounts stay under Team.
 - **Project settings** keeps Members, Repositories, Inference, Environment and Automations; its Plugins and Secrets
@@ -177,36 +181,71 @@ roles. **Owners count as Admins in every rule** in this doc.
 | **Admin** | People, invites, allowed domains, bots (and sponsoring them), project roles, inference profiles, team secrets, team machines, browsers and machine profiles, the audit log. Admins **edit roles**. Admins are not implicit members of projects: they **Join project** explicitly, which shows in the member list and the audit log. |
 | **Member** | Their own personal section, and the top-level pages with their own and the team's. No team settings pages (section 2). |
 
-### Onboarding (proposed 2026-12-12; not built)
+### Leaving (built 2026-12-25)
 
-Today one wizard (Profile, Machine, Inference, Voice, Advanced, Git, Defaults) runs for the first Owner only. Its
-Inference step edits the team's Default profile, so the Owner's own subscription becomes the team's without saying so
-(#268). A person who joins by invite gets no setup at all: `applyTeamJoins` marks their onboarding complete. A new
-team's Default profile lets no one's own account pay (`providers.personal` is `[]`).
+Somebody removed is refused from that moment: browsers, passkeys, MCP clients and invitations end in one transaction.
+Then, each step tried again until it is done (`leaving.ts`):
 
-Two flows replace it:
+- their handles end, and turns in workspaces nobody else drives stop, unless whoever removed them left those running;
+- automations they turned on **pause**, until somebody takes each on in their own name or leaves it off;
+- links they shared end, their paired Chromes and plugin sign-ins too;
+- their bots go to the Owner or Admin picked, else they are blocked (section 10).
 
-1. **Team setup**, once, by the first Owner; every step says it is for the team:
-   - the team's name and hostname;
-   - the GitHub App, installed on the team's repositories: GitHub access goes through it (section 11);
-   - **how the team pays for AI:** GitSpace credits, a team API key, or each person's own accounts. The choice sets
-     the Default profile's team accounts and `providers.personal`. A subscription may be the team's, pooled for every
-     turn in the team, or a person's own; connecting one for the team shows that warning.
-     Choosing each person's own warns that automations need a team account (section 2, the AI page);
-   - a machine: a cloud machine, or **Add a computer**;
-   - invites (optional).
-2. **Your setup**, for everyone, the first Owner right after team setup, and each person on their first sign-in,
-   invited ones included:
-   - your name;
-   - your Git identity and your GitHub sign-in;
-   - your own AI accounts (optional), saying when they pay ("while you hold a workspace or start its turn"), or that
-     the team doesn't let them pay;
-   - a second passkey or the recovery key;
-   - agent preferences (optional).
+**What they left** is a row on People & roles until it is sorted out: their machines, paused automations, workspaces
+nobody drives, projects without a Lead, and what they had stored for themself (scripts, skills, secrets: names only),
+to hand over or delete. An Admin sees the parts in projects they are in. Being taken out of one project does the same for
+that project.
 
-   It ends on the AI page.
+**A lost passkey or device.** An Owner makes a **sign-in link** for somebody who has no passkey left: it works once, for a
+day, and a new link or passkey ends it. **Lost a device** cuts off the browsers, passkeys, clients, computers and Chromes
+picked, with one passkey confirmation.
 
-Voice, the Advanced runtime settings and Defaults leave the wizard; they stay settings.
+**After somebody else ended a person's last passkey**, by Lost a device, by revoking it or by removing the person, a
+sign-in link for them takes two people for three days (`SIGN_IN_LINK_WAIT_MS`):
+
+- another Owner than who ended the passkey makes it at once, confirming with their own passkey; or
+- any Owner confirms it with the team's recovery key; or
+- it waits until the three days are over.
+
+There is no request to approve: the one who makes the link is the second Owner. Whoever ended the passkey can't make it
+without the recovery key; the page names them the other Owners to ask, and one of those makes it with their own passkey. So
+two people have confirmed: one that the passkey ends, the other that the person is signed in again. When an Admin ended the
+passkey, any Owner is that second person. Both must have had their team role for three days (`principals.role_since`);
+somebody given it since doesn't count yet. Who ended a passkey is kept with the passkey
+(`passkeys.ended_by_principal`), so changes to the person's role, browsers or membership leave the wait as it is; while it
+isn't known who ended it (an earlier release didn't keep it), every Owner waits. A person who ended their own last passkey,
+or never had one, is not covered. The vault decides (`signInLinkWait`), and the page reads the same
+(`people.connections` with `signInLink`).
+
+**Who is told.** Every Owner, and the person once they are in, gets a notice when a link is made and when it is used
+(`sign-in-link.made`, `sign-in-link.used`). Pages and clients ask for these kinds (`signInLinks`), so a tab of an earlier
+release keeps the notices it can read. The audit log records the browser that joins by a link as the act of the Owner who
+made it, with the person as its subject and the link's id (`device.join`).
+
+### First steps (built 2026-12-26)
+
+One list in Settings (`?page=start`), above Needs you, replaces the wizard that ran for the first Owner only. It can be
+left and come back to, and nothing waits for it. It goes when every step is done or its person dismisses it.
+
+- **Who has one:** the team's first Owner, from the first time they open GitSpace, and everyone who joins by invite from
+  now on. Nobody who was on the team before.
+- **For the team**, the first Owner only: name the team, connect GitHub, set up the Default inference profile, add a
+  machine, and invite people (optional).
+- **For you**, everyone: a passkey, the secrets their projects ask them for, a skill of their own, an app of their own,
+  and, where a project's profile lets a person's account pay, their own subscription (optional). Someone who may edit a
+  project's secrets, so works in the code, also checks the name and email on their commits and may pair their own Chrome
+  (optional).
+- **A step is read from what it is about** (`account-first-steps-rpc.ts`), so it ticks itself whoever did it. Only a
+  commit author left as it is takes the person's word. What is stored with the person's settings is that they have the
+  list, dismissed it, or left that step as it was.
+- The first run makes the team's own GitSpace project and opens the list. If that project can't be made, the person may
+  go on without it.
+
+The seven-step wizard (Profile, Machine, Inference, Voice, Advanced, Git, New work) stays under Runtime › **Run setup
+again**.
+
+**Not built:** choosing how the team pays for AI as a step of its own (GitSpace credits, a team API key, or each person's
+own accounts), and a second passkey or the recovery key as a step.
 
 ## 4. Project roles
 
@@ -225,7 +264,8 @@ Voice, the Advanced runtime settings and Defaults leave the wizard; they stay se
     access while every repository of the project is public. Whoever made a share may also end it. Someone who loses the
     permission, by a change of project role, team role or what the role allows, loses the shares that take it.
     GitHub access needs the team's GitHub App, through which visitors sign in.
-  - **Secrets and connections:** see; edit project secrets; edit project connections. Each is its own permission.
+  - **Secrets and connections:** see; edit project secrets; turn the team's plugins and skills on and off
+    (`connections.edit`). Each is its own permission.
   - **Automations:** propose; enable and pause.
   - **Chatter:** post; pin and rename topics; close topics.
   - **Manage members:** add and remove people in the project and set their project roles.
@@ -260,6 +300,18 @@ requests), it receives:
   per-use approvals for their bot's secrets, and interactive script prompts (sections 12 and 14,
   `ENVIRONMENT-DESIGN.md`).
 - **Budget alerts** (section 15, not built yet).
+
+**What waits in Settings (built 2026-12-26)** is one list on the server, `needsYou.list`'s `settings`
+(`account-worker/src/needs-you/`). Settings › Needs you, the band over each page, the counts in the menu and the Inbox's
+cards are all cut from it, so no page collects its own.
+
+- A row is read from its cause at every read and nothing is stored: it goes when its cause does, whoever dealt with it.
+- Each part (scripts, secrets, inference, people, machines, plugins, browsers, GitHub, approvals) has 4 seconds. One that
+  fails leaves its rows out and is named; the others show.
+- A row is on the page where its reader fixes it: an Owner's or Admin's on the team's page, a Member's on their own. Who
+  can't act on it doesn't get it. What the reader asked somebody for is gray and uncounted.
+- Its button opens the page with `?item=` and `?do=`, which open a panel or a dialog and never change anything by
+  themselves: an address can be sent to somebody.
 
 ## 5. People
 
@@ -349,10 +401,17 @@ resources a turn uses.
 - **Connections:** any MCP sign-in method works at either level: OAuth with automatic client registration, an OAuth
   client metadata document, a client id and secret registered in advance (Slack's MCP server needs this), or static
   headers and API tokens. When both levels connect the same service, the person's connection wins while they hold.
-- **Skills:** the team's list (Settings › Skills, Team) is read by anyone and changed by Owners and Admins; it is on in
-  every workspace where a project turns a skill on, automations' turns included. A person's own list (Yours) starts
-  with every skill off; a skill they turn on is on in turns they start and in workspaces they hold, even where the
-  team's is off. A bot's turn uses the bot's own list as a person's does.
+  Turning a team connection on in a project takes `connections.edit` there; a person turns their own on in any project
+  they are in (`own_mcp_grants`), which reaches only their turns and the workspaces they hold and is told to nobody
+  else. Until they set it, their own follows the project's grant of the same id, as before they could. An app connects
+  with the kinds of tools chosen; Destructive starts off.
+- **Skills:** the team's list (Team › Skills) is read by anyone; Owners and Admins write, change and delete its skills
+  (`written_skills`) and set each one's default, and `connections.edit` turns one on or off in a project. A person's own
+  list (You › Skills) starts with every built-in skill off, and holds the ones they write; a skill on there is on in
+  turns they start and in workspaces they hold, even where the team's is off, and wins over the team's of the same name.
+  A bot's turn uses the bot's own list as a person's does. Agents are told a skill's name and description and read it at
+  `skill://<name>`. A skill's `offered` decides whether MCP clients are given it; a client limited to some projects gets
+  the offered ones that are on there.
 - **Browsers (paired Chrome):** a Chrome is the person's who paired it; an Owner or Admin may pair one as the team's
   (Plugins › Browsers, Mine / The team's, as Add machine asks). A person sees their own and the team's; Owners and
   Admins see every one, with its owner's name. Its owner alone confirms, names and notes it, approves it for projects
@@ -365,7 +424,7 @@ resources a turn uses.
   approving projects. Chromes paired before owners existed were unpaired once by that release, and the Owners and
   Admins told.
 - **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
-  manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
+  manifest (Settings › Slack), it posts phase moves, merged pull requests and failed automation runs to the channels
   added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:
   - **Where it answers.** A mention in a channel or group DM is answered in the thread, for everyone there, after
     anything private is sent to the asker alone. A direct message is answered with a normal message. A group DM
@@ -410,7 +469,7 @@ resources a turn uses.
     a new assistant thread offers three starter questions drawn from the assistant's playbooks, keeps the channel it
     is opened beside (whose one project becomes the default subject), shows "is thinking…" while it is answered, and
     is titled with what it is about. Off, or without the scope, direct messages are answered as above.
-  - **Scopes.** Settings › Plugins lists what each scope is for. The same assistant answers MCP clients as
+  - **Scopes.** Settings › Slack lists what each scope is for. The same assistant answers MCP clients as
     `gitspace_assistant_ask`. People's own Slack connections are separate.
 - **Personal machines** use the member's own SSH key and GitHub setup, never the team key. A secret reaches one only
   when its owner may use that secret too, whoever the run or connection is for, and nobody else's own value ever does.
@@ -447,7 +506,7 @@ that acts as the whole account): clean cutover, one concept.
 - **Sponsor:** an Admin or Owner. Creating a bot needs a passkey, like any identity.
 - **Roles:** account role Member at most; project memberships and project roles as for a person. Refusals name the
   bot's role.
-- **Pages**, picked with **Settings for** (section 2): Profile, Git identity, Defaults, Inference (its own providers;
+- **Pages**, picked with **Settings for** (section 2): Profile (with its commits and GitHub), Inference (its own providers;
   subscriptions refused), Plugins (sign-ins made as the bot), Skills, Machines, **<bot>'s secrets**, **<bot>'s
   approved scripts**, and **Sign-ins**. Not shown for a bot: Voice and step-up (passkeys).
 - **Sign-ins:** connected MCP clients and client secrets, each with its slice of projects and capabilities. MCP clients
@@ -476,7 +535,7 @@ that acts as the whole account): clean cutover, one concept.
 ## 11. GitHub access
 
 - **Team default:** the team's GitHub App, through installation tokens. One App per account.
-- **Per person:** under **You › Git identity**, a person can connect GitHub by signing in with the App (a user token,
+- **Per person:** under **You › Profile**, a person can connect GitHub by signing in with the App (a user token,
   only where the App is installed), or with a fine-grained token as fallback.
 - **Token order for agent commands:** the acting person's App user token, then their fine-grained token, then the App
   installation token. The chosen token also sets `GH_TOKEN` and the git credential helper.
@@ -506,11 +565,13 @@ One model replaces the earlier step-up credentials and workspace credentials. Se
 - **Team secrets** (Settings › Secrets) and **project secrets** (Project settings › Secrets).
 - **My secrets:** a person's own.
 - **<bot>'s secrets:** a bot's own.
-- **Values a project asks each holder for**, which each person sets in My secrets.
+- **Values a project asks each holder for**, which each person sets in My secrets. A new one asks everyone whose
+  project role may hold a workspace.
 
 **Every secret has a rule:**
 
-- **Who:** account and project role chips.
+- **Who:** account and project role chips. A new project secret is for everyone in the project, and a new team secret
+  for everyone in each project it is turned on in. One somebody has limited is never widened by turning it on elsewhere.
 - **Holding:** "only while holding the workspace".
 - **Delivery**, any of:
   - **only to approved scripts**, the default for sensitive secrets (section 14);
@@ -548,11 +609,10 @@ Plugins gains a transport **"on <machine>"**:
 
 Built (SIMPLIFICATION 470, 472–476, 479); not deployed. A summary for admins is in the user docs, "Approvals".
 
-Approved scripts are a library at team, project and personal level: Settings › Approved scripts (the team's, plus,
-behind Also show, the project and personal ones you can see), Settings › My approved scripts, a bot's Approved scripts
-under Settings for <bot>, and a project's under Project settings › Environment. A script's page shows its scope, the
-version in use and any waiting, every version with its body, hash, submitter and approver, its last 50 runs in the
-projects you see, **Edit**, **Promote** and **Revoke**.
+Approved scripts are a library at team, project and personal level: Settings › Approved scripts under your team and under
+You, a bot's under Settings for <bot>, and a project's under Project settings › Environment. A script's panel shows what
+it runs with every file, what it can reach, whom it is for, any version waiting, every version with its submitter and
+approver, its last 50 runs in the projects you see, **Edit**, **Approve for more people** and **Stop agents running it**.
 
 - **Submitting:** an agent submits through its `script` tool (`submit`), as the person its turn acts as; a turn no
   person started can't, nor can a subagent. A version holds a bash body (≤ 64 KiB) and a manifest: secrets by name,
@@ -564,21 +624,24 @@ projects you see, **Edit**, **Promote** and **Revoke**.
   the Inspector says how many scripts wait. An approval, a decline or a request for changes reaches the agent as its
   conversation's next input, starting a turn when it is idle; each decision, a later revocation too, is also added
   once to its conversation's next model request with who decided and why.
-- **What an approval covers:** the version hash, over the body and the whole manifest, so changing a secret, input,
-  prompt, destination or profile makes a new version (Q-V1). The content hash `sha256("script\n"+body)` is what the
-  card shows and what the machine checks before running. Files the body calls are the agent's code, by decision; the
-  card says "Runs working-copy code the agent can change" when the body runs a relative path (Q-V3). Network
-  destinations are shown "Declared, not enforced" (Q-V4).
+- **What an approval covers:** the version hash, over the body, the whole manifest and the files of the working copy the
+  body runs, so changing a secret, input, prompt, destination, profile or file makes a new version (Q-V1). Submitting
+  keeps those files, at most 64 and 1 MB in all; the approver opens each before the approval counts, and the machine
+  refuses a run once one holds something else (this replaces Q-V3, which left them the agent's code). The content hash
+  `sha256("script\n"+body)` is what the machine checks of the body before running. Network destinations are shown
+  "Declared, not enforced" (Q-V4).
 - **Approving:** the card (Needs you, `/approve/<script>/<n>`, and the confirmation page of an MCP client's
   `scripts.approve` or `scripts.revoke`) shows the body, its diff from the previous approved version, and each secret
   with whether the viewer may use it. Approve takes a passkey. Who decides each scope: **For me**, a holder of the
   submitting workspace (for a bot holder, its sponsor, into the bot's library, Q-V7); **For the project**, its Leads and
   every Owner and Admin (Q-V6); **For the team**, Owners and Admins. Bots never approve. Nobody approves a script using
   a secret its rule wouldn't give them in the submitting project, whether or not they hold the workspace; the card
-  names the secret. A bot's own secret, in a script the bot submitted, is approved only by its sponsor. A holder, or a
-  decider refused only by a secret, can **Forward** it to people who can approve it,
-  whose Needs you then shows it. The first approval fixes the scope; a wider scope later copies the version there
-  (**Promote**), and narrowing is revoke and resubmit (Q-V5). Decline needs a reason, Ask for changes a note.
+  names the secret. A bot's own secret, in a script the bot submitted, is approved only by its sponsor. Whoever may
+  approve can ask colleagues in the project to check a script or say they lack a value it asks for, and whoever's agent
+  is stuck on one asks who can help: a request shows in their Needs you, is answered yes or no with a note, never
+  carries a value and decides nothing. An MCP client can also forward a version to people who can approve it
+  (`scripts.forward`). The first approval fixes the scope; a wider scope later copies the version there (**Approve for
+  more people**), and narrowing is stopping and resubmitting (Q-V5). Decline needs a reason, Ask for changes a note.
 - **Running:** `script run` by name: the person's own script while they hold the workspace, then the project's, then
   the team's, or the scope named; the newest approved version unless an older approved one is named (Q-V8, Q-V12). It
   runs on a machine that reports approved scripts and is ready for its profile, in the working copy, as

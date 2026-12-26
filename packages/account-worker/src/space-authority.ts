@@ -1,5 +1,5 @@
 import { accountObject, principalObject, spaceContextName } from './account-objects.js';
-import { environmentRunKey, workspaceHolders } from './acting-person.js';
+import { discoveryAskerKey, environmentRunKey, workspaceHolders } from './acting-person.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SpaceAuthorityRecordSchema, WorkspaceDomainError, type SpaceAuthorityRecord, type SpaceAuthorityResult } from '@gitspace/protocol-workspace';
 import { LiveChanges } from './live-changes.js';
@@ -811,9 +811,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     if (await this.ctx.storage.get('runtime.identity') === undefined) return;
     await this.retireBrowsers(identity);
     const runtime = await this.getRuntime(identity);
-    for (const conversation of (await runtime.snapshot()).conversations) {
-      if (conversation.status === 'running' || conversation.status === 'waiting') await runtime.cancel({ ...identity, conversationId: conversation.id });
-    }
+    await this.stopConversations(identity, runtime);
     const detached: string[] = [];
     for (const attachment of runtime.attachments.list()) {
       if (attachment.state === 'detached') continue;
@@ -823,6 +821,22 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     runtime.publish();
     await this.publishMachineAssignments();
     await this.releaseMachines(identity, detached);
+  }
+  /** Stops the conversations that are working, as a person's Stop does: what they did so far is kept. Whether any was. */
+  private async stopConversations(identity: RuntimeIdentity, runtime: WorkspaceRuntime): Promise<boolean> {
+    const working = (await runtime.snapshot()).conversations.filter((conversation) => conversation.status === 'running' || conversation.status === 'waiting');
+    for (const conversation of working) await runtime.cancel({ ...identity, conversationId: conversation.id });
+    return working.length > 0;
+  }
+  /** The person driving this workspace left and nobody else drives it: its agents stop. Whether any was working; an idle
+   * workspace is not opened to find out. */
+  async runtimeStopTurns(raw: unknown): Promise<boolean> {
+    const identity = RuntimeIdentitySchema.parse(raw);
+    if (await this.ctx.storage.get('runtime.identity') === undefined) return false;
+    const { sql } = this.ctx.storage;
+    if (!this.runtime && (sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").toArray().length === 0
+      || sql.exec("SELECT 1 FROM tasks WHERE status != 'terminal' LIMIT 1").toArray().length === 0)) return false;
+    return this.stopConversations(identity, await this.getRuntime(identity));
   }
 
   /** Ends this workspace's Chrome groups. A relay that cannot be reached leaves the tabs in their group; the
@@ -2181,10 +2195,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
   }
 
 
+  /** The tools a plugin has for `principalId`, whose own connections it may be one of, or for the team. */
   async runtimeDiscoverMcp(raw: unknown) {
-    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), args: z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional() }) }).parse(raw);
+    const input = RuntimeIdentitySchema.extend({ requestId: z.string().min(1), principalId: z.string().min(1).optional(), args: z.object({ connectionId: z.string().min(1), name: z.string().min(1).optional() }) }).parse(raw);
     await this.runtimeAccess(input, true);
-    return (await this.getRuntime(input)).manage({ tool: 'mcp_discover', requestId: input.requestId, args: input.args });
+    const runtime = await this.getRuntime(input);
+    const asker = discoveryAskerKey(input.requestId);
+    if (input.principalId !== undefined) await this.ctx.storage.put(asker, input.principalId);
+    return runtime.manage({ tool: 'mcp_discover', requestId: input.requestId, args: input.args }).finally(() => this.ctx.storage.delete(asker));
   }
 
   /** Machine-held workspace writes are refused once the workspace lives in the cloud. */

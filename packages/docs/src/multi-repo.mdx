@@ -99,9 +99,11 @@ The **Reached** row shows how GitSpace reaches a repository:
 An SSH origin that isn't on GitHub (`git@host:path` or `ssh://…`) needs a machine: GitSpace Cloud never reads it. On the project page, choose the machine that copies it in. It then stays attached to the project's own space and syncs the origin.
 
 - **A team machine** reads it with the team SSH key. Add its public key, from **Settings › GitHub**, to the repository as a read-only deploy key.
-- **Your own computer** reads it with your SSH key, from **Settings › Git identity**. You need to hold the project's own space, or be able to edit the project's settings while nobody holds it.
+- **Your own computer** reads it with your SSH key, from **Settings › Profile**. You need to hold the project's own space, or be able to edit the project's settings while nobody holds it.
 
 The copy offers the Git host that key and no other: keys and settings in the computer's `~/.ssh/config` aren't used. The computer must already trust the host, so connect to it once with `ssh` in a terminal there and check the key it shows.
+
+The team has one GitHub App, created and installed by an Owner under **Settings › GitHub**. The page lists each organization by what it waits for: installs to confirm, requests an organization's owner has yet to approve, and installs in use. Choose one to see the repositories it reaches and the projects that use them.
 
 ### Submodules
 

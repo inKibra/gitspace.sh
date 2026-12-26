@@ -3,12 +3,12 @@ import { gatewayFetch } from './gateway-fetch.js';
 import { accountCreditMeter } from './gitspace-credits.js';
 import type { AssistantMessage, Context, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { InMemoryModelsStore } from '@earendil-works/pi-ai';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { vaultAccess } from './vault-inference.js';
 import {
   GHOST_ANSWER_MAX, GHOST_ENTRY_ORDINALS, GHOST_LIFETIME_MS, GHOST_MAX_ROUNDS, GhostClientMessageSchema, ghostParts, RuntimeIdentitySchema, RuntimeSnapshotSchema,
   type GhostAskCite, type GhostDriveVersion, type GhostRead, type GhostServerMessage, type ServiceUsage,
 } from '@gitspace/protocol-runtime';
-import { ProfileCatalogSchema, createRequestGate, createVaultModels, resolveModelSelection, runProfileDecision, type CredentialPin, type CredentialPins } from '@gitspace/runtime-core/inference';
+import { createRequestGate, createVaultModels, resolveModelSelection, runProfileDecision, type CredentialPin, type CredentialPins } from '@gitspace/runtime-core/inference';
 import { createDocumentMarkdown } from './document-markdown.js';
 import { createGhostTools, type GhostTarget, type GhostTools } from './ghost-tools.js';
 import type { GhostAgentReply, GhostAgentRequest, GhostAsker, GhostSpec } from './ghost.js';
@@ -273,7 +273,7 @@ export function openGhost(input: { ctx: DurableObjectState; env: Env; spec: Ghos
   socket.addEventListener('message', event => session.receive(event.data));
   socket.addEventListener('close', () => { void session.end('closed'); });
   socket.addEventListener('error', () => { void session.end('closed'); });
-  prepareGhost(env, { asker: 'person', projectId: spec.projectId, workspaceId: spec.workspaceId, conversationId: spec.conversationId, until: spec.until, archived: spec.archived, profileId: DEFAULT_INFERENCE_PROFILE_ID })
+  prepareGhost(env, { asker: 'person', projectId: spec.projectId, workspaceId: spec.workspaceId, conversationId: spec.conversationId, until: spec.until, archived: spec.archived, profileId: null })
     .then(ready => session.start(ready), (error: unknown) => session.end('failed', message(error)))
     .catch((error: unknown) => console.error(JSON.stringify({ event: 'ghost_open_failed', ghostId: spec.ghostId, message: message(error) })));
   return session;
@@ -339,14 +339,15 @@ export async function askAgentGhost(ghost: AgentGhost, question: string): Promis
 }
 
 /** What a ghost opens on: whom it answers, the session (a workspace's main conversation when none is named) and the
- * last entry it may read, whether the workspace is archived, and the inference profile it answers on. */
-type GhostOpening = { asker: GhostReady['asker']; projectId: string; workspaceId: string; conversationId: string | null; until: number | null; archived: boolean; profileId: string };
+ * last entry it may read, whether the workspace is archived, and the inference profile it answers on (null: the
+ * team's default). */
+type GhostOpening = { asker: GhostReady['asker']; projectId: string; workspaceId: string; conversationId: string | null; until: number | null; archived: boolean; profileId: string | null };
 
 async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady> {
   const identity = RuntimeIdentitySchema.parse({ projectId: opening.projectId, workspaceId: opening.workspaceId });
   const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${opening.workspaceId}`);
-  const vault = accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const [snapshot, inference] = await Promise.all([space.runtimeSnapshot(identity).then(async response => RuntimeSnapshotSchema.parse(await response.json())), vault.ensureInference()]);
+  const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
+  const [snapshot, inference] = await Promise.all([space.runtimeSnapshot(identity).then(async response => RuntimeSnapshotSchema.parse(await response.json())), acrossRelease(() => vault().teamInference())]);
   const first = snapshot.conversations.find(candidate => candidate.parentId === null);
   const conversation = opening.conversationId === null ? first : snapshot.conversations.find(candidate => candidate.id === opening.conversationId);
   if (!conversation) throw new Error(opening.conversationId === null ? 'This workspace has no conversation yet' : 'That conversation is not in this workspace');
@@ -360,22 +361,15 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
     break;
   }
   const target: GhostTarget = { ...identity, conversationId: conversation.id, until: opening.until === null ? null : Math.min(opening.until, Math.max(entries - 1, 0)) };
-  const profile = inference.profiles.find(entry => entry.id === opening.profileId);
-  if (!profile) throw new Error(opening.profileId === DEFAULT_INFERENCE_PROFILE_ID ? 'This team has no default inference profile' : `Inference profile ${opening.profileId} is not in this team`);
+  const profile = inference.profiles.find(entry => entry.id === (opening.profileId ?? inference.defaultProfileId));
+  if (!profile) throw new Error(opening.profileId === null ? 'This team has no default inference profile' : `Inference profile ${opening.profileId} is not in this team`);
   // Credential pins live in memory: a ghost keeps nothing.
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async provider => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
     profileId: profile.id, workspaceId: opening.workspaceId, settings: profile.settings, modelsStore: new InMemoryModelsStore(), gate: createRequestGate(), gatewayFetch: gatewayFetch(env, opening.workspaceId),
     pins,
-    vault: {
-      list: (profileId, provider) => vault.cloudCredentialAccounts(profileId, provider),
-      resolve: request => { request.signal?.throwIfAborted(); return vault.cloudResolveCredential({ profileId: request.profileId, credentialId: request.credentialId, ...(request.forceRefresh === undefined ? {} : { forceRefresh: request.forceRefresh }) }); },
-      recordFailure: failure => vault.cloudCredentialFailure(failure),
-      recordSpend: spend => vault.recordSpend(spend),
-      catalog: async (profileId, refresh) => ProfileCatalogSchema.parse(JSON.parse(await vault.cloudProfileCatalog(profileId, refresh))),
-      meter: accountCreditMeter(env, opening.workspaceId),
-    },
+    vault: vaultAccess(vault, accountCreditMeter(env, opening.workspaceId)),
   });
   await catalog.refresh({ allowNetwork: true });
   const selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'fast', fallback: ['default'] });

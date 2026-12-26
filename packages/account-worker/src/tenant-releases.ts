@@ -32,6 +32,7 @@ import { publishedFrontendTreeHash, publishedRelease } from './channel.js';
 import { deployReleaseWorker, restartObjectsForRelease } from './release-worker.js';
 import { accountHost, accountUpgrades, runningWorkerVersion, type WorkerSwap } from './host.js';
 import { BudgetedDurableObject, WORKER_VERSION } from './storage-quarantine.js';
+import { needsYouChanged } from './needs-you/reader.js';
 
 /** What a machine last reported about itself in `machineProtocol`: its platform and its features. */
 export type MachineReport = { platform: string | null; features: string[] };
@@ -121,6 +122,27 @@ export class ReleaseNotFoundError extends Error {
   }
 }
 
+/**
+ * Why `release` can't be launched any more, in words, or null. A Worker's Durable Object migrations only go forward: one
+ * that lacks a migration of `running`, the release that runs (null when unrecorded), can't run on the storage that
+ * migration made. After the inference cutover (`cutover`) neither can one from before inference profiles.
+ */
+function launchRefusal(release: ReleaseRecord, running: ReleaseRecord | null, cutover: boolean): string | null {
+  if (release.worker === null) return null;
+  const known = new Set(release.worker.migrations.map(({ tag }) => tag));
+  if (running?.worker?.migrations.some(({ tag }) => !known.has(tag))) return 'The team’s storage has changed since this release was built. That can’t be undone, and this release can’t run on it.';
+  if (cutover && release.inferenceVersion !== 1) return 'It was built before inference profiles, and can’t read the team’s connections to AI providers.';
+  return null;
+}
+
+/** Throws when `record` was built without one of `targets`. */
+function requireArtifacts(record: ReleaseRecord, targets: readonly ReleaseTarget[]): void {
+  for (const target of targets) {
+    // Machines follow a release through its portable files when it has no single-platform machine build.
+    const missing = target === 'machine' ? record.artifacts.machine === null && !record.artifacts.portable : record.artifacts[target] === null;
+    if (missing || (target === 'worker' && record.worker === null)) throw new Error(`Release ${record.sha} has no ${target} artifact`);
+  }
+}
 
 /** One-time migration to release sources: a record's `workspaceId` becomes a workspace source at the commit its key
  * names (uncommitted count unknown), a platform default becomes a canonical source at its commit, and anything else keeps
@@ -454,13 +476,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (!staged) return null;
     if (input.targets.includes('worker')) this.requireInferenceCompatibility(staged.inferenceVersion, staged.sha, cutover);
     const targets: ReleaseTarget[] = [...new Set(input.targets)];
-    for (const target of targets) {
-      // Machines follow a release through its portable files when it has no single-platform machine build.
-      const missing = target === 'machine' ? staged.artifacts.machine === null && !staged.artifacts.portable : staged.artifacts[target] === null;
-      if (missing || (target === 'worker' && staged.worker === null)) {
-        throw new Error(`Release ${staged.sha} has no ${target} artifact`);
-      }
-    }
+    requireArtifacts(staged, targets);
     const waiting = this.workerLaunch();
     if (!targets.includes('worker')) {
       // These targets are this launch's now, whatever a launch of a Worker that is not live yet would select for them.
@@ -610,13 +626,19 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   /**
-   * Applies a release the account already holds to `targets` — the default (Back to default) or a published release —
-   * with no machine: the platform swaps the Worker, and the other selections change once it is live (`launch`). Recorded
-   * as the latest launch, which the new Worker finishes when the swap replaces this object before the platform answers.
+   * Applies a release the account already holds to `targets` — the default (Back to default), a published release or any
+   * other it kept — with no machine: the platform swaps the Worker, and the other selections change once it is live
+   * (`launch`). Recorded as the latest launch, which the new Worker finishes when the swap replaces this object before
+   * the platform answers. One that can't be launched (`launchRefusal`) is refused before anything changes.
    */
   async startHeldLaunch(sha: string, targets: ReleaseTarget[]): Promise<LaunchProgress> {
+    const cutover = await this.inferenceCutover();
     if (this.launchRunning()) throw new Error(LAUNCH_RUNNING);
-    if (!this.findRelease(sha)) throw new ReleaseNotFoundError(sha);
+    const held = this.findRelease(sha);
+    if (!held) throw new ReleaseNotFoundError(sha);
+    const refusal = launchRefusal(held, this.runningRelease(), cutover);
+    if (refusal !== null) throw new Error(`${held.label} can’t be launched. ${refusal}`);
+    requireArtifacts(held, targets);
     const now = new Date().toISOString();
     const progress = launchProgressSchema.parse({ launchId: crypto.randomUUID(), source: { kind: 'release', sha }, targets, sha, phase: 'launch', message: `launching into ${targets.join(', ')}`, status: 'running', error: null, startedAt: now, updatedAt: now });
     this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress, true);
@@ -647,6 +669,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const input = machineAppliedInputSchema.parse(inputValue);
     const record = this.findRelease(input.sha);
     if (!record) return null;
+    const failedBefore = record.status.machines[machineId] === 'failed';
     record.status.machines[machineId] = input.status;
     const machineErrors = { ...record.machineErrors };
     delete machineErrors[machineId];
@@ -659,7 +682,19 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       );
     }
     this.saveRecord(record);
+    if (failedBefore !== (input.status === 'failed')) this.ctx.waitUntil(needsYouChanged(this.env));
     return record;
+  }
+
+  /** Which of `machineIds` failed to update to the release they are asked to follow, and why. */
+  async failedUpdates(machineIds: readonly string[]): Promise<{ machineId: string; release: string; error: string | null }[]> {
+    const running = new Map(this.ctx.storage.sql.exec<{ machine_id: string; sha: string | null }>('SELECT machine_id, sha FROM machines').toArray().map((row) => [row.machine_id, row.sha]));
+    const failed = await Promise.all(machineIds.map(async (machineId) => {
+      const { releaseSha } = await this.machineExecutionAdmission(machineId);
+      const record = releaseSha === null || releaseSha === running.get(machineId) ? null : this.findRelease(releaseSha);
+      return record?.status.machines[machineId] === 'failed' ? [{ machineId, release: record.label, error: record.machineErrors?.[machineId] ?? null }] : [];
+    }));
+    return failed.flat();
   }
 
   /** Actual healthy channel activation, acknowledged by the enrolled machine after draining. */
@@ -741,6 +776,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     }
   }
 
+  /** The release this Worker was built as; null when the account holds no record of it. */
+  private runningRelease(): ReleaseRecord | null {
+    return WORKER_VERSION === undefined ? null : this.findRelease(WORKER_VERSION);
+  }
 
   /** Release acknowledgements are history; only catalog members remain in the current fleet. */
   async status(userId: string, platformWorker: WorkerVersion, requestingMachineId?: string): Promise<DeploymentStatus> {
@@ -789,6 +828,12 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     }
     const releases = this.ctx.storage.sql.exec<ReleaseRow>('SELECT record_json FROM releases ORDER BY created_at DESC, sha').toArray()
       .map((row) => this.parseRecord(row.record_json, desired.worker));
+    const running = this.runningRelease();
+    const refusals: NonNullable<DeploymentStatus['refusals']> = {};
+    for (const release of releases) {
+      const refusal = launchRefusal(release, running, cutover);
+      if (refusal !== null) refusals[release.sha] = refusal;
+    }
     const machineExecution: NonNullable<DeploymentStatus['machineExecution']> = {};
     for (const machineId of currentIds) {
       const { version, required, state: admission, releaseSha: targetSha, error } = await this.machineExecutionAdmission(machineId);
@@ -797,9 +842,10 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       const record = target === null ? undefined : releases.find((release) => release.sha === target);
       // The machine's own report of failing the release it is asked to follow, kept on that release's record.
       const failed = record?.status.machines[machineId] === 'failed';
+      const { waiting } = machineProtocolInputSchema.catch({ version: null }).parse(await this.ctx.storage.get(`machine-protocol:${machineId}`));
       const update: MachineReleaseUpdate | null = target === null ? null
         : failed ? { sha: target, state: 'failed', error: record?.machineErrors?.[machineId] ?? null }
-        : { sha: target, state: 'updating', error: null };
+        : { sha: target, state: 'updating', error: null, ...(waiting?.sha === target ? { waitingSince: waiting.since } : {}) };
       machineExecution[machineId] = { version, required, admission, targetSha, error, runningSha, update };
     }
     const machineFeatures: NonNullable<DeploymentStatus['machineFeatures']> = {};
@@ -807,7 +853,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const version = WORKER_VERSION ?? null;
     const worker = { sha: version === 'channel' || version?.startsWith('channel:') ? null : version, version };
     return deploymentStatusSchema.parse({
-      desired, defaultRelease: this.defaultRelease(), current: { worker, machines, ...(platformWorker.version !== version ? { platformWorker } : {}) }, releases, machineExecution, machineFeatures, launch: this.latestLaunch(), canonical: this.canonicalHead(),
+      desired, defaultRelease: this.defaultRelease(), current: { worker, machines, ...(platformWorker.version !== version ? { platformWorker } : {}) }, releases, refusals, machineExecution, machineFeatures, launch: this.latestLaunch(), canonical: this.canonicalHead(),
       upgrades: accountUpgrades(accountHost(this.env)),
     });
   }

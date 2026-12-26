@@ -124,7 +124,7 @@ describe('adding a tab to a workspace from the popup', () => {
     expect(button(popup, '✓ comment')).toMatchObject({ disabled: false });
   });
 
-  it('a workspace whose project has not approved this Chrome cannot be chosen; Approve… opens Manage Chrome for this Chrome in GitSpace; a refusal says why and leaves the tab where it is', async () => {
+  it('a workspace whose project has not approved this Chrome cannot be chosen; Approve… opens this Chrome in GitSpace’s Settings › Browsers; a refusal says why and leaves the tab where it is', async () => {
     const chrome = await adding();
     const popup = await chrome.openPopup();
     closing.push(popup.close);

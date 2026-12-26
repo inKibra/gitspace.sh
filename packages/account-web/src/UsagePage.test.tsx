@@ -101,12 +101,12 @@ it('shows each account’s plan windows and what ghosts, decisions and the assis
   expect(container.textContent).toContain('1 of 2 plan windows at 90% or more · ghosts, decisions and the assistant $3.75 today, $4.25 in the last 7 days');
   expect(container.querySelector('[role="alert"]')?.textContent).toBe('Broken: providers.list: vault locked');
   const account = container.querySelector<HTMLElement>('[data-usage-account="max"]')!;
-  expect(account.textContent).toContain('Anthropic');
+  expect(account.textContent).toContain('Claude subscription');
   expect(account.textContent).toContain('max@example.test');
   expect(account.textContent).toContain('Default');
   expect(Array.from(account.querySelectorAll('[role="meter"]'), (meter) => meter.getAttribute('aria-valuenow'))).toEqual(['95', '40']);
   const failed = container.querySelector<HTMLElement>('[data-usage-account="ops"]')!;
-  expect(failed.textContent).toContain('OpenAI');
+  expect(failed.textContent).toContain('ChatGPT subscription');
   expect(failed.textContent).toContain('Usage unavailable: token expired');
 
   const rows = (table: string) => Array.from(container.querySelectorAll(`section[aria-label="${table}"] tbody tr`), (row) => Array.from(row.querySelectorAll('td'), (cell) => cell.textContent));
@@ -125,7 +125,7 @@ it('shows each account’s plan windows and what ghosts, decisions and the assis
 
   await act(() => container.querySelector<HTMLButtonElement>('section[aria-label="By project"] tbody button')!.click());
   expect(onOpenProject).toHaveBeenCalledWith('bakery');
-  await act(() => account.querySelector<HTMLButtonElement>('button[aria-label="Providers of Default"]')!.click());
+  await act(() => account.querySelector<HTMLButtonElement>('button[aria-label="Connections of Default"]')!.click());
   expect(onOpenInference).toHaveBeenLastCalledWith('default');
   await act(() => Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Inference settings')!.click());
   expect(onOpenInference).toHaveBeenLastCalledWith(null);

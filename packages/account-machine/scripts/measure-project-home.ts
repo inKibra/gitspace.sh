@@ -43,12 +43,12 @@ async function measure(disk: string, partial: boolean): Promise<void> {
     });
     configureCommandSandbox(sandbox);
     const head = await run(['git', 'rev-parse', 'HEAD'], repository);
-    const contentHash = await scriptContentHash(INSTALL);
+    const script = { scriptId: 'script', n: 1, contentHash: await scriptContentHash(INSTALL), versionHash: 'v1' };
     const homes = new ProjectHomes({
       environmentRoot: state, checkouts: () => [...open].map(workspaceId => ({ projectId: 'measured', workspaceId, open: true })), environmentRevision: async () => null, limits: { waitMs: 10 * 60_000 },
       cloud: {
-        projectHomeScript: async () => ({ scriptId: 'script', n: 1, contentHash }),
-        startProjectHome: async () => ({ state: 'run', runId: crypto.randomUUID(), script: { scriptId: 'script', n: 1, contentHash, body: INSTALL }, secrets: {}, repositories: [{ repoId: 'origin', path: '.', ref: 'HEAD', remote: repository, plaintext: 'none', expiresAt: '' }] }),
+        projectHomeScript: async () => script,
+        startProjectHome: async () => ({ state: 'run', runId: crypto.randomUUID(), script: { ...script, body: INSTALL, files: [] }, secrets: {}, repositories: [{ repoId: 'origin', path: '.', ref: 'HEAD', remote: repository, plaintext: 'none', expiresAt: '' }] }),
         finishProjectHome: async ({ exitCode, result }) => { if (!result.made) throw new Error(`the run failed (${exitCode}): ${result.error ?? result.output}`); report('What it left', `${size(result.made.bytes)}, ${result.made.files} files`); },
       },
       fetchBase: async (_project, _repository, target) => { await run(['git', 'fetch', '-q', '--depth', '1', `file://${repository}`, `+${head}:refs/gitspace/tip`], target); return head; },

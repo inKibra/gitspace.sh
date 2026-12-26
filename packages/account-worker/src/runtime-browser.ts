@@ -76,8 +76,10 @@ type BrowserEnvironment = {
   RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string, use: BrowserUse): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
     // Whose a Chrome is (`browser-owners.ts`): its owner alone watches, takes over, shares and allows Everything on it.
     & { browserRelayOwnerRefusal(target: { pairingId: string } | { groupId: string }, principalId: string): Promise<string | null> }
+    // Who made a share link from the Browser tab, so their leaving ends it.
+    & { browserShareMadeBy(shareId: string, principalId: string): Promise<void> }
     // Capture share links (`browser-capture-share.ts`), kept by the relay.
-    & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
+    & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: string): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
     // Browser powers and Everything (`browser-powers.ts`), kept by the relay per approval and per workspace.
     & { browserRelayPowers(projectId: string, workspaceId: string): Promise<ChromePowers[]>; browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean): Promise<BrowserEverything | null> } };
 };
@@ -132,9 +134,12 @@ export async function retireWorkspaceBrowsers(storage: { list(options: { prefix:
   for (const key of (await storage.list({ prefix: BROWSER_GROUP_ROWS })).keys()) await storage.delete(key);
   await relay.browserRelayRetireWorkspace(identity.projectId, identity.workspaceId);
 }
-/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared. */
+/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared.
+ * `siteApprover`: who approves a site declared there, as an agent names them: "the user" when the person the
+ * conversation acts as may, else the people who may, by name, and that this person can't. */
 export type RuntimeBrowserAuthorityOptions = {
   storage: BrowserStorage; env: BrowserEnvironment; identity: { projectId: string; workspaceId: string }; runtime(): BrowserRuntime; selectExecution(args: RuntimeBrowserArguments, candidates: RuntimeAttachment[]): Promise<RuntimeAttachment>; approvedSites(): Promise<{ sites: { pattern: string; level: BrowserSiteLevel }[]; source: BrowserSitesSource }>; groupName(): Promise<string>;
+  siteApprover(conversationId: string, source: BrowserSitesSource): Promise<string>;
   /** The workspace's running http services at their workspace URLs. */
   services(): Promise<WorkspaceServiceUrl[]>;
   /** The workspace's drive, where captures are kept. */
@@ -234,9 +239,12 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (args.source === 'relay' && !conversation.root) throw new Error('Logged-in Chrome relay is main-agent-only. Subagents must use source:"headless".');
     const declared = args.source === 'relay' ? await options.approvedSites() : null;
     const approved = declared?.sites ?? [];
-    const declare = declared?.source.kind === 'environment'
-      ? 'Ask the user to add the site to the project’s browser origins in Project settings › Environment'
-      : 'Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition';
+    /** What the agent does about a site that isn't approved, naming who can. */
+    const declare = async () => {
+      const who = declared === null ? 'the user' : await options.siteApprover(input.conversationId, declared.source);
+      return declared?.source.kind === 'environment' ? `Ask ${who} to add the site to the project’s browser origins in Project settings › Environment, then to approve it in Environment`
+        : `Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition, then ask ${who} to approve it in Environment`;
+    };
     // Browser powers: on your Chrome, what the project's approval of it gives agents and Everything while it lasts.
     // An extension that cannot enforce them gets neither in its grant.
     let chrome: ChromePowers | undefined;
@@ -253,11 +261,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const url = args.action === 'navigate' || args.action === 'open' ? args.url : undefined;
       // Before any site is approved the workspace still gets its group: an empty agent tab, and tabs to list it, so the
       // user can drag tabs in.
-      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
-      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
+      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${await declare()}. Yolo never approves environment changes.`);
+      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${await declare()}. Yolo never approves environment changes.`);
       // A script's sites are checked before anything is signed; your Chrome checks them again.
       for (const site of args.action === 'run' ? args.sites ?? [] : []) {
-        if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}.`);
+        if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}. To add one: ${await declare()}.`);
         if (sites.read.includes(site)) throw new Error(readSiteRefusal(site));
         if (sites.stepsOnly.includes(site)) throw new Error(`${site} allows single steps only, not scripts. Use single browser steps on it.`);
       }
@@ -339,7 +347,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (!conversation.root) return reply('The user’s Chrome (source:"relay") is main-agent-only; subagents use the headless browser.');
     if (!env.RELAY) throw new Error('Account Chrome relay unavailable');
     const settings = await env.RELAY.getByName(env.RELAY_NAME).browserRelayProjectSettings(identity.projectId, await options.use(input.conversationId));
-    if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Plugins → Browsers.');
+    if (!settings.browsers.length) return reply('No Chrome is paired with this team that this workspace may use. Ask the user to pair one in Settings › Browsers.');
     const approved = settings.browsers.filter(browser => browser.approved), usable = approved.filter(browser => browser.unavailable === null);
     const powers = approved.length ? await env.RELAY.getByName(env.RELAY_NAME).browserRelayPowers(identity.projectId, identity.workspaceId) : [];
     const uses = unnamedChrome(settings), used = settings.browsers.find(browser => browser.pairingId === uses?.pairingId);
@@ -349,7 +357,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const granted = chrome ? [...chrome.powers, ...(chrome.everything ? [`Everything until ${chrome.everything.expiresAt}`] : [])] : [];
       return `- "${browser.name}" pairingId=${browser.pairingId}: ${browser.owner ? `${browser.owner.name}’s` : 'the team’s'}, ${browser.connected ? 'online' : 'offline'}, ${browser.approved ? 'approved' : 'not approved'}${marks.map(mark => `, ${mark}`).join('')}${granted.length ? `, powers: ${granted.join(', ')}` : ''}${browser.unavailable ? `. Not available here: ${browser.unavailable}` : ''}${browser.note ? `. Note: ${browser.note}` : ''}`;
     });
-    const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Plugins → Browsers or in this workspace’s Browser tab.'
+    const rule = !approved.length ? 'None is approved for this project: ask the user to approve one in Settings › Browsers or in this workspace’s Browser tab.'
       : !usable.length ? 'None of the approved Chromes is available here: a person’s own Chrome is used only while they hold this workspace, and automations and bots’ turns use team Chromes only.'
       : !uses || !used ? 'No available Chrome is the default of the person this turn acts for or of the project: pass the pairingId of an available approved Chrome with source:"relay".'
       : `source:"relay" uses "${used.name}", ${uses.why === 'person' ? 'the default Chrome of the person this turn acts for' : uses.why === 'project' ? 'the project default' : 'the one available approved Chrome'}, unless you pass another available pairingId.`;
@@ -637,7 +645,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
         return relay.browserCaptureShareRevoke(identity, command.captureShareId);
       }
       if (!command.captureId || command.comment === undefined || command.expiresInMinutes === undefined) throw new Error('A capture share names its capture, comments and expiry');
-      return relay.browserCaptureShareCreate(identity, { captureId: command.captureId, comment: command.comment, expiresInMinutes: command.expiresInMinutes });
+      return relay.browserCaptureShareCreate(identity, { captureId: command.captureId, comment: command.comment, expiresInMinutes: command.expiresInMinutes }, by);
     }
     // Everything (`browser-powers.ts`) for this workspace on one of your Chromes, from its Browser tab, which reads the
     // overview again.
@@ -680,8 +688,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (command.action === 'shares' || command.action === 'shareCreate' || command.action === 'shareRevoke' || command.action === 'shareConnect') {
       // A tab of a person's own Chrome is shared by that person alone.
       if (command.action === 'shareCreate' && command.groupId && env.RELAY) {
-        const refusal = await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: command.groupId }, by);
+        const relay = env.RELAY.getByName(env.RELAY_NAME), refusal = await relay.browserRelayOwnerRefusal({ groupId: command.groupId }, by);
         if (refusal) throw new Error(refusal);
+        const made = RuntimeBrowserShareSchema.parse(await account.share(conversationId, command));
+        await acrossRelease(() => relay.browserShareMadeBy(made.shareId, by));
+        return made;
       }
       return share(conversationId, command);
     }

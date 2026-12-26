@@ -288,9 +288,9 @@ it('starts a workspace in the chosen mode and model role, offering the roles of 
   await choose('Mode', 'Work');
   await act(() => field('[aria-label="Model role"]').click());
   const listboxes = [...document.body.querySelectorAll('[role="listbox"]')];
-  expect([...listboxes.at(-1)?.querySelectorAll('[role="option"]') ?? []].map(option => option.textContent)).toEqual(['Default', 'Deep', 'Fast', 'Taste', 'reviewer']);
+  expect([...listboxes.at(-1)?.querySelectorAll('[role="option"]') ?? []].map(option => option.textContent)).toEqual(['Main', 'Deep', 'Fast', 'Taste', 'Reviewer']);
   await act(() => field('[aria-label="Model role"]').click());
-  await choose('Model role', 'reviewer');
+  await choose('Model role', 'Reviewer');
   await act(async () => button('Create automation').click());
   const action = { kind: 'startWorkspace', mode: 'code', role: 'reviewer', instruction: 'Review {{pull_request.html_url}}.' };
   expect(rpc.create).toHaveBeenCalledExactlyOnceWith({ projectId: 'project', draft: expect.objectContaining({ action }) });

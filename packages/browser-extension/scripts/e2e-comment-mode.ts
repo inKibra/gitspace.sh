@@ -1,5 +1,5 @@
 // End-to-end check of the in-page comment tool in a real Chrome, with the extension built from this checkout and a
-// profile already paired with an account (Plugins → Browsers) and approved in a project that has an active workspace.
+// profile already paired with an account (Settings › Browsers) and approved in a project that has an active workspace.
 // Chrome names an unpacked extension by its folder, so the build is written to the folder that profile paired
 // (`--extension`), replacing what is there.
 // It drives the page as you do (real keys and clicks, elements found by their visible labels) through three ways a
@@ -17,7 +17,10 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import puppeteer, { type CDPSession, type Page, type Protocol } from 'puppeteer-core';
 import { z } from 'zod';
-import { extensionFiles } from '../src/index.ts';
+import { extensionFiles } from '../src/index.js';
+
+/** Chrome's own API, in the functions that run in the extension's popup page. */
+declare const chrome: { runtime: { sendMessage(message: object): Promise<unknown> }; tabs: { query(filter: { url: string }): Promise<{ id?: number }[]> } };
 
 const { values } = parseArgs({ options: { chrome: { type: 'string' }, profile: { type: 'string' }, extension: { type: 'string' }, account: { type: 'string' }, workspace: { type: 'string', default: '' }, port: { type: 'string', default: '9339' } } });
 if (!values.chrome || !values.profile || !values.extension || !values.account) throw new Error('Pass --chrome, --profile, --extension and --account');
@@ -31,7 +34,7 @@ const folder = values.extension;
 const extensionId = [...new Bun.CryptoHasher('sha256').update(folder).digest('hex').slice(0, 32)].map(digit => String.fromCharCode(97 + Number.parseInt(digit, 16))).join('');
 await rm(join(values.profile, 'Default', 'Service Worker'), { recursive: true, force: true });
 for (const [name, content] of Object.entries(extensionFiles(values.account))) { await mkdir(dirname(join(folder, name)), { recursive: true }); await writeFile(join(folder, name), content); }
-const chrome = Bun.spawn([values.chrome, '--headless=new', `--user-data-dir=${values.profile}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--enable-unsafe-extension-debugging', `--disable-extensions-except=${folder}`, `--load-extension=${folder}`, `--remote-debugging-port=${values.port}`, '--window-size=1280,860', '--no-first-run', 'about:blank'], { stdout: 'ignore', stderr: 'ignore' });
+const launched = Bun.spawn([values.chrome, '--headless=new', `--user-data-dir=${values.profile}`, '--disable-features=DisableLoadExtensionCommandLineSwitch', '--enable-unsafe-extension-debugging', `--disable-extensions-except=${folder}`, `--load-extension=${folder}`, `--remote-debugging-port=${values.port}`, '--window-size=1280,860', '--no-first-run', 'about:blank'], { stdout: 'ignore', stderr: 'ignore' });
 let connecting = await puppeteer.connect({ browserURL: `http://127.0.0.1:${values.port}`, defaultViewport: null, protocolTimeout: 60_000 }).catch(() => undefined);
 for (let attempt = 0; attempt < 50 && !connecting; attempt++) { await Bun.sleep(200); connecting = await puppeteer.connect({ browserURL: `http://127.0.0.1:${values.port}`, defaultViewport: null, protocolTimeout: 60_000 }).catch(() => undefined); }
 if (!connecting) throw new Error('Chrome did not start');
@@ -226,7 +229,7 @@ for (const scenario of scenarios) {
 }
 
 await browser.close().catch(() => {});
-chrome.kill();
+launched.kill();
 const failed = results.filter(result => !result.ok).length;
 console.log(`${results.length - failed}/${results.length} passed`);
 process.exit(failed ? 1 : 0);

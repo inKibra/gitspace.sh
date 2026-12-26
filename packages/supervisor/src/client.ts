@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { BrokerReplySchema, DAEMON_BROKER_WORKER_ARG, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { BoundaryStrengthSchema, CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
@@ -26,7 +26,7 @@ const BROKER_TOKEN = 'token';
 export async function brokerToken(directory: string): Promise<string> {
   const file = join(directory, BROKER_TOKEN);
   const made = `${file}.${randomUUID()}`;
-  await writeFile(made, randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 });
+  await writeFile(made, crypto.getRandomValues(Buffer.alloc(32)).toString('base64url'), { flag: 'wx', mode: 0o600 });
   try { await link(made, file); }
   catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
   finally { await rm(made, { force: true }); }

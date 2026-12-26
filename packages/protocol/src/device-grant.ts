@@ -143,8 +143,10 @@ export const signedDeviceInviteSchema = z.object({
 });
 export type SignedDeviceInvite = z.infer<typeof signedDeviceInviteSchema>;
 
-/** Delegation chains are short by construction: root → browser → client is the whole story today. */
-export const MAX_DELEGATION_DEPTH = 4;
+/** How long a chain of issuers may be. A browser signed in with a passkey rests on the browser that added the passkey,
+ * and that one on whoever let the person in, so each person in a line of invitations adds two. Every link is checked;
+ * this only bounds the work. */
+export const MAX_DELEGATION_DEPTH = 16;
 
 export const deviceBindingSchema = z.object({
   version: z.literal(1),
@@ -463,6 +465,10 @@ export const passkeyCeremonyPurposeSchema = z.enum([
   'team.invite.create',
   /** Revoke a person's device or passkey from their page; targets: their principal id, `device` or `passkey`, its id. */
   'team.credential.revoke',
+  /** Make a link that signs a person without a passkey in; targets: their principal id, the link's invite id. */
+  'team.sign-in-link.create',
+  /** Cut off everything a lost device held; targets: the person's principal id, `cutOffDigest` of what goes. */
+  'team.device.lost',
   /** Change a secret's rule, or forbid or allow its cleared shell; targets: `team` and its name, or `project`, the
    * project id and its name. */
   'secret.rule.set',
@@ -625,7 +631,7 @@ export function requiredCapability(procedurePath: string, kind: 'query' | 'mutat
   if (procedurePath === 'runtime.session' || procedurePath === 'runtime.services') return 'rpc.read';
   if (procedurePath.startsWith('machine.image.') && kind === 'mutation') return 'deployment.control';
   if (procedurePath.startsWith('machine.') && kind === 'mutation') return 'fleet.control';
-  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke') return 'devices.manage';
+  if ((procedurePath.startsWith('devices.') && kind === 'mutation') || procedurePath === 'people.revoke' || procedurePath === 'people.cutOff' || procedurePath === 'people.signInLink') return 'devices.manage';
   if (procedurePath.startsWith('deployment.') && kind === 'mutation') return 'deployment.control';
   return kind === 'mutation' ? 'rpc.write' : 'rpc.read';
 }
@@ -649,8 +655,8 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.cancel', 'github.request.record', 'github.installation.confirm', 'github.installation.uninstall', 'github.uninstalled.dismiss', 'github.removed.clear', 'github.person.set',
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
-    'people.setAccountRole', 'people.remove', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke',
+    'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'invites.create', 'invites.resend', 'invites.revoke',
     'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
@@ -666,6 +672,8 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'chatter.fileIssue': true,
   // Approved scripts: a decision is the person's, never the assistant's Do it, which shows a title and not the script.
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.forward': true, 'scripts.revoke': true,
+  // Opening a file a script runs says the person read it, and a request or an answer about one is in their name.
+  'scripts.openFile': true, 'scripts.ask': true, 'scripts.answer': true,
   // Machine profiles: approving one for team machines or on a machine lets its setup run there; declining a Lead's
   // proposal is told to them, and declining on a machine keeps its setup off it.
   'machine.profiles.approve': true, 'machine.profiles.decline': true, 'machine.profiles.approveForTeam': true, 'machine.profiles.machineDecision': true,

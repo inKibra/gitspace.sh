@@ -4,7 +4,7 @@ import { accountRpcAuthority, rpcCallTarget } from '@gitspace/protocol/account-r
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority, type DeviceVerdict, type DeviceVerifier } from './device-authority.js';
 import { AgentIncidentChangeSchema } from '@gitspace/protocol-agent';
 import { GhostAskResultSchema, RuntimeIdentitySchema } from '@gitspace/protocol-runtime';
-import { DEFAULT_INFERENCE_PROFILE_ID } from '@gitspace/protocol/inference';
+import { personModelProcedures, teamInferenceProcedures } from './account-inference-rpc.js';
 import { requireVisibleWorkspace } from './runtime-access.js';
 import { MachineDiscardRequired } from '@gitspace/protocol/machine-discard';
 import {
@@ -22,7 +22,7 @@ import {
   listProjectsContract, listDevicesContract, revokeDeviceContract,
   getComposioSetupContract, putComposioSetupContract, deleteComposioSetupContract,
   ensureGitSpaceProjectContract,
-  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentCheckCanonicalContract,
+  spaceViewContract, setWorkspaceRelationsContract, leaveStackContract, disbandStackContract, undoStackChangeContract, renameWorkspaceContract, createProjectContract, deploymentStatusContract, deploymentDiscardLaunchContract, deploymentBackToDefaultContract, deploymentLaunchPublishedContract, deploymentLaunchReleaseContract, deploymentCheckCanonicalContract,
   environmentStateContract, recordIncidentContract, refreshProjectRemoteContract, projectOriginCheckContract, setProjectOriginCheckContract, setProjectFollowRewritesContract, setProjectAutoUpdateBaseContract,
 } from '@gitspace/protocol/rpc-contract';
 import { inferenceListContract, inferenceCreateContract, inferenceUpdateContract, inferenceDeleteContract, inferenceAssignContract } from '@gitspace/protocol/rpc-contract';
@@ -32,7 +32,7 @@ import { createFetchHandler, serverRpc } from 'result-rpc/server';
 import { readRpcEnvelope, type RpcEnvelope } from '@gitspace/protocol/rpc-envelope';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import type { FleetMachineDefinition } from './fleet-catalog.js';
-import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
+import { controlFleetMachine, removePairedMachine, provisionManagedSandbox, readTenantDeployment, backToDefault, launchHeldRelease, launchPublishedRelease, checkCanonicalHead, discardTenantLaunch, type CredentialVaultResult } from './application.js';
 import { INSTALL_UPGRADES_SENTENCE, RELEASES_INSTALL_MANAGED, releaseTargetSchema, type DeploymentStatus, type ReleaseTarget } from '@gitspace/protocol/deployment';
 import { z } from 'zod';
 import { accountHost, installManaged } from './host.js';
@@ -61,6 +61,7 @@ import { botAccountRoleRefusal, whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
 import { applyTeamJoins, teamCloudProcedures } from './account-team-rpc.js';
+import { firstStepsProcedures } from './account-first-steps-rpc.js';
 import { auditCloudProcedures } from './account-audit-rpc.js';
 import { boardCloudProcedures } from './account-board-rpc.js';
 import { handleCloudProcedures } from './account-handle-rpc.js';
@@ -386,7 +387,7 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   // release last went to machines stay: they are how the account learns why a machine did not follow.
   const deploymentView = (status: DeploymentStatus) => ({
     desired: status.desired, defaultRelease: status.defaultRelease, current: status.current, machineExecution: status.machineExecution, machineFeatures: status.machineFeatures, launch: status.launch, canonical: status.canonical, upgrades: status.upgrades,
-    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning })),
+    releases: status.releases.map(({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning }) => ({ sha, label, source, builtBy, createdAt, artifacts, status: outcome, error, machineErrors, machineLaunchedAt, startupTimeMs, startupWarning, refusal: status.refusals?.[sha] ?? null })),
   });
   const deploymentStatus = server.implement(deploymentStatusContract).handler(async ({ errors }) => {
     try { return ok(deploymentView(await readTenantDeployment(env, userId))); }
@@ -407,6 +408,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
   const deploymentLaunchPublished = server.implement(deploymentLaunchPublishedContract).handler(async ({ input, errors }) => {
     try { return ok(deploymentView(await launchPublishedRelease(env, userId, input.tag))); }
     catch (error) { return err(errors.OperationFailed({ operation: `launch GitSpace ${input.tag}`, message: message(error) })); }
+  });
+  const deploymentLaunchRelease = server.implement(deploymentLaunchReleaseContract).handler(async ({ input, errors }) => {
+    try { return ok(deploymentView(await launchHeldRelease(env, userId, input.sha, input.targets))); }
+    catch (error) { return err(errors.OperationFailed({ operation: 'launch a release', message: message(error) })); }
   });
   const createProject = server.implement(createProjectContract).handler(async ({ input, errors }) => {
     try {
@@ -630,10 +635,10 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       let open: { workspaceId: string; workspace: string; conversationId: string | null; until: number | null; archived: boolean; profileId: string } | null = null;
       if (!isFollowUp) {
         const [inference, wsMeta] = await Promise.all([
-          vault.ensureInference(),
+          vault.teamInference(),
           accountObject(env.PROJECT_AUTHORITY, `${userId}:${input.projectId}`).getWorkspace(targetWorkspaceId),
         ]);
-        const profileId = inference.assignments.find((a: { projectId: string; profileId: string }) => a.projectId === input.projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID;
+        const profileId = inference.assignments.find((assignment) => assignment.projectId === input.projectId)?.profileId ?? inference.defaultProfileId;
         open = {
           workspaceId: targetWorkspaceId,
           workspace: wsMeta?.name ?? targetWorkspaceId,
@@ -660,21 +665,21 @@ function accountRouter(env: Env, userId: string, deviceId: string, scope: Device
       return err(errors.OperationFailed({ operation: 'ghost.ask', message: msg }));
     }
   });
-  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, origin, confirmation);
+  const configuration = configurationCloudProcedures(env, userId, deviceId, viewer, scope, origin, confirmation);
   const lifecycle = workspaceLifecycleCloudProcedures(env, userId, viewer);
   return server.router({
     runtime: runtimeCloudProcedures(env, userId, deviceId, viewer, currentDevice),
-    inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign },
+    inference: { list: inferenceList, create: inferenceCreate, update: inferenceUpdate, delete: inferenceDelete, assign: inferenceAssign, ...teamInferenceProcedures(env, userId) },
     speech: speechCloudProcedures(env, userId, deviceId, viewer),
     secrets: configuration.secrets, configuration: configuration.configuration, skills: configuration.skills, automations: configuration.automations, spaceApi: configuration.spaceApi,
     chatter: chatterCloudProcedures(env, userId, deviceId, viewer),
     mail: mailCloudProcedures(env, userId, viewer, currentDevice),
-    settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences } },
+    settings: { get: getSettings, update: updateSettings, reserveHandle, git: { get: getGit }, runtime: { get: getRuntime, set: setRuntime }, state: settingsState, agent: { get: getAgentPreferences, set: setAgentPreferences }, steps: firstStepsProcedures(env, userId, viewer, bot) },
     machines, machine: { createSandbox, updateNotes, updateAgentAttach, updateCommandSandbox, endEarlierPrograms, sleep, resume, destroy, remove, setOwner, image: { list: images, set: setImage, retry: retryImage, cancel: cancelImage, recover: recoverImage, defaults: { get: imageDefault, set: setImageDefault } }, profiles: machineProfileCloudProcedures(env, userId, viewer, through, confirmation) }, project: { list: projects, create: createProject, ensureGitSpace, remote: { refresh: refreshRemote, checkInterval, setCheckInterval, setFollowRewrites, setAutoUpdateBase }, ...lifecycle.project },
     space: { view: spaceView }, workspace: { setRelations, leaveStack, disbandStack, undoStackChange, rename, stackStatus, handle: handleCloudProcedures(env, userId, viewer), notes: notesCloudProcedures(env, userId, deviceId, viewer), ...lifecycle.workspace }, incidents: { record: recordIncident },
-    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished },
+    devices: { list: devices, revoke }, deployment: { status: deploymentStatus, checkCanonical: deploymentCheckCanonical, discardLaunch: deploymentDiscardLaunch, backToDefault: deploymentBackToDefault, launchPublished: deploymentLaunchPublished, launchRelease: deploymentLaunchRelease },
     providers: providerCloudProcedures(env, userId, managesEveryone ? null : principalId), credits: creditsCloudProcedures(env),
-    personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot) },
+    personal: { providers: personalProviderCloudProcedures(env, userId, principalId, bot), models: personModelProcedures(env, userId, principalId) },
     ...teamCloudProcedures(env, userId, { deviceId, principalId, accountRole, stepUp }, confirmation, confirmingInvite),
     ...boardCloudProcedures(env, viewer, scope, deviceId),
     ...needsYouCloudProcedures(env, userId, viewer),
@@ -865,7 +870,7 @@ function installLaunchRefusal(env: Env, items: readonly { path: string; input: u
   const host = accountHost(env);
   for (const { path, input } of items) {
     const targets = path === 'deployment.backToDefault' || path === 'deployment.launchPublished' ? ALL_TARGETS
-      : path === 'deployment.launch' ? launchTargetsSchema.safeParse(input).data?.targets : undefined;
+      : path === 'deployment.launch' || path === 'deployment.launchRelease' ? launchTargetsSchema.safeParse(input).data?.targets : undefined;
     if (targets && installManaged(host, targets)) return { code: RELEASES_INSTALL_MANAGED, message: INSTALL_UPGRADES_SENTENCE };
   }
   return null;
@@ -970,7 +975,9 @@ export async function resolveStepUp<T extends { path: string; input: unknown }>(
         if (target.status === 'active' && lastOwnerRefusal({ activeOwners, current: target.accountRole, next }) !== null) continue;
         if (!accountChangeNeedsStepUp({ current: target.accountRole, next })) continue;
       }
-    } else if (item.path === 'people.revoke') {
+    } else if (item.path === 'people.signInLink') {
+      if (actor.accountRole !== 'owner') continue;
+    } else if (item.path === 'people.revoke' || item.path === 'people.cutOff') {
       const targetId = stepUp.action.targets[0];
       if (targetId) {
         const target = (await accountObject(env.CREDENTIALS, userId).teamPeople()).find((person) => person.principalId === targetId);

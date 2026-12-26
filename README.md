@@ -14,7 +14,7 @@ GitSpace is invite-only. No installation or machine is needed: agents, inference
 4. Follow the six setup steps. Machines, runtime, Git and defaults can be left as they are. At **Default inference**, connect a provider and choose a Default model on the **Models** tab:
    - **Sign in** with an Anthropic, OpenAI or GitHub Copilot subscription, or **Add API key** for any listed provider.
    - **Cloudflare Workers AI**: create a Cloudflare API token with *Workers AI Read*, then choose **Add API key** and enter the token and your Cloudflare account ID. Kimi K2.7 Code works well as the Default model.
-5. Choose **New project**. Leave the repository address empty for a new repository, or paste a GitHub address to import one (add your GitSpace SSH key to GitHub first, in **Settings → Git**). Type a task in the composer; the agent reads and writes the project's files in the cloud.
+5. Choose **New project**. Leave the repository address empty for a new repository, or paste a GitHub address to import one (add your GitSpace SSH key to GitHub first, in **Settings → Profile**). Type a task in the composer; the agent reads and writes the project's files in the cloud.
 6. To run agents in parallel, choose **+** next to the project in the sidebar, enter a name and branch, and choose **Create workspace**. Each workspace has its own branch, agent conversation and files; agents in different workspaces work at the same time.
 
 To open an existing account in another browser: on [platform.gitspace.sh](https://platform.gitspace.sh), enter the handle, tick **Resume with a saved recovery key**, paste the key, choose **Use saved recovery key**, then **Recover or finish signup** and **Open GitSpace**.
@@ -184,7 +184,7 @@ Use `--help` for build, native-input, `--publish`, and rollback options. A real 
 
 Account deployment progress comes from `DeploymentLauncher` through `deployment.status`. The client uses this account-owned record for its Source indicator and launch progress sheet. A rejected Worker or frontend activation marks the launch failed even when another target applied; machine hosts report their asynchronous convergence separately. Direct calls to builders, blob storage, or desired-release APIs bypass that progress flow.
 
-In **Settings > Source > Running**, **Worker** reports the version stamp of the Worker answering the request. A separate **Platform record** row appears when the platform's last recorded deployment differs. The platform record does not prove which Worker answered.
+In **Settings > Releases**, **Running now** names the release of the Worker answering the request, from its own version stamp. Its row also says when the platform's last recorded deployment differs. The platform record does not prove which Worker answered.
 
 Do not manually write runtime-selection files or call `/__environment/launch` as an alternate deployment procedure. Those are implementation details of the product's replacement path. If the supported path fails, diagnose that failure and fix the path rather than bypassing it. **Back to default** uses the account's `deployment.backToDefault` operation.
 

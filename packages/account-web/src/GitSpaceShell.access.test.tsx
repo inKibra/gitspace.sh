@@ -164,7 +164,7 @@ it('offers to copy a repository whose import was refused through the chosen onli
 });
 
 it('shows why a copy failed, with another machine and the App still offered', async () => {
-  const reason = 'git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Git to a GitHub account that can access this repository.';
+  const reason = 'git ls-remote failed (exit 128): SSH authentication failed. Add the public key from Settings → Profile to a GitHub account that can access this repository.';
   const onCopy = vi.fn(async (_machineId: string) => { throw new Error(reason); });
   await act(() => root.render(<RepositoryAccessCard access={{ ...needsApp, awaitsCopy: true }} copy={{ machines, onCopy }} onInstall={async () => '#'} onOpenSettings={() => undefined} onAttachMachine={() => undefined} />));
   await act(() => button('Copy through studio-mac').click());
@@ -192,7 +192,7 @@ function toastButton(toast: HTMLElement | undefined, label: string): HTMLButtonE
   return found;
 }
 
-it('reports a disconnected provider as a toast whose Connect opens Inference → Providers', async () => {
+it('reports a disconnected provider as a toast whose Connect opens Inference → Connections', async () => {
   const rejects = async (): Promise<never> => { throw new Error('not called'); };
   const sessionControls: NonNullable<GitSpaceShellProps['sessionControls']> = {
     value: { sessionId: 'session-a', role: null, roleLabel: null, roles: [], provider: 'anthropic', models: [{ provider: 'anthropic', id: 'claude', name: 'Claude', contextWindow: null, unavailable: null }], model: 'claude', thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, pendingAsk: null, goal: null, history: [], historyAnchorId: null },
@@ -203,7 +203,7 @@ it('reports a disconnected provider as a toast whose Connect opens Inference →
   expect(toast?.getAttribute('data-tone')).toBe('warning');
   await act(() => toastButton(toast, 'Connect').click());
   const opened = new URL(window.location.href);
-  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('tab')]).toEqual(['/settings', 'inference', 'providers']);
+  expect([opened.pathname, opened.searchParams.get('page'), opened.searchParams.get('part')]).toEqual(['/settings', 'inference', 'connections']);
   await act(() => root.render(<GitSpaceShell {...verticalSliceFixture} sessionControls={sessionControls} providers={[{ id: 'anthropic', name: 'Anthropic', hasAuth: true }]} />));
   expect(toasts().some((item) => item.textContent?.includes('isn’t connected'))).toBe(false);
 });

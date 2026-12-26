@@ -272,6 +272,39 @@ test('a person\'s own skill is on only in turns they start and while they hold t
   } finally { await team.update({ id: before.id, expectedRevision: off.revision, enabled: before.enabled, scope: before.scope, exceptions: before.exceptions, assignments: before.assignments }); }
 });
 
+test('agents are told of a written skill where it is on, read its text, and get a person’s own in place of the team’s', async () => {
+  const projectId = `written-${crypto.randomUUID()}`, workspaceId = `written-space-${crypto.randomUUID()}`;
+  const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);
+  await authority.bootstrap({ id: projectId, name: 'Oven Ops', repositoryReference: null, baseBranch: 'main', createdBy: 'user' });
+  await authority.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Timers', branch: 'timers', phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putWorkspaceLocation(workspaceId, projectId);
+  const mina = `p-mina-${crypto.randomUUID()}`, id = `fault-codes-${crypto.randomUUID().slice(0, 8)}`, off = { projectSpaceEnabled: false, workspacesEnabled: false };
+  const inWorkspaces = { standard: off, assignments: [{ projectId, projectSpaceEnabled: false, workspacesEnabled: true }] };
+  await teamSkills(env, env.ACCOUNT_ID).create({ id, description: 'When reading fault codes.', text: 'F codes are firmware.' }, inWorkspaces, env.ACCOUNT_ID);
+  await personalSkills(env, env.ACCOUNT_ID, mina).create({ id, description: 'How Mina reads fault codes.', text: 'Check the door first.' }, inWorkspaces, mina);
+  for (const [space, as, listed, told] of [
+    [workspaceId, SYSTEM_ACTOR, `- ${id}: When reading fault codes. (read skill://${id})`, 'F codes are firmware.'],
+    [workspaceId, mina, `- ${id}: How Mina reads fault codes. (read skill://${id})`, 'Check the door first.'],
+    [projectId, SYSTEM_ACTOR, null, ''],
+  ] as const) {
+    await runInDurableObject(env.SPACE_AUTHORITY.getByName(`written:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const { runtime, root, addenda, invoke, text } = await ownerFixture(instance, ctx, RuntimeIdentitySchema.parse({ projectId, workspaceId: space }));
+      try {
+        await ctx.storage.put(inferenceKey('active', String(root.id)), { actor: { principalId: as, via: null, deviceId: null, turnId: 'turn' } });
+        const carried = await addenda(String(root.id), BACKGROUND_CONTEXT);
+        if (listed === null) {
+          expect(carried).not.toContain(id);
+          // Not on here, so the name is the repository's to answer.
+          expect(await invoke('read', { path: `skill://${id}` })).toMatchObject({ status: 'failed' });
+          return;
+        }
+        expect(carried).toContain(listed);
+        expect(text(await invoke('read', { path: `skill://${id}` }))).toContain(told);
+      } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+  }
+});
+
 test('an agent whose repository instructions cannot be read still gets its project instructions, the block brief and skills', async () => {
   const projectId = `ui-${crypto.randomUUID()}`, workspaceId = `ui-space-${crypto.randomUUID()}`;
   const authority = env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`);

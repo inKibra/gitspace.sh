@@ -22,7 +22,7 @@ export async function projectHomeControl(env: Env, userId: string, machine: Admi
   switch (operation) {
     case 'project.home.get': {
       const home = await acrossRelease(() => accountObject(env.PROJECT_SECRETS, userId).projectHomeScript(projectId));
-      return home && { scriptId: home.script.id, n: home.version.n, contentHash: home.version.contentHash };
+      return home && { scriptId: home.script.id, n: home.version.n, contentHash: home.version.contentHash, versionHash: home.version.versionHash };
     }
     case 'project.home.start': return start(env, userId, machine, ProjectHomeStartInputSchema.parse(payload));
     case 'project.home.finish': {
@@ -52,7 +52,7 @@ async function start(env: Env, userId: string, machine: AdmittedMachine, { proje
   const present = bases.flatMap(({ commit, ...base }) => commit === null ? [] : [{ ...base, commit }]);
   // Nothing is committed yet.
   if (present.length === 0) return { state: 'current' };
-  if (last !== null && last.contentHash === home.version.contentHash && Object.keys(last.commits).length === present.length && present.every(({ repoId, commit }) => last.commits[repoId] === commit)) return { state: 'current' };
+  if (last !== null && last.versionHash === home.version.versionHash && Object.keys(last.commits).length === present.length && present.every(({ repoId, commit }) => last.commits[repoId] === commit)) return { state: 'current' };
   const { run, attemptId } = await library.startProjectHomeRun({ projectId, machineId: machine.id });
   try {
     const secrets = await deliverScriptRunSecrets(env, userId, {
@@ -61,7 +61,8 @@ async function start(env: Env, userId: string, machine: AdmittedMachine, { proje
     const missing = home.version.manifest.secrets.find((name) => secrets[name] === undefined);
     if (missing !== undefined) throw new Error(`${missing} is set by each person for themselves, and nobody’s own value is used in this run: set it for the project or the team`);
     const repositories = await Promise.all(present.map(async ({ repoId, path, ref, repository }) => ({ repoId, path, ref, ...await code.credentials(repository, 'read') })));
-    return { state: 'run', runId: run.runId, script: { scriptId: run.scriptId, n: run.n, contentHash: run.contentHash, body: home.version.body }, secrets, repositories };
+    const files = (await acrossRelease(() => library.scriptFiles(run.scriptId, run.n)) ?? []).map(({ path, hash }) => ({ path, hash }));
+    return { state: 'run', runId: run.runId, script: { scriptId: run.scriptId, n: run.n, contentHash: run.contentHash, versionHash: home.version.versionHash, body: home.version.body, files }, secrets, repositories };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     await finish(env, userId, machine, projectId, run.runId, null, { commits: {}, made: null, error: reason.slice(0, 2_000), output: '' });

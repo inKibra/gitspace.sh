@@ -16,6 +16,7 @@ An agent submits a script with its body and everything the body uses:
 - the **secrets** it needs, by name;
 - **typed inputs**. Each input is one of a list of values or matches a narrow pattern, never free text, because input values reach a process that holds secrets;
 - the **prompts** it asks a person while it runs (a code, a password, a choice or a sign-in link);
+- the **files** of the working copy it runs. GitSpace finds them by reading the body and the files it names, and an agent can name more;
 - the **network destinations** it reaches. These are shown to the approver, but GitSpace does not enforce them;
 - the **machine profile** it needs.
 
@@ -27,7 +28,7 @@ An agent submits as the person whose turn it is working in; a turn no person sta
 
 Agents run an approved script by name with their `script` tool, giving a value of the declared type for each input. The machine runs only the approved body, in the agent's working copy, and returns the exit code and the output with secret values redacted. When names collide, the agent's own script wins over the project's, which wins over the team's. A machine whose release can't run approved scripts, or can't relay their prompts, refuses with an update message.
 
-GitSpace runs one script by itself: a project's `project-home`, which makes the home folder the project's new workspaces start with. Approving it also lets this script use each secret the card names while nobody holds a workspace. Everyone who can work in the project may end up able to read those secrets, so approve only read-only tokens. See [Secrets in the project home](/environment#secrets-in-the-project-home).
+GitSpace runs one script by itself: a project's `project-home`, which makes the home folder the project's new workspaces start with. It runs on the base branch, where the files it runs must be as they were approved. Approving it also lets this script use each secret the card names while nobody holds a workspace. Everyone who can work in the project may end up able to read those secrets, so approve only read-only tokens. See [Secrets in the project home](/environment#secrets-in-the-project-home).
 
 ### The three scopes and who decides each
 
@@ -37,7 +38,7 @@ GitSpace runs one script by itself: a project's `project-home`, which makes the 
 | **For the project** | Agents in that project | The project's Leads, and every Owner and Admin |
 | **For the team** | Agents in every project | Owners and Admins |
 
-Bots never approve. The agent asks for a scope, and the approver can pick another scope their role lets them decide. Once a version is approved, its scope is fixed. **Promote** approves it for a wider scope. To narrow the scope, revoke the script and submit it again.
+Bots never approve. The agent asks for a scope, and the approver can pick another scope their role lets them decide. Once a version is approved, its scope is fixed. **Approve for more people…** approves a copy for a wider scope. To narrow the scope, stop the script; an agent submits it again.
 
 ### The secret rule
 
@@ -49,22 +50,32 @@ Each run checks secrets again, for the person the run acts as, in the project th
 
 A bot's own secret can require its sponsor to approve each use. Each time the bot needs it (a command, an approved script run or an MCP connection), the sponsor gets a request in **Needs you**. Approving takes their passkey and covers that one use only. Denying takes a reason, which the bot's use fails with. A request nobody answers expires after an hour.
 
-### Forwarding
+### Reading the files it runs
 
-If a secret is the only thing stopping you, or you hold the workspace the script came from, choose **Forward** and pick from the people who could approve it. It then appears in their Needs you.
+The script's page lists every file of the working copy the script runs, as it was when the agent submitted it. **Approve** works once you have opened each one. In a later version, a file that changed shows what changed, and one that didn't stays opened. A machine refuses the run if any of those files holds something else by then; the agent submits the script again.
 
-### Versions and revoke
+GitSpace refuses a submission when it can't tell or read a file the script runs, and tells the agent which.
 
-- An approval covers the script's body and everything it declares. Changing any of them makes a new version, which needs approval again.
+### Asking someone
+
+- **Ask someone to check it:** if you may approve a script but aren't sure of it, ask a colleague in the project. They see the script and its files, answer **It looks right** or **It has a problem**, and you decide.
+- **I don't have it:** if the script asks for a value you don't have, say so to whoever submitted it, or to someone else in the project.
+- **When your agent is stuck:** if your agent waits for a script you can't approve, the request says why and who can. Choose **Ask** and it appears in their Needs you.
+
+An answer belongs to the version it was given for. A changed script starts again.
+
+### Versions, and stopping a script
+
+- An approval covers the script's body, everything it declares and what each file it runs holds. Changing any of them makes a new version, which needs approval again.
 - While a new version waits, the approved one stays in use. Editing a version that is still waiting replaces it.
-- When you approve a new version, **Revoke version N when this is approved** is ticked by default. If you untick it, both versions stay approved, and agents run the newest one unless they name another.
-- **Revoke** removes one version or the whole script and declines its waiting versions. You type the script's name and confirm with your passkey. Runs already going finish.
-- The owner (for a bot, its sponsor) revokes or edits a For-me script. For the project and team scopes, the people who decide that scope do.
-- Each script's page under **Settings › Approved scripts** or **Settings › My approved scripts** shows every version, who approved it, and its last 50 runs in the projects you can see.
+- When you approve a new version, **Stop agents using vN when this is approved** is ticked by default. If you untick it, both versions stay approved, and agents run the newest one unless they name another.
+- **Stop agents running it…** stops one version, or the whole script with its waiting versions declined. You type the script's name and confirm with your passkey. Runs already going finish.
+- The owner (for a bot, its sponsor) stops or edits a For-me script. For the project and team scopes, the people who decide that scope do.
+- Each script under **Settings › Approved scripts** has a panel with what it runs, what it can reach and whom it is for. Its **History** shows every version, who approved it, and its last 50 runs in the projects you can see. An Owner's or Admin's list under **You** holds their own scripts, and the one under **Team** everyone's they can see. A Member has one list.
 
 ### What the approval does not cover
 
-A script can run other files from the agent's working copy, and the agent can change those files. When a script does this, the card says so: approving it gives that code the script's secrets. Output is redacted for known secret values, as best it can be. Values derived from a secret are not caught.
+Installed packages the script uses are not listed or tied to the approval. Output is redacted for known secret values, as best it can be. Values derived from a secret are not caught.
 
 ### Prompts while a script runs
 

@@ -8,7 +8,7 @@ const ProviderErrorBodySchema = z.object({
 
 /** What to do about a provider refusal, by HTTP status and the provider's error type. */
 function nextStep(status: number, type: string, message: string): string {
-  if (status === 401 || status === 403 || /authentication|permission/u.test(type)) return 'Sign in to this provider again under Inference → Providers.';
+  if (status === 401 || status === 403 || /authentication|permission/u.test(type)) return 'Sign in to this provider again under Inference → Connections.';
   if (/fast mode/iu.test(message)) return 'Turn off Fast mode in the agent controls, or add usage credits to the account.';
   if (status === 429 || /rate_limit|quota/u.test(type)) return 'Wait for the limit to reset, or choose another model or account.';
   if (status === 404 || /not_found/u.test(type)) return 'This account cannot use the model; choose another model.';

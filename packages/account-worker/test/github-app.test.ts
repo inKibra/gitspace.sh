@@ -560,6 +560,21 @@ describe('GitHub App', () => {
     expect((await deliver('ping', 'after-rotation', body, await signature(body))).status).toBe(202);
   });
 
+  it('finishes connecting one’s own GitHub only with what the browser GitHub sent back was given', async () => {
+    await createApp(await rsaKey('pkcs1'));
+    network.use(
+      http.post('https://github.com/login/oauth/access_token', () => HttpResponse.json({ access_token: 'user-token-maya', token_type: 'bearer', scope: '' })),
+      http.get(`${API}/user`, ({ request }) => bearer(request) === 'user-token-maya' ? HttpResponse.json({ login: 'mayapark' }) : HttpResponse.json({ message: 'Bad credentials' }, { status: 401 })),
+    );
+    const state = new URL((await github().startPersonSignIn(env.ACCOUNT_ID)).url).searchParams.get('state') ?? '';
+    const back = await SELF.fetch(`${env.ACCOUNT_URL}/github/callback?state=${state}&code=code-maya`, { redirect: 'manual' });
+    const given = new URL(back.headers.get('location') ?? '').searchParams.get('github-sign-in') ?? '';
+    // What the sign-in started with finishes nothing once GitHub answered.
+    await runInDurableObject(github(), async (instance) => { await expect(instance.connectPerson(env.ACCOUNT_ID, state)).rejects.toThrow('expired or is someone else'); });
+    expect(given).not.toBe(state);
+    expect(await github().connectPerson(env.ACCOUNT_ID, given)).toMatchObject({ login: 'mayapark' });
+  });
+
   it('moves a pushed branch in every project using the repository, behind only where GitSpace lacks the head', async () => {
     const key = await rsaKey('pkcs1');
     await createApp(key);
@@ -898,7 +913,7 @@ describe('GitHub App', () => {
         sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', exhibits: [{ path: 'src/search.ts', blobId: null, note: '', slowRead: false }], requirementIds: [] }],
         walkthrough: tour,
       } }, null);
-      return { ...await createGuideShare(env, source, null), base, head, workspaceId, source };
+      return { ...await createGuideShare(env, source, null, env.ACCOUNT_ID), base, head, workspaceId, source };
     };
 
     const shared = await share(pantry.id);
@@ -955,7 +970,7 @@ describe('GitHub App', () => {
       await runInDurableObject(context, (_instance, state) => { state.storage.sql.exec('UPDATE inspector_guide_revisions SET base_commit = NULL'); });
       return source;
     });
-    await expect(createGuideShare(env, older, null)).rejects.toThrow('Regenerate it to share it');
+    await expect(createGuideShare(env, older, null, env.ACCOUNT_ID)).rejects.toThrow('Regenerate it to share it');
 
     // A private repository the App is not installed on cannot check its readers, so it is not shared.
     await expect(share(uncovered.id)).rejects.toThrow('someone/private is private and the GitHub App is not installed on it');
@@ -1038,7 +1053,7 @@ describe('GitHub App', () => {
         sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', requirementIds: [],
           exhibits: ['app/src/search.ts', 'lib/src/search.ts'].map((path) => ({ path, blobId: null, note: '', slowRead: false })) }],
       } }, { version: 1, repositories: { origin: { head: appHead, base: appBase, baseRef: 'main' }, lib: { head: libHead, base: libBase, baseRef: 'main' } } });
-      const shared = await createGuideShare(env, source, null);
+      const shared = await createGuideShare(env, source, null, env.ACCOUNT_ID);
       return { ...shared, link: new URL(shared.url).pathname, projectId, libBase, libHead };
     };
     const exhibit = (link: string, path: string, cookie?: string) => read(`${link}/diff?path=${encodeURIComponent(path)}`, cookie);

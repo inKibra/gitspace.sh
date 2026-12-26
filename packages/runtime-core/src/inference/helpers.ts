@@ -1,5 +1,7 @@
 import type { ClassifierContext, ClassifierQuestion, ClassifierResult, ImageApi, ImageModel, Models, ModelTypeMap, JsonObject } from '@earendil-works/pi-ai';
 import { BUILT_IN_MODEL_ROLES, DEFAULT_DECISIONS_SELECTOR, SERVICE_OFF, applyInferenceSettings, parseModelRoleSelector, parseServiceSelector, type ModelRoleSelector, type InferenceProfile } from '@gitspace/protocol/inference';
+import { patternAllows } from '@gitspace/protocol/inference-profiles';
+import { companyProvider } from '@gitspace/protocol-runtime/model-providers';
 import { RuntimeDecideArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { Check } from 'typebox/schema';
 import { z } from 'zod';
@@ -21,11 +23,7 @@ export type ProfileDecision = { answers: RuntimeJson; model: string; usage: Deci
 const selectionSettings = z.object({ modelRoles: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(), enabledModels: z.array(z.string()).optional() });
 function chooseModel<T extends ModelTypeMap[keyof ModelTypeMap]>(candidates: readonly T[], settings: InferenceProfile['settings'], selection: string | undefined, role: string | undefined): { model: T; thinking: ModelRoleSelector['thinking'] } | undefined {
   const config = selectionSettings.parse(applyInferenceSettings({}, settings));
-  const matches = (pattern: string, model: T) => {
-    const expression = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*')}$`, 'iu');
-    return expression.test(`${model.provider}/${model.id}`) || expression.test(model.id);
-  };
-  const admitted = candidates.filter(model => !config.enabledModels?.length || config.enabledModels.some(pattern => matches(pattern, model)));
+  const admitted = candidates.filter(model => config.enabledModels?.some(pattern => patternAllows(pattern, model.provider, model.id)) ?? true);
   const visited = new Set<string>();
   const resolve = (value: string | string[]): { model: T; thinking: ModelRoleSelector['thinking'] } | undefined => {
     for (const valueSelector of typeof value === 'string' ? [value] : value) {
@@ -39,7 +37,9 @@ function chooseModel<T extends ModelTypeMap[keyof ModelTypeMap]>(candidates: rea
         visited.delete(alias);
         if (selected) return thinking === null ? selected : { ...selected, thinking };
       } else {
-        const selected = admitted.find(model => matches(pattern, model));
+        // Scripts name a model by its company, or a gateway's by its maker, as they did before each provider had a name.
+        const selected = admitted.find(model => patternAllows(pattern, model.provider, model.id)) ?? admitted.find(model => patternAllows(pattern, companyProvider(model.provider), model.id))
+          ?? admitted.find(model => patternAllows(`${model.provider}/${pattern}`, model.provider, model.id));
         if (selected) return { model: selected, thinking };
       }
     }

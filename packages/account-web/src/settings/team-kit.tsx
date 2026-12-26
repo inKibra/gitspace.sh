@@ -1,17 +1,18 @@
-// The pieces the team Settings pages draw with: titled sections that say why they read only, outlined rows with their
+// The pieces the Settings pages draw with: titled sections that say why they read only, one box of rows with their
 // controls at the right, actions a viewer may not take (visible, dimmed, saying why), and the dialog frame their
 // changes run in, with an optional step indicator, one-of cards, many-of chips, a summary, an error line and a success
 // panel.
 import {
   Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  InputField, InputGroup, Tooltip,
+  InputField, InputGroup, Tooltip, type IconComponent,
 } from '@gitspace/ui';
 import { Check, CheckCircle } from '@untitledui/icons';
-import type { ComponentProps, ComponentType, ReactNode } from 'react';
+import { useState, type ComponentProps, type ComponentType, type ReactNode } from 'react';
 import { isTaggedError } from 'result-rpc';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { rpcErrorMessage } from '../rpc-error-message.js';
 import { refusalMessage } from '../rpc-refusal.js';
+import { partId } from './frame.js';
 
 /** A refusal's own words: the server's message when it gave one, else what failed. */
 export function refusalOf(error: unknown, operation: string): string {
@@ -19,11 +20,12 @@ export function refusalOf(error: unknown, operation: string): string {
   return refusalMessage(error) ?? rpcErrorMessage(error, operation);
 }
 
-export function Section({ title, description, scope, readOnly, actions, children }: { title: ReactNode; description?: ReactNode; scope?: 'Team' | 'Project'; readOnly?: string | null; actions?: ReactNode; children: ReactNode }) {
+/** `part`: the part of a long page this is, which the page's index (`PartIndex`) and its address lead to. */
+export function Section({ title, part, description, scope, readOnly, actions, children }: { title: ReactNode; part?: string; description?: ReactNode; scope?: 'Team' | 'Project'; readOnly?: string | null; actions?: ReactNode; children: ReactNode }) {
   return <section className="flex flex-col gap-3" aria-label={typeof title === 'string' ? title : undefined}>
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h2 className="flex items-center gap-2 text-subtitle font-semibold text-foreground">{title}{scope ? <Badge size="compact" color={scope === 'Project' ? 'teal' : 'gray'}>{scope}</Badge> : null}
+        <h2 id={part === undefined ? undefined : partId(part)} tabIndex={part === undefined ? undefined : -1} className={`flex items-center gap-2 font-semibold text-foreground outline-none ${part === undefined ? 'text-subtitle' : 'scroll-mt-16 text-[18px]'}`}>{title}{scope ? <Badge size="compact" color={scope === 'Project' ? 'teal' : 'gray'}>{scope}</Badge> : null}
           {readOnly ? <Tooltip content={readOnly}><span data-read-only={readOnly}><Badge size="compact" color="amber">Read only</Badge></span></Tooltip> : null}</h2>
         {description ? <p className="max-w-3xl text-caption text-muted-foreground [text-wrap:pretty]">{description}</p> : null}
       </div>
@@ -34,13 +36,13 @@ export function Section({ title, description, scope, readOnly, actions, children
 }
 
 export function Rows({ children, label }: { children: ReactNode; label?: string }) {
-  return <CardGroup orientation="inline" border="outlined" separated proximityHover={false} aria-label={label}>{children}</CardGroup>;
+  return <CardGroup orientation="inline" border="outlined" proximityHover={false} aria-label={label} className="bg-card">{children}</CardGroup>;
 }
 /** A row: its text takes the room it needs and its controls sit at the right, wrapping under the text when narrow. */
 export function Row({ title, description, extra, children, index }: { title: ReactNode; description?: ReactNode; extra?: ReactNode; children?: ReactNode; index?: number }) {
   return <Card size="compact" index={index} className="flex-wrap gap-y-0">
     <CardHeader className="min-w-0 basis-64 grow break-words [overflow-wrap:anywhere]"><CardTitle>{title}</CardTitle>{description ? <CardDescription>{description}</CardDescription> : null}{extra}</CardHeader>
-    {children ? <CardFooter className="flex-wrap justify-end gap-2 py-1.5">{children}</CardFooter> : null}
+    {children ? <CardFooter className="flex-wrap justify-end gap-2 py-1.5 max-md:ml-0 max-md:w-full max-md:justify-start max-md:pb-2.5 max-md:pt-0">{children}</CardFooter> : null}
   </Card>;
 }
 
@@ -64,6 +66,14 @@ export function Pill({ children, tone = 'gray' }: { children: ReactNode; tone?: 
 export function Note({ children }: { children: ReactNode }) {
   return <p className="max-w-3xl text-caption text-muted-foreground [text-wrap:pretty]">{children}</p>;
 }
+/** What someone has to know about the thing they opened, over its details. `warn`: it is theirs to act on. */
+export function Callout({ title, warn = false, actions, children }: { title: ReactNode; warn?: boolean; actions?: ReactNode; children?: ReactNode }) {
+  return <div role={warn ? 'alert' : 'note'} className={`flex flex-col items-start gap-2 rounded-xl px-3 py-2.5 text-body text-foreground [overflow-wrap:anywhere] ${warn ? 'bg-[color-mix(in_oklab,var(--warning)_12%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]' : 'bg-muted'}`}>
+    <strong className="font-medium">{title}</strong>
+    {children}
+    {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+  </div>;
+}
 
 /** A change's dialog. `id` lands on the content as `data-flow`. With `steps`, a step indicator heads the body; `done`
  * marks every step finished (the success state). */
@@ -78,6 +88,29 @@ export function FlowDialog({ id, title, description, steps, step = 0, done = fal
       <DialogFooter className="flex-wrap">{footer}</DialogFooter>
     </DialogContent>
   </Dialog>;
+}
+/** A dialog that makes one change. `act` makes it, and answers why it was refused, or null once it is made and the dialog
+ * closed; it never rejects. The dialog can be closed while the change runs, so whoever opened it also says how it went.
+ * `ready`: the change can be made as it is filled in. `busyText`: what it does meanwhile, for one that takes long. */
+export function ActionDialog({ id, title, description, label, ready = true, act, close = 'Cancel', onClose, busyText, children }: {
+  id: string; title: string; description?: ReactNode; label: string; ready?: boolean; act(): Promise<string | null>; close?: string; onClose(): void; busyText?: string; children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true);
+    setRefusal(null);
+    setRefusal(await act());
+    setBusy(false);
+  };
+  return <FlowDialog id={id} title={title} description={description} onClose={onClose} footer={<>
+    <Button variant="ghost" onClick={onClose}>{busy ? 'Close' : close}</Button>
+    <Button variant="primary" loading={busy} disabled={busy || !ready} onClick={() => void go()}>{label}</Button>
+  </>}>
+    {children}
+    {busy && busyText ? <p role="status" className="text-caption text-muted-foreground">{busyText}</p> : null}
+    {refusal ? <FlowError>{refusal}</FlowError> : null}
+  </FlowDialog>;
 }
 
 function StepIndicator({ steps, current, done }: { steps: readonly string[]; current: number; done: boolean }) {
@@ -115,12 +148,27 @@ export function Facts({ title, items }: { title: string; items: readonly ReactNo
     <ul className="flex flex-col gap-0.5 pl-4 text-caption text-muted-foreground [text-wrap:pretty] [&>li]:list-disc">{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
   </div>;
 }
-/** One labelled text field. */
-export function Field({ label, value, onChange, error, placeholder, hint, onEnter }: { label: string; value: string; onChange(value: string): void; error?: string | null; placeholder?: string; hint?: ReactNode; onEnter?(): void }) {
+/** One labelled text field, its label written like a `TextArea`'s and its edge always showing: `InputField` greys the one,
+ * at a weight it sets itself, and draws the other (`label+div`) only under the pointer or with the focus. */
+export function Field({ label, value, onChange, error, hint, onEnter, ...input }: { label: string; value: string; onChange(value: string): void; error?: string | null; hint?: ReactNode; onEnter?(): void } & Pick<ComponentProps<typeof InputField>, 'type' | 'placeholder' | 'autoComplete' | 'autoFocus' | 'inputMode'>) {
   return <div className="flex flex-col gap-1.5">
-    <InputGroup className="w-full"><InputField index={0} label={label} value={value} onChange={onChange} error={error ?? undefined} placeholder={placeholder}
+    <InputGroup className="w-full [&_label]:pl-0 [&_label_span]:[font-variation-settings:'wght'_500]! [&_label_span:not(.text-destructive)]:text-foreground [&_label+div]:shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} value={value} onChange={onChange} error={error ?? undefined} {...input}
       onKeyDown={onEnter ? (event) => { if (event.key === 'Enter') { event.preventDefault(); onEnter(); } } : undefined} /></InputGroup>
     {hint ? <Hint>{hint}</Hint> : null}
+  </div>;
+}
+/** A one-line field among a row's controls or over a list: `label` is for assistive tech, and its edge always shows. */
+export function RowField({ label, value, onChange, error, className = 'w-60', ...input }: { label: string; value: string; onChange(value: string): void; error?: string | null; className?: string; type?: string; placeholder?: string; icon?: IconComponent }) {
+  return <span className={`flex max-w-full flex-col gap-1 ${className}`}>
+    <InputGroup className="w-full rounded-lg shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} labelHidden autoComplete="off" aria-invalid={error ? true : undefined} value={value} onChange={onChange} {...input} /></InputGroup>
+    {error ? <FlowError>{error}</FlowError> : null}
+  </span>;
+}
+/** The name of what a change can't bring back, typed to confirm it. */
+export function TypedName({ name, value, onChange }: { name: string; value: string; onChange(value: string): void }) {
+  return <div className="flex flex-col gap-1.5">
+    <p className="text-body text-foreground">Type <strong className="font-semibold">{name}</strong> to confirm.</p>
+    <RowField className="w-full" label={`Type ${name} to confirm`} value={value} onChange={onChange} />
   </div>;
 }
 

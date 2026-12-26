@@ -83,10 +83,15 @@ body:has(.gitspace-shell) { overflow: hidden; }
 .sequence-progress { transform-origin: left; animation: sequence-progress linear forwards; }
 @keyframes sequence-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
-/* ── Narrow viewports: inspector overlays the conversation ── */
+/* ── Narrow viewports: inspector overlays the conversation, under the top bar, whose button closes it; on a phone it
+   takes the conversation's place ── */
 @media (max-width: 1100px) {
   .inspector-resize-handle { display: none; }
-  .inspector-pane { position: absolute; inset: 0 0 0 auto; width: min(92vw, 420px); z-index: 25; box-shadow: var(--shadow-5); }
+  .workspace-content { position: relative; }
+  .inspector-pane { position: absolute; inset: 0 0 0 auto; width: min(92vw, 420px); max-width: none; z-index: 25; box-shadow: var(--shadow-5); }
+}
+@media (max-width: 639px) {
+  .inspector-pane { width: 100%; box-shadow: none; }
 }
 
 /* ── Passages with comments (CSS Custom Highlight API, comments/CommentMargin.tsx) ── */
@@ -106,6 +111,23 @@ body:has(.gitspace-shell) { overflow: hidden; }
 [data-comment-marked="note"] { background-color: color-mix(in oklab, #8b5cf6 8%, transparent); }
 [data-comment-marked="note"]::before { background: #8b5cf6; }
 [data-comment-marked][data-comment-active] { box-shadow: none; background-color: color-mix(in oklab, #f59e0b 22%, transparent); }
+
+/* ── No hover ── An action drawn only while its row, card or entry is hovered (`opacity-0` with a `group-hover` or
+ * `peer-hover` class that shows it) is always there on a screen that can't hover, in its own colour, and takes a
+ * fingertip: 40 px around its middle, however small it is drawn; `--touch-height` is less where two are stacked closer. The base layer leaves an action's own position alone. */
+@layer base {
+  @media (hover: none) {
+    .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a),
+    .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"] :is(button, a) { position: relative; }
+  }
+}
+@media (hover: none) {
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a, :has(button, a)) { opacity: 1; pointer-events: auto; }
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"]:is(button, a)::after,
+  .opacity-0:is([class*="group-hover"], [class*="peer-hover"])[class*=":opacity-100"] :is(button, a)::after {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 100%; min-width: 40px; height: 100%; min-height: var(--touch-height, 40px); transform: translate(-50%, -50%);
+  }
+}
 
 /* ── Ghosts ── The ghost's window: frosted, lavender-edged, lit softly from above (ghost/GhostWindow.tsx). */
 .ghost-glass {

@@ -2,7 +2,8 @@ import { defineErrors, type InputOf } from 'result-rpc';
 import { z } from 'zod';
 import { wire } from './json-wire.js';
 import { CodemodeAllowSchema, CodemodeExplanationSchema, CODEMODE_CODE_MAX_BYTES } from './codemode-unit.js';
-import { BOARD_WATCH_WORKSPACES_MAX, BoardConditionSchema } from './board-watch.js';
+import { PHASE_LABEL } from '@gitspace/protocol-workspace';
+import { BOARD_WATCH_WORKSPACES_MAX, BoardConditionSchema, describeBoardCondition } from './board-watch.js';
 
 /** A queued run older than this is skipped ("Skipped: waited more than a day for a slot"). */
 export const AUTOMATION_MAX_QUEUE_MS = 24 * 60 * 60_000;
@@ -469,6 +470,31 @@ export const AutomationActionSchema = z.discriminatedUnion('kind', [
 export type AutomationAction = z.infer<typeof AutomationActionSchema>;
 export const AutomationActionCodec = wire.serializable((value): value is AutomationAction => AutomationActionSchema.safeParse(value).success, { id: 'gitspace/automation-action/v2', jsonSchema: AutomationActionSchema });
 
+/** What starts an automation, in one plain line: "Every day at 06:00 UTC", "Pull request opened on GitHub". */
+export function describeAutomationTrigger(trigger: AutomationTrigger): string {
+  switch (trigger.kind) {
+    case 'schedule': return describeAutomationSchedule(trigger.cron);
+    case 'manual': return 'Only when someone runs it';
+    case 'github': return `${trigger.events.map((entry) => `${AUTOMATION_EVENT_LABEL[entry.event]}${entry.actions.length === 0 ? '' : ` ${entry.actions.map((action) => action.replaceAll('_', ' ')).join(' or ')}`}`).join(', ')} on GitHub`;
+    case 'label': return 'A gitspace label added to an issue or pull request';
+    case 'watch': return `A new ${AUTOMATION_WATCH_LABEL[trigger.on].toLowerCase()} of ${trigger.repository ?? 'the project’s repository'}`;
+    case 'webhook': return 'When its webhook is called';
+    case 'board': return `When ${trigger.workspaceIds === null ? 'a workspace' : trigger.workspaceIds.length === 1 ? 'one workspace' : `one of ${trigger.workspaceIds.length} workspaces`} ${describeBoardCondition(trigger.on)}`;
+  }
+}
+
+/** What an automation does, in one plain line; `workspace`: the name of the workspace a `messageWorkspace` action
+ * names, when the caller knows it. */
+export function describeAutomationAction(action: AutomationAction, workspace = 'one workspace'): string {
+  switch (action.kind) {
+    case 'messageProjectAgent': return 'Messages the project agent';
+    case 'messageWorkspace': return `Messages the agent of ${workspace}`;
+    case 'startWorkspace': return action.mode === null ? 'Starts a workspace in the phase the label names' : `Starts a workspace in ${PHASE_LABEL[action.mode]}`;
+    case 'sendToLinked': return `${action.wake ? 'Messages the agent of' : 'Leaves a notice in'} the linked workspace${action.orProjectAgent ? ', or messages the project agent when there is none' : ''}`;
+    case 'codemode': return 'Runs its own code';
+  }
+}
+
 export interface AutomationField { path: string; label: string }
 const NAME_FIELD: AutomationField = { path: 'automation.name', label: 'Automation name' };
 /** Every GitHub event and label provides these. */
@@ -682,6 +708,9 @@ export const AutomationViewCodec = wire.object({
   /** Who last enabled it, approved it or saved it enabled, by their name then; null when GitSpace has not recorded
    * who: saved before it did, a default the GitHub App added, or a proposal. */
   enabledBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
+  /** Whose leaving paused it, by their name then: it is off until someone decides it (`automations.settlePaused`).
+   * Absent while it is not paused, and from a worker on the release before it. */
+  pausedFor: wire.optional(wire.object({ principalId: wire.string, name: wire.string })),
   /** One of the automations installing the GitHub App adds; editable and removable like any other. */
   isDefault: wire.boolean,
   /** Set while it waits for a person; a proposed automation never runs. */

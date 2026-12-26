@@ -162,6 +162,6 @@ export function creditRefusalSentence(refusal: CreditRefusal): string {
     case 'unreachable':
       return 'GitSpace credits could not be checked just now; send the message again in a minute.';
     case 'not-offered':
-      return "GitSpace's models aren't offered here: this install's platform keeps no GitSpace credits. Connect a provider under Inference → Providers.";
+      return "GitSpace's models aren't offered here: this install's platform keeps no GitSpace credits. Connect a provider under Inference → Connections.";
   }
 }

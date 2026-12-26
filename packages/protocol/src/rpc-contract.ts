@@ -34,8 +34,9 @@ import {
   MailContactRuleCodec, MailMessageDetailCodec, MailMessageSummaryCodec, mailRpcErrors,
 } from './mail-contract.js';
 import {
-  ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
-  RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
+  AnswerScriptAskInputSchema, ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, AskAboutScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema,
+  ForwardScriptInputSchema, OpenedScriptFileSchema, OpenScriptFileInputSchema, RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema,
+  ScriptAsksSchema, ScriptReviewInputSchema, ScriptReviewSchema, ScriptStandingSchema,
 } from './approved-scripts.js';
 import {
   AUTOMATION_AUTHOR_EVENTS,
@@ -98,8 +99,12 @@ import {
   WorkflowViewCodec,
   GoalRecordViewCodec,
 } from './inspector-contract.js';
-import { SkillListScopeCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
+import { LibrarySkillCodec, SkillListScopeCodec, SkillPlaceCodec, SkillSwitchesCodec, SkillUpdateCodec, SkillViewCodec } from './skills-contract.js';
 import { AiServicesCodec, InferenceStateCodec, InferenceCreateInputCodec, InferenceUpdateInputCodec, InferenceDeleteInputCodec, InferenceAssignInputCodec, SpeechClipCodec, SpeechClipInputCodec } from './inference.js';
+import {
+  assistantInferenceInputSchema, modelProvidersSchema, personModelInputSchema, personModelsSchema, profileCreateInputSchema, profileDefaultInputSchema,
+  profileProjectInputSchema, profileSaveInputSchema, roleChangeInputSchema, roleChangeSchema, teamInferenceSchema,
+} from './inference-profiles.js';
 import { CreditsViewSchema } from './credits.js';
 import { GhostAskResultSchema } from '@gitspace/protocol-runtime';
 import {
@@ -115,6 +120,7 @@ import {
   ComposioPluginCatalogViewCodec,
   ComposioPluginToolViewCodec,
   ComposioSetupViewCodec,
+  ComposioToolGroupsCodec,
   ComposioToolPolicyCodec,
   DiscoveredMcpToolViewCodec,
   McpConnectionDraftCodec,
@@ -123,7 +129,10 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
+import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
+import { CutOffFields, LeftBehindCodec } from './people-contract.js';
+import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
 export const rpcErrors = defineErrors('gitspace', {
@@ -191,6 +200,10 @@ export const rpcErrors = defineErrors('gitspace', {
   skillConflict: {
     data: wire.object({ skillId: wire.string, expected: wire.number, actual: wire.number }),
     httpStatus: 409,
+  },
+  skillInvalid: {
+    data: wire.object({ field: wire.string, message: wire.string }),
+    httpStatus: 400,
   },
   mcpRevisionConflict: {
     data: wire.object({ resource: wire.string, expected: wire.number, actual: wire.number }),
@@ -528,6 +541,42 @@ export const PersonalSecretCodec = wire.object({
   narrowed: wire.nullable(SecretRuleCodec),
 });
 export type PersonalSecret = InputOf<typeof PersonalSecretCodec>;
+const NamedPrincipalCodec = wire.object({ principalId: wire.string, name: wire.string });
+/** How one person stands with a value their project asks for: `set`; `waiting`, not yet; `told`, they said they have
+ * none and nobody answered; `answered`, they were told where to get one; `excused`, they were told they need none. */
+export const SecretAskStateCodec = wire.enum(['set', 'waiting', 'told', 'answered', 'excused']);
+/** The people a project's ask waits for: whoever its rule lets use it there, bots left out. `note` is what they said,
+ * `answer` what they were told. Never a value. `askedBy`: who asks; null once they no longer manage the project's
+ * secrets, when its Leads answer. */
+export const SecretAskPeopleCodec = wire.object({
+  name: wire.string, askedBy: wire.nullable(NamedPrincipalCodec),
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, state: SecretAskStateCodec, note: wire.string, answer: wire.string })),
+});
+export type SecretAskPeople = InputOf<typeof SecretAskPeopleCodec>;
+/** Someone who said they have no value to give for an ask, waiting for the caller's answer. */
+export const SecretAskToldCodec = wire.object({
+  projectId: wire.string, name: wire.string, description: wire.string, person: NamedPrincipalCodec, note: wire.string, at: wire.string,
+});
+export type SecretAskTold = InputOf<typeof SecretAskToldCodec>;
+/** What a project asks the caller, beside `PersonalSecretCodec`: `wanted` is whether it asks them (its rule lets them
+ * use it and nobody excused them), `askedBy` who does (null: the project's Leads), and `told` what they said when they
+ * have none, with the answer once there is one. */
+export const PersonalSecretAskedCodec = wire.object({
+  projectId: wire.string, name: wire.string, wanted: wire.boolean, askedBy: wire.nullable(NamedPrincipalCodec),
+  told: wire.nullable(wire.object({ note: wire.string, at: wire.string, answer: wire.nullable(wire.object({ text: wire.string, by: wire.string })) })),
+});
+export type PersonalSecretAsked = InputOf<typeof PersonalSecretAskedCodec>;
+/** Something the caller sees that gets a secret: an approved script (`owner`: whose own it is, null for the team's or a
+ * project's; `ranAt`: its last run in the caller's projects), an MCP connection whose settings name it, an automation
+ * whose webhook it signs, or a project's repository setup. `projectId`: whose it is, null for the team's or a person's. */
+export const SecretUseViewCodec = wire.object({
+  kind: wire.enum(['script', 'plugin', 'automation', 'environment']), id: wire.string, name: wire.string,
+  projectId: wire.nullable(wire.string), owner: wire.nullable(NamedPrincipalCodec), ranAt: wire.nullable(wire.string),
+});
+export type SecretUseView = InputOf<typeof SecretUseViewCodec>;
+/** What uses one secret: a team's (`projectId` null), a project's, or a value the project asks each person for. */
+export const SecretUsesCodec = wire.object({ scope: wire.enum(['team', 'project', 'ask']), projectId: wire.nullable(wire.string), name: wire.string, uses: wire.array(SecretUseViewCodec) });
+export type SecretUses = InputOf<typeof SecretUsesCodec>;
 /** One of a bot's own secrets (`secrets.bot.*`, TEAMS-DESIGN §10): its name, what it unlocks, its value's metadata
  * (never the value) and its rule. */
 export const BotSecretCodec = wire.object({
@@ -1166,6 +1215,14 @@ export const setAgentPreferencesContract = gitspaceRpc
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** The caller's first steps; null when they have none: they were here before there was a list, dismissed it, or did
+ * everything on it. */
+export const getFirstStepsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes the caller's own list and answers it as it is then. */
+export const setFirstStepsContract = gitspaceRpc.procedure().input(FirstStepsChangeCodec)
+  .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+
 export const getRuntimeSettingsContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1188,6 +1245,44 @@ export const inferenceDeleteContract = gitspaceRpc.procedure()
 export const inferenceAssignContract = gitspaceRpc.procedure()
   .input(InferenceAssignInputCodec).output(InferenceStateCodec)
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The team's inference profiles as this release holds them (`teamInferenceSchema`). `inference.list` and the four
+ * after it answer and take them in the form of the releases before it, for a tab or client of one. */
+const TeamInferenceCodec = runtimeWire(teamInferenceSchema, 'gitspace/team-inference/v1');
+const inferenceErrors = { SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed };
+export const teamInferenceContract = gitspaceRpc.procedure()
+  .input(wire.object({})).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Every provider a profile may allow, with its chat models; `profileId` adds the servers that profile defines. */
+export const modelProvidersContract = gitspaceRpc.procedure()
+  .input(wire.object({ profileId: wire.optional(wire.string) })).output(runtimeWire(modelProvidersSchema, 'gitspace/model-providers/v1'))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const profileCreateContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileCreateInputSchema, 'gitspace/profile-create/v1')).output(wire.object({ profileId: wire.string, team: TeamInferenceCodec }))
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const profileSaveContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileSaveInputSchema, 'gitspace/profile-save/v1')).output(TeamInferenceCodec).errors(inferenceErrors).mutation();
+/** Makes a profile the team's default: the projects that follow the default use it from their next message. */
+export const profileDefaultContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileDefaultInputSchema, 'gitspace/profile-default/v1')).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Gives a project a profile, or lets it follow the team's default. */
+export const profileProjectContract = gitspaceRpc.procedure()
+  .input(runtimeWire(profileProjectInputSchema, 'gitspace/profile-project/v1')).output(TeamInferenceCodec).errors(inferenceErrors).mutation();
+/** Renames or deletes a role of a profile, and changes what names it: roles that fall back to it, people's own choices
+ * and the automations of the profile's projects, which start with Main once it is deleted. */
+export const roleChangeContract = gitspaceRpc.procedure()
+  .input(runtimeWire(roleChangeInputSchema, 'gitspace/role-change/v1')).output(runtimeWire(roleChangeSchema, 'gitspace/role-changed/v1')).errors(inferenceErrors).mutation();
+/** What the GitSpace assistant answers with: a profile and, in it, a model. */
+export const assistantInferenceContract = gitspaceRpc.procedure()
+  .input(runtimeWire(assistantInferenceInputSchema, 'gitspace/assistant-inference/v1')).output(TeamInferenceCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The caller's own models for the roles of their projects' profiles, for the turns they start. */
+const PersonModelsCodec = runtimeWire(personModelsSchema, 'gitspace/person-models/v1');
+export const listPersonModelsContract = gitspaceRpc.procedure()
+  .input(wire.object({})).output(PersonModelsCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+export const setPersonModelContract = gitspaceRpc.procedure()
+  .input(runtimeWire(personModelInputSchema, 'gitspace/person-model/v1')).output(PersonModelsCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 /** A spoken clip of a narration line or a voice sample (`speechClipInputSchema`). */
 export const speechClipContract = gitspaceRpc.procedure()
   .input(SpeechClipInputCodec).output(SpeechClipCodec)
@@ -1309,6 +1404,20 @@ export const scriptApproversContract = gitspaceRpc.procedure().input(runtimeWire
 /** Version `n` of a script the caller may see, as the approval card shows it to them (`ScriptReviewSchema`). */
 export const scriptReviewContract = gitspaceRpc.procedure().input(runtimeWire(ScriptReviewInputSchema, 'gitspace/script-review-input/v1'))
   .output(runtimeWire(ScriptReviewSchema, 'gitspace/script-review/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** What surrounds version `n` for the caller (`ScriptStandingSchema`): the files it runs, and what people asked. */
+export const scriptStandingContract = gitspaceRpc.procedure().input(runtimeWire(ScriptReviewInputSchema, 'gitspace/script-review-input/v1'))
+  .output(runtimeWire(ScriptStandingSchema, 'gitspace/script-standing/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** What a file version `n` runs holds. The caller has then opened it, which approving the version needs of each. */
+export const openScriptFileContract = gitspaceRpc.procedure().input(runtimeWire(OpenScriptFileInputSchema, 'gitspace/script-file-open/v1'))
+  .output(runtimeWire(OpenedScriptFileSchema, 'gitspace/script-file/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The requests about waiting versions the caller sent or got, and the versions their agents are stuck on. */
+export const scriptAsksContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Asks people about a waiting version, or answers such a request; each answers as `scripts.asks` then does. */
+export const askAboutScriptContract = gitspaceRpc.procedure().input(runtimeWire(AskAboutScriptInputSchema, 'gitspace/script-ask/v1'))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const answerScriptAskContract = gitspaceRpc.procedure().input(runtimeWire(AnswerScriptAskInputSchema, 'gitspace/script-answer/v1'))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const approveScriptContract = gitspaceRpc.procedure().input(runtimeWire(ApproveScriptInputSchema, 'gitspace/script-approve/v1'))
   .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const declineScriptContract = gitspaceRpc.procedure().input(runtimeWire(DeclineScriptInputSchema, 'gitspace/script-decline/v1'))
@@ -1412,6 +1521,28 @@ export const deleteSecretAskContract = gitspaceRpc.procedure().input(wire.object
  * the new rule; `cleared` counts them. */
 export const setSecretAskRuleContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, rule: SecretRuleCodec }))
   .output(wire.object({ ask: SecretAskCodec, cleared: wire.number })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Who a project's asks wait for, and who set theirs, by name. For its Leads (`secrets.rules`). */
+export const secretAskPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
+  .output(wire.array(SecretAskPeopleCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Who told the caller they have no value for an ask of theirs, oldest first. */
+export const secretAsksWaitingContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(SecretAskToldCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Answers someone who has no value for an ask: where to get one, that they need none (`excused`: the project stops
+ * asking them), or, for someone excused, asks them again. */
+export const answerSecretAskContract = gitspaceRpc.procedure().input(wire.object({
+  ...PersonalSecretTargetFields, principalId: wire.string,
+  answer: wire.union([wire.object({ kind: wire.literal('where'), text: wire.string }), wire.object({ kind: wire.literal('excused') }), wire.object({ kind: wire.literal('again') })]),
+})).output(SecretAskPeopleCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Whether each value the caller's projects ask for is wanted of them, by whom, and what they said if they have none. */
+export const askedPersonalSecretsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(PersonalSecretAskedCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Tells whoever asks for a value that the caller has none; `note` may be empty. Setting a value withdraws it. */
+export const declinePersonalSecretContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, note: wire.string }))
+  .output(PersonalSecretAskedCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** What uses each secret the caller sees, among what they see: other people's own scripts are never named. A secret
+ * nothing uses is left out. */
+export const secretUsesContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(SecretUsesCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const getConfigurationValuesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.optional(wire.string) }))
   .output(ConfigurationValuesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putConfigurationValueContract = gitspaceRpc.procedure().input(wire.object({
@@ -1625,6 +1756,14 @@ export const updateMcpConnectionContract = gitspaceRpc
   .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
+/** Turns a connection of any kind, a Composio plugin too, off for every project, or on again where it was. */
+export const setMcpConnectionEnabledContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number, enabled: wire.boolean }))
+  .output(McpConnectionViewCodec)
+  .errors({ McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
 export const deleteMcpConnectionContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: McpConnectionScopeCodec, connectionId: wire.string, expectedRevision: wire.number }))
@@ -1797,6 +1936,14 @@ export const githubPersonGetContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** The private address GitHub gives the caller's connected account, by which it links commits to them. Asks GitHub. */
+export const githubPersonEmailContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.object({ email: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
 /** Save the caller's own GitHub login (null forgets it): automations deliver nothing it authored. */
 export const githubPersonSetContract = gitspaceRpc
   .procedure()
@@ -1806,7 +1953,7 @@ export const githubPersonSetContract = gitspaceRpc
   .mutation();
 
 /** Start signing the caller in with the account's GitHub App: the browser opens `url` on GitHub, which returns to
- * `/github/callback` and then to Settings › Git identity with `github-sign-in=<state>` for `github.person.connect`. */
+ * `/github/callback` and then to Settings › Profile with `github-sign-in=<state>` for `github.person.connect`. */
 export const githubPersonSignInContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
@@ -1928,7 +2075,7 @@ export const slackAssistantViewSetContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** Picks a specific team model for Slack's @GitSpace assistant (null: fall back to the Default inference profile). */
+/** Picks a specific team model for Slack's @GitSpace assistant (null: use the team's default inference profile). */
 export const slackModelSetContract = gitspaceRpc
   .procedure()
   .input(SlackAssistantModelSetCodec)
@@ -2023,9 +2170,11 @@ export const listComposioPluginCatalogContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** Starts connecting an app. `groups`: which kinds of its tools agents may use from the start; absent, all but the
+ * destructive ones. */
 export const authorizeComposioPluginContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ scope: McpConnectionScopeCodec, toolkit: wire.string, label: wire.string }))
+  .input(wire.object({ scope: McpConnectionScopeCodec, toolkit: wire.string, label: wire.string, groups: wire.optional(ComposioToolGroupsCodec) }))
   .output(ComposioPluginAuthorizationViewCodec)
   .errors({ McpInvalid: rpcErrors.mcpInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2085,6 +2234,7 @@ export const BrowserRelayStatusCodec = wire.object({
 export type BrowserRelayStatus = InputOf<typeof BrowserRelayStatusCodec>;
 
 
+/** A project's grants. One for the caller's own connection reads as they set it (`mcp.grants.own`). */
 export const listProjectMcpGrantsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string }))
@@ -2092,9 +2242,21 @@ export const listProjectMcpGrantsContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .query();
 
+/** Where the caller's own connections are on in a project, as they set it there. One not listed follows the project's
+ * grant of the same connection (`mcp.grants.list`), as people's own did before they could turn them on themselves. */
+export const listOwnMcpGrantsContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.array(ProjectMcpGrantViewCodec))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** Turns a connection on or off in a project. `scope` `personal`: the caller's own, for the work it reaches as theirs;
+ * anyone in the project may. `team`: the team's. Absent (a tab from before it): the caller's own if they have one by that
+ * id, else the team's. */
 export const putProjectMcpGrantContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number, confirmOffline: wire.optional(wire.boolean) }))
+  .input(wire.object({ projectId: wire.string, connectionId: wire.string, enabled: wire.boolean, projectSpaceEnabled: wire.boolean, workspacesEnabled: wire.boolean, expectedRevision: wire.number, confirmOffline: wire.optional(wire.boolean), scope: wire.optional(McpConnectionScopeCodec) }))
   .output(ProjectMcpGrantViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, McpHostOffline: rpcErrors.mcpHostOffline, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2106,10 +2268,11 @@ export const deleteProjectMcpGrantContract = gitspaceRpc
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, McpNotFound: rpcErrors.mcpNotFound, McpRevisionConflict: rpcErrors.mcpRevisionConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
-/** `tool`: that one tool, its schemas included, instead of every tool's name and short description. */
+/** The tools the project agent gets from the plugins on for it, asked of each now, or of the one `connectionId` names:
+ * each tool's name and short description. `tool`: that one tool instead, its schemas included. */
 export const discoverProjectMcpToolsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ projectId: wire.string, requestId: wire.string, tool: wire.optional(wire.object({ connectionId: wire.string, name: wire.string })) }))
+  .input(wire.object({ projectId: wire.string, requestId: wire.string, connectionId: wire.optional(wire.string), tool: wire.optional(wire.object({ connectionId: wire.string, name: wire.string })) }))
   .output(wire.array(DiscoveredMcpToolViewCodec))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -2139,7 +2302,8 @@ export const setRuntimeSettingContract = gitspaceRpc
 const AccountRoleCodec = wire.enum(['owner', 'admin', 'member']);
 /** The settings a tab shows; read again on each `settings` live notice. `user` is the requesting principal's own settings
  * (profile, Git author, defaults); `owner` is the profile of the account's Owner, whose principal is `accountId`, and its
- * `handle` is the account's handle. `runtime` is the account's; `git` is the team machines' SSH identity, its
+ * `handle` is the account's handle. `teamName` is the team's name, null until somebody sets it (`team.name.set`) and
+ * absent from workers before it. `runtime` is the account's; `git` is the team machines' SSH identity, its
  * `publicKey` null for a principal who doesn't manage team machines (`account.resources`). `principalId` is the
  * principal the requesting device acts as and `accountRole` its account role. `ai` is what the install's AI binding
  * offers GitSpace's Cloudflare services; it is absent while the binding has answered no listing, and every option is
@@ -2151,7 +2315,7 @@ export const settingsStateContract = gitspaceRpc
   .output(wire.object({
     user: UserSettingsViewCodec, runtime: RuntimeConfigDocumentCodec, git: wire.nullable(TeamGitIdentityViewCodec), inferenceRevision: wire.optional(wire.number),
     accountId: wire.optional(wire.string), principalId: wire.optional(wire.string), accountRole: wire.optional(AccountRoleCodec),
-    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), ai: wire.optional(AiServicesCodec),
+    owner: wire.optional(wire.object({ displayName: wire.string, handle: wire.nullable(wire.string) })), teamName: wire.optional(wire.nullable(wire.string)), ai: wire.optional(AiServicesCodec),
   }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2508,11 +2672,62 @@ export const setPersonAccountRoleContract = gitspaceRpc
   .mutation();
 /** Revokes the person's devices and passkeys and cancels their pending invitations; their row stays, so history keeps
  * their name. Removing an Owner takes a `team.person.remove` step-up naming them. Each bot they sponsor goes to the
- * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused. */
+ * Owner or Admin `handBotsTo` names for it, or is blocked (`block`, or not named): its sign-ins are kept and refused.
+ * Their automations pause, their handles, shares, plugin sign-ins and paired Chromes end, and what they leave is listed
+ * (`people.left.list`). `stopAgents` false lets the turns their agents are in finish. */
 export const removePersonContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)) }))
+  .input(wire.object({ principalId: wire.string, handBotsTo: wire.optional(wire.record(wire.string)), stopAgents: wire.optional(wire.boolean) }))
   .output(wire.object({ principalId: wire.string, revokedDevices: wire.integer({ min: 0 }), revokedPasskeys: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Everyone who left with something still to sort out or stored, the latest first, and what each left. */
+export const listLeftContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({}))
+  .output(wire.array(LeftBehindCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Leaves the workspaces someone was driving free to take: they are off the list of what the person left. */
+export const leaveLeftWorkspacesContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ principalId: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Deletes the scripts, skills and secrets of someone who left, for good: they don't come back with the person. */
+export const deleteLeftStoredContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string }))
+  .output(wire.object({ principalId: wire.string, deleted: wire.integer({ min: 0 }) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** A link that signs a person of the team who has no passkey left in on one browser, once, within a day
+ * (`SIGN_IN_LINK_TTL_MS`), so they can add a new passkey. For Owners. `invite`: a browser invitation the caller's browser
+ * signed, as for `invites.create`; it takes a `team.sign-in-link.create` step-up naming the person and its invite id. After
+ * somebody else ended their last passkey it takes another Owner or the recovery key for a while (`SignInLinkWaitCodec`).
+ * A new link ends the one before, and so does a passkey added meanwhile. Every Owner and the person get a notice when it is
+ * made and when it is used; the audit log names who made it, for the browser that joined by it too. */
+export const createSignInLinkContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, invite: wire.string }))
+  .output(wire.object({ principalId: wire.string, link: wire.string, expiresAt: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Cuts off everything named, of one person, in one step: a device they lost. Anyone cuts off their own; another person's
+ * takes Manage the team, and an Owner's an Owner. Takes a `team.device.lost` step-up naming the person and
+ * `cutOffDigest`. The browser asking is never cut off. `passkeysLeft`: how many passkeys they still have. */
+export const cutOffContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, ...CutOffFields }))
+  .output(wire.object({ principalId: wire.string, passkeysLeft: wire.integer({ min: 0 }), failed: wire.array(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Leaves a project whose only Lead left to the Owners: it is off the list of what the person left. */
+export const leaveLeftProjectContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ principalId: wire.string, projectId: wire.string }))
+  .output(wire.object({ principalId: wire.string, projectId: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
 /** A person's presence as the caller may see it (TEAMS-DESIGN question 22): online while a tab of theirs holds the
@@ -2535,21 +2750,33 @@ export const listPresenceContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 const PersonCredentialKindCodec = wire.enum(['device', 'passkey', 'mcp-client', 'plugin']);
+/** Somebody else ended a person's last passkey: until `until`, a sign-in link for them takes one of `owners`, each another
+ * Owner than `endedBy`, or the recovery key's confirmation. `owners` is empty while nobody counts as a second person: they
+ * and `endedBy` need to have had their team roles for `SIGN_IN_LINK_WAIT_MS`. `endedBy`: null when it wasn't recorded. */
+export const SignInLinkWaitCodec = wire.object({
+  until: wire.string,
+  endedBy: wire.nullable(wire.object({ principalId: wire.string, name: wire.string })),
+  owners: wire.array(wire.object({ principalId: wire.string, name: wire.string })),
+});
+export type SignInLinkWait = InputOf<typeof SignInLinkWaitCodec>;
 /** What a person has connected, each revocable from their page. `devices`: their active browsers and other device
  * grants, `lastUsed` when a tab of theirs last connected, `current` for the device asking. `mcpClients`: their MCP
  * connections (`oauth` when the client signed in through OAuth; `projectIds` its slice, null for the whole account).
- * `pluginSignIns`: their Composio plugins, and plugins holding an OAuth sign-in. */
+ * `pluginSignIns`: their Composio plugins, and plugins holding an OAuth sign-in. `signInLinkWait`: why a sign-in link for
+ * them has to wait, null when it doesn't; only when asked for. */
 export const PersonConnectionsCodec = wire.object({
   devices: wire.array(wire.object({ deviceId: wire.string, kind: wire.enum(['browser', 'client']), label: wire.string, boundAt: wire.string, lastUsed: wire.nullable(wire.string), current: wire.boolean })),
   passkeys: wire.array(wire.object({ credentialId: wire.string, label: wire.string, createdAt: wire.string, lastUsedAt: wire.nullable(wire.string) })),
   mcpClients: wire.array(wire.object({ connectionId: wire.string, label: wire.string, capabilities: wire.array(wire.string), projectIds: wire.nullable(wire.array(wire.string)), createdAt: wire.string, expiresAt: wire.nullable(wire.string), oauth: wire.boolean })),
   pluginSignIns: wire.array(wire.object({ connectionId: wire.string, label: wire.string, via: wire.enum(['composio', 'oauth']), status: wire.string })),
+  signInLinkWait: wire.optional(wire.nullable(SignInLinkWaitCodec)),
 });
 export type PersonConnections = InputOf<typeof PersonConnectionsCodec>;
-/** Anyone reads their own; another person's takes Manage the team. */
+/** Anyone reads their own; another person's takes Manage the team. `signInLink` asks for `signInLinkWait` too, which pages
+ * and clients of the releases before it don't know. */
 export const getPersonConnectionsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ principalId: wire.string }))
+  .input(wire.object({ principalId: wire.string, signInLink: wire.optional(wire.boolean) }))
   .output(PersonConnectionsCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2593,11 +2820,17 @@ export const PrincipalNoticeCodec = wire.union([
   wire.object({ ...noticeBase, kind: wire.literal('chromes.unpaired'), count: wire.integer({ min: 1 }) }),
   /** The actor, an Owner or Admin, unpaired the reader's own Chrome `name`. */
   wire.object({ ...noticeBase, kind: wire.literal('chrome.unpaired'), name: wire.string }),
+  /** To each Owner and to `person` themself (`yours`): the actor made a sign-in link for them, or `browser` signed in as
+   * them with it. */
+  wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.made'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean }),
+  wire.object({ ...noticeBase, kind: wire.literal('sign-in-link.used'), person: wire.object({ principalId: wire.string, name: wire.string }), yours: wire.boolean, browser: wire.string }),
 ]);
 export type PrincipalNotice = InputOf<typeof PrincipalNoticeCodec>;
+/** `signInLinks` asks for the `sign-in-link.*` notices too: pages and clients of the releases before them can't read a
+ * list that holds one, and get the others. */
 export const listPrincipalNoticesContract = gitspaceRpc
   .procedure()
-  .input(wire.object({}))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
   .output(wire.array(PrincipalNoticeCodec))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -2701,11 +2934,13 @@ export const NeedsYouItemCodec = wire.union([
 ]);
 export type NeedsYouItem = InputOf<typeof NeedsYouItemCodec>;
 /** The caller's Needs-you rows, oldest first, and their notices not yet cleared, newest first. Who a row is for is
- * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops. */
+ * read against the account's roles and the project's Leads now, so a new Lead sees open rows and a demoted Admin stops.
+ * `settings`: what waits for them in Settings (`SettingsNeedCodec`), rows of `items` that are fixed there included.
+ * `unread`: the parts of `settings` that could not be read just now. `signInLinks` as for `people.notices`. */
 export const listNeedsYouContract = gitspaceRpc
   .procedure()
-  .input(wire.object({}))
-  .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec) }))
+  .input(wire.object({ signInLinks: wire.optional(wire.boolean) }))
+  .output(wire.object({ items: wire.array(NeedsYouItemCodec), notices: wire.array(PrincipalNoticeCodec), settings: wire.array(SettingsNeedCodec), unread: wire.array(wire.enum(NEED_PARTS)) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** Clears the caller's own notices ("Got it"): they leave the Inbox and stay on the People page. Returns how many were
@@ -2905,6 +3140,14 @@ export const deleteProjectRoleContract = gitspaceRpc
   .output(wire.object({ roleId: wire.string }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Names the team, or with null takes its name away: GitSpace then calls it by its Owner's name (`settings.state`). It
+ * changes no address and no handle. */
+export const setTeamNameContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ name: wire.nullable(wire.string) }))
+  .output(wire.object({ name: wire.nullable(wire.string) }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 /** An email domain invitations may go to. */
 export const AllowedDomainCodec = wire.object({ domain: wire.string, addedBy: wire.string, addedAt: wire.string });
 export type AllowedDomain = InputOf<typeof AllowedDomainCodec>;
@@ -3067,10 +3310,12 @@ export const exportAuditContract = gitspaceRpc
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** `models`: the profile's chat models; `imageModels`: its image models and `decisionModels` its classifier models
- * (both `contextWindow` null; `images`: takes input images). */
+ * (both `contextWindow` null; `images`: takes input images). `byConnection` names a model's provider as profiles do, a
+ * company's subscription apart from its API; without it both are the company's, one row a model, as pages and clients
+ * of the releases before that read them. */
 export const listAvailableModelsContract = gitspaceRpc
   .procedure()
-  .input(wire.object({ profileId: wire.string }))
+  .input(wire.object({ profileId: wire.string, byConnection: wire.optional(wire.boolean) }))
   .output(wire.object({ models: wire.array(AvailableModelCodec), imageModels: wire.array(AvailableModelCodec), decisionModels: wire.array(AvailableModelCodec) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
@@ -3469,6 +3714,14 @@ export const approveAutomationContract = gitspaceRpc
   .output(AutomationViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+/** Decides an automation paused when the person who turned it on left (`AutomationView.pausedFor`), at the revision the
+ * caller read: `keep` runs it again in the caller's name; otherwise it is off. */
+export const settlePausedAutomationContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ ...automationTarget, revision: wire.integer({ min: 1 }), keep: wire.boolean }))
+  .output(AutomationViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, AutomationNotFound: automationErrors.automationNotFound, AutomationInvalid: automationErrors.automationInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
 
 export const runAutomationNowContract = gitspaceRpc
   .procedure()
@@ -3813,8 +4066,8 @@ const inspectorMutationErrors = {
   InspectorConflict: rpcErrors.inspectorConflict,
 };
 
-/** The team's skill list or the caller's own (`scope`). Anyone reads the team's and Owners and Admins change it; a
- * person's own is theirs alone (`procedurePolicyFor`). */
+/** The built-in skills of the team's list or the caller's own (`scope`), and a change of one, as tabs opened before
+ * `skills.library` read them. A skill whose standard is off reads as not enabled, and written ones are left out. */
 export const listSkillsContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: SkillListScopeCodec }))
@@ -3826,6 +4079,63 @@ export const updateSkillContract = gitspaceRpc
   .procedure()
   .input(wire.object({ scope: SkillListScopeCodec, update: SkillUpdateCodec }))
   .output(SkillViewCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** The team's skill list or the caller's own (`scope`), built-in and written. Anyone reads the team's and Owners and
+ * Admins change it; a person's own is theirs alone (`procedurePolicyFor`). */
+export const skillLibraryContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec }))
+  .output(wire.array(LibrarySkillCodec))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** A skill's instructions, in Markdown. */
+export const readSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string }))
+  .output(wire.object({ id: wire.string, text: wire.string }))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+
+/** A new skill (`newSkillSchema`), and where it is on. */
+export const createSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, description: wire.string, text: wire.string, standard: SkillSwitchesCodec, assignments: wire.array(SkillPlaceCodec) }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillInvalid: rpcErrors.skillInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** A written skill's description and instructions (`skillTextSchema`). */
+export const editSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number, description: wire.string, text: wire.string }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, SkillInvalid: rpcErrors.skillInvalid, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Where a skill is on, and whether MCP clients are offered it. `assignments` replaces every project's setting. */
+export const configureSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number, enabled: wire.boolean, standard: SkillSwitchesCodec, assignments: wire.array(SkillPlaceCodec), offered: wire.boolean }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Where a team skill is on in one project; `place` null: as its standard says. */
+export const assignSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, id: wire.string, expectedRevision: wire.number, place: wire.nullable(SkillSwitchesCodec) }))
+  .output(LibrarySkillCodec)
+  .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+
+/** Deletes a written skill. */
+export const deleteSkillContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ scope: SkillListScopeCodec, id: wire.string, expectedRevision: wire.number }))
+  .output(wire.object({ id: wire.string }))
   .errors({ SkillConflict: rpcErrors.skillConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -4371,6 +4681,8 @@ export const ReleaseRecordWireCodec = wire.object({
   /** Worker startup Cloudflare measured at the release's last upload; `startupWarning` is set from 700 ms. */
   startupTimeMs: wire.optional(wire.nullable(wire.number)),
   startupWarning: wire.optional(wire.nullable(wire.string)),
+  /** Why the release can't be launched any more, in words: the team's storage has moved past it. Null when it can. */
+  refusal: wire.optional(wire.nullable(wire.string)),
 });
 /** The account's latest launch, as the building machine (or, for a release it holds, the account) reported it; phases
  * also arrive as `deployment` fact events. */
@@ -4399,13 +4711,14 @@ export const DeploymentStatusWireCodec = wire.object({
   releases: wire.array(ReleaseRecordWireCodec),
   /** Each machine's admission to agent execution: `admission` `ready` means it speaks the execution protocol, not that
    * it runs `targetSha`, the release it is asked to follow. `runningSha` is the release it runs; `update` is its move to
-   * `targetSha` when it runs another (`failed` with the machine's reason). */
+   * `targetSha` when it runs another (`failed` with the machine's reason; `waitingSince` while it waits for work on the
+   * machine to end before it starts). */
   machineExecution: wire.optional(wire.record(wire.object({
     version: wire.nullable(wire.number), required: wire.literal(1),
     admission: wire.enum(['ready', 'updating', 'blocked']),
     targetSha: wire.nullable(wire.string), error: wire.nullable(wire.string),
     runningSha: wire.nullable(wire.string),
-    update: wire.nullable(wire.object({ sha: wire.string, state: wire.enum(['updating', 'failed']), error: wire.nullable(wire.string) })),
+    update: wire.nullable(wire.object({ sha: wire.string, state: wire.enum(['updating', 'failed']), error: wire.nullable(wire.string), waitingSince: wire.optional(wire.string) })),
   }))),
   machineFeatures: wire.optional(wire.record(wire.array(wire.string))),
   launch: wire.nullable(LaunchProgressWireCodec),
@@ -4457,6 +4770,17 @@ export const deploymentBackToDefaultContract = gitspaceRpc
 export const deploymentLaunchPublishedContract = gitspaceRpc
   .procedure()
   .input(wire.object({ tag: wire.string }))
+  .output(DeploymentStatusWireCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Launch a release the account holds (`deployment.status.releases`) to `targets`, applied by the account with no
+ * machine: nothing is built. One whose record carries a `refusal` is refused before anything changes. A commit of the
+ * GitSpace project's branch or a published release launched to every target becomes the default once its Worker runs;
+ * anything less is a trial. Returns at once; the outcome is `deployment.status.launch`. A direct install refuses Worker
+ * and frontend targets with `RELEASES_INSTALL_MANAGED`. */
+export const deploymentLaunchReleaseContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ sha: wire.string, targets: wire.array(ReleaseTargetWireCodec) }))
   .output(DeploymentStatusWireCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -4563,6 +4887,11 @@ export const gitspaceContract = gitspaceRpc.contract({
     forward: forwardScriptContract,
     revoke: revokeScriptContract,
     edit: editScriptContract,
+    standing: scriptStandingContract,
+    openFile: openScriptFileContract,
+    asks: scriptAsksContract,
+    ask: askAboutScriptContract,
+    answer: answerScriptAskContract,
   },
   settings: {
     get: getUserSettingsContract,
@@ -4572,8 +4901,14 @@ export const gitspaceContract = gitspaceRpc.contract({
     runtime: { get: getRuntimeSettingsContract, set: setRuntimeSettingContract },
     state: settingsStateContract,
     agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
+    steps: { get: getFirstStepsContract, set: setFirstStepsContract },
   },
-  inference: { list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract },
+  inference: {
+    list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,
+    team: teamInferenceContract, models: modelProvidersContract,
+    profile: { create: profileCreateContract, save: profileSaveContract, default: profileDefaultContract, project: profileProjectContract },
+    role: { change: roleChangeContract }, assistant: { set: assistantInferenceContract },
+  },
   speech: { clip: speechClipContract },
   providers: {
     list: listProvidersContract,
@@ -4602,28 +4937,34 @@ export const gitspaceContract = gitspaceRpc.contract({
       apiKey: { set: setPersonalProviderApiKeyContract },
       usage: personalProviderUsageContract,
     },
+    models: { list: listPersonModelsContract, set: setPersonModelContract },
   },
   devices: { list: listDevicesContract, revoke: revokeDeviceContract },
-  people: { list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract },
+  people: {
+    list: listPeopleContract, get: getPersonContract, setAccountRole: setPersonAccountRoleContract, remove: removePersonContract, presence: listPresenceContract, connections: getPersonConnectionsContract, revoke: revokePersonCredentialContract, notices: listPrincipalNoticesContract, stars: listPersonalStarsContract, setStar: setPersonalStarContract,
+    left: { list: listLeftContract, leaveWorkspaces: leaveLeftWorkspacesContract, leaveProject: leaveLeftProjectContract, deleteStored: deleteLeftStoredContract },
+    signInLink: createSignInLinkContract, cutOff: cutOffContract,
+  },
   bots: { create: createBotContract, update: updateBotContract, reassign: reassignBotContract, secretRequests: { list: listSponsorRequestsContract, decide: decideSponsorRequestContract } },
   board: boardContract,
   waitFor: waitForContract,
   needsYou: { list: listNeedsYouContract, clear: clearNeedsYouNoticesContract },
   projects: { members: { list: listProjectMembersContract, add: addProjectMemberContract, setRole: setProjectMemberRoleContract, remove: removeProjectMemberContract, join: joinProjectContract } },
   projectRoles: { list: listProjectRolesContract, create: createProjectRoleContract, update: updateProjectRoleContract, delete: deleteProjectRoleContract },
-  team: { domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
+  team: { name: { set: setTeamNameContract }, domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract } },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },
-  deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract },
+  deployment: { status: deploymentStatusContract, launch: deploymentLaunchContract, checkCanonical: deploymentCheckCanonicalContract, discardLaunch: deploymentDiscardLaunchContract, backToDefault: deploymentBackToDefaultContract, launchPublished: deploymentLaunchPublishedContract, launchRelease: deploymentLaunchReleaseContract },
   secrets: {
     list: listProjectSecretsContract,
     put: putProjectSecretContract,
     delete: deleteProjectSecretContract,
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
     rule: { get: getSecretRuleContract, set: setSecretRuleContract },
-    personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract } },
+    personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract }, asked: askedPersonalSecretsContract, decline: declinePersonalSecretContract },
     bot: { list: listBotSecretsContract, set: setBotSecretContract, delete: deleteBotSecretContract, rule: { set: setBotSecretRuleContract } },
-    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract } },
+    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract }, people: secretAskPeopleContract, waiting: secretAsksWaitingContract, answer: answerSecretAskContract },
+    uses: secretUsesContract,
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },
   environment: {
@@ -4661,7 +5002,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     installation: { confirm: githubInstallationConfirmContract, uninstall: githubInstallationUninstallContract },
     uninstalled: { dismiss: githubUninstalledDismissContract },
     removed: { clear: githubRemovedClearContract },
-    person: { get: githubPersonGetContract, set: githubPersonSetContract, signIn: githubPersonSignInContract, connect: githubPersonConnectContract, token: { set: githubPersonTokenSetContract }, disconnect: githubPersonDisconnectContract },
+    person: { get: githubPersonGetContract, email: githubPersonEmailContract, set: githubPersonSetContract, signIn: githubPersonSignInContract, connect: githubPersonConnectContract, token: { set: githubPersonTokenSetContract }, disconnect: githubPersonDisconnectContract },
     projectAccess: githubProjectAccessContract,
     repositoryAccess: githubRepositoryAccessContract,
     remoteAccess: githubRemoteAccessContract,
@@ -4684,6 +5025,7 @@ export const gitspaceContract = gitspaceRpc.contract({
       list: listMcpConnectionsContract,
       create: createMcpConnectionContract,
       update: updateMcpConnectionContract,
+      setEnabled: setMcpConnectionEnabledContract,
       delete: deleteMcpConnectionContract,
       status: getMcpConnectionStatusContract,
       signIn: signInMcpConnectionContract,
@@ -4705,6 +5047,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     },
     grants: {
       list: listProjectMcpGrantsContract,
+      own: listOwnMcpGrantsContract,
       put: putProjectMcpGrantContract,
       delete: deleteProjectMcpGrantContract,
     },
@@ -4716,6 +5059,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     update: updateAutomationContract,
     delete: deleteAutomationContract,
     approve: approveAutomationContract,
+    settlePaused: settlePausedAutomationContract,
     runNow: runAutomationNowContract,
     cancelRun: cancelAutomationRunContract,
     retryRun: retryAutomationRunContract,
@@ -4749,7 +5093,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     watch: chatterWatchContract, post: chatterPostContract, topics: chatterTopicsContract, topicAct: chatterTopicActContract, issues: chatterIssuesContract, fileIssue: chatterFileIssueContract,
     volumes: chatterVolumesContract, setVolume: chatterSetVolumeContract, setProjectMute: chatterSetProjectMuteContract, hearings: chatterHearingsContract, digestPreview: chatterDigestPreviewContract,
   },
-  skills: { list: listSkillsContract, update: updateSkillContract },
+  skills: {
+    list: listSkillsContract, update: updateSkillContract, library: skillLibraryContract, read: readSkillContract, create: createSkillContract, edit: editSkillContract,
+    configure: configureSkillContract, assign: assignSkillContract, delete: deleteSkillContract,
+  },
   inspector: {
     view: inspectorViewContract,
     transcript: inspectorTranscriptContract,

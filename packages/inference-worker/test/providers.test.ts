@@ -2,7 +2,7 @@
 // checked byte for byte where it leaves the worker. A fake reader serves the workspace's images; each provider's
 // upstream is Miniflare's outbound handler, which records the request and refuses it.
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { Miniflare } from 'miniflare';
+import { Miniflare, type Request } from 'miniflare';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import { profileProviders, XxHash64, type AttemptEvent, type InferenceAttempt } from '@gitspace/runtime-core/inference';
 import { imageReference } from '@gitspace/protocol-runtime/image-reference';
@@ -33,7 +33,7 @@ beforeAll(async () => {
         name: 'inference', modules: [{ type: 'ESModule', path: 'inference.js', contents: source }, { type: 'CompiledWasm', path: 'xxhash.wasm', contents: wasm }],
         compatibilityDate: '2026-02-01', compatibilityFlags: ['nodejs_compat'],
         serviceBindings: { READER: { name: 'reader', entrypoint: 'Reader' }, GATEWAY: { name: 'gateway', entrypoint: 'Gateway' } },
-        outboundService: async request => {
+        outboundService: async (request: Request) => {
           sent.push({ url: request.url, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'test upstream' }, message: 'test upstream' }), { status: 400, headers: { 'content-type': 'application/json', 'x-amzn-errortype': 'ValidationException' } });
         },
@@ -102,7 +102,7 @@ const key = (value: string) => ({ type: 'api_key' as const, key: value });
 it('sends a GitSpace request with images to the GATEWAY binding, the images written in, tagged and keyless; nothing to the network', async () => {
   const received = await events(model('gitspace', 'claude-haiku-5-5'), key(JSON.stringify({ gateway: 'test-gateway' })), undefined, { reservation: 'gitspace:ws-test:hold' });
   expect(sent).toEqual([]);
-  const handed: Array<{ url: string; headers: Record<string, string>; body: string }> = await (await (await mf.getWorker('gateway')).fetch('http://gateway/')).json();
+  const handed: Array<{ url: string; headers: Record<string, string>; body: string }> = JSON.parse(await (await (await mf.getWorker('gateway')).fetch('http://gateway/')).text());
   expect(handed.map(request => request.url)).toEqual(['https://workers-binding.ai/ai-gateway/gateways/test-gateway/anthropic/v1/messages?beta=true']);
   const [request] = handed;
   for (const image of images) expect(request!.body).toContain(`"data":"${base64(image.size)}"`);
@@ -149,7 +149,7 @@ it('sends a Bedrock request through the AWS SDK with the images written in and b
 
 /** How often the reader was asked for each reference. */
 async function reads(): Promise<Record<string, number>> {
-  return (await (await mf.getWorker('reader')).fetch('http://reader/')).json();
+  return JSON.parse(await (await (await mf.getWorker('reader')).fetch('http://reader/')).text());
 }
 
 it('refuses a request naming another workspace\'s image at once with the provider\'s 400, without retrying the read', async () => {

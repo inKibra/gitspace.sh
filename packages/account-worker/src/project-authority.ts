@@ -16,6 +16,7 @@ import type {
   CloudProjectSummary,
   CloudWorkspaceDefinition,
   HostedServiceRoute,
+  McpConnection,
   ProjectEvent,
   ProjectMcpGrant,
   ProjectLifecycle,
@@ -132,6 +133,11 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
  * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
  * name, is told they are not in it. */
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
+/** An automation that waits for a decision since `by`, who turned it on, left (`principalId`). */
+const PausedForLeaverSchema = z.object({ automationId: z.string(), name: z.string(), principalId: z.string(), by: z.string() });
+export type PausedForLeaver = z.infer<typeof PausedForLeaverSchema>;
+/** A project someone is in, with their role there and what it allows. */
+export interface ViewerProject { id: string; name: string; roleId: string; allowed: ProjectAction[] }
 /** One membership row of a project, with its role's name. */
 export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string }
 const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this team';
@@ -333,6 +339,24 @@ interface ProjectMcpGrantRow extends Record<string, SqlStorageValue> {
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+/** A person's own connection, turned on or off here by them (`own_mcp_grants`). */
+interface OwnMcpGrantRow extends Record<string, SqlStorageValue> {
+  principal_id: string;
+  connection_id: string;
+  project_space_enabled: number;
+  workspaces_enabled: number;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+/** What turns connections on in a project: its own grants, and what people set for their own connections (`createdBy`). */
+export interface ConnectionGrants { readonly project: readonly ProjectMcpGrant[]; readonly own: readonly ProjectMcpGrant[] }
+/** The grant that decides for `connection`. A person's own follows what they set for it here; one they never set, the
+ * project's grant of the same id, as every own connection did before people could set theirs. */
+export function connectionGrant({ project, own }: ConnectionGrants, connection: Pick<McpConnection, 'id' | 'principalId' | 'scope'>): ProjectMcpGrant | undefined {
+  const set = connection.scope === 'personal' ? own.find((grant) => grant.connectionId === connection.id && grant.createdBy === connection.principalId) : undefined;
+  return set ?? project.find((grant) => grant.connectionId === connection.id);
 }
 
 export class ProjectMcpGrantNotFoundError extends Error {
@@ -606,6 +630,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
       // Who shares which service URL (`service-shares.ts`); `ending`: they left, and their shares there are still to end.
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS service_sharers(hostname TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,ending INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hostname,workspace_id,principal_id))');
+      // What people who left were driving (`leaveHandles`), of the team (`scope` '') or of one project; `settled`: someone
+      // drives it since, or it was left free for anyone. `left_projects`: projects whose only Lead they were.
+      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS left_handles(principal_id TEXT NOT NULL,scope TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,settled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,scope,workspace_id))");
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS left_projects(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,PRIMARY KEY(principal_id,project_id))');
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(automation_summaries)').toArray().some((column) => column.name === 'paused_json')) this.ctx.storage.sql.exec("ALTER TABLE automation_summaries ADD COLUMN paused_json TEXT NOT NULL DEFAULT '[]'");
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
         const legacy = LegacyWaitingOnSchema.safeParse(JSON.parse(row.waiting_json));
@@ -659,6 +688,16 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (roleId === undefined) return { status: 'refused', reason: (viewer.accountRole === 'admin' ? whyMembers({ accountRole: 'admin', projectRole: null }, project.name) : null) ?? PROJECT_NOT_IN_ACCOUNT };
     const { allowed, ...role } = this.projectRole(roleId);
     return { status: 'member', project: project.name, role: { ...role, allowed: [...allowed] } };
+  }
+
+  /** The projects `viewer` is in, by name, with what their role in each allows: an Owner leads them all. It reads no
+   * workspace. */
+  viewerProjects(viewer: ProjectViewer): ViewerProject[] {
+    const roles = viewer.accountRole === 'owner' ? null : this.memberships(viewer.principalId);
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string }>("SELECT project_id,name FROM user_projects WHERE lifecycle='active' AND archived_at IS NULL ORDER BY name").toArray().flatMap((row) => {
+      const roleId = roles === null ? DEFAULT_PROJECT_ROLES.lead.id : roles.get(row.project_id);
+      return roleId === undefined ? [] : [{ id: row.project_id, name: row.name, roleId, allowed: [...this.projectRole(roleId).allowed] }];
+    });
   }
 
   /** Why `viewer` may not reach `projectId` for a call whose policy's `team` action (`ProcedurePolicy.team`) is
@@ -765,13 +804,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** Takes a principal out of a project; their open tabs drop it, they let go of every handle there (a workspace no one
    * else holds is free, its requests cancelled) and their open requests there are cancelled (Q-H8), in one step; then
-   * their cleared shells there close. Answers the workspaces they let go of; null when they were not in it. */
+   * their cleared shells there close. Answers the workspaces they let go of; null when they were not in it. For a worker
+   * on the release before `leaveHandles`, which also records what is left to end. */
   async removeProjectMember(projectId: string, principalId: string): Promise<{ workspaceId: string; projectId: string }[] | null> {
     const before = new Set(this.memberships(principalId).keys());
-    const released = this.ctx.storage.transactionSync(() => {
-      const gone = this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
-      return gone ? this.dropHandles(principalId, projectId) : null;
-    });
+    const released = this.ctx.storage.transactionSync(() => this.takeOut(projectId, principalId) ? this.dropHandles(principalId, projectId) : null);
     if (released === null) return null;
     for (const handle of released) this.sendHolders(handle.workspaceId);
     this.resendMemberships(principalId, before);
@@ -779,6 +816,105 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
     await this.endLeftShares();
     return released;
+  }
+
+  /** In the caller's transaction: a principal's membership row goes; false when they were not in the project. */
+  private takeOut(projectId: string, principalId: string): boolean {
+    return this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
+  }
+
+  /** Somebody leaves the team (`projectId` null), or one project, which takes them out of it: they let go of every handle
+   * there and their open requests are cancelled, in one step with a record of what they were driving and, leaving the
+   * team, of the projects whose only Lead they were among `people`, the active people and bots left. Answers the
+   * workspaces they were driving. `leftAt` names this leaving: calling it again for the same one answers the same. */
+  async leaveHandles(input: { principalId: string; projectId: string | null; leftAt: number; people: readonly string[] }): Promise<{ workspaceId: string; projectId: string }[]> {
+    const { sql } = this.ctx.storage;
+    const { principalId, projectId, leftAt } = input, scope = projectId ?? '';
+    const before = new Set(this.memberships(principalId).keys());
+    this.ctx.storage.transactionSync(() => {
+      sql.exec('DELETE FROM left_handles WHERE principal_id=? AND scope=? AND left_at<>?', principalId, scope, leftAt);
+      if (projectId === null) {
+        sql.exec('DELETE FROM left_projects WHERE principal_id=? AND left_at<>?', principalId, leftAt);
+        for (const led of this.withoutLead(sql.exec<{ project_id: string }>('SELECT project_id FROM project_members WHERE principal_id=? AND role_id=?', principalId, DEFAULT_PROJECT_ROLES.lead.id).toArray().map((row) => row.project_id), input.people)) {
+          sql.exec('INSERT OR IGNORE INTO left_projects(principal_id,project_id,left_at) VALUES(?,?,?)', principalId, led, leftAt);
+        }
+      }
+      if (projectId !== null) this.takeOut(projectId, principalId);
+      for (const handle of this.dropHandles(principalId, projectId)) {
+        sql.exec('INSERT INTO left_handles(principal_id,scope,workspace_id,project_id,left_at,settled) VALUES(?,?,?,?,?,0) ON CONFLICT(principal_id,scope,workspace_id) DO UPDATE SET project_id=excluded.project_id,left_at=excluded.left_at,settled=0',
+          principalId, scope, handle.workspaceId, handle.projectId, leftAt);
+      }
+    });
+    const workspaces = this.leftHandles(principalId, projectId);
+    for (const handle of workspaces) this.sendHolders(handle.workspaceId);
+    if (projectId !== null) {
+      this.resendMemberships(principalId, before);
+      this.broadcastDirectory();
+    }
+    await closeShellsOnLetGo(this.env, projectId === null ? [{ principalId, workspaceId: null }] : workspaces.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
+    return workspaces;
+  }
+
+  /** What somebody was driving when they left the team (`projectId` null) or a project. */
+  private leftHandles(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
+    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM left_handles WHERE principal_id=? AND scope=? ORDER BY workspace_id', principalId, projectId ?? '').toArray()
+      .map((row) => ({ workspaceId: row.workspace_id, projectId: row.project_id }));
+  }
+
+  /** Those of `leftHandles` nobody drives now: their agents stop. */
+  leftUndriven(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
+    return this.leftHandles(principalId, projectId).filter((handle) => this.handleHolders(handle.workspaceId).length === 0);
+  }
+
+  /** Somebody's leaving a project is done with: nothing lists what they were driving there. */
+  forgetLeftProjectHandles(principalId: string, projectId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE principal_id=? AND scope=?', principalId, projectId);
+  }
+
+  /** Of `projectIds`, those where none of `people` is a Lead. */
+  private withoutLead(projectIds: readonly string[], people: readonly string[]): string[] {
+    const active = new Set(people);
+    return projectIds.filter((projectId) => !this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM project_members WHERE project_id=? AND role_id=?', projectId, DEFAULT_PROJECT_ROLES.lead.id).toArray()
+      .some((row) => active.has(row.principal_id)));
+  }
+
+  /** What somebody who left the team left here: the open workspaces they were driving that nobody drove since, and the
+   * projects whose only Lead they were that have none among `people` still. A project's base workspace has its name. */
+  async leftBehind(principalId: string, people: readonly string[]): Promise<{ workspaces: { projectId: string; project: string; workspaceId: string; name: string }[]; withoutLead: { projectId: string; project: string }[] }> {
+    const { sql } = this.ctx.storage;
+    const held = sql.exec<{ workspace_id: string; project_id: string; name: string }>(`SELECT l.workspace_id,l.project_id,p.name FROM left_handles l JOIN workspace_projects w ON w.workspace_id=l.workspace_id JOIN user_projects p ON p.project_id=l.project_id
+      WHERE l.principal_id=? AND l.scope='' AND l.settled=0 ORDER BY p.name,l.workspace_id`, principalId).toArray();
+    const open = new Map(held.length === 0 ? [] : (await this.directorySnapshot()).workspaces.map((workspace) => [workspace.id, workspace]));
+    const led = sql.exec<{ project_id: string; name: string }>('SELECT l.project_id,p.name FROM left_projects l JOIN user_projects p ON p.project_id=l.project_id WHERE l.principal_id=? ORDER BY p.name', principalId).toArray();
+    const leaderless = new Set(this.withoutLead(led.map((row) => row.project_id), people));
+    return {
+      workspaces: held.flatMap((row) => {
+        const workspace = open.get(row.workspace_id);
+        if (workspace !== undefined && workspace.lifecycle !== 'active') return [];
+        return [{ projectId: row.project_id, project: row.name, workspaceId: row.workspace_id, name: workspace?.name ?? (row.workspace_id === row.project_id ? row.name : row.workspace_id) }];
+      }),
+      withoutLead: led.filter((row) => leaderless.has(row.project_id)).map((row) => ({ projectId: row.project_id, project: row.name })),
+    };
+  }
+
+  /** The workspaces somebody who left was driving in `projectIds` (null: everywhere) stay free for anyone to take: they
+   * are off the list of what the person left. */
+  leaveLeftWorkspaces(principalId: string, projectIds: readonly string[] | null): void {
+    this.ctx.storage.sql.exec("UPDATE left_handles SET settled=1 WHERE principal_id=? AND scope='' AND (? IS NULL OR project_id IN (SELECT value FROM json_each(?)))", principalId, projectIds === null ? null : 1, JSON.stringify(projectIds ?? []));
+  }
+
+  /** A project whose only Lead left is the Owners' to run: it is off the list of what the person left. */
+  leaveLeftProject(principalId: string, projectId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE principal_id=? AND project_id=?', principalId, projectId);
+  }
+
+  /** Ends every service link somebody who left the team (`projectId` null) or a project made there. Answers the service
+   * URLs whose links ended, and how many could not be reached; calling it again tries those. */
+  async endLeaverShares(principalId: string, projectId: string | null): Promise<{ ended: { hostname: string; projectId: string }[]; failed: number }> {
+    const { sql } = this.ctx.storage;
+    const rows = sql.exec<{ hostname: string; workspace_id: string; project_id: string }>('UPDATE service_sharers SET ending=1 WHERE principal_id=? AND (? IS NULL OR project_id=?) RETURNING hostname,workspace_id,project_id', principalId, projectId, projectId).toArray();
+    const ended = await Promise.all(rows.map(async (row) => await this.endShare(row.hostname, row.workspace_id, principalId) ? { hostname: row.hostname, projectId: row.project_id } : null));
+    return { ended: ended.filter((share) => share !== null), failed: ended.filter((share) => share === null).length };
   }
 
   /** People removed from the account let go of every handle they hold, their open requests are cancelled, and their
@@ -834,12 +970,19 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** Ends the shares of people who left their project or the team. One that fails is tried again as `endLostShares` says. */
   private async endLeftShares(): Promise<void> {
     const rows = this.ctx.storage.sql.exec<{ hostname: string; workspace_id: string; principal_id: string }>('SELECT hostname,workspace_id,principal_id FROM service_sharers WHERE ending=1').toArray();
-    await Promise.all(rows.map(async ({ hostname, workspace_id: workspaceId, principal_id: principalId }) => {
-      try {
-        await acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
-        this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=1', hostname, workspaceId, principalId);
-      } catch (error) { console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) })); }
-    }));
+    await Promise.all(rows.map((row) => this.endShare(row.hostname, row.workspace_id, row.principal_id)));
+  }
+
+  /** Ends what a person who left shares of one service URL; false, logged, when it could not be reached. */
+  private async endShare(hostname: string, workspaceId: string, principalId: string): Promise<boolean> {
+    try {
+      await acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
+      this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=1', hostname, workspaceId, principalId);
+      return true;
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      return false;
+    }
   }
 
   /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere), and the
@@ -866,6 +1009,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       principalId: row.principal_id, roleId: row.role_id, role: this.projectRole(row.role_id).name,
       joinedVia: row.joined_via === 'join' ? 'join' : 'direct', addedBy: row.added_by, addedAt: row.added_at,
     }));
+  }
+
+  /** Who has a role in each of `projectIds`, in one read. */
+  rolesInProjects(projectIds: readonly string[]): { projectId: string; principalId: string; roleId: string }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; principal_id: string; role_id: string }>('SELECT project_id,principal_id,role_id FROM project_members WHERE project_id IN (SELECT value FROM json_each(?))', JSON.stringify(projectIds)).toArray()
+      .map((row) => ({ projectId: row.project_id, principalId: row.principal_id, roleId: row.role_id }));
   }
 
   /** The projects a principal has a row in, by name, with their role in each. */
@@ -956,6 +1105,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         JSON.stringify({ type: 'statuses', rows: this.visibleStatusRows(view) }),
       ]));
     }
+    // What needs somebody follows their roles, for them and for whoever stands in for them.
+    this.liveNotices([{ ...accountLiveKey('needs-you'), version: Date.now() }]);
   }
 
   /** A socket given its whole directory starts its group's record of slices sent, when the group has none: the next
@@ -1004,8 +1155,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   }
 
   /** A workspace's holders changed: its status row goes to the tabs (`sendStatus`), and a `settings` notice naming it to
-   * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). */
+   * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). One
+   * that somebody drives is no longer what someone who left was driving. */
   private sendHolders(workspaceId: string): void {
+    this.ctx.storage.sql.exec('UPDATE left_handles SET settled=1 WHERE workspace_id=? AND settled=0 AND EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=left_handles.workspace_id)', workspaceId);
     this.sendStatus(workspaceId);
     this.watches.changed();
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
@@ -1272,15 +1425,19 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return shown === null ? rows : rows.filter((row) => shown.has(row.projectId));
   }
 
-  /** A project's automation counts and newest runs, pushed by its automations object on every change; `day` is the UTC
-   * day `failedToday` counts. */
-  setAutomationSummary(input: { summary: AutomationProjectSummary; day: number; runs: AutomationRunRecord[] }): void {
+  /** A project's automation counts, newest runs and what is paused for somebody who left, pushed by its automations
+   * object on every change; `day` is the UTC day `failedToday` counts. */
+  setAutomationSummary(input: { summary: AutomationProjectSummary; day: number; runs: AutomationRunRecord[]; paused: PausedForLeaver[] }): void {
     const { summary, day } = input;
-    if (!this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', summary.projectId).toArray().length) return;
+    const { sql } = this.ctx.storage;
+    if (!sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', summary.projectId).toArray().length) return;
     const runs = JSON.stringify(z.array(AutomationRunRecordSchema).parse(input.runs));
-    this.ctx.storage.sql.exec(`INSERT INTO automation_summaries(project_id,total,on_count,proposed,working,queued,failed_today,failed_day,runs_json) VALUES(?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(project_id) DO UPDATE SET total=excluded.total,on_count=excluded.on_count,proposed=excluded.proposed,working=excluded.working,queued=excluded.queued,failed_today=excluded.failed_today,failed_day=excluded.failed_day,runs_json=excluded.runs_json`,
-    summary.projectId, summary.total, summary.on, summary.proposed, summary.working, summary.queued, summary.failedToday, day, runs);
+    const before = sql.exec<{ paused_json: string }>('SELECT paused_json FROM automation_summaries WHERE project_id=?', summary.projectId).toArray()[0]?.paused_json ?? '[]';
+    const paused = JSON.stringify(z.array(PausedForLeaverSchema).parse(input.paused));
+    sql.exec(`INSERT INTO automation_summaries(project_id,total,on_count,proposed,working,queued,failed_today,failed_day,runs_json,paused_json) VALUES(?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(project_id) DO UPDATE SET total=excluded.total,on_count=excluded.on_count,proposed=excluded.proposed,working=excluded.working,queued=excluded.queued,failed_today=excluded.failed_today,failed_day=excluded.failed_day,runs_json=excluded.runs_json,paused_json=excluded.paused_json`,
+    summary.projectId, summary.total, summary.on, summary.proposed, summary.working, summary.queued, summary.failedToday, day, runs, paused);
+    if (paused !== before) this.liveNotices([{ ...accountLiveKey('needs-you'), version: Date.now() }]);
   }
 
   /** The automation counts of every project `viewer` sees, and the newest runs across them, from the pushed rows alone:
@@ -1294,6 +1451,13 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       projects: rows.map(row => ({ projectId: row.project_id, total: row.total, on: row.on_count, proposed: row.proposed, working: row.working, queued: row.queued, failedToday: row.failed_day === today ? row.failed_today : 0 })),
       runs: rows.flatMap(row => z.array(AutomationRunRecordSchema).parse(JSON.parse(row.runs_json))).sort((left, right) => right.scheduledFor - left.scheduledFor).slice(0, limit).map(automationRunView),
     };
+  }
+
+  /** The automations of `projectIds` that wait for somebody to decide them since who turned them on left, from the pushed
+   * rows alone. */
+  pausedAutomationsIn(projectIds: readonly string[]): (PausedForLeaver & { projectId: string })[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; paused_json: string }>("SELECT project_id,paused_json FROM automation_summaries WHERE paused_json<>'[]' AND project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id", JSON.stringify(projectIds)).toArray()
+      .flatMap((row) => z.array(PausedForLeaverSchema).parse(JSON.parse(row.paused_json)).map((automation) => ({ ...automation, projectId: row.project_id })));
   }
 
   /** The live object: forwards each notice to the tabs watching its key (sockets admitted as user-scoped devices with
@@ -1747,6 +1911,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM board_triggers WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE project_id=?', projectId);
     const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',
       projectId,
@@ -1777,6 +1943,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,
@@ -1942,6 +2109,9 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         );
         CREATE INDEX IF NOT EXISTS guide_shares_workspace ON guide_shares(workspace_id);
         CREATE TABLE IF NOT EXISTS guide_share_states(token TEXT PRIMARY KEY, state_json TEXT NOT NULL);
+        -- Who made each artifact and guide link, so theirs end when they leave. Its own table: workers before it insert
+        -- into the two above by position and parse a guide's record strictly. A link made before it has no row.
+        CREATE TABLE IF NOT EXISTS share_makers(token TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS artifact_shares_path ON artifact_shares(workspace_id,path);
         CREATE INDEX IF NOT EXISTS project_events_entity ON project_events(entity,offset);
         CREATE INDEX IF NOT EXISTS operations_workspace_kind ON operations(workspace_id,kind,created_at);
@@ -1989,6 +2159,16 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           PRIMARY KEY(project_id, connection_id)
+        );
+        CREATE TABLE IF NOT EXISTS own_mcp_grants(
+          principal_id TEXT NOT NULL,
+          connection_id TEXT NOT NULL,
+          project_space_enabled INTEGER NOT NULL,
+          workspaces_enabled INTEGER NOT NULL,
+          revision INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY(principal_id, connection_id)
         );
       `);
       // One-time: operations no longer record target machines, a claim token or a lease.
@@ -2944,6 +3124,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM hosted_routes');
     this.ctx.storage.sql.exec('DELETE FROM workspaces');
     this.ctx.storage.sql.exec('DELETE FROM project_mcp_grants');
+    this.ctx.storage.sql.exec('DELETE FROM own_mcp_grants');
     this.ctx.storage.sql.exec('DELETE FROM environment_revisions');
     this.ctx.storage.sql.exec(`UPDATE ${ENVIRONMENT_REVISION_STATE} SET import_state='pending',imported_commit=NULL,imported_at=NULL,lifecycle_retired_at=NULL`);
     this.ctx.storage.sql.exec(
@@ -3228,13 +3409,15 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return this.ctx.storage.sql.exec<{ provenance_json: string }>('SELECT provenance_json FROM artifact_copies ORDER BY copy_id').toArray().map((row) => JSON.parse(row.provenance_json) as ArtifactCopyRecord);
   }
 
-  createArtifactShare(record: ArtifactShareRecord): ArtifactShareRecord {
+  /** `by`: who makes the link, whose leaving ends it (`endSharesOf`); a worker on the release before it names nobody. */
+  createArtifactShare(record: ArtifactShareRecord, by: string | null = null): ArtifactShareRecord {
     return this.commit('artifact', record.workspaceId, () => {
     if (!/^[A-Za-z0-9_-]{43}$/u.test(record.token) || !/^sha256:[a-f0-9]{64}$/u.test(record.hash) || record.revokedAt !== null
       || (record.expiresAt !== null && (!Number.isFinite(Date.parse(record.expiresAt)) || Date.parse(record.expiresAt) <= Date.now()))) {
       throw new Error('Artifact share token, hash, or expiry is invalid');
     }
     this.ctx.storage.sql.exec('INSERT INTO artifact_shares VALUES(?,?,?,?,?,?)', record.token, record.workspaceId, record.path, record.expiresAt, null, JSON.stringify(record));
+    if (by !== null) this.ctx.storage.sql.exec('INSERT INTO share_makers(token,principal_id) VALUES(?,?)', record.token, by);
     return record;
     });
   }
@@ -3263,8 +3446,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   }
 
   /** A shared guide's workspace state is kept in `guide_share_states`, out of the strict `record_json` older workers
-   * parse, and joined back on reads. */
-  createGuideShare(record: GuideShareRecord): GuideShareRecord {
+   * parse, and joined back on reads. `by`: as `createArtifactShare`'s. */
+  createGuideShare(record: GuideShareRecord, by: string | null = null): GuideShareRecord {
     const parsed = guideShareRecordSchema.parse(record);
     if (parsed.expiresAt !== null && Date.parse(parsed.expiresAt) <= Date.now()) throw new Error('Choose an expiry in the future');
     const { state, ...guide } = parsed.guide;
@@ -3273,6 +3456,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return this.commit('guide-share', parsed.workspaceId, () => {
       this.ctx.storage.sql.exec('INSERT INTO guide_shares VALUES(?,?,?,?,?)', parsed.token, parsed.workspaceId, parsed.expiresAt, null, json);
       if (state) this.ctx.storage.sql.exec('INSERT INTO guide_share_states(token,state_json) VALUES(?,?)', parsed.token, JSON.stringify(state));
+      if (by !== null) this.ctx.storage.sql.exec('INSERT INTO share_makers(token,principal_id) VALUES(?,?)', parsed.token, by);
       return parsed;
     });
   }
@@ -3294,6 +3478,21 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   revokeGuideShare(token: string, workspaceId: string): boolean {
     return this.commit('guide-share', workspaceId, () =>
       this.ctx.storage.sql.exec('UPDATE guide_shares SET revoked_at=? WHERE token=? AND workspace_id=? AND revoked_at IS NULL', new Date().toISOString(), token, workspaceId).rowsWritten > 0);
+  }
+
+  /** Ends every artifact and guide link `principalId` made in this project. Answers the files and guides whose links
+   * ended, by their link's token; none the next time. */
+  endSharesOf(principalId: string): { token: string; name: string }[] {
+    const { sql } = this.ctx.storage;
+    const now = new Date().toISOString();
+    const files = sql.exec<{ token: string; name: string }>('SELECT s.token,s.path AS name FROM artifact_shares s JOIN share_makers m ON m.token=s.token WHERE m.principal_id=? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)', principalId, now).toArray();
+    const guides = sql.exec<{ token: string; name: string }>("SELECT g.token,json_extract(g.record_json,'$.guide.title') AS name FROM guide_shares g JOIN share_makers m ON m.token=g.token WHERE m.principal_id=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?)", principalId, now).toArray();
+    if (files.length === 0 && guides.length === 0) return [];
+    return this.commit('artifact', null, () => {
+      for (const { token } of files) sql.exec('UPDATE artifact_shares SET revoked_at=? WHERE token=?', now, token);
+      for (const { token } of guides) sql.exec('UPDATE guide_shares SET revoked_at=? WHERE token=?', now, token);
+      return [...files, ...guides];
+    });
   }
 
   getArtifactPromotion(id: string): CanonicalArtifactPromotion | null {
@@ -3469,6 +3668,50 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
       'SELECT * FROM project_mcp_grants WHERE project_id=? ORDER BY connection_id',
       project.id,
     ).toArray().map(projectMcpGrant);
+  }
+
+  private ownMcpGrant(row: OwnMcpGrantRow): ProjectMcpGrant {
+    const projectSpaceEnabled = row.project_space_enabled === 1, workspacesEnabled = row.workspaces_enabled === 1;
+    return {
+      projectId: this.requireProject().id, connectionId: row.connection_id, enabled: projectSpaceEnabled || workspacesEnabled, projectSpaceEnabled, workspacesEnabled,
+      revision: row.revision, createdBy: row.principal_id, createdAt: row.created_at, updatedAt: row.updated_at,
+    };
+  }
+
+  /** What turns connections on here, for `principals`' own connections and the team's (`connectionGrant`). */
+  connectionGrants(principals: readonly string[]): ConnectionGrants {
+    return {
+      project: this.listMcpGrants(),
+      own: principals.flatMap((principalId) => this.ctx.storage.sql.exec<OwnMcpGrantRow>('SELECT * FROM own_mcp_grants WHERE principal_id=? ORDER BY connection_id', principalId).toArray().map((row) => this.ownMcpGrant(row))),
+    };
+  }
+
+  /** Where `principalId` has their own connection on here. `expectedRevision`: of what decided before
+   * (`connectionGrant`), 0 for nothing. No project event names it: whose plugins a person uses is theirs to know. */
+  putOwnMcpGrant(input: { principalId: string; connectionId: string; projectSpaceEnabled: boolean; workspacesEnabled: boolean; expectedRevision: number }): ProjectMcpGrant {
+    const current = connectionGrant(this.connectionGrants([input.principalId]), { id: input.connectionId, principalId: input.principalId, scope: 'personal' });
+    const actual = current?.revision ?? 0;
+    if (actual !== input.expectedRevision) throw new ProjectMcpGrantRevisionConflictError(input.connectionId, input.expectedRevision, actual);
+    const now = new Date().toISOString();
+    const [row] = this.ctx.storage.sql.exec<OwnMcpGrantRow>(
+      `INSERT INTO own_mcp_grants(principal_id,connection_id,project_space_enabled,workspaces_enabled,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
+       ON CONFLICT(principal_id,connection_id) DO UPDATE SET project_space_enabled=excluded.project_space_enabled, workspaces_enabled=excluded.workspaces_enabled, revision=excluded.revision, updated_at=excluded.updated_at
+       RETURNING *`,
+      input.principalId, input.connectionId, input.projectSpaceEnabled ? 1 : 0, input.workspacesEnabled ? 1 : 0, actual + 1, now, now,
+    ).toArray();
+    if (!row) throw new Error(`The grant for ${input.connectionId} was not saved`);
+    return this.ownMcpGrant(row);
+  }
+
+  /** The grants as a machine reads them, which looks one up by its connection's id alone: each connection once, on where
+   * the project or anyone has it on. The cloud decided for the connection itself before the call reached the machine. */
+  machineMcpGrants(): ProjectMcpGrant[] {
+    const byId = new Map(this.listMcpGrants().map((grant) => [grant.connectionId, { ...grant, projectSpaceEnabled: grant.enabled && grant.projectSpaceEnabled, workspacesEnabled: grant.enabled && grant.workspacesEnabled }]));
+    for (const row of this.ctx.storage.sql.exec<OwnMcpGrantRow>('SELECT * FROM own_mcp_grants ORDER BY connection_id, principal_id').toArray()) {
+      const own = this.ownMcpGrant(row), other = byId.get(own.connectionId);
+      byId.set(own.connectionId, other === undefined ? own : { ...other, enabled: other.enabled || own.enabled, projectSpaceEnabled: other.projectSpaceEnabled || own.projectSpaceEnabled, workspacesEnabled: other.workspacesEnabled || own.workspacesEnabled });
+    }
+    return [...byId.values()];
   }
 
   putMcpGrant(input: {

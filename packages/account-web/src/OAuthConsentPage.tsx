@@ -195,7 +195,7 @@ export function OAuthConsentPage({ requestId, projects }: { requestId: string; p
                           onToggle={() => { if (!busy && refused === null) setCapabilities(current => current.includes(capability.id) ? current.filter(value => value !== capability.id) : [...current, capability.id]); }} />
                       </CheckboxGroup>
                       {refused === null
-                        ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]">{capability.description}{MCP_STEP_UP_CAPABILITIES[capability.id] ? '. Needs your passkey.' : ''}</p>
+                        ? <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]">{capability.description}{MCP_STEP_UP_CAPABILITIES[capability.id] ? ' Needs your passkey.' : ''}</p>
                         : <p className="pl-7 text-caption text-muted-foreground [text-wrap:pretty]" data-capability-refusal={capability.id}>{refused}</p>}
                     </div>;
                   })}

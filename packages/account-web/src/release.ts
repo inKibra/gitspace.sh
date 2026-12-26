@@ -1,12 +1,10 @@
 import type { DeploymentStatusView, LaunchProgressView, LaunchSourceView, ReleaseStatus, ReleaseTarget } from '@gitspace/protocol';
-import type { BadgeProps } from '@gitspace/ui';
 
 /** One release as the machine reports it; the wire shape, not the zod one. */
 export type ReleaseRecordView = DeploymentStatusView['releases'][number];
 
 export const RELEASE_TARGETS: readonly ReleaseTarget[] = ['worker', 'machine', 'frontend'];
 export const RELEASE_TARGET_LABEL: Record<ReleaseTarget, string> = { worker: 'Worker', machine: 'Machine', frontend: 'Frontend' };
-export const RELEASE_STATUS_COLOR: Record<ReleaseStatus, NonNullable<BadgeProps['color']>> = { pending: 'amber', applied: 'green', failed: 'red', skipped: 'gray' };
 /** `skipped` is a target the release was never launched to. */
 export const RELEASE_STATUS_LABEL: Record<ReleaseStatus, string> = { pending: 'pending', applied: 'applied', failed: 'failed', skipped: 'not launched' };
 
@@ -26,24 +24,6 @@ export function shortSha(sha: string): string {
   return sha.startsWith('channel:') ? sha.slice('channel:'.length) : sha.slice(0, 10);
 }
 
-/** The release selected for one account-owned target; null follows the default release. */
-export function desiredLabel(status: DeploymentStatusView, target: ReleaseTarget): string {
-  const sha = status.desired[target] ?? status.defaultRelease;
-  if (sha === null) return 'No release yet';
-  const label = status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
-  return status.desired[target] === null ? `${label} (default)` : label;
-}
-
-/** Where a release came from, in words: its workspace commit and uncommitted files, the GitSpace project's branch and
- * commit, or the published release by its tag. */
-export function releaseSourceText(source: ReleaseRecordView['source']): string {
-  if (!source) return 'source not recorded';
-  if (source.kind === 'release') return `published ${source.tag ?? shortSha(source.pin)}, built by GitHub`;
-  if (source.kind === 'canonical') return `${source.branch ?? 'canonical'} @ ${shortSha(source.commit)}`;
-  const changes = source.uncommittedFiles === null ? '' : source.uncommittedFiles === 0 ? ', no uncommitted changes' : ` + ${source.uncommittedFiles} uncommitted`;
-  return `workspace ${source.workspaceId} @ ${shortSha(source.commit)}${changes}`;
-}
-
 /** Newest release built from a workspace, or null when it never launched. */
 export function workspaceRelease(status: DeploymentStatusView, workspaceId: string): ReleaseRecordView | null {
   let newest: ReleaseRecordView | null = null;
@@ -54,38 +34,49 @@ export function workspaceRelease(status: DeploymentStatusView, workspaceId: stri
   return newest;
 }
 
-function fleetRollup(label: string, entries: ReleaseStatus[]): { status: ReleaseStatus; text: string } {
-  if (entries.length === 0) return { status: 'pending', text: `${label} · waiting` };
-  if (entries.includes('failed')) return { status: 'failed', text: `${label} · ${entries.filter((status) => status === 'failed').length} failed` };
-  const applied = entries.filter((status) => status === 'applied').length;
-  return applied === entries.length
-    ? { status: 'applied', text: `${label} · ${applied} applied` }
-    : { status: 'pending', text: `${label} · ${applied}/${entries.length} applied` };
-}
-
-/** Historical outcomes for this release, including machines that have since left the fleet. */
-export function machineRollup(record: ReleaseRecordView): { status: ReleaseStatus; text: string } {
-  return fleetRollup('Machines', Object.values(record.status.machines));
-}
-
 /** A release by its label, or its short sha when the account has no record of it. */
 export function releaseLabel(status: DeploymentStatusView, sha: string): string {
   return status.releases.find((release) => release.sha === sha)?.label ?? shortSha(sha);
 }
 
+/** What a machine says while its update waits for work on it to end. */
+export const UPDATE_WAITS = 'Updates when its work is done';
+
 /** One machine's release as a person reads it: the release it runs, then its update to the release it is asked to
- * follow when it runs another (`Updating to …`, or `Update to … failed: <reason>` as `warning`). A machine with no
- * update shows its admission instead: blocked with its reason, or updating. */
+ * follow when it runs another (`Updating to …`, that it waits, or `Update to … failed: <reason>` as `warning`). A machine
+ * with no update shows its admission instead: blocked with its reason, or updating. */
 export function machineReleaseText(status: DeploymentStatusView | null, machineId: string): { text: string; tone: 'muted' | 'warning' } {
-  const execution = status?.machineExecution?.[machineId];
-  const sha = execution?.runningSha ?? status?.current.machines[machineId]?.sha ?? null;
-  const on = status === null || sha === null ? 'Release unknown' : `On ${releaseLabel(status, sha)}`;
-  const update = execution?.update;
-  if (status && update?.state === 'failed') return { text: `${on} · Update to ${releaseLabel(status, update.sha)} failed: ${update.error ?? 'the machine reported no reason'}`, tone: 'warning' };
-  if (status && update?.state === 'updating') return { text: `${on} · Updating to ${releaseLabel(status, update.sha)}…`, tone: 'muted' };
-  if (execution?.admission === 'blocked') return { text: `${on} · update failed${execution.error ? `: ${execution.error}` : ''}`, tone: 'warning' };
-  if (execution?.admission === 'updating') return { text: `${on} · updating`, tone: 'muted' };
+  const { running, state, to, reason, waitingSince } = machineUpdate(status, machineId);
+  const on = running === null ? 'Release unknown' : `On ${running}`;
+  if (state === 'failed') return { text: to === null ? `${on} · update failed${reason ? `: ${reason}` : ''}` : `${on} · Update to ${to} failed: ${reason ?? 'the machine reported no reason'}`, tone: 'warning' };
+  if (waitingSince !== null) return { text: `${on} · ${UPDATE_WAITS}`, tone: 'muted' };
+  if (state === 'updating') return { text: to === null ? `${on} · updating` : `${on} · Updating to ${to}…`, tone: 'muted' };
   return { text: on, tone: 'muted' };
+}
+
+/** The release a machine runs (`running`, null when unknown), whether it is another than machines are asked to run
+ * (`outdated`), and its update: `to` null when the machine names no release, `reason` null when it gave none,
+ * `waitingSince` null unless it waits for work on the machine to end. */
+export interface MachineUpdate { running: string | null; outdated: boolean; state: 'failed' | 'updating' | null; to: string | null; reason: string | null; waitingSince: string | null }
+export function machineUpdate(status: DeploymentStatusView | null, machineId: string): MachineUpdate {
+  if (status === null) return { running: null, outdated: false, state: null, to: null, reason: null, waitingSince: null };
+  const execution = status.machineExecution?.[machineId];
+  const sha = execution?.runningSha ?? status.current.machines[machineId]?.sha ?? null;
+  const wanted = execution?.targetSha ?? status.desired.machine ?? status.defaultRelease;
+  const update = execution?.update;
+  const state = update?.state === 'failed' || update?.state === 'updating' ? update.state
+    : execution?.admission === 'blocked' ? 'failed' : execution?.admission === 'updating' ? 'updating' : null;
+  const named = update !== undefined && update !== null && update.state === state;
+  return {
+    running: sha === null ? null : releaseLabel(status, sha), outdated: sha !== null && wanted !== null && sha !== wanted, state,
+    to: named ? releaseLabel(status, update.sha) : null, reason: (named ? update.error : execution?.error) ?? null,
+    waitingSince: state === 'updating' ? update?.waitingSince ?? null : null,
+  };
+}
+
+/** Whether a machine is on its way to another release, so a page that shows machines reads the status again. */
+export function machinesUpdating(status: DeploymentStatusView | null | undefined): boolean {
+  return Object.values(status?.machineExecution ?? {}).some(({ update }) => update?.state === 'updating');
 }
 
 /**

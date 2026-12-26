@@ -113,7 +113,7 @@ export interface EnvironmentViewProps {
   onShowUnsent(machineId: string): void;
   onResolveConflict(path: string, keep: 'cloud' | 'machine'): void;
   onOpenSecrets(): void;
-  /** Opens Settings › Secrets & values on Yours, where the viewer sets their own values for what the project asks. */
+  /** Opens You › Secrets & values, where the viewer adds their own secrets for what the project asks. */
   onOpenMySecrets(): void;
   onEditValue(name: string, value: string): void;
   onOpenAgentSetup?(): void;

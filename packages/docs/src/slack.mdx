@@ -13,48 +13,48 @@ Each team has its own Slack app, created in your Slack workspace from GitSpace's
 
 ## Install the app
 
-Owners and Admins set up the app under **Settings › Plugins › Slack app**. Members see the section read-only.
+Owners and Admins set up the app under **Settings › Slack**, in the Team group. Members don't see that page.
 
 1. Choose **Set up**. In **Set up the Slack app**, choose **Open in Slack**. Slack's Create app page opens with GitSpace's manifest filled in. Create the app, then choose **I created the app**.
 2. From the Slack app's **Basic Information › App Credentials**, paste the **Client ID**, **Client secret** and **Signing secret**, and choose **Save credentials**. GitSpace encrypts them in the team's vault and never shows them again.
 3. Choose **Install to Slack** and allow the bot in Slack. Slack returns you to Settings.
 
-The row then reads **Installed**, with who installed it and when. **What each Slack scope is for** lists every permission the manifest asks for and why.
+The page then lists the app's channels, and under **The app** who installed it and when. **What each Slack permission is for** says what GitSpace uses every permission of the manifest for.
 
 GitSpace reads messages to answer someone who mentioned or messaged it, and keeps none of them: it keeps the answers it wrote, each asker's Slack name and confirmed email, and what each thread is about. It reads a channel without being mentioned only when an Owner or Admin picked **Slack → Project Chatter** or **Ghost thread updates** for that channel; see [Let GitSpace read a channel](#let-gitspace-read-a-channel) for what that sends and keeps.
 
-**Disconnect** revokes the bot's token in Slack and forgets the app's credentials and every channel. Setting it up again starts from pasting the credentials. People's Slack links stay in their own settings.
+**Disconnect…** revokes the bot's token in Slack and forgets the app's credentials and every channel. Setting it up again starts from pasting the credentials. People's Slack links stay in their own settings.
 
 ### Update an older install
 
-An app installed before the assistant could read conversations shows **Needs reinstall**. Until it is updated, @GitSpace answers mentions only, with fixed sentences, and doesn't answer direct messages. Owners and Admins also get **Update GitSpace's Slack app** in their Inbox.
+An app installed before the assistant could read conversations shows **Reinstall the Slack app** at the top of the page. Until it is updated, @GitSpace answers mentions only, with fixed sentences, and doesn't answer direct messages. Owners and Admins also get **Update GitSpace's Slack app** in their Inbox.
 
-Choose **Copy manifest**. In Slack, open the app's settings › **App Manifest**, replace it with the copied manifest and save. Then choose **Reinstall** in GitSpace. Reinstalling keeps channels, links and people.
+Choose **Reinstall…**, then **Copy manifest**. In Slack, open the app's settings › **App Manifest**, replace it with the copied manifest and save. Then choose **Reinstall** in GitSpace. Reinstalling keeps channels, links and people.
 
 ## Post to channels
 
-Invite the app to a channel first with `/invite @GitSpace`; GitSpace refuses a channel it isn't in. Then choose **Add channel** and pick:
+Invite the app to a channel first with `/invite @GitSpace`; GitSpace refuses a channel it isn't in. Then choose **Add channel…** and pick:
 
-- the **Channel**;
+- the **Channel**, and optionally **What it's for**, which agents read when they choose where to post;
 - the **Projects** it posts about;
-- the **Posts** it receives: **Phase moves**, **Merged pull requests** and **Failed automation runs**. **Slack → Project Chatter** and **Ghost thread updates** are different: they make GitSpace read the channel, as described below.
+- what it **Posts to the channel**: **Phase moves**, **Merged pull requests**, **Failed automation runs** and **Workspace updates**. **Slack → Project Chatter** and **Ghost thread updates**, under **Reads the channel**, are different: they make GitSpace read it, as described below.
 
 Phase moves, merged pull requests and failed automation runs are fixed sentences GitSpace writes, such as "*Crumb* · checkout-flow moved into Review". A Slack failure never fails the action it reports.
 
 ## Let GitSpace read a channel
 
-Two kinds of **Posts** make GitSpace read what people write in a channel without being mentioned. Both are off unless an Owner or Admin picks them for that channel.
+The two kinds under **Reads the channel** make GitSpace read what people write in it without being mentioned. Both are off unless an Owner or Admin picks them for that channel, which is then marked “reads”.
 
 Slack sends GitSpace every message of every channel the app is in. GitSpace discards the messages of a channel with neither kind picked.
 
 With either kind picked, once a thread (or the channel outside threads) has been quiet for 90 seconds, 5 minutes at most, GitSpace reads the thread (up to 30 messages) or the channel's latest 15 messages. It sends the last 15 to the **Decisions** service of the team's **Default** inference profile. That includes messages from people who are not linked to GitSpace. GitSpace keeps none of what it sent.
 
 - **Slack → Project Chatter.** When that service judges that a teammate linked to GitSpace stated a decision, priority, constraint or blocker, GitSpace copies the new messages of linked teammates into the Chatter of the first project picked for the channel. The copy is word for word, up to 800 characters in all, and that project's agents read it. It is kept until 90 days after its topic's last post. Messages from people not linked to GitSpace are never copied.
-- **Ghost thread updates.** When that service judges that a workspace's or the project's agent knows something the thread needs, GitSpace puts the last 12 messages (up to 4,000 characters) to a [ghost](/agent-workflow#chatter-and-ghosts) of it, which asks the Default profile's model. The ghost lives in memory only and is gone 10 minutes after its last answer; GitSpace writes its question to no storage and no log. If a second model check finds the answer worth posting, GitSpace posts it in the thread as the agent's words, at most once every 30 minutes a thread.
+- **Ghost thread updates.** When that service judges that a workspace's or the project's agent knows something the thread needs, GitSpace puts the last 12 messages (up to 4,000 characters) to a [ghost](/agent-workflow#chatter-and-ghosts) of it, which asks a model of your team's default inference profile. The ghost lives in memory only and is gone 10 minutes after its last answer; GitSpace writes its question to no storage and no log. If a second model check finds the answer worth posting, GitSpace posts it in the thread as the agent's words, at most once every 30 minutes a thread.
 
-To stop either, choose **Edit** on the channel, clear it and save, or choose **Remove**. GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.
+To stop either, choose **Edit…** on the channel, turn it off and save, or choose **Remove channel…**. GitSpace reads nothing more from the channel from then on. Chatter already copied stays until it expires.
 
-Slack sends channel messages only to an app whose manifest subscribes to `message.channels` and `message.groups`. An app created in Slack before these two kinds existed does not, and GitSpace cannot see which manifest Slack holds, so it shows no **Needs reinstall** for it. Open **Show the manifest** under the Slack app in Settings, copy it, and in Slack replace the app's settings › **App Manifest** with it and save. Until then these two kinds read nothing.
+Slack sends channel messages only to an app whose manifest subscribes to `message.channels` and `message.groups`. An app created in Slack before these two kinds existed does not, and GitSpace cannot see which manifest Slack holds, so it doesn't ask you to reinstall it. Open **The app's manifest** on **Settings › Slack**, copy it, and in Slack replace the app's settings › **App Manifest** with it and save. Until then these two kinds read nothing.
 
 ## Link your Slack account
 
@@ -67,13 +67,13 @@ An email match lets @GitSpace answer you, but **Do it** needs a link you made yo
 
 When @GitSpace doesn't know you, its reply includes a one-time link that works for 10 minutes. Open it in a browser signed in to GitSpace. **Settings › Profile** asks **Link @name to you?** and explains what the link allows. Choose **Link**. Opening a link someone forwarded to you links nothing until you confirm it yourself.
 
-Your links are listed under **Slack links** on **Settings › Profile**. **Unlink** stops answers to that Slack account at once. Linking and unlinking are recorded in the audit log.
+Your links are listed under **Slack** on **Settings › Profile**. **Unlink** stops answers to that Slack account at once. Linking and unlinking are recorded in the audit log.
 
 ## Ask @GitSpace
 
 - **In a channel or group DM,** mention @GitSpace. It answers in the thread, where everyone in the conversation can see it. Anything private is sent to you alone first.
 - **In a direct message,** write to the app; no mention is needed.
-- **In Slack's assistant panel,** if an Owner or Admin turned on **Agents & AI Apps** under **Settings › Plugins › Slack app** and reinstalled the app, open GitSpace from the panel. A new thread offers starter questions such as "What is waiting on me?". Opened beside a channel that posts about one project, the thread starts with that project as its subject.
+- **In Slack's assistant panel,** if an Owner or Admin turned on **Agents & AI Apps** under **Settings › Slack** and reinstalled the app, open GitSpace from the panel. A new thread offers starter questions such as "What is waiting on me?". Opened beside a channel that posts about one project, the thread starts with that project as its subject.
 
 Answers only include what you can see in GitSpace: your projects and workspaces, and what is waiting on you. When it answers, @GitSpace reads the thread you asked in (up to 30 messages) or the 15 messages before your question, as context for that one answer.
 
@@ -94,4 +94,4 @@ A prompt sent to a workspace goes to its main conversation. The thread says **St
 
 @GitSpace never answers an agent's questions or approves anything for you; you do that in GitSpace. It never puts a secret value in Slack: enter secrets in GitSpace yourself. It doesn't suggest changes that run on a machine.
 
-The assistant needs a model on the team's **Default** inference profile. Without one, it says so and points to **Settings › Inference**.
+The assistant needs a model on the inference profile chosen for it, the team's default until then. Without one, it says so and points to **Settings › Inference**.

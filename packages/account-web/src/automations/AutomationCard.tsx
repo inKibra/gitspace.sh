@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, DotsHorizontal, Edit03, MessageChatCircle, X
 import { useState, type ReactElement, type ReactNode } from 'react';
 import { AUTOMATION_EVENT_LABEL, AUTOMATION_START_LABELS, AUTOMATION_START_MODES, AUTOMATION_WATCH_EVERY_LABEL, AUTOMATION_WATCH_LABEL, describeAutomationSchedule, type AutomationException, type AutomationMode, type AutomationView } from '@gitspace/protocol/automations-contract';
 import { describeBoardCondition } from '@gitspace/protocol/board-watch';
-import { MODEL_ROLE_LABELS } from '@gitspace/protocol/inference';
+import { roleLabel } from '@gitspace/protocol/inference-profiles';
 import { formatRelativeTime } from '../relative-time.js';
 import { useResultQuery } from 'result-rpc/react';
 import { CodemodeInspector } from '../codemode/CodemodeInspector.js';
@@ -37,7 +37,7 @@ function actionReadback(automation: AutomationView, project: AutomationsProject 
   switch (action.kind) {
     case 'messageProjectAgent': return 'Message the project agent';
     case 'messageWorkspace': return <>Message workspace <span className="font-mono text-caption">{workspaceLabel(project, automation.projectId, action.workspaceId)}</span></>;
-    case 'startWorkspace': return <>Start a workspace for {subjectNoun(automation.trigger)} · starts in <strong className="font-semibold">{action.mode ? MODE_LABEL[action.mode] : 'the label\'s mode'}</strong>{action.role ? <> with model role <strong className="font-semibold">{MODEL_ROLE_LABELS[action.role] ?? action.role}</strong></> : null}</>;
+    case 'startWorkspace': return <>Start a workspace for {subjectNoun(automation.trigger)} · starts in <strong className="font-semibold">{action.mode ? MODE_LABEL[action.mode] : 'the label\'s mode'}</strong>{action.role ? <> with model role <strong className="font-semibold">{roleLabel(action.role)}</strong></> : null}</>;
     case 'sendToLinked': return <>Send to its linked workspace{action.orProjectAgent ? ', or to the project agent when it has none' : ''}{action.wake ? <> · <strong className="font-semibold">wakes the agent</strong></> : ' as a notice · the agent stays asleep'}</>;
     case 'codemode': return <>Run stateful codemode reducer{action.allow.models !== 'none' ? <> · <strong className="font-semibold">{action.allow.models === 'completion-and-judge' ? 'judge + fast' : 'judge'}</strong></> : null}</>;
   }

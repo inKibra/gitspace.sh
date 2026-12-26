@@ -125,10 +125,10 @@ it('shows the Owner their profile with no handle, the team’s handle under Team
   expect(field('GitSpace handle')).toBeNull();
   expect(field('Team handle')).toBeNull();
   await act(async () => { container.querySelector<HTMLElement>('[data-settings-nav="domains"]')?.click(); });
-  await vi.waitFor(() => expect(field('GitSpace handle')).not.toBeNull(), { timeout: 20_000 });
-  const handle = field('GitSpace handle');
-  expect([handle?.value, handle?.disabled]).toEqual(['rc-test', true]);
-  expect(container.textContent).toContain('The team’s permanent GitSpace namespace.');
+  // Reserved for good: it is read, and there is no field to change it.
+  await vi.waitFor(() => expect(container.querySelector('[data-handle]')?.textContent).toMatch(/^rc-test\./u), { timeout: 20_000 });
+  expect(field('Handle')).toBeNull();
+  expect(container.textContent).toContain('It is permanent: it can’t be changed or given back.');
   await act(async () => { container.querySelector<HTMLElement>('[data-settings-nav="profile"]')?.click(); });
   await vi.waitFor(() => expect(field('Display name')).not.toBeNull(), { timeout: 20_000 });
 

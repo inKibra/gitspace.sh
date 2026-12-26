@@ -345,7 +345,7 @@ describe('vault-bound provider dispatch', () => {
 
   it('names every account whose sign-in was refused in one message when none is left', async () => {
     const test = await fixture({ refusedRefresh: ['alpha', 'beta'] });
-    const message = 'No Vault test provider account could be used: alpha@example.com was refused (HTTP 400, invalid_grant); beta@example.com was refused (HTTP 400, invalid_grant). Sign them in again in Inference → Providers.';
+    const message = 'No Vault test provider account could be used: alpha@example.com was refused (HTTP 400, invalid_grant); beta@example.com was refused (HTTP 400, invalid_grant). Sign them in again in Inference → Connections.';
     expect((await test.models.completeSimple(test.chatModel, context)).errorMessage).toBe(message);
     expect(test.effects).toEqual([]);
     // The next request finds no account left before it resolves any.
@@ -362,7 +362,7 @@ describe('vault-bound provider dispatch', () => {
     } });
     const result = await test.models.completeSimple(test.chatModel, context);
     expect(test.failures).toEqual([{ profileId: 'profile', credentialId: 'alpha', kind: 'signIn', reason: 'HTTP 401, authentication_error' }]);
-    expect(result.errorMessage).toBe('Vault test provider account alpha@example.com was refused (HTTP 401, authentication_error): sign it in again in Inference → Providers. GitSpace moved to beta@example.com.\n\nPrompt is too long');
+    expect(result.errorMessage).toBe('Vault test provider account alpha@example.com was refused (HTTP 401, authentication_error): sign it in again in Inference → Connections. GitSpace moved to beta@example.com.\n\nPrompt is too long');
   });
 
   it.each([403, 429])('rotates HTTP %i account failures without refreshing the rejected account', async status => {

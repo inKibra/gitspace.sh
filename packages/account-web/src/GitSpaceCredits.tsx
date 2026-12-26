@@ -1,9 +1,7 @@
-import type { ProviderUsageLimit, ProviderView } from '@gitspace/protocol';
+import type { ProviderUsageLimit } from '@gitspace/protocol';
 import { creditRefusalSentence, GITSPACE_PROVIDER, type CreditCapWindow, type CreditsView } from '@gitspace/protocol/credits';
-import { Badge, Button, Card, CardDescription, CardFooter, CardGroup, CardHeader, CardMedia, CardTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, type IconComponentProps } from '@gitspace/ui';
-import { useState } from 'react';
-import { UsageMeter } from './ProvidersSection.js';
-import { rpcErrorMessage } from './rpc-error-message.js';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@gitspace/ui';
+import { UsageMeter } from './provider-usage.js';
 
 /** `credits.view`'s answer: the platform's view while it offers credits, else why not. */
 export type CreditsAnswer = { offered: boolean; reason: string | null; view: CreditsView | null };
@@ -14,21 +12,6 @@ export const GITSPACE_DEFAULT_ROLES: Readonly<Record<'default' | 'deep' | 'fast'
   deep: `${GITSPACE_PROVIDER}/claude-opus-5-5`,
   fast: `${GITSPACE_PROVIDER}/claude-haiku-5-5`,
 };
-
-export interface GitSpaceCreditsProps {
-  /** `credits.view`'s answer; undefined while it loads or when it failed. */
-  answer: CreditsAnswer | undefined;
-  /** Why `credits.view` could not be read. */
-  error: string | null;
-  /** Why the viewer cannot turn credits on (a Member); null for Owners and Admins. */
-  refusal: string | null;
-  /** Onboarding's wording: the one-click choice beside connecting a provider. */
-  onboarding?: boolean;
-  /** Adds the GitSpace credits account to the profile (`providers.credits.enable`). */
-  onEnable(): Promise<void>;
-  /** Opens the Usage page. */
-  onOpenUsage?(): void;
-}
 
 const CAP_LABEL: Readonly<Record<CreditCapWindow, string>> = { 'chat-day': 'Chat today', week: 'This week', month: 'This month' };
 const DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -48,14 +31,6 @@ export function capLimit(cap: CreditsView['caps'][number]): ProviderUsageLimit {
   return { id: `gitspace-${cap.window}`, label: CAP_LABEL[cap.window], scope: 'account', window: null, unit: 'usd', used: cap.usedMicros / 1_000_000, limit: cap.capMicros / 1_000_000, remaining: null, remainingFraction: null, resetsAt: cap.resetsAt, status: null };
 }
 
-/** The `gitspace` row of a profile's provider list when it is shown: offered, or the profile holds its account. */
-export function creditsProvider(providers: readonly ProviderView[]): ProviderView | null {
-  const provider = providers.find((entry) => entry.id === GITSPACE_PROVIDER);
-  return provider && (provider.credits?.offered === true || provider.accounts.length > 0) ? provider : null;
-}
-
-function GitSpaceMark({ className }: IconComponentProps) { return <span aria-hidden className={`text-[12px] font-semibold leading-none ${className ?? ''}`}>G</span>; }
-
 /** Balance, allowance and the platform-set caps of one credits view. */
 export function CreditsSummary({ view, now }: { view: CreditsView; now: number }) {
   const account = view.account;
@@ -67,44 +42,6 @@ export function CreditsSummary({ view, now }: { view: CreditsView; now: number }
     {view.caps.length ? <div className="flex flex-col gap-2">{view.caps.map((cap) => <UsageMeter key={cap.window} limit={capLimit(cap)} now={now} />)}</div> : null}
     <p className="text-caption text-muted-foreground">The GitSpace operator sets the caps and grants credits; the free allowance spends first, then the balance.</p>
   </div>;
-}
-
-/** The GitSpace card in a team profile's Providers: one click to use GitSpace's models while offered, then the
- * account's balance, allowance and caps. Members see it read-only. */
-export function GitSpaceCreditsCard({ provider, credits, now }: { provider: ProviderView; credits: GitSpaceCreditsProps; now: number }) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const offered = provider.credits?.offered === true;
-  const enabled = provider.hasAuth;
-  const view = credits.answer?.view ?? null;
-  const enable = async (): Promise<void> => {
-    setPending(true);
-    setError(null);
-    try { await credits.onEnable(); } catch (cause) { setError(rpcErrorMessage(cause, 'Turn on GitSpace credits')); } finally { setPending(false); }
-  };
-  const free = view?.allowance ? ` (${creditDollars(view.allowance.amountMicros)} free this ${view.allowance.period})` : '';
-  return <CardGroup orientation="inline" border="outlined" proximityHover={false}>
-    <Card size="compact" index={0} className="flex-wrap" data-provider={GITSPACE_PROVIDER}>
-      <CardMedia icon={GitSpaceMark} />
-      <CardHeader>
-        <CardTitle>{enabled ? 'GitSpace credits' : 'Use GitSpace’s models'}{enabled && offered ? <Badge size="compact" color="green">In use</Badge> : null}</CardTitle>
-        <CardDescription>{!offered ? provider.credits?.reason ?? 'GitSpace’s models aren’t offered here.' : enabled ? 'Claude, GPT and open models, paid from this team’s GitSpace credits.' : `Agents run on Claude, GPT and open models, paid from this team’s GitSpace credits${free}.`}</CardDescription>
-      </CardHeader>
-      <CardFooter>
-        {offered && !enabled ? credits.refusal === null
-          ? <Button variant={credits.onboarding ? 'primary' : 'secondary'} size="compact" loading={pending} disabled={pending} onClick={() => void enable()}>{credits.onboarding ? 'Use GitSpace’s models' : 'Turn on'}</Button>
-          : <span className="text-caption text-muted-foreground">{credits.refusal}</span> : null}
-        {enabled && credits.onOpenUsage ? <Button variant="ghost" size="compact" onClick={credits.onOpenUsage}>Usage</Button> : null}
-      </CardFooter>
-      {offered ? <div className="basis-full pb-2 pl-[42px] pr-3">
-        {view ? <CreditsSummary view={view} now={now} />
-          : credits.error ? <p role="alert" className="text-caption text-destructive">Balance unavailable: {credits.error}</p>
-          : credits.answer ? null
-          : <p className="text-caption text-muted-foreground">Reading the balance…</p>}
-      </div> : null}
-      {error ? <p role="alert" className="basis-full pb-2 pl-[42px] pr-3 text-caption text-destructive">{error}</p> : null}
-    </Card>
-  </CardGroup>;
 }
 
 /** The Usage page's GitSpace credits section: balance, allowance, spend against each cap's period, and 30 days by

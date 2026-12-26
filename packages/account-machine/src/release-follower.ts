@@ -19,7 +19,7 @@ import {
 import { nativeMirrorKey, portableFileKey, portableManifestSchema, type MachineNativeFile, type PortableManifest } from '@gitspace/protocol/machine-release';
 import { verifyNativeFile } from '../../deployment/src/native-runtime.js';
 import type { MachineDeploymentStatus, ReleaseArtifact, ReleaseRecord } from '@gitspace/protocol';
-import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
+import { MACHINE_EXECUTION_PROTOCOL_VERSION, machineNativePlatformSchema, UPDATE_HOLD_LIMIT_MS, type MachineExecutionAdmission, type machineProtocolInputSchema } from '@gitspace/protocol/deployment';
 import { reportedMachineFeatures } from './command-sandbox.js';
 import { z } from 'zod';
 import { environmentLaunchResponseSchema, environmentStatusSchema, type EnvironmentLaunchRequest, type EnvironmentStatus } from './replacement-environment.js';
@@ -75,10 +75,6 @@ export interface ReleaseFollowerOptions {
 /** A machine generation ready to launch: its path, tree hash, and the Bun to run it on when it is not the host's. */
 interface MachineCandidate { path: string; hash: ExecutableArtifactManifest['treeHash']; bun?: string }
 
-/** How long a machine update waits for long operations. Busy checkouts can keep some work running at every moment, and
- * a copy or an attach cut short continues in the next process, so past this the update goes ahead. */
-export const UPDATE_HOLD_LIMIT_MS = 30 * 60_000;
-
 /** How often in a row a release may fail for a reason that says nothing about it before that is reported as its failure. */
 const UNANSWERED_UPDATES = 3;
 /** The wait before a pass the account did not answer is repeated; twice as long each time, a minute at most. */
@@ -105,8 +101,8 @@ export class ReleaseFollower {
   private reportedMachine = false;
   private clientFollowed = false;
   private waitingForIdle = false;
-  /** The update waiting for long operations: its release, and whether its hold limit has passed. */
-  private hold: { sha: string | null; expired: boolean; cancel: () => void } | null = null;
+  /** The update waiting for long operations: its release, since when, and whether its hold limit has passed. */
+  private hold: { sha: string | null; since: string; expired: boolean; cancel: () => void } | null = null;
   private cancelAgain = () => {};
   private againInMs = AGAIN_MS;
   private readonly pass = coalesced(async () => {
@@ -144,12 +140,8 @@ export class ReleaseFollower {
 
   private async converge(): Promise<void> {
     if (this.stopped) return;
-    const protocol = await this.options.authority.machineProtocol({
-      version: MACHINE_EXECUTION_PROTOCOL_VERSION,
-      platform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`),
-      features: reportedMachineFeatures(),
-      blocker: !this.options.hostUrl || !this.options.controlToken ? 'This machine has no replacement host. Restart it using the installed GitSpace launcher to enable automatic updates.' : null,
-    });
+    const reported = this.waiting();
+    const protocol = await this.reportProtocol(reported);
     const status = await this.options.authority.deploymentStatus();
     // The child becomes healthy before its complete host is committed. It must not
     // report success or request another update in that window.
@@ -210,9 +202,11 @@ export class ReleaseFollower {
       && host.frontendReleaseSha !== frontendRecord.sha && host.frontendHash !== frontendRecord.artifacts.frontend.hash;
     if (wantsFrontend && frontendRecord?.artifacts.frontend) await this.launchFrontend(frontendRecord, frontendRecord.artifacts.frontend);
     if (wantsMachine && machineRecord) {
+      let waits = false;
       try {
         const { path, hash, bun } = await this.machineGeneration(machineRecord);
-        if (!this.updateWaits(machineRecord.sha)) {
+        waits = this.updateWaits(machineRecord.sha);
+        if (!waits) {
           await this.launch(machineRecord.sha, 'machine', {
             entrypoint: 'machine-daemon', target: 'machine', applies: ['machine'], path, hash, sha: machineRecord.sha, ...(bun ? { bun } : {}),
           });
@@ -222,7 +216,28 @@ export class ReleaseFollower {
         if (!accountUnanswered(error)) await this.reportFailure(machineRecord.sha, 'machine', error instanceof Error ? error.message : String(error));
         throw error;
       }
+      // This pass's report was sent before the wait began.
+      if (waits && reported?.sha !== machineRecord.sha) await this.reportProtocol(this.waiting());
     }
+  }
+
+  /** What this machine runs and offers, and the update it holds back; the account shows the wait until a later report
+   * leaves it out. */
+  private reportProtocol(waiting: { sha: string; since: string } | undefined): Promise<MachineExecutionAdmission> {
+    return this.options.authority.machineProtocol({
+      version: MACHINE_EXECUTION_PROTOCOL_VERSION,
+      platform: machineNativePlatformSchema.parse(`${process.platform}-${process.arch}`),
+      features: reportedMachineFeatures(),
+      blocker: !this.options.hostUrl || !this.options.controlToken ? 'This machine has no replacement host. Restart it using the installed GitSpace launcher to enable automatic updates.' : null,
+      ...(waiting ? { waiting } : {}),
+    });
+  }
+
+  /** The update still held back: none once its work ended or its limit passed, when this pass starts it. */
+  private waiting(): { sha: string; since: string } | undefined {
+    const hold = this.hold;
+    if (!hold || hold.sha === null || hold.expired || !this.options.longOperations?.running().length) return undefined;
+    return { sha: hold.sha, since: hold.since };
   }
 
   /** A machine update stops this process, which would cut long operations short: while one runs the update waits, and
@@ -242,7 +257,7 @@ export class ReleaseFollower {
     console.info(JSON.stringify({ event: 'machine_update_waiting', sha, operations: running }));
     if (this.hold?.sha !== sha) {
       this.endHold();
-      const hold = { sha, expired: false, cancel: () => {} };
+      const hold = { sha, since: new Date().toISOString(), expired: false, cancel: () => {} };
       hold.cancel = (this.options.clock ?? gitWorktreeClock).schedule(UPDATE_HOLD_LIMIT_MS, () => {
         hold.expired = true;
         void this.nudge();

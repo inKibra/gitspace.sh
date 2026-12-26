@@ -11,8 +11,9 @@ import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { commandSandbox } from '@gitspace/supervisor';
+import { commandSandbox, ContainedFiles } from '@gitspace/supervisor';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
+import { SCRIPT_FILE_MAX_BYTES, scriptFileHash } from '@gitspace/protocol/script-files';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
 import { runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
@@ -234,7 +235,26 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
   };
 }
 
-/** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, then runs it with
+/** The first of `files` that no longer holds what a person read when they approved it, and whether it is gone; null when
+ * all do. Paths are from `from`, a folder of the checkout `rootPath`; a link leads no further than the checkout. */
+export async function changedScriptFile(rootPath: string, from: string, files: readonly { readonly path: string; readonly hash: string }[]): Promise<{ path: string; gone: boolean } | null> {
+  const checkout = new ContainedFiles(rootPath);
+  for (const { path, hash } of files) {
+    const at = await checkout.resolve(join(from, path)).catch(() => null);
+    const bytes = at === null ? null : await checkout.read(at, SCRIPT_FILE_MAX_BYTES).catch(() => null);
+    if (bytes === null || await scriptFileHash(Uint8Array.from(bytes)) !== hash) return { path, gone: at === null || !await checkout.exists(at) };
+  }
+  return null;
+}
+
+/** Refuses to run `args` when a file of the working copy it runs no longer holds what was approved, naming it. */
+async function checkScriptFiles(args: z.output<typeof RuntimeScriptDispatchArgumentsSchema>, rootPath: string): Promise<void> {
+  const from = args.cwd ?? '.', changed = await changedScriptFile(rootPath, from, args.files ?? []);
+  if (changed !== null) throw new Error(`${args.name} v${args.n} did not run: ${changed.path} ${changed.gone ? `isn’t in ${from === '.' ? 'the working copy' : from}` : 'changed since a person approved the script'}. Put it back as it was, or submit the script again, so a person can read what it holds now`);
+}
+
+/** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, and a file it runs that changed
+ * since (`checkScriptFiles`, before the secrets are pulled and again as it starts), then runs it with
  * `bash --noprofile --norc` from a private directory removed afterwards, in the dispatch's `cwd`, its environment the
  * checkout's plus the typed inputs, the run's secrets, the run's `gitspace` command first on `PATH` and its socket
  * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined, not answered in time or refused by the account stops the run,
@@ -246,6 +266,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
   if (await scriptContentHash(args.body) !== args.contentHash) {
     throw new Error(`${args.name} v${args.n} did not run: its body is not the approved version's (#${short})`);
   }
+  await checkScriptFiles(args, local.rootPath);
   const secrets = await options.secrets(local.attachment, dispatch.attemptId);
   for (const value of Object.values(secrets)) options.delivered.add(value);
   // Where commands are confined, a folder the workspace reads and can't change: what runs is what was approved.
@@ -270,6 +291,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     });
     let content: ExecutorContent;
     try {
+      await checkScriptFiles(args, local.rootPath);
       content = await runCheckoutBash(dispatch, local, AbortSignal.any([signal, stopped.signal]), { args: ['--noprofile', '--norc', file], cwd: args.cwd, timeoutMs: undefined }, {
         runCommand: options.runCommand, environmentRevision: options.environmentRevision,
         // Git in the script pushes as the person it runs as, on a team machine, while they hold the workspace.

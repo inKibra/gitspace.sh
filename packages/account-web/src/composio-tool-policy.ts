@@ -31,11 +31,3 @@ export function pruneComposioToolPolicy(policy: ComposioToolPolicy, tools: reado
   const offered = tools.map((tool) => tool.slug);
   return { groups: { ...policy.groups }, allow: policy.allow.filter((slug) => offered.includes(slug)), deny: policy.deny.filter((slug) => offered.includes(slug)) };
 }
-
-/** Connection views arrive as read-only wire data, so the summary accepts either form. */
-export function composioToolPolicySummary(policy: { readonly groups: Readonly<Record<ComposioToolGroup, boolean>>; readonly allow: readonly string[]; readonly deny: readonly string[] }): string {
-  const on = COMPOSIO_TOOL_GROUPS.filter(({ group }) => policy.groups[group]).map(({ label }, index) => index === 0 ? label : label.toLowerCase());
-  const base = on.length === COMPOSIO_TOOL_GROUPS.length ? 'All tools allowed' : on.length === 0 ? 'All tools denied' : `${on.join(' and ')} allowed`;
-  const exceptions = policy.allow.length + policy.deny.length;
-  return exceptions === 0 ? base : `${base} · ${exceptions} ${exceptions === 1 ? 'exception' : 'exceptions'}`;
-}

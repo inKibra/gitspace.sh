@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
 import { admitProfileProviders } from './admission.js';
 import { applyProviderCatalog } from './catalog.js';
+import { companyModel, companyProviderOf, connectionProviders } from './connections.js';
 import { claudeCode, type ClaudeCodeTransport } from './claude-code-request.js';
 import { fastServingProvider } from './fast.js';
 import { resolveVertexAuth, withGoogleToolSchemaFix } from './google-vertex-auth.js';
@@ -78,9 +79,9 @@ export function publishedProviderSource(): readonly Provider[] {
   const builtin = builtinProviders();
   return [...builtin.map(provider => withPublishedCatalog(provider)), gitspaceProvider(builtin)];
 }
-/** The providers a profile admits, with GitSpace's catalog patches. */
+/** The providers a profile admits, with GitSpace's catalog patches: a company's subscription and its API apart. */
 export function profileProviders(settings: InferenceProfile['settings'], source: readonly Provider[] = inferenceProviderSource()): readonly Provider[] {
-  return admitProfileProviders(settings, source.map(applyProviderCatalog));
+  return admitProfileProviders(settings, connectionProviders(source.map(applyProviderCatalog)));
 }
 
 const cloudflareKeySchema = z.object({ token: z.string().min(1), accountId: z.string().min(1) });
@@ -183,8 +184,10 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
   return async function* run(attempt, signal) {
     signal?.throwIfAborted();
     const providers = runner.providers ? runner.providers(attempt.settings) : profileProviders(attempt.settings);
-    const provider = providers.find(candidate => candidate.id === attempt.model.provider);
-    if (!provider) throw new Error(`Provider ${attempt.model.provider} is not admitted by the inference profile`);
+    const admitted = providers.find(candidate => candidate.id === attempt.model.provider);
+    if (!admitted) throw new Error(`Provider ${attempt.model.provider} is not admitted by the inference profile`);
+    // pi-ai shapes the request, and names the messages it answers, by the company.
+    const provider = companyProviderOf(admitted), model = companyModel(attempt.model);
     const key = `${attempt.claude.profileId}\n${attempt.claude.sessionId}`;
     let shape = shapes.get(key);
     if (!shape) {
@@ -216,7 +219,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
     if (attempt.method === 'webSearch') {
       // A GitSpace row's endpoint names `{CLOUDFLARE_GATEWAY_ID}`, which the auth's env fills in.
       const auth = await resolveRequestAuth(attempt.credential, signal);
-      const outcome = await searchWithModel(resolveCloudflareModel(attempt.model, auth.env), auth.auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
+      const outcome = await searchWithModel(resolveCloudflareModel(model, auth.env), auth.auth, attempt.credential.credential.type === 'oauth', attempt.search, { fetch, onPayload: shape.onPayload }, signal);
       yield* reports.splice(0);
       yield outcome;
       return;
@@ -235,7 +238,7 @@ export function createAttemptRunner(runner: AttemptRunnerOptions = {}): AttemptR
         // A provider that sends without our fetch (Bedrock's and Google's SDKs) reports its answer here.
         onResponse: async (response: { status: number; headers: Record<string, string> }) => { if (!observed) reports.push({ type: 'response', status: response.status, headers: response.headers }); },
       };
-      const events = attempt.method === 'stream' ? models.stream(attempt.model, context, request) : models.streamSimple(attempt.model, context, request);
+      const events = attempt.method === 'stream' ? models.stream(model, context, request) : models.streamSimple(model, context, request);
       for await (const event of events) {
         yield* reports.splice(0);
         yield event;

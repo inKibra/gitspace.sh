@@ -30,6 +30,14 @@ export const userSettingsSchema = z.object({
 });
 export type UserSettings = z.infer<typeof userSettingsSchema>;
 
+/** The commit identity of a person with no Git identity of their own (`git`): their profile name (else their handle,
+ * else their id) at `<handle or id>@users.<account host>`, as a bot's is `<handle>@bots.<account host>` (Q-B7). */
+export function gitSpaceIdentity(principalId: string, profile: Readonly<UserSettings['profile']>, host: string): { name: string; email: string } {
+  const local = profile.handle ?? principalId;
+  const name = profile.displayName.replace(/[<>\r\n\0]/gu, '').trim().slice(0, 160) || local;
+  return { name, email: `${local}@users.${host}` };
+}
+
 export const userSettingsUpdateSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
   onboardingComplete: z.boolean(),

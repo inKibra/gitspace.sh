@@ -48,6 +48,14 @@ it('retains launch history and polls through restart until the selected frontend
   await act(() => root.render(<View status={status} />));
   expect(state.launch?.log.map(entry => entry.phase)).toEqual(['build', 'launched', 'restart']);
   expect(reload).not.toHaveBeenCalled();
+  // While a machine holds the update back, the step says so; it says what it said before once the update starts.
+  const sha = state.launch?.sha ?? '';
+  const step = () => state.launch?.log.filter(entry => entry.phase === 'restart').map(entry => entry.message);
+  const updating = (waitingSince?: string): DeploymentStatusView => ({ ...status, machineExecution: { studio: { version: 1, required: 1, admission: 'ready', targetSha: sha, error: null, runningSha: null, update: { sha, state: 'updating', error: null, waitingSince } } } });
+  await act(() => root.render(<View status={updating('2026-12-26T09:05:00.000Z')} />));
+  expect(step()).toEqual(['A busy machine updates when its work is done']);
+  await act(() => root.render(<View status={updating()} />));
+  expect(step()).toEqual(['Waiting for the machines to restart']);
   // Every fleet machine swaps; the accepted track survives a status that no longer carries launch progress.
   status = { ...status, launch: null, current: { ...status.current, machines: Object.fromEntries(Object.entries(status.current.machines).map(([machineId, machine]) => [machineId, { ...machine, sha: state.launch!.sha }])) }, desired: { ...status.desired, frontend: null } };
   await act(() => root.render(<View status={status} />));

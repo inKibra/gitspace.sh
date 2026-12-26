@@ -7,12 +7,12 @@ import { dirname, join } from 'node:path';
 import { hashArtifactPath } from '@gitspace/deployment';
 import { createExecutableArtifactManifest, executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import type { DeploymentStatus, ReleaseRecord } from '@gitspace/protocol';
-import { EXECUTABLE_CHUNK_BYTES, reportedCommandSandbox } from '@gitspace/protocol/deployment';
+import { EXECUTABLE_CHUNK_BYTES, reportedCommandSandbox, UPDATE_HOLD_LIMIT_MS } from '@gitspace/protocol/deployment';
 import { NATIVE_UPSTREAMS, nativeMirrorKey, portableFileKey, type MachineNativeFile } from '@gitspace/protocol/machine-release';
 import { currentDistributionPlatform } from '@gitspace/deployment/distribution';
 import { bunFixture } from '../../deployment/test/bun-fixture.js';
 import { CloudSpaceAuthorityError } from '../src/cloud-space-authority.js';
-import { ReleaseFollower, UPDATE_HOLD_LIMIT_MS, type LongOperations } from '../src/release-follower.js';
+import { ReleaseFollower, type LongOperations } from '../src/release-follower.js';
 import { commandSandboxReport } from '../src/command-sandbox.js';
 import type { GitWorktreeClock } from '../src/git-worktree-watch.js';
 import { releaseObjectKeys } from '../src/release-objects.js';
@@ -116,10 +116,15 @@ function fakeHost(answer: 'applied' | 'failed'): FakeHost {
 function fakeAuthority(status: DeploymentStatus) {
   const reports: Array<{ sha: string; target: 'machine'; generation: string; status: 'applied' | 'failed'; error?: string }> = [];
   const channelReports: Array<{ target: 'machine'; generation: string }> = [];
+  const protocols: Array<{ version: number | null; waiting?: { sha: string; since: string } }> = [];
   return {
     reports,
     channelReports,
-    machineProtocol: async (input: { version: number | null }) => ({ version: input.version, required: 1 as const, state: 'ready' as const, releaseSha: status.desired.machine, error: null }),
+    protocols,
+    machineProtocol: async (input: { version: number | null; waiting?: { sha: string; since: string } }) => {
+      protocols.push(input);
+      return { version: input.version, required: 1 as const, state: 'ready' as const, releaseSha: status.desired.machine, error: null };
+    },
     reportMachineChannelApplied: async (input: { target: 'machine'; generation: string }) => { channelReports.push(input); },
     deploymentStatus: async () => status,
     reportMachineApplied: async (input: { sha: string; target: 'machine'; generation: string; status: 'applied' | 'failed'; error?: string }) => {
@@ -631,8 +636,9 @@ describe('release follower', () => {
       releases: [release(sha, artifact, null)],
     };
     const host = fakeHost('applied');
+    const authority = fakeAuthority(status);
     const follower = new ReleaseFollower({
-      authority: fakeAuthority(status),
+      authority,
       blobs: { get: async (key) => objects[key] ?? null },
       machineId: 'machine-a',
       environmentRoot: root,
@@ -644,7 +650,7 @@ describe('release follower', () => {
       longOperations: operations,
       clock,
     });
-    return { host, follower };
+    return { host, follower, waits: () => authority.protocols.map(({ waiting }) => waiting ?? null) };
   }
 
   it('waits for a project copy to end before updating the machine, then updates it at once', async () => {
@@ -652,14 +658,22 @@ describe('release follower', () => {
     let running = ['copying project crumb-and-co'];
     const copied = Promise.withResolvers<void>();
     const clock = manualClock();
-    const { host, follower } = await waitingFollower(sha, { running: () => running, idle: () => copied.promise }, clock);
+    const { host, follower, waits } = await waitingFollower(sha, { running: () => running, idle: () => copied.promise }, clock);
     await follower.nudge();
     await follower.nudge();
     expect(host.launches).toHaveLength(0);
+    // It says that it waits in the pass that begins the wait, and since when in every later one.
+    const [before, began, again, ...more] = waits();
+    expect(more).toEqual([]);
+    expect(before).toBeNull();
+    expect(began?.sha).toBe(sha);
+    expect(Date.now() - Date.parse(began?.since ?? '')).toBeLessThan(60_000);
+    expect(again).toEqual(began);
     running = [];
     copied.resolve();
     // No further nudge: the copy ending starts the update, which no longer needs its hold limit.
     await host.launched;
+    expect(waits().slice(3)).toEqual([null]);
     expect(clock.scheduled).toHaveLength(1);
     expect(clock.scheduled[0]).toMatchObject({ milliseconds: UPDATE_HOLD_LIMIT_MS, cancelled: true });
     follower.stop();
@@ -670,15 +684,19 @@ describe('release follower', () => {
   it('updates the machine once it has waited the hold limit for work that never ends', async () => {
     const sha = 'def460';
     const clock = manualClock();
-    const { host, follower } = await waitingFollower(sha, { running: () => ['working on the checkout of workspace meadowlark'], idle: () => Promise.withResolvers<void>().promise }, clock);
+    const { host, follower, waits } = await waitingFollower(sha, { running: () => ['working on the checkout of workspace meadowlark'], idle: () => Promise.withResolvers<void>().promise }, clock);
     await follower.nudge();
     await follower.nudge();
     expect(host.launches).toHaveLength(0);
     expect(clock.scheduled).toHaveLength(1);
     expect(clock.scheduled[0]!.milliseconds).toBe(UPDATE_HOLD_LIMIT_MS);
+    const waited = waits();
+    expect(waited.at(-1)?.sha).toBe(sha);
     clock.scheduled[0]!.action();
     await host.launched;
     follower.stop();
+    // The work goes on, and the wait is over all the same.
+    expect(waits().slice(waited.length)).toEqual([null]);
     expect(host.launches).toHaveLength(1);
     expect(host.launches[0]).toMatchObject({ target: 'machine', sha });
   });

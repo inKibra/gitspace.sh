@@ -10,6 +10,8 @@ import { MCP_HOST_FEATURE } from '@gitspace/protocol/deployment';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { callMcpTool, connectMcp, mcpServerIdentity, type McpConnection } from './mcp-client.js';
 import { mcpBackgroundAuth } from './mcp-oauth.js';
+import { connectionGrant, type ConnectionGrants } from './project-authority.js';
+import { onEitherRelease } from './release-worker.js';
 import type { RuntimeIdentity } from './runtime-services.js';
 type RuntimeJson = z.infer<typeof RuntimeJsonSchema>;
 
@@ -90,17 +92,26 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     }
     if (tool !== null) await store.appendAudit({ principalId: connection.principalId, projectId: identity.projectId, connectionId: connection.id, machineId: connection.target.kind === 'machine' ? connection.target.machineId : null, type: 'connection-offline', toolName: tool, outcome: 'failed', message: reason });
   }
+  /** What turns connections on here, for the people whose own this conversation uses and for the team's. */
+  const grantsFor = (owners: readonly ConnectionSource[]) => onEitherRelease<ConnectionGrants>(
+    () => authority().connectionGrants(owners.filter(({ scope }) => scope === 'personal').map(({ principalId }) => principalId)),
+    async () => ({ project: await authority().listMcpGrants(), own: [] }),
+  );
+  /** Whether `connection` is on for the project agent (`base`) or a workspace's. */
+  function isOn(connection: PluginConnection, grants: ConnectionGrants, base: boolean): boolean {
+    const grant = connectionGrant(grants, connection);
+    return connection.enabled && grant?.enabled === true && (base ? grant.projectSpaceEnabled : grant.workspacesEnabled);
+  }
   async function admitted(connectionId: string) {
-    const [owners, grant, workspace] = await Promise.all([sources, authority().getMcpGrant(connectionId), authority().getWorkspace(identity.workspaceId)]);
+    const [owners, workspace] = await Promise.all([sources, authority().getWorkspace(identity.workspaceId)]);
     if (!workspace) throw new Error('MCP workspace is unavailable');
-    let connection: PluginConnection | null = null;
+    const grants = await grantsFor(owners);
+    const base = workspace.kind === 'base';
     for (const owner of owners) {
-      const found = await connections(owner.principalId).get(owner.principalId, connectionId);
-      if (found?.scope === owner.scope) { connection = found; break; }
+      const connection = await connections(owner.principalId).get(owner.principalId, connectionId);
+      if (connection?.scope === owner.scope && isOn(connection, grants, base)) return { connection, scope: base ? null : identity.workspaceId, workspace };
     }
-    const scope = workspace.kind === 'base' ? null : identity.workspaceId;
-    if (!connection?.enabled || !grant?.enabled || (scope === null ? !grant.projectSpaceEnabled : !grant.workspacesEnabled)) throw new Error('MCP connection is not granted to this workspace');
-    return { connection, scope, workspace };
+    throw new Error('MCP connection is not granted to this workspace');
   }
   /** A discovery's tools, or an invocation's result; `handoff`: the server's task runs on, handed off (`callMcpTool`).
    * `mcp`: how an invocation asks the workspace for input, or resumes a handed-off task (`mcp-elicitation.ts`). */
@@ -225,13 +236,13 @@ export function createCloudRuntimeMcp(env: Env, identity: RuntimeIdentity, actor
     async discover(args: RuntimeJson, signal?: AbortSignal): Promise<RuntimeJson> {
       const parsed = RuntimeMcpDiscoverArgumentsSchema.parse(args);
       if ('connectionId' in parsed) return (await execute(parsed, false, signal)).value;
-      const [owners, grants, workspace] = await Promise.all([sources, authority().listMcpGrants(), authority().getWorkspace(identity.workspaceId)]);
+      const [owners, workspace] = await Promise.all([sources, authority().getWorkspace(identity.workspaceId)]);
       if (!workspace) throw new Error('MCP workspace is unavailable');
-      const lists = await Promise.all(owners.map(owner => connections(owner.principalId).list(owner.principalId, owner.scope)));
+      const [grants, ...lists] = await Promise.all([grantsFor(owners), ...owners.map(owner => connections(owner.principalId).list(owner.principalId, owner.scope))]);
       const taken = new Set<string>();
       const listed: PluginConnection[] = [];
       for (const connection of lists.flat()) {
-        if (!connection.enabled || !grants.some(grant => grant.connectionId === connection.id && grant.enabled && (workspace.kind === 'base' ? grant.projectSpaceEnabled : grant.workspacesEnabled))) continue;
+        if (!isOn(connection, grants, workspace.kind === 'base')) continue;
         if (taken.has(connection.id) || taken.has(service(connection))) continue;
         taken.add(connection.id).add(service(connection));
         listed.push(connection);

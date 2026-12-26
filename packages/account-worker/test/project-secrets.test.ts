@@ -4,13 +4,26 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import type { DeliveredSecret, DeliveryUse, ProjectSecretsDO, SecretUser } from '../src/project-secrets.js';
 
 const ROLES = ['lead', 'engineer', 'viewer'];
-/** Who grants a team secret to a project, and the project roles a grant gives it. */
+/** Who turns a team secret on in a project, and the roles there are. */
 const GRANTED_BY = { roleIds: ROLES, updatedBy: 'p-owner' };
-/** Today's behaviour for a project-a secret: every role there, whoever holds, only to scripts. */
+/** What a project-a secret nobody has limited reads as: every role there, whoever holds, only to scripts. */
 const PROJECT_A_DEFAULT = {
   rule: { accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ROLES }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false },
   stored: false, revision: 0,
 };
+/** What a new team secret reads as, on in no project yet; and a rule somebody limited to Owners and Admins. */
+const TEAM_DEFAULT = { rule: { ...PROJECT_A_DEFAULT.rule, projectRoles: [] }, stored: false, revision: 0 };
+const STAFF_ONLY = { ...TEAM_DEFAULT.rule, accountRoles: ['owner', 'admin'] };
+type Reach = { projectId: string; applies?: { base: boolean; workspaces: boolean } };
+/** Leaves the secrets as rc.132 kept them: a project's had no rule, and a team's named every role in each project it was
+ * on in (`teams`, by name). */
+function asBefore(state: DurableObjectState, teams: Record<string, readonly Reach[]> = {}): void {
+  state.storage.sql.exec("DELETE FROM secret_rules WHERE scope IN ('team', 'project')");
+  for (const [name, reach] of Object.entries(teams)) {
+    state.storage.sql.exec("INSERT INTO secret_rules(scope, scope_id, name, rule_json, revision, updated_at, updated_by) VALUES ('team', '', ?, ?, 1, '2026-12-01T00:00:00.000Z', 'p-owner')",
+      name, JSON.stringify({ ...PROJECT_A_DEFAULT.rule, projectRoles: reach.map((entry) => ({ ...entry, roles: ROLES })) }));
+  }
+}
 /** A person as the account resolves them in project-a; by default an Owner (Lead everywhere) who holds nothing. */
 function person(change: Partial<SecretUser['actor']> = {}): SecretUser {
   return {
@@ -55,7 +68,7 @@ describe('ProjectSecretsDO', () => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(9)) });
       const first = await instance.putAccount({ name: 'api_token', value: 'account-first-value', updatedBy: 'machine-a' });
       expect(first).toMatchObject({ name: 'API_TOKEN', revision: 1, updatedBy: 'machine-a', grants: [] });
-      expect(instance.listAccount(ROLES)).toEqual([{ ...first, rule: { rule: { ...PROJECT_A_DEFAULT.rule, projectRoles: [] }, stored: false, revision: 0 } }]);
+      expect(instance.listAccount(ROLES)).toEqual([{ ...first, rule: TEAM_DEFAULT }]);
       expect(JSON.stringify(instance.listAccount(ROLES))).not.toContain('account-first-value');
       const stored = state.storage.sql.exec<{ sealed_value: string }>("SELECT sealed_value FROM secrets WHERE scope = 'team' AND name = ?", 'API_TOKEN').one();
       expect(stored.sealed_value).not.toContain('account-first-value');
@@ -152,21 +165,114 @@ describe('ProjectSecretsDO', () => {
     });
   });
 
-  it('reads a project secret with no rule as today, and a team secret’s grants as its rule: every role of each granted project, whoever holds, only to scripts', async () => {
+  it('keeps a secret rc.132 saved exactly as it was, through a new value and another project', async () => {
+    const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO, state) => {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
+      await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
+      const workspacesOnly = { base: false, workspaces: true };
+      asBefore(state, { SHARED: [{ projectId: 'project-a' }, { projectId: 'project-b', applies: workspacesOnly }] });
+      const before = instance.resolveRule({ scope: 'team', name: 'shared' }, ROLES);
+      expect(before.rule).toEqual({ ...PROJECT_A_DEFAULT.rule, projectRoles: [{ projectId: 'project-a', roles: ROLES }, { projectId: 'project-b', roles: ROLES, applies: workspacesOnly }] });
+      await instance.putAccount({ name: 'SHARED', value: 'next', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'next', updatedBy: 'owner' });
+      expect(instance.resolveRule({ scope: 'team', name: 'SHARED' }, ROLES)).toEqual(before);
+      expect(instance.resolveRule({ scope: 'project', projectId: 'project-a', name: 'LOCAL' }, ROLES)).toEqual(PROJECT_A_DEFAULT);
+      const viewer = person({ principalId: 'p-viewer', accountRole: 'member', projectRole: 'viewer' });
+      expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], 'workspace-a', viewer)).toEqual({ LOCAL: 'next', SHARED: 'next' });
+      // Whoever could use it everywhere it was on can use it in the next project too.
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-c', ...GRANTED_BY });
+      expect(instance.resolveRule({ scope: 'team', name: 'SHARED' }, ROLES).rule.projectRoles.at(-1)).toEqual({ projectId: 'project-c', roles: ROLES });
+      expect(() => instance.resolveRule({ scope: 'project', projectId: 'project-b', name: 'LOCAL' }, ROLES)).toThrow('No project secret LOCAL exists in that project');
+      expect(() => instance.resolveRule({ scope: 'team', name: 'MISSING' }, ROLES)).toThrow('No team secret MISSING exists');
+    });
+  });
+
+  it('gives a new secret to everyone in its project, and a team one to everyone in each project it is turned on in', async () => {
     const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
     await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-b', projectSpaceEnabled: false, ...GRANTED_BY });
       await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
-      expect(instance.resolveRule({ scope: 'team', name: 'shared' }, ROLES)).toEqual({ stored: true, revision: 2, rule: {
-        accountRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false,
-        projectRoles: [{ projectId: 'project-a', roles: ROLES }, { projectId: 'project-b', roles: ROLES, applies: { base: false, workspaces: true } }],
-      } });
-      expect(instance.resolveRule({ scope: 'project', projectId: 'project-a', name: 'LOCAL' }, ROLES)).toEqual(PROJECT_A_DEFAULT);
-      expect(() => instance.resolveRule({ scope: 'project', projectId: 'project-b', name: 'LOCAL' }, ROLES)).toThrow('No project secret LOCAL exists in that project');
-      expect(() => instance.resolveRule({ scope: 'team', name: 'MISSING' }, ROLES)).toThrow('No team secret MISSING exists');
+      const viewer = person({ principalId: 'p-viewer', accountRole: 'member', projectRole: 'viewer' });
+      const team = { scope: 'team', name: 'SHARED' } as const;
+      expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], 'workspace-a', viewer)).toEqual({ LOCAL: 'local-value' });
+      expect(instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY }).grants).toHaveLength(1);
+      expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], 'workspace-a', viewer)).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
+      expect(await delivered(instance, 'project-b', ['SHARED'], 'workspace-b', viewer)).toEqual({});
+      instance.revokeAccount({ name: 'SHARED', projectId: 'project-a', updatedBy: 'p-owner' });
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-b', ...GRANTED_BY });
+      expect(await delivered(instance, 'project-b', ['SHARED'], 'workspace-b', viewer)).toEqual({ SHARED: 'shared-value' });
+      expect(instance.resolveRule(team, ROLES).rule.projectRoles.map(({ projectId, roles }) => [projectId, roles])).toEqual([['project-a', ROLES], ['project-b', ROLES]]);
+    });
+  });
+
+  it('never widens a team secret somebody has limited: turned on elsewhere, or off and on again, it stays limited', async () => {
+    const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
+      const member = (projectRole: string) => person({ principalId: `p-${projectRole}`, accountRole: 'member', projectRole });
+      const admin = person({ principalId: 'p-admin', accountRole: 'admin', projectRole: 'viewer' });
+      const limited = async (name: string, rule: unknown) => {
+        await instance.putAccount({ name, value: `${name}-value`, updatedBy: 'owner' });
+        instance.grantAccount({ name, projectId: 'project-a', ...GRANTED_BY });
+        instance.setRule({ target: { scope: 'team', name }, rule, roleIds: ROLES, updatedBy: 'p-owner' });
+        instance.grantAccount({ name, projectId: 'project-b', ...GRANTED_BY });
+      };
+      await limited('LEADS', { ...STAFF_ONLY, accountRoles: [], projectRoles: [{ projectId: 'project-a', roles: ['lead'] }] });
+      await limited('STAFF', { ...STAFF_ONLY, projectRoles: [{ projectId: 'project-a', roles: [] }] });
+      for (const project of ['project-a', 'project-b']) {
+        expect(await delivered(instance, project, ['LEADS'], 'workspace', member('lead'))).toEqual({ LEADS: 'LEADS-value' });
+        await expect(delivered(instance, project, ['LEADS'], 'workspace', member('engineer'))).rejects.toThrow('can’t use LEADS: its rule allows Leads in');
+        await expect(delivered(instance, project, ['STAFF'], 'workspace', member('lead'))).rejects.toThrow('can’t use STAFF: its rule allows Owners and Admins');
+      }
+      for (const project of ['project-a', 'project-b']) for (const name of ['LEADS', 'STAFF']) instance.revokeAccount({ name, projectId: project, updatedBy: 'p-owner' });
+      expect(await delivered(instance, 'project-a', ['LEADS', 'STAFF'], 'workspace', admin)).toEqual({});
+      expect(instance.listAccount(ROLES).map(({ grants }) => grants)).toEqual([[], []]);
+      for (const name of ['LEADS', 'STAFF']) instance.grantAccount({ name, projectId: 'project-c', projectSpaceEnabled: false, ...GRANTED_BY });
+      expect(await delivered(instance, 'project-c', ['LEADS'], 'workspace', member('lead'))).toEqual({ LEADS: 'LEADS-value' });
+      await expect(delivered(instance, 'project-c', ['LEADS'], 'workspace', member('engineer'))).rejects.toThrow('can’t use LEADS');
+      expect(await delivered(instance, 'project-c', ['STAFF'], 'workspace', admin)).toEqual({ STAFF: 'STAFF-value' });
+      expect(await delivered(instance, 'project-c', ['STAFF'], null, admin)).toEqual({});
+    });
+  });
+
+  it('keeps the few roles rc.133 saved a new secret with, and turns one rc.132 had off everywhere on for everyone', async () => {
+    const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO, state) => {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
+      for (const name of ['FROM_133', 'TURNED_OFF', 'NEVER_ON']) await instance.putAccount({ name, value: 'shared-value', updatedBy: 'owner' });
+      await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
+      asBefore(state, { TURNED_OFF: [] });
+      const few = { ...PROJECT_A_DEFAULT.rule, projectRoles: [{ projectId: 'project-a', roles: ['lead', 'engineer'] }] };
+      const save = (scope: string, scopeId: string, name: string, rule: unknown) => state.storage.sql.exec("INSERT INTO secret_rules(scope, scope_id, name, rule_json, revision, updated_at, updated_by) VALUES (?, ?, ?, ?, 1, '2026-12-27T00:00:00.000Z', 'p-owner')", scope, scopeId, name, JSON.stringify(rule));
+      save('team', '', 'FROM_133', STAFF_ONLY);
+      save('project', 'project-a', 'LOCAL', few);
+      for (const name of ['FROM_133', 'TURNED_OFF', 'NEVER_ON']) {
+        instance.grantAccount({ name, projectId: 'project-a', ...GRANTED_BY });
+        expect([name, instance.resolveRule({ scope: 'team', name }, ROLES).rule]).toEqual([name, name === 'FROM_133' ? { ...STAFF_ONLY, projectRoles: [{ projectId: 'project-a', roles: [] }] } : PROJECT_A_DEFAULT.rule]);
+      }
+      await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'next', updatedBy: 'owner' });
+      expect(instance.resolveRule({ scope: 'project', projectId: 'project-a', name: 'LOCAL' }, ROLES)).toEqual({ rule: few, stored: true, revision: 1 });
+      // A rule from an older page leaves out a project with no role of its own: it stays on there.
+      instance.setRule({ target: { scope: 'team', name: 'FROM_133' }, rule: { ...STAFF_ONLY, accountRoles: ['admin'] }, roleIds: ROLES, updatedBy: 'p-owner' });
+      expect(instance.listAccount(ROLES).find((secret) => secret.name === 'FROM_133')?.grants).toHaveLength(1);
+    });
+  });
+
+  it('forbids the shell of a team secret that is on nowhere yet, which then turns on for everyone', async () => {
+    const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+      instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
+      await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
+      const target = { scope: 'team', name: 'SHARED' } as const;
+      const set = (rule: unknown) => instance.setRule({ target, rule, roleIds: ROLES, updatedBy: 'p-owner' });
+      expect(set({ ...TEAM_DEFAULT.rule, shellForbidden: true })).toMatchObject({ stored: true, rule: { shellForbidden: true } });
+      expect(() => set({ ...TEAM_DEFAULT.rule, shellForbidden: true, delivery: { kind: 'shell', minutes: 5 } })).toThrow('Shell delivery is forbidden');
+      instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
+      expect(instance.resolveRule(target, ROLES).rule).toEqual({ ...PROJECT_A_DEFAULT.rule, shellForbidden: true });
+      expect(() => set({ ...TEAM_DEFAULT.rule, shellForbidden: true })).toThrow('Pick at least one role');
     });
   });
 
@@ -198,13 +304,13 @@ describe('ProjectSecretsDO', () => {
     });
   });
 
-  it('delivers under the legacy default exactly as before rules: every member of the project, holding or not', async () => {
+  it('delivers a secret from before rules exactly as then: to every member of the project, holding or not', async () => {
     const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
-    await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+    await runInDurableObject(stub, async (instance: ProjectSecretsDO, state) => {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(4)) });
       await instance.putAccount({ name: 'SHARED', value: 'shared-value', updatedBy: 'owner' });
-      instance.grantAccount({ name: 'SHARED', projectId: 'project-a', ...GRANTED_BY });
       await instance.put({ projectId: 'project-a', name: 'LOCAL', value: 'local-value', updatedBy: 'owner' });
+      asBefore(state, { SHARED: [{ projectId: 'project-a' }] });
       for (const projectRole of ROLES) {
         const member = person({ principalId: `p-${projectRole}`, accountRole: 'member', projectRole });
         expect(await delivered(instance, 'project-a', ['LOCAL', 'SHARED'], 'workspace-a', member)).toEqual({ LOCAL: 'local-value', SHARED: 'shared-value' });
@@ -280,9 +386,10 @@ describe('ProjectSecretsDO', () => {
     /** A store where project-a asks holders for TOKEN and the team's TOKEN is granted to it. */
     async function asked(instance: ProjectSecretsDO): Promise<void> {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(6)) });
-      instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', updatedBy: 'p-lead' });
+      instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-lead' });
       await instance.putAccount({ name: 'TOKEN', value: 'team-value', updatedBy: 'owner' });
       instance.grantAccount({ name: 'TOKEN', projectId: 'project-a', ...GRANTED_BY });
+      instance.setRule({ target: { scope: 'team', name: 'TOKEN' }, rule: { ...STAFF_ONLY, projectRoles: [{ projectId: 'project-a', roles: ROLES }] }, roleIds: ROLES, updatedBy: 'p-owner' });
     }
     const engineer = (holding: boolean, principalId = 'p-eng') => person({ principalId, accountRole: 'member', projectRole: 'engineer', holding });
 
@@ -331,6 +438,42 @@ describe('ProjectSecretsDO', () => {
         await expect(instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' })).rejects.toThrow('The project doesn’t ask holders for TOKEN');
         expect(await delivered(instance, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'team-value' });
       });
+    });
+
+    it('asks the roles that may hold a workspace, keeps the rule of an ask that is there, and lists it to nobody else', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        const holderRoles = ['lead', 'engineer', 'designer', 'contributor'];
+        const ask = { projectId: 'project-a', name: 'TOKEN', updatedBy: 'p-lead' };
+        const starts = (roles: string[]) => ({ accountRoles: [], projectRoles: [{ projectId: 'project-a', roles }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false });
+        // One asked before, of Leads and Engineers: a new description, sent with today's roles, leaves its rule alone.
+        instance.setAsk({ ...ask, description: 'Your token', holderRoles: ['lead', 'engineer'] });
+        expect(instance.setAsk({ ...ask, description: 'Your own token', holderRoles })).toMatchObject({ description: 'Your own token', rule: starts(['lead', 'engineer']) });
+        expect(instance.setAsk({ ...ask, name: 'OWN_LOGIN', description: 'Your login', holderRoles }).rule).toEqual(starts(holderRoles));
+        const askedOf = (projectRole: string) => instance.askedStates('project-a', `p-${projectRole}`, { accountRole: 'member', projectRole }).map(({ name }) => name);
+        expect(['engineer', 'contributor', 'viewer'].map(askedOf)).toEqual([['OWN_LOGIN', 'TOKEN'], ['OWN_LOGIN'], []]);
+      });
+    });
+
+    it('keeps the asks and values of the release before, whose last editor counts as who asked, through a new edit', async () => {
+      const seeded = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(seeded, async (instance: ProjectSecretsDO, state) => {
+        await asked(instance);
+        await instance.putPersonal({ owner: 'p-eng', projectId: 'project-a', name: 'TOKEN', value: 'own-value' });
+        state.storage.sql.exec('ALTER TABLE secret_asks DROP COLUMN asked_by');
+        state.storage.sql.exec('DROP TABLE secret_ask_replies');
+      });
+      await runInDurableObject(seeded, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
+      const stub = env.PROJECT_SECRETS.get(seeded.id);
+      expect(await stub.askRecords(['project-a'])).toMatchObject([{ name: 'TOKEN', askedBy: 'p-lead', set: ['p-eng'], replies: [] }]);
+      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-owner' });
+      await stub.declineAsk({ owner: 'p-other', projectId: 'project-a', name: 'TOKEN', note: '' });
+      expect(await stub.askRecords(['project-a'])).toMatchObject([{ description: 'Your token', askedBy: 'p-lead', set: ['p-eng'], replies: [{ principalId: 'p-other', answer: null }] }]);
+      expect(await delivered(stub, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'own-value' });
+      // The ask gone, what people said about it is gone too.
+      await stub.deleteAsk('project-a', 'TOKEN');
+      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-owner' });
+      expect(await stub.askRecords(['project-a'])).toMatchObject([{ askedBy: 'p-owner', set: [], replies: [] }]);
     });
 
     it('lets the owner narrow the project’s rule for their value, never widen it, and applies the narrowing', async () => {

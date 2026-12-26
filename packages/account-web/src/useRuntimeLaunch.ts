@@ -19,6 +19,9 @@ export interface RuntimeLaunch {
   /** Every target returns to the default release; the account applies it, and this page follows it as a launch. A
    * direct install has none, and it is refused without asking the account. */
   backToDefault(): Promise<void>;
+  /** Launches a release the account already holds to `targets`; the account applies it, and this page follows it. A
+   * direct install takes machines only, and refuses the rest without asking the account. */
+  launchRelease(sha: string, targets: readonly ReleaseTarget[]): Promise<void>;
   /** Stop following a running launch whose building machine is gone; a later report from that machine still wins. */
   discard(launchId: string): Promise<void>;
 }
@@ -61,7 +64,10 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (!active || !status || !launch?.sha || launch.status !== 'succeeded' || followed.current !== launch.launchId || reloaded.current === launch.launchId) return;
     const at = new Date().toISOString();
     if (launch.targets.includes('machine') && Object.entries(status.current.machines).some(([machineId, machine]) => machine.sha !== launch.sha && status.releases.find(release => release.sha === launch.sha)?.status.machines[machineId] !== 'failed')) {
-      setLaunch(previous => previous && previous.log.some(entry => entry.phase === 'restart') ? previous : previous && appendLaunchProgress(previous, { phase: 'restart', message: 'Waiting for the machine to swap', at }));
+      const held = Object.values(status.machineExecution ?? {}).some(({ update }) => update?.sha === launch.sha && update.waitingSince !== undefined);
+      const message = held ? 'A busy machine updates when its work is done' : 'Waiting for the machines to restart';
+      setLaunch(previous => !previous || previous.log.some(entry => entry.phase === 'restart' && entry.message === message) ? previous
+        : { ...previous, log: [...previous.log.filter(entry => entry.phase !== 'restart'), { phase: 'restart', message, at }] });
       return;
     }
     if (launch.targets.includes('frontend') && (status.desired.frontend !== launch.sha || status.releases.find(release => release.sha === launch.sha)?.status.frontend !== 'applied')) return;
@@ -106,11 +112,18 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (!result.value.launch) throw new Error('GitSpace did not start Back to default.');
     return result.value.launch;
   });
+  const launchRelease = (sha: string, targets: readonly ReleaseTarget[]) => run({ kind: 'release', sha }, targets, 'Launch the release', async () => {
+    if (installManaged(status) && targets.some(target => target !== 'machine')) throw new Error(INSTALL_UPGRADES_SENTENCE);
+    const result = await rpcClient.deployment.launchRelease({ sha, targets: [...targets] });
+    if (result.status === 'error') throw result.error;
+    if (!result.value.launch) throw new Error('GitSpace did not start the launch.');
+    return result.value.launch;
+  });
   const discard = async (launchId: string) => {
     const result = await rpcClient.deployment.discardLaunch({ launchId });
     if (result.status === 'error') throw result.error;
     await refreshRef.current();
   };
   const dismiss = () => { window.sessionStorage.removeItem(LAUNCHED_STORAGE_KEY); setMark(null); };
-  return { launch, open, setOpen, mark, dismiss, start, backToDefault, discard };
+  return { launch, open, setOpen, mark, dismiss, start, backToDefault, launchRelease, discard };
 }

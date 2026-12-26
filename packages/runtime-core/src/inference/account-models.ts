@@ -1,7 +1,11 @@
 import { isModelType, type AnyModel, type Api, type Model, type Provider } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import type { AccountModel } from '@gitspace/provider-auth';
+import { companyProvider, isSubscriptionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
+import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
+import { rootSettings, type ModelProvider } from '@gitspace/protocol/inference-profiles';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
+import { describeCloudProviders } from './admission.js';
 import { inferenceProviderSource, profileProviders } from './attempts.js';
 import { StoredPiModelSchema } from './models-store.js';
 import { modelAvailability, type CredentialAccount } from './selection.js';
@@ -84,4 +88,22 @@ export function listCloudModelsOfType(type: 'image' | 'classifier', settings: In
     const models = (provider.getAllModels?.() ?? []).filter(model => isModelType(model, type));
     return provider.filterAllModels?.(models, undefined).filter(model => isModelType(model, type)) ?? models;
   }).map(({ model, unavailable }) => ({ provider: model.provider, id: model.id, name: model.name, contextWindow: null, images: model.input.includes('image'), unavailable }));
+}
+
+/** Every provider a profile may allow, with its chat models and what connects it (`modelProvidersSchema`): pi-ai's and
+ * GitSpace's, with the `catalog` rows a profile last read, and the model servers `settings` defines. */
+export function describeModelProviders(settings: InferenceProfile['settings'], catalog: ProfileCatalog): ModelProvider[] {
+  const { enabledModels: _allowed, ...everything } = rootSettings(settings);
+  const connects = new Map(describeCloudProviders().map(provider => [provider.id, provider]));
+  return profileProviders(everything, inferenceProviderSource().map(provider => withCatalogRows(provider, () => catalog[provider.id]))).flatMap(provider => {
+    const models = provider.filterModels?.(provider.getModels(), undefined) ?? provider.getModels();
+    if (!models.length) return [];
+    const company = companyProvider(provider.id), known = connects.get(company), credits = provider.id === GITSPACE_PROVIDER, subscription = isSubscriptionProvider(provider.id);
+    return [{
+      id: provider.id, name: provider.name, company,
+      // Of a company's two, one is what somebody signs in to and the other what an API key opens.
+      connect: { credits, signIn: subscription || (known?.supportsOAuth === true && providersNamed(company).length === 1), apiKey: !credits && !subscription && (known?.supportsApiKey ?? true) },
+      models: models.map(({ id, name, contextWindow, input }) => ({ id, name, contextWindow, images: input.includes('image') })),
+    }];
+  });
 }

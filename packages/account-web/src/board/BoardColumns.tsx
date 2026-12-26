@@ -195,7 +195,7 @@ export function BoardColumns({ projects, groupBy, filter, selectedId, collapsed,
         </button>
       </section>;
       return <section key={group.key} data-column={group.key} aria-label={group.label}
-        className={`flex min-h-0 min-w-0 flex-col rounded-2xl transition-colors duration-150 ${inbox ? 'min-w-[380px] flex-[1.7]' : 'min-w-[260px] flex-1'} ${over ? 'bg-[#6B97FF]/8 shadow-[inset_0_0_0_1.5px_rgba(107,151,255,0.55)]' : ''}`}>
+        className={`flex min-h-0 min-w-0 flex-col rounded-2xl transition-colors duration-150 ${inbox ? 'min-w-[380px] flex-[1.7] max-md:min-w-[86vw]' : 'min-w-[260px] flex-1'} ${over ? 'bg-[#6B97FF]/8 shadow-[inset_0_0_0_1.5px_rgba(107,151,255,0.55)]' : ''}`}>
         <div className="flex items-center gap-1 px-1">
           <div className="min-w-0 flex-1">{inbox ? <InboxHeading tone={group.tone} scope={scope} fold={fold} /> : <GroupHeading tone={group.tone} count={count} fold={fold}>{group.label}</GroupHeading>}</div>
           {groupBy === 'project' && onNewWorkspace ? <Tooltip content="New workspace" side="top"><button type="button" aria-label={`New workspace in ${group.label}`} onClick={() => onNewWorkspace(group.key)} className="mt-2 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"><Plus width={14} height={14} strokeWidth={1.5} /></button></Tooltip> : null}

@@ -31,6 +31,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "github.removed.clear": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.person.set": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "github.person.get": { readOnlyHint: true, openWorldHint: false },
+  "github.person.email": { readOnlyHint: true, openWorldHint: true },
   "github.person.token.set": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   "github.person.disconnect": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   "storageIncidents.list": { readOnlyHint: true, openWorldHint: false },
@@ -155,6 +156,11 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "scripts.get": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.approvers": { "readOnlyHint": true, "openWorldHint": false },
   "scripts.review": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.standing": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.asks": { "readOnlyHint": true, "openWorldHint": false },
+  "scripts.openFile": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "scripts.ask": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "scripts.answer": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "scripts.approve": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "scripts.decline": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
   "scripts.requestChanges": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
@@ -182,6 +188,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "people.stars": { "readOnlyHint": true, "openWorldHint": false },
   "people.setStar": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "bots.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+  "people.left.list": { "readOnlyHint": true, "openWorldHint": false },
+  "people.left.leaveWorkspaces": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "people.left.leaveProject": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+  "people.left.deleteStored": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+  "people.signInLink": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "people.cutOff": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "bots.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "bots.reassign": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "bots.secretRequests.list": { "readOnlyHint": true, "openWorldHint": false },
@@ -199,6 +211,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "projectRoles.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "projectRoles.update": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
   "projectRoles.delete": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
+  "team.name.set": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "team.domains.list": { "readOnlyHint": true, "openWorldHint": false },
   "team.domains.add": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "team.domains.remove": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
@@ -237,6 +250,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": false,
     "openWorldHint": true
   },
+  "deployment.launchRelease": { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   "incidents.record": {
     "readOnlyHint": false,
     "destructiveHint": false,
@@ -310,6 +324,50 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": false
   },
   "inference.assign": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.team": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inference.models": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.create": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inference.profile.save": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.default": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.profile.project": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "inference.role.change": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inference.assistant.set": {
     "readOnlyHint": false,
     "destructiveHint": false,
     "idempotentHint": true,
@@ -409,6 +467,16 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": true
   },
+  "personal.models.list": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "personal.models.set": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "secrets.list": {
     "readOnlyHint": true,
     "openWorldHint": false
@@ -460,6 +528,34 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "secrets.rule.set": {
     "readOnlyHint": false,
     "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.uses": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.asked": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.decline": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.people": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.waiting": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.answer": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false
   },
@@ -715,6 +811,12 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": true
   },
+  "mcp.connections.setEnabled": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": true
+  },
   "mcp.connections.delete": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -777,6 +879,10 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
+  "mcp.grants.own": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
   "mcp.grants.put": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -823,6 +929,7 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "automations.settlePaused": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "automations.runNow": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -1019,11 +1126,39 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "readOnlyHint": true,
     "openWorldHint": false
   },
-  "skills.list": {
+  "skills.library": {
     "readOnlyHint": true,
     "openWorldHint": false
   },
-  "skills.update": {
+  "skills.read": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "skills.create": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "skills.edit": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.configure": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.assign": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "skills.delete": {
     "readOnlyHint": false,
     "destructiveHint": true,
     "idempotentHint": true,

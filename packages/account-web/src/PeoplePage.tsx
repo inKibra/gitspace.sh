@@ -146,8 +146,10 @@ export function noticeTitle(notice: PrincipalNotice): string {
     case 'note.dismissed': return `Dismissed by ${notice.actor}: your note in ${notice.workspace.name}, “${notice.excerpt}”`;
     case 'bot.sponsored': return `${notice.actor} made you the sponsor of ${notice.bot.name} (${notice.bot.handle}): your name goes on what it does`;
     case 'machine-profile.declined': return `${notice.actor} declined your proposed machine profile ${notice.profile.name}: “${notice.profile.reason}”`;
-    case 'chromes.unpaired': return `GitSpace unpaired ${notice.count === 1 ? 'the 1 paired Chrome' : `all ${notice.count} paired Chromes`}: each Chrome is now someone’s own, or the team’s, so it is paired again by its person in Plugins → Browsers (Owners and Admins pair team Chromes)`;
-    case 'chrome.unpaired': return `${notice.actor} unpaired your Chrome ${notice.name}; pair it again in Plugins → Browsers to use it`;
+    case 'chromes.unpaired': return `GitSpace unpaired ${notice.count === 1 ? 'the 1 paired Chrome' : `all ${notice.count} paired Chromes`}: each Chrome is now someone’s own, or the team’s, so it is paired again by its person in Settings › Browsers (Owners and Admins pair team Chromes)`;
+    case 'chrome.unpaired': return `${notice.actor} unpaired your Chrome ${notice.name}; pair it again in Settings › Browsers to use it`;
+    case 'sign-in-link.made': return notice.yours ? `${notice.actor} made a link that signs one browser in as you, for when you have no passkey` : `${notice.actor} made a sign-in link for ${notice.person.name}: it signs one browser in as them`;
+    case 'sign-in-link.used': return notice.yours ? `${notice.browser} signed in as you with the link ${notice.actor} made; if that wasn’t you, revoke it in Settings › Passkeys and devices` : `${notice.browser} signed in as ${notice.person.name} with the link ${notice.actor} made`;
   }
 }
 
@@ -208,7 +210,7 @@ export function PersonPage({ viewer, person, projects, presence, connections, no
       {connections === undefined ? error ? null : <Note>Loading what {own ? 'you’ve' : `${name} has`} connected…</Note> : groups.map((group) => <Section key={group.key} title={<span className="inline-flex items-center gap-2">{group.icon}{group.title}</span>}>
         <Rows label={group.title}>{group.rows.length ? group.rows : <Row title={group.empty} />}</Rows>
       </Section>)}
-      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, your own provider accounts a provider refused, handle requests (who asked you, and how yours were answered), and bots you were made the sponsor of.">
+      {notices ? <Section title={<span className="inline-flex items-center gap-2"><Bell01 width={16} height={16} strokeWidth={1.5} />Notices</span>} description="What was revoked of yours, sign-in links Owners made, your own provider accounts a provider refused, handle requests (who asked you, and how yours were answered), and bots you were made the sponsor of.">
         <Rows label="Notices">{notices.length ? notices.map((notice) => <Row key={notice.id} title={noticeTitle(notice)}
           description={formatRelativeTime(new Date(notice.at), now)} />) : <Row title="No notices" description="When someone revokes something of yours or asks you for a handle, it shows here." />}</Rows>
       </Section> : null}

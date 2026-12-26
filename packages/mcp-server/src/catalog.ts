@@ -23,12 +23,15 @@ export const pagedStreams: Record<string, true> = {
 // Only what a browser alone can carry out: sign-in redirects and device codes, the GitHub App's manifest and install
 // forms (their state is consumed by the browser callback) and private key upload, recording an install request the
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
-// confirming a Slack link from an @GitSpace reply, pairing a Chrome, and protected terminal bytes. Decisions the
-// person makes are tools for a connection granted `operator.decide` (`requiresOperatorDecision`).
+// confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and a person's sign-in
+// link, which a browser signs with its own key. Decisions the person makes are tools for a connection granted
+// `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead to its pages, and
+// the two calls tabs from before `skills.library` make, which say less than it does.
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm',
+  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
+  'people.signInLink',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */
 function agentInputSchema(path: string, schema: Record<string, unknown>, decides: boolean): Record<string, unknown> {
@@ -131,25 +134,26 @@ export const ASSISTANT_DENY: Readonly<Record<string, string>> = {
   'inspector.artifacts.file': 'a file download link',
   'environment.runLog': 'lifecycle run output',
   'mcp.composio.catalog': 'a bulk third-party catalog',
+  'skills.read': 'a skill’s whole text',
   'mail.messages.read': 'untrusted full email body content',
 };
 /** Read-only tools reviewed for the assistant. A new read-only tool must be added here or to `ASSISTANT_DENY`. */
 export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntries([
-  'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review',
+  'machines', 'machine.image.list', 'machine.image.defaults.get', 'machine.profiles.list', 'scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.review', 'scripts.standing', 'scripts.asks',
   'settings.get', 'settings.git.get', 'settings.runtime.get', 'settings.state', 'settings.agent.get',
-  'inference.list', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models', 'credits.view',
-  'personal.providers.list', 'personal.providers.usage', 'devices.list',
-  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'bots.secretRequests.list', 'board', 'needsYou.list',
+  'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'people.left.list', 'bots.secretRequests.list', 'board', 'needsYou.list',
   'projects.members.list', 'projectRoles.list', 'team.domains.list', 'invites.list', 'audit.list', 'deployment.status',
-  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.bot.list', 'secrets.asks.list', 'configuration.values.get',
+  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.personal.asked', 'secrets.bot.list', 'secrets.asks.list', 'secrets.asks.people', 'secrets.asks.waiting', 'secrets.uses', 'configuration.values.get',
+  'inference.list', 'inference.team', 'inference.models', 'providers.list', 'providers.usage', 'providers.serviceUsage', 'providers.models', 'credits.view',
+  'personal.providers.list', 'personal.providers.usage', 'personal.models.list', 'devices.list',
   'environment.state', 'environment.get', 'environment.serviceTokens', 'environment.serviceShares', 'environment.revisions.list', 'environment.revisions.get',
   'storageIncidents.list',
-  'github.state', 'github.person.get', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
+  'github.state', 'github.person.get', 'github.person.email', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',
   'slack.get', 'slack.links.get',
-  'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list',
+  'mcp.connections.list', 'mcp.connections.status', 'mcp.composio.setup.get', 'mcp.composio.tools', 'mcp.grants.list', 'mcp.grants.own',
   'automations.list', 'automations.runs', 'automations.test', 'automations.events', 'automations.authors', 'automations.overview', 'automations.exceptions.list', 'automations.codemodeChannels', 'automations.codemodeReceipts', 'spaceApi.get', 'spaceApi.test',
   'chatter.topics', 'chatter.issues', 'chatter.volumes', 'chatter.hearings', 'chatter.digestPreview',
-  'skills.list',
+  'skills.library',
   'ghost.ask',
   'inspector.view', 'inspector.transcriptPage', 'inspector.availability', 'inspector.overview', 'inspector.journal.list', 'inspector.traces.list',
   'inspector.guide.diff', 'inspector.guide.revisions', 'inspector.guide.get', 'inspector.guide.shares.list', 'inspector.review.list',

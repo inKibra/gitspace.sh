@@ -113,6 +113,17 @@ describe('acting for a bot', () => {
     expect(await vault().openGitHubPersonTokens(admin.principalId, null)).toEqual([]);
   });
 
+  it('reads the GitHub address of the caller’s own connection, never another person’s, and refuses one GitHub revoked', async () => {
+    const [ada, bo] = await Promise.all([caller('member'), caller('member')]);
+    const token = ['github', 'pat', crypto.randomUUID()].join('_');
+    network.use(http.get('https://api.github.com/user', () => HttpResponse.json({ id: 4195271, login: 'ada-lane' })));
+    await value(ada, 'github.person.token.set', { token });
+    expect(await value(ada, 'github.person.email', {})).toEqual({ email: '4195271+ada-lane@users.noreply.github.com' });
+    expect(parse((await call(bo, 'github.person.email', {})).text)).toMatchObject({ status: 'error' });
+    network.use(http.get('https://api.github.com/user', () => HttpResponse.json({ message: 'Bad credentials' }, { status: 401 })));
+    expect(parse((await call(ada, 'github.person.email', {})).text)).toMatchObject({ status: 'error', error: { data: { message: expect.stringContaining('Connect GitHub again') } } });
+  });
+
   it('lets the sponsor and any Admin edit the bot’s own agent preferences as the bot, refuses a Member, and audits it via the manager', async () => {
     const [owner, sponsor, admin, member] = await Promise.all([caller('owner'), caller('admin'), caller('admin'), caller('member')]);
     const bot = await releaseBot(owner, sponsor.principalId);

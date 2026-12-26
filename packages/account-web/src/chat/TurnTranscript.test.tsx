@@ -11,16 +11,16 @@ describe('TurnTranscript', () => {
   it('says under the last turn whose account paid its latest model request, naming the holder', () => {
     const turn = (id: string): TurnBlock => ({ id, type: 'turn', status: 'done', items: [{ id: `${id}:reply`, type: 'message', role: 'assistant', text: 'Done.' }], sideAgents: [] });
     const handle: HandleApi = { principalId: 'p-ada', viewerName: 'Ada', nameOf: (principalId) => principalId === 'p-maya' ? 'Maya' : 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-    const providers = [{ id: 'anthropic', name: 'Anthropic', hasAuth: true }];
+    const providers = [{ id: 'bakery-server', name: 'Bakery server', hasAuth: true }];
     const paid = (payer: Payer) => renderToStaticMarkup(<HandleContext.Provider value={handle}>
       <TurnTranscript turns={[turn('first'), turn('last')]} transport={[]} payer={<PayerLine payer={payer} providers={providers} />} />
     </HandleContext.Provider>);
     const line = (html: string) => /data-payer="[^"]*"[^>]*>.*?<span[^>]*>(.*?)<\/span>/u.exec(html)?.[1];
-    const articles = paid({ provider: 'anthropic', principalId: 'p-maya' }).split('<article').slice(1);
-    expect(articles.map(line)).toEqual([undefined, 'Using Maya’s own Anthropic account']);
-    expect(line(paid({ provider: 'anthropic', principalId: 'p-ada' }))).toBe('Using your own Anthropic account');
+    const articles = paid({ provider: 'claude-subscription', principalId: 'p-maya' }).split('<article').slice(1);
+    expect(articles.map(line)).toEqual([undefined, 'Using Maya’s own Claude subscription account']);
+    expect(line(paid({ provider: 'bakery-server', principalId: 'p-ada' }))).toBe('Using your own Bakery server account');
     // A provider the profile no longer lists is named by its id.
-    expect(line(paid({ provider: 'openai', principalId: null }))).toBe('Using the team’s openai account');
+    expect(line(paid({ provider: 'old-server', principalId: null }))).toBe('Using the team’s old-server account');
   });
   it('identifies the admitted Chrome for each persisted relay action in its open tool group', () => {
     const calls: ToolCallBlock[] = [
