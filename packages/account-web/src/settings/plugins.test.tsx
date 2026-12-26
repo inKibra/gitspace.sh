@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComposioSetupRpcView, ComposioToolPolicy, McpConnectionDraft, McpConnectionRpcView, ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { commandWords } from './plugin-flows.js';
 import { PluginsSettings } from './plugins.js';
 

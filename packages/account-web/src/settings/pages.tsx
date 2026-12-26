@@ -10,10 +10,7 @@ import { useEffect, type ComponentType, type ReactNode } from 'react';
 import { EmptyState, PageCanvas } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { navigateProductUrl, ownPageUrl, SETTINGS_BOT_PARAM, SETTINGS_ITEM_PARAM, SETTINGS_PAGE_IDS, SETTINGS_PAGE_LABELS, SETTINGS_PAGE_PARAM, SETTINGS_PROJECT_PARAM, yourSettingsPage, type SettingsPageId } from '../routes.js';
-import {
-  DomainsSettings, GitHubSettings, McpAccessSettings, PasskeysAndDevicesSettings, RunSetupAgain, RuntimeSettingsEditor,
-  RuntimeSyncBadge, SaveChanges, SaveState, SourceSettings, type SettingsPageProps,
-} from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useHandle } from '../handle.js';
@@ -21,6 +18,12 @@ import { AuditLogPage } from './audit.js';
 import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { MachinesSettings } from './machines.js';
+import { McpClientsPage } from './mcp-clients.js';
+import { PasskeysPage } from './passkeys.js';
+import { ReleasesPage } from './releases.js';
+import { RuntimePage } from './runtime.js';
+import { DomainsPage } from './domains.js';
+import { GitHubPage } from './github.js';
 import { BOT_PAGE_IDS, BOT_PAGES, BotSettingsPage, botPageOf, useManagedBots } from './bot-settings.js';
 import { FullPage, NavGroup, NavItem, SettingsCanvas, SettingsFor, Term, useAddressParam, type SettingsHeading } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
@@ -65,14 +68,8 @@ interface SectionsPage extends HeadedPage { Page: ComponentType<SettingsPageProp
 interface CanvasPage extends HeadedPage { Canvas: ComponentType<SettingsPageProps & { heading: SettingsHeading }> }
 type SettingsPageEntry = SectionsPage | CanvasPage | (PageBase & { surface: SettingsSurfaceId });
 
-function RuntimeActions(props: SettingsPageProps) {
-  return <><SaveState {...props} /><RuntimeSyncBadge runtimeSync={props.runtimeSync} /></>;
-}
 function NoActions() {
   return null;
-}
-function RuntimeAdvanced(props: SettingsPageProps) {
-  return <><RuntimeSettingsEditor {...props} sections={['Advanced']} tab="Advanced" /><RunSetupAgain /></>;
 }
 /** You › Inference: the viewer's own provider accounts; each read refreshes the Inbox's "Connect a model provider"
  * row, which reads them. */
@@ -90,7 +87,7 @@ const DRIVING = <Term of="driving">driving</Term>;
 const SCRIPTS = { noun: 'approved scripts', description: 'Commands agents may run once a person approves them. They can use secrets without seeing them.', learnMore: '/approvals' };
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
-  agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Page: () => <MyAgentPreferences />, Actions: NoActions },
+  agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Canvas: MyAgentPreferences },
   'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: <>Your own connections to AI providers. They pay only for work you start or are {DRIVING}, where the project’s profile allows them.</>, learnMore: '/teams#team-and-personal-resources', Page: () => <OwnInference />, Actions: NoActions },
   'my-plugins': { group: 'you', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps your agents can use. If you and the team connect the same one, yours is used.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="yours" /> },
   'my-browsers': { group: 'you', icon: glyph(Monitor01), surface: 'my-browsers' },
@@ -98,8 +95,8 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="yours" /> },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
-  passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', Page: PasskeysAndDevicesSettings, Actions: SaveState },
-  mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', Page: McpAccessSettings, Actions: SaveState },
+  passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', learnMore: '/remote-access#with-a-passkey', Canvas: PasskeysPage },
+  mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', learnMore: '/assistant#connect-an-mcp-client', Canvas: McpClientsPage },
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
   inference: { group: 'team', icon: glyph(Stars01), surface: 'inference' },
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
@@ -110,10 +107,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where <Term of="workspace">workspaces</Term> run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="team" /> },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, and a script that sets it up. A project’s Environment names the profiles its work needs.', learnMore: '/environment#machine-profiles', Page: () => <MachineProfilesPage />, Actions: NoActions },
   'team-slack': { group: 'team', icon: glyph(MessageChatCircle), description: 'Where GitSpace posts in Slack, and what it reads.', learnMore: '/slack', Canvas: SlackPage },
-  github: { group: 'team', icon: glyph(GitPullRequest), description: 'How GitSpace reads your repositories, hears about changes, and pushes. The team has one GitHub App, which you install on each organization.', Page: GitHubSettings, Actions: SaveState },
-  domains: { group: 'team', icon: glyph(Globe02), description: 'The team’s address on GitSpace, and the ones made from it.', Page: DomainsSettings, Actions: SaveChanges },
-  source: { group: 'team', icon: glyph(Rocket02), description: 'The release of GitSpace the team runs: what runs now, and how to go back.', Page: SourceSettings, Actions: SaveState },
-  runtime: { group: 'team', icon: glyph(Settings02), description: 'How every agent in the team runs, whichever inference profile it uses. Models and accounts are under Inference.', Page: RuntimeAdvanced, Actions: RuntimeActions },
+  github: { group: 'team', icon: glyph(GitPullRequest), description: 'How GitSpace reads your repositories, hears about changes, and pushes. The team has one GitHub App, which you install on each organization.', learnMore: '/multi-repo#github-access', Canvas: GitHubPage },
+  domains: { group: 'team', icon: glyph(Globe02), description: 'The team’s address on GitSpace, and the ones made from it.', Canvas: DomainsPage },
+  source: { group: 'team', icon: glyph(Rocket02), description: 'The release of GitSpace the team runs: what runs now, and how to go back.', learnMore: '/concepts#team-releases', Canvas: ReleasesPage },
+  runtime: { group: 'team', icon: glyph(Settings02), description: 'How every agent in the team runs, whichever inference profile it uses. Models and accounts are under Inference.', Canvas: RuntimePage },
   audit: { group: 'team', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the team, newest first. Kept for a year.', learnMore: '/teams#audit-log', Canvas: AuditLogPage },
   mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },
 };

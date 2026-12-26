@@ -21,7 +21,8 @@ import { requestMcpAccess } from './mcp-access.js';
 import { applyAppearance } from './appearance.js';
 import type { ProviderLoginFlow, ProvidersSectionProps } from './ProvidersSection.js';
 import { forgetProviderLogin, readProviderLogin, saveProviderLogin, type RecoverableProviderLogin } from './provider-login-recovery.js';
-import { OnboardingPage, type GitHubAction, type SettingsPageProps } from './SettingsPage.js';
+import { OnboardingPage } from './settings/onboarding.js';
+import type { SettingsPageProps } from './settings/props.js';
 import { SettingsPage } from './settings/pages.js';
 import { useTeamTitle, useYouTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
@@ -71,7 +72,6 @@ import { useOriginCheck } from './useOriginCheck.js';
 import { useRetainedRead, useRetainedQueryValue } from './useRetainedRead.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 import { useRepositoryTree } from './useRepositoryTree.js';
-import { useRuntimeLaunch } from './useRuntimeLaunch.js';
 import type { ResourceRequest } from './ResourceNavigation.js';
 import { loadDriveArtifact, loadInspectorResource } from './resource-content.js';
 import { artifactUploadRpcClient } from './artifact-upload-rpc.js';
@@ -86,7 +86,6 @@ import { BoardBesideContext } from './board/beside.js';
 import { closeBeside, foldBoard } from './board/location.js';
 import { InboxProvider, useRefreshProviderConnected } from './inbox/index.js';
 import { StackToasts } from './sidebar/stack-toast.js';
-import type { GitHubAppManifestForm, GitHubAppOwner } from '@gitspace/protocol/github';
 import { RuntimeWorkspace, type RuntimeInspectorContext } from './RuntimeWorkspace.js';
 import { waitingScripts } from './chat/script-submission.js';
 import { useRuntimeInspectorState } from './useRuntimeInspectorState.js';
@@ -861,18 +860,9 @@ function GitSpaceProduct() {
   useEffect(() => { void currentDevice().then(setBrowserDevice, () => setBrowserDevice(null)); }, []);
   const currentBrowserView = devicesValue?.find(device => device.current);
   const canManageMcp = Boolean(browserDevice && currentBrowserView?.current && currentBrowserView.deviceId === browserDevice.deviceId && currentBrowserView.kind === 'browser' && currentBrowserView.active && currentBrowserView.scope === 'user' && currentBrowserView.capabilities.includes('devices.manage'));
-  // Settings → Releases reads the same status entry LiveWorkspace polls, and follows Back to default in it.
+  // Settings → Releases reads the same status entry LiveWorkspace polls, and follows its launches in it.
   const settingsDeploymentQuery = useResultQuery(rpcClient.deployment.status, {}, { enabled: runtimeMetadataEnabled });
   const settingsDeploymentValue = useRetainedQueryValue(settingsDeploymentQuery, 'deployment');
-  const settingsLaunch = useRuntimeLaunch(settingsDeploymentValue, settingsDeploymentQuery.refetch);
-  const checkCanonicalSource = useResultMutation(rpcClient.deployment.checkCanonical);
-  // Settings → GitHub; the worker announces every App, installation and delivery change on this key.
-  const githubQuery = useResultQuery(rpcClient.github.state, {}, { enabled: route === 'settings' });
-  const githubValue = useRetainedQueryValue(githubQuery, 'github');
-  useEventRefresh(useLiveChanges(accountLiveKey('github')), () => githubQuery.refetch(), route === 'settings');
-  const startGitHubApp = useResultMutation(rpcClient.github.app.start);
-  const startGitHubInstall = useResultMutation(rpcClient.github.install.start);
-  const rotateGitHubKey = useResultMutation(rpcClient.github.app.rotateKey);
   const revokeDeviceAndRefresh = async (deviceId: string): Promise<void> => {
     const result = await revokeDevice.mutateAsync({ deviceId });
     if (result.status === 'error') throw result.error;
@@ -1032,49 +1022,6 @@ function GitSpaceProduct() {
     const result = await giveMachine.mutateAsync({ machineId, owner });
     if (result.status === 'error') throw result.error;
     await machinesQuery.refetch();
-  };
-  const backToDefault = async (): Promise<void> => {
-    setSettingsError(null);
-    try {
-      await settingsLaunch.backToDefault();
-    } catch (error) {
-      setSettingsError(rpcErrorMessage(error, 'Back to default'));
-      throw error;
-    }
-  };
-  const checkCanonical = async (): Promise<void> => {
-    setSettingsError(null);
-    const result = await checkCanonicalSource.mutateAsync({});
-    if (result.status === 'error') {
-      setSettingsError(rpcErrorMessage(result.error, 'Check the GitSpace project\'s branch'));
-      throw result.error;
-    }
-    await settingsDeploymentQuery.refetch();
-  };
-  const createGitHubApp = async (owner: GitHubAppOwner): Promise<GitHubAppManifestForm> => {
-    const result = await startGitHubApp.mutateAsync({ owner });
-    if (result.status === 'error') throw result.error;
-    return result.value;
-  };
-  const installGitHubApp = async (): Promise<string> => {
-    const result = await startGitHubInstall.mutateAsync({});
-    if (result.status === 'error') throw result.error;
-    return result.value.url;
-  };
-  const replaceGitHubKey = async (privateKey: string): Promise<void> => {
-    const result = await rotateGitHubKey.mutateAsync({ privateKey });
-    if (result.status === 'error') throw result.error;
-    await githubQuery.refetch();
-  };
-  const runGitHubAction = async (action: GitHubAction): Promise<void> => {
-    const result = action.kind === 'cancel-request' ? await rpcClient.github.request.cancel({ requestId: action.requestId })
-      : action.kind === 'confirm' ? await rpcClient.github.installation.confirm({ installationId: action.installationId })
-        : action.kind === 'uninstall' ? await rpcClient.github.installation.uninstall({ installationId: action.installationId })
-          : action.kind === 'dismiss-uninstalled' ? await rpcClient.github.uninstalled.dismiss({ installationId: action.installationId })
-            : action.kind === 'record-request' ? await rpcClient.github.request.record(action.projectId === null ? {} : { projectId: action.projectId })
-              : await rpcClient.github.removed.clear({});
-    if (result.status === 'error') throw result.error;
-    await githubQuery.refetch();
   };
   const completeOnboarding = async (next: UserSettings): Promise<void> => {
     setSettingsError(null);
@@ -1263,7 +1210,7 @@ function GitSpaceProduct() {
   const settingsOpen = !workspaceOpen && !!settingsValue && !!draft;
   const reads = [
     ['Settings', settingsQuery], ['Runtime settings', runtimeQuery], ['Team SSH key', gitIdentityQuery], ['Machines', machinesQuery],
-    ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery], ['GitHub', githubQuery],
+    ['Devices', devicesQuery], ['Releases', settingsDeploymentQuery],
     ['Projects', productProjectsQuery], ['Models', modelsQuery],
     ['Cloud images', cloudImagesQuery], ['Cloud image default', imageDefaultQuery],
   ] as const;
@@ -1314,13 +1261,7 @@ function GitSpaceProduct() {
     viewerEmail: people.find((person) => person.principalId === machineViewer?.principalId)?.email ?? null,
     onSetMachineOwner: setMachineOwner,
     deployment: settingsDeploymentValue ?? null,
-    onBackToDefault: backToDefault,
-    onCheckCanonical: checkCanonical,
-    github: githubValue ?? null,
-    onStartGitHubApp: createGitHubApp,
-    onStartGitHubInstall: installGitHubApp,
-    onRotateGitHubKey: replaceGitHubKey,
-    onGitHubAction: runGitHubAction,
+    onRefreshDeployment: async () => { await settingsDeploymentQuery.refetch(); },
     devices: devicesValue ?? null,
     onRevokeDevice: revokeDeviceAndRefresh,
     onSignOut: signOutThisBrowser,

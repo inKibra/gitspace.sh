@@ -18,7 +18,7 @@ import { machineUpdate, type MachineUpdate } from '../release.js';
 import { navigateProductUrl, SETTINGS_ITEM_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { useVisibleInterval } from '../RuntimeBrowserTab.js';
-import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsMachineView, SettingsPageProps } from './props.js';
 import { useAccountDirectorySnapshot } from '../SynchronizationProvider.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListItem } from './list.js';

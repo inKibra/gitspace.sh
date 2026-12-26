@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
 import type { AgentPreferences } from '@gitspace/protocol';
-import { AgentPreferencesEditor, type AgentPreferencesApi } from './agent-preferences.js';
+import { AgentPreferencesPage, type AgentPreferencesApi } from './agent-preferences.js';
 
 vi.mock('../rpc-client.js', () => ({ rpcClient: {} }));
 
@@ -35,7 +35,7 @@ async function settle(): Promise<void> {
   for (let round = 0; round < 3; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
 }
 async function open(owner: string | null = null): Promise<void> {
-  await act(() => root.render(<AgentPreferencesEditor api={api} owner={owner} />));
+  await act(() => root.render(<AgentPreferencesPage api={api} owner={owner} heading={{ kicker: 'You', title: 'Agent preferences' }} />));
   await settle();
 }
 const area = () => document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Agent preferences"]');
@@ -52,7 +52,7 @@ async function click(element: HTMLElement | undefined): Promise<void> {
   await settle();
 }
 
-it('shows the saved text with its size, and saves an edit at the revision it was opened at', async () => {
+it('shows the saved text with its size, saves an edit at the revision it was opened at, and undoes it', async () => {
   await open();
   expect(area()?.value).toBe('Answer tersely.');
   expect(document.body.querySelector('[data-agent-preferences-count]')?.textContent).toBe('15 / 4,096 bytes · revision 1');
@@ -60,8 +60,11 @@ it('shows the saved text with its size, and saves an edit at the revision it was
   await type('Answer tersely.\nAsk before renaming files.');
   await click(button('Save changes'));
   expect(api.set).toHaveBeenCalledWith(1, 'Answer tersely.\nAsk before renaming files.');
-  expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Saved as revision 2');
+  expect(document.body.querySelector('[data-change-line]')?.textContent).toContain('Your agents read this from your next message.');
   expect(document.body.querySelector('[data-agent-preferences-count]')?.textContent).toContain('revision 2');
+  await click(button('Undo'));
+  expect(api.set).toHaveBeenLastCalledWith(2, 'Answer tersely.');
+  expect(area()?.value).toBe('Answer tersely.');
 });
 
 it('says another save won, keeps the typed text, and loads the saved text on request', async () => {
@@ -69,7 +72,7 @@ it('says another save won, keeps the typed text, and loads the saved text on req
   api.set.mockResolvedValueOnce({ status: 'conflict', actual: 2 });
   await type('Use British spelling.');
   await click(button('Save changes'));
-  expect(document.body.querySelector('[data-agent-preferences-conflict]')?.textContent).toContain('Someone saved your preferences since you opened them (now revision 2). Nothing was saved.');
+  expect(document.body.querySelector('[data-agent-preferences-conflict]')?.textContent).toContain('Someone saved your preferences since you opened them.They are at revision 2 now, and nothing of yours was saved.');
   expect(area()?.value).toBe('Use British spelling.');
   expect(button('Save changes')?.disabled).toBe(true);
   api.get.mockResolvedValueOnce({ ...saved, text: 'Answer in French.', revision: 2 });
@@ -91,6 +94,6 @@ it('names a bot as the one whose preferences another save changed', async () => 
   api.set.mockResolvedValueOnce({ status: 'conflict', actual: 3 });
   await type('Write release notes in the past tense.');
   await click(button('Save changes'));
-  expect(document.body.textContent).toContain('Someone saved Release bot’s preferences since you opened them (now revision 3).');
+  expect(document.body.textContent).toContain('Someone saved Release bot’s preferences since you opened them.They are at revision 3 now');
   expect(document.body.textContent).toContain('Release bot’s sponsor, Owners and Admins see and change them.');
 });

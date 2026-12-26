@@ -1,6 +1,6 @@
 // What the app hands every Settings page, and first-run setup: the settings draft, the machines, the runtime's settings
 // and the calls that change them. A page that asks the server itself takes only what it needs of this.
-import type { DeploymentStatusView, DeviceView, ComposioSetupRpcView, RuntimeSettingValue, UserSettings } from '@gitspace/protocol';
+import type { DeploymentStatusView, DeviceView, RuntimeSettingValue, UserSettings } from '@gitspace/protocol';
 import type { CloudImageChoice, CloudImageSelection, CloudImageState } from '@gitspace/protocol/cloud-image';
 import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-discard';
 import type { AccountRole } from '@gitspace/protocol/teams';
@@ -53,9 +53,6 @@ export interface SettingsPageProps extends BrowserConnectionActions, McpAccessAc
   onRevokeDevice: (deviceId: string) => Promise<void>;
   /** Revoke this browser's own device and return to the enrollment screen. */
   onSignOut: () => Promise<void>;
-  composioSetup: ComposioSetupRpcView | null;
-  onPutComposioSetup: (apiKey: string) => Promise<void>;
-  onDeleteComposioSetup: () => Promise<void>;
   /** Projects this account can scope an MCP client to. */
   projects: ReadonlyArray<{ id: string; name: string }>;
   onComplete: (settings: UserSettings) => Promise<void>;

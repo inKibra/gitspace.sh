@@ -12,7 +12,7 @@ import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsMachineView, SettingsPageProps } from './props.js';
 import { valueOf } from './page-parts.js';
 import { useDifference } from './difference.js';
 import { SettingsCanvas, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';

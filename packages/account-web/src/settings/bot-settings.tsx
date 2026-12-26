@@ -12,13 +12,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { InputOf } from 'result-rpc';
 import type { SettingsPageId } from '../routes.js';
 import { botRpcClient, rpcClient } from '../rpc-client.js';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { PrincipalScriptsPage } from './approved-scripts.js';
 import { BotSecretsPage, botSecretsApi } from './bot-secrets.js';
 import { BotSignIns } from './bot-signins.js';
 import { PartIndex, SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
 import { MyInferenceSettings } from './my-inference.js';
-import { AgentPreferencesEditor, agentPreferencesApi } from './agent-preferences.js';
+import { AgentPreferencesPage, agentPreferencesApi } from './agent-preferences.js';
 import { placement } from './machines.js';
 import { AuthorRows, TokenRow, authorErrors, usePersonGitHub, type AuthorErrors } from './profile.js';
 import { personName, type InviteProject } from './team-flows.js';
@@ -77,8 +77,8 @@ export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { 
   const heading: SettingsHeading = { kicker: `Settings for ${name}`, title: info?.label ?? 'Profile', description: info?.description };
   if (page === 'profile') return <BotProfile key={bot.principalId} bot={bot} client={client} heading={heading} onChanged={onChanged} />;
   if (page === 'my-machines') return <BotMachines key={bot.principalId} bot={bot} client={client} heading={heading} machines={machines} />;
-  const body: ReactNode = page === 'agent' ? <AgentPreferencesEditor key={bot.principalId} api={preferences} owner={name} />
-    : page === 'my-inference' ? <MyInferenceSettings client={client} bot />
+  if (page === 'agent') return <div data-bot-page="agent" className="flex min-h-0 flex-1 flex-col"><AgentPreferencesPage key={bot.principalId} api={preferences} owner={name} heading={heading} /></div>;
+  const body: ReactNode = page === 'my-inference' ? <MyInferenceSettings client={client} bot />
     : page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
     : page === 'my-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
     : <BotSignIns bot={bot} projects={projects} />;

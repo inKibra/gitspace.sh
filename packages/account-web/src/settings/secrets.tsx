@@ -11,7 +11,7 @@ import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { navigateProductUrl, projectSettingsUrl, SETTINGS_ITEM_PARAM, settingsForUrl, type SettingsPageId } from '../routes.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { SettingsCanvas, Term, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, ListTabs, PanelSection, SidePanel, useOpenItem, type ListColumn, type ListGroup } from './list.js';
 import { OnIn, onInText } from './on-in.js';

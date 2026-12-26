@@ -7,7 +7,7 @@ import { MCP_MACHINE_ENV_FEATURE } from '@gitspace/protocol/deployment';
 import { useState } from 'react';
 import { COMPOSIO_TOOL_GROUPS } from '../composio-tool-policy.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { valueOf } from './page-parts.js';
 import { PickOne, SecretField, TextArea } from './fields.js';
 import { inWindow, pluginKey, type OfflineAsk, type Plugin } from './plugin-data.js';

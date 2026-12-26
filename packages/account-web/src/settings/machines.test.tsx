@@ -8,7 +8,7 @@ import type { MachineDiscardConfirmation } from '@gitspace/protocol/machine-disc
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { failedUpdateFixture } from '../App.js';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { MachinesSettings } from './machines.js';
 
 const rpc = vi.hoisted(() => ({ members: vi.fn(), connections: vi.fn() }));

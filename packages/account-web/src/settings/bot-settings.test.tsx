@@ -7,7 +7,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { DEFAULT_PROJECT_ROLES } from '@gitspace/protocol/teams';
 import { sliceCeiling } from '@gitspace/protocol/mcp-slice';
 import type { McpConnectionView } from '@gitspace/protocol/mcp-access';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { BotSettingsPage, botPageOf } from './bot-settings.js';
 
 const rpc = vi.hoisted(() => ({
@@ -111,7 +111,7 @@ it('shows and saves the bot’s own agent preferences, as the bot', async () => 
   await click(button('Save changes'));
   expect(rpc.botRpcClient).toHaveBeenCalledWith('b-release');
   expect(rpc.agentSet).toHaveBeenCalledWith({ expectedRevision: 2, text: 'Tag releases as vX.Y.Z.' });
-  expect(document.body.textContent).toContain('Saved as revision 3');
+  expect(document.body.querySelector('[data-change-line]')?.textContent).toContain('Release bot’s agents read this from its next message.');
 });
 
 it('shows the bot’s profile under its own header, and renames it as the viewer', async () => {
@@ -205,7 +205,7 @@ it('lists a bot’s sign-ins on its Sign-ins page and makes a client secret with
   expect(document.body.querySelector<HTMLInputElement>('input[placeholder="release-ci"]')?.value).toBe('release-bot-ci');
   await click(button('Next'));
   // Only Crumb, where Release bot is an Engineer; never the whole account.
-  expect(document.body.textContent).toContain('Release bot’s team role (Member) can\'t grant the whole team: pick projects. Only projects Release bot is in; in each, the client acts with its project role there.');
+  expect(document.body.textContent).toContain('Release bot’s team role (Member) can\'t grant the whole team: pick projects. Only projects Release bot is in. In each, it can do what its role there can, never more.');
   await click(button('Next'));
   expect(rpc.requestStepUp).toHaveBeenLastCalledWith({ purpose: 'bot.client-secret', targets: ['b-release', expect.any(String)] });
   rpc.mcpAccess.mockResolvedValueOnce(status([connected, signIn('ci', 'release-bot-ci', 'client-secret')], { token: 'gscs_shown-once', connectionId: 'ci' }));

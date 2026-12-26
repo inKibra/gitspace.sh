@@ -5,7 +5,7 @@ import { credentialAuthorityGrantPayload, encodeMachinePairingToken, type Device
 import { credentialProtocolBase64, type CredentialAuthorityGrant, type SignedCredentialAuthorityGrant } from '@gitspace/protocol/credential-vault';
 import { useEffect, useState } from 'react';
 import { createDeviceSignedFetch, DeviceRejectedError, loadDevice } from '../device.js';
-import type { SettingsMachineView } from '../SettingsPage.js';
+import type { SettingsMachineView } from './props.js';
 import { Callout, ChoiceCards, FlowDialog, FlowError, Hint } from './team-kit.js';
 
 type Pairing = Omit<MachinePairingToken, 'version'>;

@@ -9,7 +9,7 @@ import type { MachineDiscardRequired } from '@gitspace/protocol/machine-discard'
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import type { MachineRun } from '../machine-runs.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsMachineView, SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsMachineView, SettingsPageProps } from './props.js';
 import { AddComputer } from './add-computer.js';
 import { ActionDialog, Callout, ChoiceCards, Facts, Field, FlowError, Hint, refusalOf, Summary, TypedName } from './team-kit.js';
 

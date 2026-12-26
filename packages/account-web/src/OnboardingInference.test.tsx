@@ -9,7 +9,7 @@ import type { InferenceController } from './InferenceContext.js';
 import type { CreditsAnswer, GitSpaceCreditsProps } from './GitSpaceCredits.js';
 import { InferencePage, onboardingInferenceGate } from './InferencePage.js';
 import type { ProvidersSectionProps } from './ProvidersSection.js';
-import { OnboardingPage } from './SettingsPage.js';
+import { OnboardingPage } from './settings/onboarding.js';
 import { Toasts } from './toasts.js';
 import type * as Synchronization from './SynchronizationProvider.js';
 
@@ -42,8 +42,7 @@ function Onboarding({ providers, models, modelsReady, defaultModel, credits, pro
     onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} machineViewer={null} machinePeople={[]} viewerEmail={null} onSetMachineOwner={noop} devices={[]} onRevokeDevice={noop} onSignOut={noop}
     canManageMcp={false} canCreateMcp={false} onMcpStatus={unused} onMcpCreate={unused} onMcpRotate={unused} onMcpDisable={unused} onMcpRegrant={unused}
     canConnectBrowser={false} onPrepareBrowserInvitation={unused} onCreateBrowserInvitation={unused} onBrowserInvitationStatus={unused} onCancelBrowserInvitation={unused} onBrowserConnected={noop}
-    projects={[]} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} error={null}
-    github={null} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused}
+    projects={[]} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onRefreshDeployment={noop} saving={false} error={null}
   /></Toasts>;
 }
 

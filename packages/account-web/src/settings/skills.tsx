@@ -11,7 +11,7 @@ import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { navigateProductUrl, SETTINGS_ITEM_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { dateText, valueOf } from './page-parts.js';
 import { useDifference } from './difference.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';

@@ -14,7 +14,7 @@ import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { navigateProductUrl, settingsForUrl, type SettingsPageId } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { PartIndex, SettingsCanvas, Term, useChangeLine, type SettingsHeading } from './frame.js';
 import { SlackLinks } from './slack-link.js';

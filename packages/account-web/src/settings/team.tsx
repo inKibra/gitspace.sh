@@ -15,7 +15,8 @@ import {
 import { glyph } from '../glyph.js';
 import { formatRelativeTime } from '../relative-time.js';
 import { rpcClient } from '../rpc-client.js';
-import { deviceScopeName, type SettingsPageProps } from '../SettingsPage.js';
+import { deviceScopeName } from './passkeys.js';
+import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { AllowDomainDialog, DeleteRoleDialog, InviteActionDialog, InviteFlow, NewRoleFlow, RemoveDomainDialog, RemovePersonFlow, RoleChangeDialog, personName, type InviteProject } from './team-flows.js';
 import { BotsSection } from './bots.js';
