@@ -108,6 +108,8 @@ export interface PasskeyVaultHost {
   admitDevice(input: { invite: SignedDeviceInvite; binding: DeviceBinding; principalId: string | null }): CredentialVaultResult<{ deviceId: string; expiresAt: number | null }>;
   /** Appends to the account's audit log in the caller's transaction (`CredentialVaultDO.appendAccountAudit`). */
   audit(change: AuditChange): void;
+  /** `principalId` added a passkey, in the caller's transaction: a sign-in link made for them while they had none ends. */
+  passkeyAdded(principalId: string): void;
 }
 
 function refuse(code: string, message: string): CredentialVaultResult<never> {
@@ -265,6 +267,7 @@ export class PasskeyVault {
       this.host.storage.sql.exec('UPDATE passkey_challenges SET used_at = ? WHERE challenge_id = ?', now, request.challengeId);
       this.host.storage.sql.exec('INSERT INTO passkeys(credential_id, registration_json, sign_count, last_used_at, revoked_at, principal_id) VALUES (?, ?, ?, NULL, NULL, ?)',
         registration.credentialId, JSON.stringify(request.registration), key.signCount, principalId);
+      this.host.passkeyAdded(principalId);
       this.host.audit({ actor: principalId, action: 'passkey.enroll', subject: principalId, detail: { credentialId: registration.credentialId, label: registration.label }, confirmedWith: stepUpConfirmation(stepped.value) });
       return { status: 'ok', value: this.view(this.passkey(registration.credentialId)!) };
     });

@@ -6,13 +6,18 @@ import {
   type GitHubAppManifestForm, type GitHubAppOwner, type GitHubAttemptToken, type GitHubInstallationView, type GitHubInstallRequestView, type GitHubPerson,
   type GitHubProjectAccess, type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryReach, type GitHubRepositoryToken, type GitHubState,
 } from '@gitspace/protocol/github';
-import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
+import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type DeviceBinding, type ProjectRepository } from '@gitspace/protocol';
+import { JOIN_RETURN_PARAM, type JoinAnswer, type JoinPreview, type JoinState } from '@gitspace/protocol/people-contract';
 import { ArtifactsCodeStore, projectCode } from '@gitspace/runtime-workspace-do';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { accountAccessResponse, activeAccount } from './account-access.js';
 import { AutomationEventSchema, automationEvent, type AutomationEvent, type WatchedItem } from './automation-events.js';
 import { isBotLogin, type AutomationWatchOn, type PullRequestState } from '@gitspace/protocol/automations-contract';
+import type { TeamActor } from './application.js';
 import { GitHubApiError, base64url, githubRequest } from './github-api.js';
+import type { GitHubRead } from './github-access.js';
+import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted } from './github-joining.js';
+import { serviceCookie } from './service-sessions.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
 import { githubPrivateEmail, holderRepositoryToken, personRepositoryToken } from './github-person.js';
@@ -33,6 +38,8 @@ const UNCLAIMED_GRACE_MS = 10 * 60_000;
 /** How long an installation that may answer a request of unknown organization waits for the account to confirm it. */
 const CONFIRM_MS = 7 * 24 * 60 * 60_000;
 const UNINSTALL_RETRY_MS = 5 * 60_000;
+/** What GitHub says of the App itself, or of a repository that moved, is asked again after this long. */
+const APP_READ_MS = 10 * 60_000;
 /** An installation token is reused while more than this remains of its hour. */
 const TOKEN_REUSE_MARGIN_MS = 5 * 60_000;
 const KEPT_DELIVERIES = 500;
@@ -59,12 +66,15 @@ const REPOSITORY_PAGE_SIZE = 100;
 const REPOSITORY_PAGES = 100;
 /** GitHub caps webhook payloads at 25 MB. */
 const WEBHOOK_MAX_BYTES = 25 * 1024 * 1024;
+/** `members`, read only, says who is in an organization, for joining with GitHub. */
 const DEFAULT_PERMISSIONS: Record<string, 'read' | 'write'> = {
-  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read', actions: 'write',
+  metadata: 'read', contents: 'write', workflows: 'write', pull_requests: 'write', issues: 'write', checks: 'write', statuses: 'write', deployments: 'read', actions: 'write', members: 'read',
 };
+/** What tells GitSpace that who is in an organization, or what they can do in its repositories, may have changed. */
+const ACCESS_EVENTS = ['organization', 'membership', 'member', 'team', 'team_add', 'repository'];
 /** Installation events reach every App without subscribing, so they are not listed. `release` and `deployment_status`
  * reach watch automations (docs/AUTOMATIONS-DESIGN.md §4a). */
-const DEFAULT_EVENTS = ['pull_request', 'pull_request_review', 'issue_comment', 'pull_request_review_comment', 'issues', 'push', 'check_suite', 'release', 'deployment_status'];
+const DEFAULT_EVENTS = ['pull_request', 'pull_request_review', 'issue_comment', 'pull_request_review_comment', 'issues', 'push', 'check_suite', 'release', 'deployment_status', ...ACCESS_EVENTS];
 /** GitHub remotes as projects record them: https, scp-style SSH and ssh:// URLs, with or without `.git`. */
 
 const GitHubAccountPayloadSchema = z.object({ login: GitHubLoginSchema, type: z.string() });
@@ -81,7 +91,8 @@ const ManifestConversionSchema = z.object({
 });
 const InstallationSchema = z.object({
   id: z.number().int().positive(),
-  account: GitHubAccountPayloadSchema,
+  /** `id`: the account's number, which stays when it is renamed. */
+  account: GitHubAccountPayloadSchema.extend({ id: z.number().int().positive() }),
   repository_selection: z.enum(['all', 'selected']),
   permissions: z.record(z.string(), z.string()),
   created_at: z.string(),
@@ -231,7 +242,13 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
   if (route === 'GET /github/callback') {
     const state = url.searchParams.get('state') ?? '';
     const code = url.searchParams.get('code') ?? '';
-    if (!await acrossRelease(() => github.receivePersonSignIn(state, code))) {
+    if (await acrossRelease(() => github.receiveJoin(state, code, serviceCookie(request, JOIN_COOKIE)))) {
+      const page = new URL('/', env.ACCOUNT_URL);
+      page.searchParams.set(JOIN_RETURN_PARAM, 'done');
+      return new Response(null, { status: 303, headers: { location: page.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+    }
+    const answer = await acrossRelease(() => github.receivePersonAnswer(state, code));
+    if (answer === null) {
       const serviceShare = await completeServiceGitHubSignIn(request, env, url);
       return serviceShare ?? completeGuideReaderSignIn(request, env, url);
     }
@@ -241,7 +258,7 @@ export async function githubRoute(request: Request, env: Env, url: URL): Promise
     if (code === '') {
       target.searchParams.set('github', 'error');
       target.searchParams.set('message', 'GitHub did not authorize the sign-in.');
-    } else target.searchParams.set('github-sign-in', state);
+    } else target.searchParams.set('github-sign-in', answer);
     return new Response(null, { status: 303, headers: { location: target.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
   if (route === 'POST /github/webhook') {
@@ -291,6 +308,12 @@ export class GitHubAppDO extends BudgetedDurableObject {
   private readonly reached = new Map<string, { reaches: boolean; until: number }>();
   /** A manifest conversion is in flight: a second callback must not create another App meanwhile. */
   private creating = false;
+  /** Where a repository GitSpace has no installation for turned out to be, until `until`; memory only. */
+  private readonly moved = new Map<string, { place: { installationId: number; repository: string } | null; until: number }>();
+  /** Whether the App itself asks for the Members permission, as last read; memory only. */
+  private asks: { members: boolean; until: number } | null = null;
+  /** Joining with GitHub (`github-joining.ts`). */
+  private readonly joining: GitHubJoining;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -374,6 +397,8 @@ export class GitHubAppDO extends BudgetedDurableObject {
       ['unclaimed_installations', 'repositories_json', 'TEXT'],
       // Projects given defaults before revisions were recorded received the first revision.
       ['automation_defaults', 'revision', 'INTEGER NOT NULL DEFAULT 1'],
+      // The account's number on GitHub; null on installations recorded before it, until they are next read.
+      ['installations', 'account_number', 'INTEGER'],
     ];
     for (const [table, column, type] of added) {
       if (!ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(existing => existing.name === column)) ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -392,6 +417,23 @@ export class GitHubAppDO extends BudgetedDurableObject {
       }
       ctx.storage.sql.exec('DROP TABLE pending_requests');
     }
+    ctx.storage.sql.exec(GITHUB_JOINING_TABLES);
+    this.joining = new GitHubJoining({
+      env, sql: ctx.storage.sql,
+      organizations: () => this.organizations(),
+      refresh: (installationId) => this.refreshOrganization(installationId),
+      read: (installationId, members) => this.reader(installationId, members),
+      locate: (repository, installationId) => this.locate(repository, installationId),
+      app: () => {
+        const app = this.app();
+        const settings = app?.owner_kind === 'organization' ? `organizations/${app.owner_login}/settings` : 'settings';
+        return app ? { clientId: app.client_id, name: app.name, settingsUrl: `https://github.com/${settings}/apps/${app.slug}/permissions` } : null;
+      },
+      asksForMembers: () => this.asksForMembers(),
+      peopleCalled: (login) => this.peopleCalled(login),
+      savePersonLogin: (principalId, login) => { ctx.storage.sql.exec('INSERT OR REPLACE INTO person_logins(principal_id, login) VALUES (?, ?)', principalId, login); },
+      armAlarm: () => this.armAlarm(),
+    });
   }
 
   async state(): Promise<GitHubState> {
@@ -462,17 +504,20 @@ export class GitHubAppDO extends BudgetedDurableObject {
     return { url: url.href };
   }
 
-  /** Records GitHub's `code` for a person's open sign-in; false when `state` is none (a shared guide's reader). The
-   * callback is GitHub's redirect and proves no one, so only `connectPerson`, from the person who started it, uses it. */
-  receivePersonSignIn(state: string, code: string): boolean {
+  /** Records GitHub's `code` for a person's open sign-in, and answers what finishes it (`connectPerson`); null when `state`
+   * is none of theirs (a shared guide's reader). The callback is GitHub's redirect and proves no one, so what finishes it
+   * is made here: only the browser GitHub sent back has it, and only the person who started may use it. */
+  receivePersonAnswer(state: string, code: string): string | null {
     const row = this.ctx.storage.sql.exec<{ expires_at: number }>('SELECT expires_at FROM person_sign_ins WHERE state = ? AND code IS NULL', state).toArray()[0];
-    if (!row) return false;
-    if (row.expires_at > Date.now() && code !== '') this.ctx.storage.sql.exec('UPDATE person_sign_ins SET code = ? WHERE state = ?', code, state);
-    return true;
+    if (!row) return null;
+    if (row.expires_at <= Date.now() || code === '') return state;
+    const answer = base64url(crypto.getRandomValues(new Uint8Array(32)));
+    this.ctx.storage.sql.exec('UPDATE person_sign_ins SET code = ?, state = ? WHERE state = ?', code, answer, state);
+    return answer;
   }
 
-  /** Finishes `principalId`'s own sign-in `state`, once: their App user token is kept as theirs, and its login saved as
-   * theirs. */
+  /** Finishes `principalId`'s own sign-in, once, with what `receivePersonAnswer` gave their browser: their App user token is
+   * kept as theirs, and its login saved as theirs. */
   async connectPerson(principalId: string, state: string): Promise<GitHubPerson> {
     const app = this.app();
     const row = this.ctx.storage.sql.exec<{ principal_id: string; code: string | null; expires_at: number }>('SELECT principal_id, code, expires_at FROM person_sign_ins WHERE state = ?', state).toArray()[0];
@@ -784,8 +829,10 @@ export class GitHubAppDO extends BudgetedDurableObject {
     this.changed();
   }
 
-  /** Uninstalls installations nobody claimed or confirmed before their deadline, and lists each one removed. */
+  /** Uninstalls installations nobody claimed or confirmed before their deadline, and lists each one removed; and looks at
+   * the people who joined with GitHub whose look is due. */
   async alarm(): Promise<void> {
+    await this.joining.runDue();
     const due = this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE deadline <= ?', Date.now()).toArray();
     for (const row of due) {
       if (!this.installation(row.installation_id)) {
@@ -1024,13 +1071,23 @@ export class GitHubAppDO extends BudgetedDurableObject {
    * else none (anonymous, under GitHub's limit per address). */
   private async readToken(repository: string): Promise<string | undefined> {
     if (this.coverage(repository) !== null) return (await this.installationToken(repository, { metadata: 'read', contents: 'read' }, `Reading ${repository}`)).token;
+    return this.anyToken();
+  }
+
+  /** Any installation's token, for what GitHub answers anyone; undefined without one. */
+  private async anyToken(): Promise<string | undefined> {
     const installationId = this.ctx.storage.sql.exec<{ id: number }>('SELECT id FROM installations ORDER BY installed_at, id LIMIT 1').toArray()[0]?.id;
-    if (installationId === undefined || !this.app()) return undefined;
-    const key = `${installationId}:*`;
+    return installationId === undefined || !this.app() ? undefined : this.wideToken(installationId, { metadata: 'read' });
+  }
+
+  /** An installation's token over everything it covers, narrowed to `permissions`, reused until shortly before it expires;
+   * held in memory only. */
+  private async wideToken(installationId: number, permissions: Readonly<Record<string, 'read'>>): Promise<string> {
+    const key = `${installationId}:*:${JSON.stringify(permissions)}`;
     const held = this.issued.get(key);
     if (held && Date.parse(held.expiresAt) - Date.now() > TOKEN_REUSE_MARGIN_MS) return held.token;
     const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
-    const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, body: { permissions: { metadata: 'read' } }, schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }) });
+    const issued = await githubRequest(`/app/installations/${installationId}/access_tokens`, { method: 'POST', token: jwt, body: { permissions }, schema: z.object({ token: z.string().min(1), expires_at: z.string().datetime() }) });
     this.issued.set(key, { token: issued.token, expiresAt: issued.expires_at });
     return issued.token;
   }
@@ -1110,6 +1167,16 @@ export class GitHubAppDO extends BudgetedDurableObject {
       return claimed ? `installation removed on GitHub by ${by}` : 'installation removed';
     }
     if (!claimed) return 'recorded: installation not kept';
+    if (event === 'repository' || event === 'installation_target' || (event === 'organization' && action === 'renamed')) {
+      // A repository or the organization itself may have another name, or another owner.
+      await this.syncInstallation(installationId, false);
+      return `${event} read again`;
+    }
+    if (ACCESS_EVENTS.includes(event)) {
+      // What the event says is not taken for granted: it only says when to look.
+      await this.joining.changed(installationId);
+      return 'who can use what is read again';
+    }
     const routed = await this.routeToAutomations(event, deliveryId, raw);
     if (event === 'push') return routed === null ? this.recordPush(payload) : `${await this.recordPush(payload)}; ${routed}`;
     if (routed !== null) return routed;
@@ -1224,11 +1291,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
     const stored = this.ctx.storage.transactionSync(() => {
       if (!claim && !this.installation(installationId)) return false;
       this.ctx.storage.sql.exec(`
-        INSERT INTO installations(id, account_login, account_kind, repository_selection, permissions_json, installed_at) VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO installations(id, account_login, account_kind, repository_selection, permissions_json, installed_at, account_number) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET account_login=excluded.account_login, account_kind=excluded.account_kind,
-          repository_selection=excluded.repository_selection, permissions_json=excluded.permissions_json
+          repository_selection=excluded.repository_selection, permissions_json=excluded.permissions_json, account_number=excluded.account_number
       `, installationId, installation.account.login, installation.account.type === 'Organization' ? 'organization' : 'user',
-      installation.repository_selection, JSON.stringify(installation.permissions), Number.isFinite(installedAt) ? installedAt : Date.now());
+      installation.repository_selection, JSON.stringify(installation.permissions), Number.isFinite(installedAt) ? installedAt : Date.now(), installation.account.id);
       this.ctx.storage.sql.exec('DELETE FROM installation_repositories WHERE installation_id = ?', installationId);
       for (const repository of repositories) {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO installation_repositories(installation_id, full_name) VALUES (?, ?)', installationId, repository);
@@ -1241,8 +1308,13 @@ export class GitHubAppDO extends BudgetedDurableObject {
       return true;
     });
     if (!stored) return;
+    this.moved.clear();
     this.announce(before, this.links(projects));
     this.changed();
+    if (installation.account.type === 'Organization') {
+      await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubOrganizationRenamed(installation.account.id, installation.account.login);
+      await this.joining.installed(installation.account.id);
+    }
   }
 
   /** Stops using an installation. `uninstalledBy` names who removed a kept one on GitHub: it stays listed, with the
@@ -1371,6 +1443,102 @@ export class GitHubAppDO extends BudgetedDurableObject {
     if (notices.length > 0) this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings']));
   }
 
+  // ── Joining with GitHub: what the joining page, Settings and the person's own requests ask ──
+
+  joinOpen(): Promise<boolean> { return this.joining.open(); }
+  startJoin(input: { deviceKey: string; client: string }): Promise<JoinStarted> { return this.joining.start(input); }
+  receiveJoin(state: string, code: string, cookie: string | null): Promise<boolean> { return this.joining.receive(state, code, cookie); }
+  finishJoin(cookie: string | null, binding: DeviceBinding): Promise<JoinAnswer> { return this.joining.finish(cookie, binding); }
+  resumeJoin(principalId: string): Promise<void> { return this.joining.resume(principalId); }
+  joinerSigningIn(principalId: string): Promise<boolean> { return this.joining.signingIn(principalId); }
+  joinProjectsChanged(): Promise<void> { return this.joining.projectsChanged(); }
+  joinState(): Promise<JoinState> { return this.joining.state(); }
+  previewJoin(input: { organizationId: number; writers: boolean }): Promise<JoinPreview> { return this.joining.preview(input); }
+  setJoin(input: { organizationId: number; on: boolean; writers: boolean; key: string | null }, actor: TeamActor): Promise<JoinState> { return this.joining.set(input, actor); }
+  keepJoiners(organizationId: number, by: string): Promise<JoinState> { return this.joining.keep(organizationId, by); }
+  followGitHubAgain(input: { principalId: string; projectId: string; actor: string }): Promise<string | null> { return this.joining.again(input); }
+
+  /** The accounts on GitHub a person is known by here: the login they gave in Settings and `login`, each with its number
+   * when GitHub answers. */
+  async accountsNamed(principalId: string, login: string | null): Promise<{ login: string; id: number | null }[]> {
+    const saved = this.ctx.storage.sql.exec<{ login: string }>('SELECT login FROM person_logins WHERE principal_id = ?', principalId).toArray().map((row) => row.login);
+    const named = GitHubLoginSchema.safeParse(login?.trim().replace(/^@/u, ''));
+    const logins = [...new Set([...saved, ...(named.success ? [named.data] : [])].map((entry) => entry.toLowerCase()))];
+    return Promise.all(logins.map(async (entry) => {
+      const account = await this.anyToken().then((token) => githubRequest(`/users/${encodeURIComponent(entry)}`, { token, schema: z.object({ id: z.number().int().positive() }) })).catch(() => null);
+      return { login: entry, id: account?.id ?? null };
+    }));
+  }
+
+  /** The people who gave `login` as theirs in Settings, and the first Owner for the owner of a user-owned App. */
+  private peopleCalled(login: string): string[] {
+    const app = this.app();
+    const saved = this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM person_logins WHERE lower(login) = lower(?)', login).toArray().map((row) => row.principal_id);
+    return app?.owner_kind === 'user' && app.owner_login.toLowerCase() === login.toLowerCase() ? [...saved, this.env.ACCOUNT_ID] : saved;
+  }
+
+  /** The organizations with a kept installation. One recorded before accounts had numbers is read first; where GitHub does
+   * not answer it is left out. */
+  private async organizations(): Promise<InstalledOrganization[]> {
+    const rows = () => this.ctx.storage.sql.exec<InstallationRow & { account_number: number | null }>("SELECT * FROM installations WHERE account_kind = 'organization' ORDER BY account_login").toArray();
+    for (const row of rows()) {
+      if (row.account_number === null) await this.syncInstallation(row.id, false).catch((error: unknown) => console.error(JSON.stringify({ event: 'github_installation_unread', installationId: row.id, message: error instanceof Error ? error.message : String(error) })));
+    }
+    return rows().flatMap((row) => row.account_number === null ? [] : [{ installationId: row.id, id: row.account_number, login: row.account_login, members: seesMembers(z.record(z.string(), z.string()).parse(JSON.parse(row.permissions_json))) }]);
+  }
+
+  private async refreshOrganization(installationId: number): Promise<InstalledOrganization | null> {
+    const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
+    const now = await githubRequest(`/app/installations/${installationId}`, { token: jwt, schema: InstallationSchema }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && error.status === 404) return null;
+      throw error;
+    });
+    if (now === null) return null;
+    if (this.installation(installationId)?.account_login !== now.account.login) await this.syncInstallation(installationId, false);
+    return { installationId, id: now.account.id, login: now.account.login, members: seesMembers(now.permissions) };
+  }
+
+  private async asksForMembers(): Promise<boolean> {
+    if (this.asks && this.asks.until > Date.now()) return this.asks.members;
+    try {
+      const jwt = await accountObject(this.env.CREDENTIALS, this.env.ACCOUNT_ID).githubAppJwt();
+      const app = await githubRequest('/app', { token: jwt, schema: z.object({ permissions: z.record(z.string(), z.string()) }) });
+      this.asks = { members: seesMembers(app.permissions), until: Date.now() + APP_READ_MS };
+      return this.asks.members;
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'github_app_unread', message: error instanceof Error ? error.message : String(error) }));
+      return true;
+    }
+  }
+
+  /** GitHub reads with an installation's token over everything it covers, narrowed to reading metadata, and with `members`
+   * who is in its organization. */
+  private async reader(installationId: number, members: boolean): Promise<GitHubRead> {
+    const token = await this.wideToken(installationId, members ? { metadata: 'read', members: 'read' } : { metadata: 'read' });
+    return {
+      get: (path, schema) => githubRequest(path, { token, schema }),
+      query: (query, variables, schema) => githubRequest('/graphql', { method: 'POST', token, body: { query, variables }, schema }),
+    };
+  }
+
+  /** The installation covering `repository`, and its name now. A name no installation covers may be a former one: GitHub
+   * answers it with where the repository is, asked with `installationId`'s token. */
+  private async locate(repository: string, installationId: number): Promise<{ installationId: number; repository: string } | null> {
+    const covering = this.coverage(repository);
+    if (covering !== null) return { installationId: covering, repository };
+    const key = `${installationId}:${repository.toLowerCase()}`;
+    const known = this.moved.get(key);
+    if (known && known.until > Date.now()) return known.place;
+    const found = await githubRequest(`/repos/${repository}`, { token: await this.wideToken(installationId, { metadata: 'read' }), schema: z.object({ full_name: GitHubRepositoryNameSchema }) }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) return null;
+      throw error;
+    });
+    const now = found === null ? null : this.coverage(found.full_name);
+    const place = found === null || now === null ? null : { installationId: now, repository: found.full_name };
+    this.moved.set(key, { place, until: Date.now() + APP_READ_MS });
+    return place;
+  }
+
   private app(): AppRow | undefined {
     return this.ctx.storage.sql.exec<AppRow>('SELECT * FROM app WHERE singleton = 1').toArray()[0];
   }
@@ -1399,12 +1567,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
   }
 
   private async armAlarm(): Promise<void> {
-    const next = this.ctx.storage.sql.exec<{ deadline: number | null }>('SELECT MIN(deadline) AS deadline FROM unclaimed_installations').one().deadline;
-    if (next === null) await this.ctx.storage.deleteAlarm();
+    const unclaimed = this.ctx.storage.sql.exec<{ deadline: number | null }>('SELECT MIN(deadline) AS deadline FROM unclaimed_installations').one().deadline;
+    const next = Math.min(unclaimed ?? Infinity, this.joining.nextCheck() ?? Infinity);
+    if (next === Infinity) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
   }
 
   private changed(): void {
     this.ctx.waitUntil(notifyBrowsers(this.env, [{ ...accountLiveKey('github'), version: Date.now() }]));
   }
+}
+
+/** Whether an installation, or the App itself, may read who is in an organization. */
+function seesMembers(permissions: Readonly<Record<string, string>>): boolean {
+  return permissions.members === 'read' || permissions.members === 'write';
 }

@@ -122,6 +122,37 @@ describe('ProjectAutomationsDO', () => {
     expect(submit).toHaveBeenCalledTimes(2);
   });
 
+  it('pauses what somebody who left had turned on, skipping its queued runs, until a person keeps it in their own name or leaves it off', async () => {
+    vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
+    const { projectId, automations, alarm } = await project();
+    const theo = { principalId: 'p-theo', name: 'Theo' };
+    const digest = automationValue(await automations.create({ projectId, draft: { ...manual('Digest'), trigger: { kind: 'schedule', cron: '0 6 * * *' } }, by: theo }));
+    const triage = automationValue(await automations.create({ projectId, draft: manual('Triage'), by: theo }));
+    const queued = automationValue(await automations.runNow({ projectId, automationId: digest.id, requestedBy: 'Theo' }));
+    const both = [{ automationId: digest.id, name: 'Digest' }, { automationId: triage.id, name: 'Triage' }];
+    expect(await automations.pauseEnabledBy({ projectId, ...brad })).toEqual([]);
+    expect(await automations.pauseEnabledBy({ projectId, ...theo })).toEqual(both);
+    expect(await automations.pauseEnabledBy({ projectId, ...theo })).toEqual(both);
+    expect(automationValue(await automations.runs({ projectId }))).toMatchObject([{ id: queued.id, state: 'skipped', outcome: 'Skipped: Theo, who turned it on, left' }]);
+    expect(await automations.pausedAutomations({ projectId, principalId: theo.principalId })).toEqual([
+      { automationId: digest.id, revision: 1, name: 'Digest', when: 'Every day at 06:00 UTC', does: 'Messages the project agent' },
+      { automationId: triage.id, revision: 1, name: 'Triage', when: 'Only when someone runs it', does: 'Messages the project agent' },
+    ]);
+
+    const settle = (automationId: string, revision: number, keep: boolean) => automations.settlePaused({ projectId, automationId, revision, keep, by: brad });
+    expect(await settle(digest.id, 2, true)).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'revision' } });
+    expect(automationValue(await settle(digest.id, 1, true))).toMatchObject({ enabled: true, enabledBy: brad, nextRunAt: new Date(midnight + 6 * HOUR) });
+    expect(await alarm()).toBe(midnight + 6 * HOUR);
+    expect(await settle(digest.id, 1, false)).toMatchObject({ status: 'error', failure: { kind: 'invalid', field: 'paused' } });
+    expect(automationValue(await settle(triage.id, 1, false))).toMatchObject({ enabled: false });
+    expect(await automations.pausedAutomations({ projectId, principalId: theo.principalId })).toEqual([]);
+
+    // It runs with the access of the person who kept it.
+    const run = automationValue(await automations.runNow({ projectId, automationId: digest.id, requestedBy: 'Brad' }));
+    expect(await runDurableObjectAlarm(automations)).toBe(true);
+    expect(await automations.runEnabledBy({ projectId, runId: run.id, workspaceId: projectId })).toBe(brad.principalId);
+  });
+
   it('skips an automation\'s runs past the daily run cap until the next UTC day', async () => {
     vi.spyOn(SpaceAuthorityDO.prototype, 'runtimeAutomationSubmit').mockResolvedValue({ conversationId: 'root' });
     const { projectId, automations } = await project();

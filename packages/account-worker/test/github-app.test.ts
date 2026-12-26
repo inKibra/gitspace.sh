@@ -122,7 +122,7 @@ function installationApi(key: RsaKey, installationId: number, account: string, r
     http.get(`${API}/app/installations/${installationId}`, async ({ request }) => {
       if (!await verifiedClaims(bearer(request), key.publicKey)) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
       return HttpResponse.json({
-        id: installationId, account: { login: account, type: 'Organization' }, repository_selection: 'selected',
+        id: installationId, account: { id: 500 + installationId, login: account, type: 'Organization' }, repository_selection: 'selected',
         permissions: repositories.permissions ?? { metadata: 'read', contents: 'write' }, created_at: '2026-10-17T12:00:00Z',
       });
     }),
@@ -898,7 +898,7 @@ describe('GitHub App', () => {
         sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', exhibits: [{ path: 'src/search.ts', blobId: null, note: '', slowRead: false }], requirementIds: [] }],
         walkthrough: tour,
       } }, null);
-      return { ...await createGuideShare(env, source, null), base, head, workspaceId, source };
+      return { ...await createGuideShare(env, source, null, env.ACCOUNT_ID), base, head, workspaceId, source };
     };
 
     const shared = await share(pantry.id);
@@ -955,7 +955,7 @@ describe('GitHub App', () => {
       await runInDurableObject(context, (_instance, state) => { state.storage.sql.exec('UPDATE inspector_guide_revisions SET base_commit = NULL'); });
       return source;
     });
-    await expect(createGuideShare(env, older, null)).rejects.toThrow('Regenerate it to share it');
+    await expect(createGuideShare(env, older, null, env.ACCOUNT_ID)).rejects.toThrow('Regenerate it to share it');
 
     // A private repository the App is not installed on cannot check its readers, so it is not shared.
     await expect(share(uncovered.id)).rejects.toThrow('someone/private is private and the GitHub App is not installed on it');
@@ -1038,7 +1038,7 @@ describe('GitHub App', () => {
         sections: [{ id: 'search', title: 'Search', kind: 'behavior', explanation: 'Adds search.', why: '', requirementIds: [],
           exhibits: ['app/src/search.ts', 'lib/src/search.ts'].map((path) => ({ path, blobId: null, note: '', slowRead: false })) }],
       } }, { version: 1, repositories: { origin: { head: appHead, base: appBase, baseRef: 'main' }, lib: { head: libHead, base: libBase, baseRef: 'main' } } });
-      const shared = await createGuideShare(env, source, null);
+      const shared = await createGuideShare(env, source, null, env.ACCOUNT_ID);
       return { ...shared, link: new URL(shared.url).pathname, projectId, libBase, libHead };
     };
     const exhibit = (link: string, path: string, cookie?: string) => read(`${link}/diff?path=${encodeURIComponent(path)}`, cookie);

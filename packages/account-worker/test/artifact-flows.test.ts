@@ -183,7 +183,7 @@ describe('user artifact flows', () => {
     expect((await artifacts.grant(url)).scopeId).toBe(`space:${siblingId}`);
     await expect(artifacts.write(url, { bytes: new TextEncoder().encode('mine') })).rejects.toThrow('drive://workspaces/<id>/ is read-only from this session; write drive://workspace/<path>');
     await expect(artifacts.machineTarget(url)).rejects.toThrow('read-only');
-    await expect(artifacts.createShare(url, (await artifacts.grant(url)).hash, null)).rejects.toThrow('read-only here');
+    await expect(artifacts.createShare(url, (await artifacts.grant(url)).hash, null, env.ACCOUNT_ID)).rejects.toThrow('read-only here');
     expect(await text()).toBe('second');
 
     const otherProjectId = crypto.randomUUID();

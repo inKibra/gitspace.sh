@@ -34,7 +34,7 @@ import { serveTraceSyncBundle, serveTraceSyncIngest, serveTraceSyncManifest } fr
 import { TRACE_SYNC_BUNDLE_PATH, TRACE_SYNC_INGEST_PATH, TRACE_SYNC_MANIFEST_PATH } from '@gitspace/protocol/trace-sync';
 import { ensureAccountGitSpaceProject } from './gitspace-project.js';
 import { createDeviceBinding, deviceGrantDependency, encodeApiKey, STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-grant';
-import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation } from '@gitspace/protocol/passkey-access';
+import { passkeySignInOptionsRequestSchema, passkeySignInRequestSchema, type PasskeyOperation, type PasskeyView } from '@gitspace/protocol/passkey-access';
 import { PASSKEY_TABLES, PasskeyVault, stepUpConfirmation } from './passkeys.js';
 import { ConfirmationVault, PENDING_CONFIRMATION_TABLES, type ConfirmationAnswer, type ConfirmationCall } from './pending-confirmations.js';
 import { mcpAccessConnectionRequestSchema, mcpAccessCreateRequestSchema, mcpAccessRegrantRequestSchema, mcpAccessStatusRequestSchema, mcpConnectionViewSchema, type McpAccessOperation, type McpAccessResult, type McpAccessView, type McpConnectionKind } from '@gitspace/protocol/mcp-access';
@@ -62,6 +62,7 @@ import {
   type SignedCredentialAuthorityGrant,
   deviceBindingSchema,
   deviceGrantExpiresAt,
+  MAX_DELEGATION_DEPTH,
   signedDeviceInviteSchema,
   deviceInvitePayload,
   verifyDeviceInvite,
@@ -120,6 +121,10 @@ import { completeMcpSignIn, MCP_OAUTH_CALLBACK_PATH, mcpSignInPage } from './mcp
 import { GitHubApiError, githubRequest, importGitHubAppPrivateKey, signGitHubAppJwt, verifyGitHubSignature } from './github-api.js';
 import { GitHubLoginSchema, type GitHubPersonTokenKind, type GitHubPersonTokenView } from '@gitspace/protocol/github';
 import { githubRoute } from './github-app.js';
+import { joinRoute } from './join-route.js';
+import { GITHUB_JOIN_TABLES, GitHubJoinVault, type Admission, type GitHubIdentity, type Joiner, type JoinNews, type JoinNewsCopy, type JoinRule, type JoinStanding, type NewsProject, type RoleChange } from './github-joiners.js';
+import { finishLeavings } from './leaving.js';
+import { LEAVING_LEASE_MS, LEAVING_TABLES, LeavingRecords, type Leaving, type LeavingKey, type LeftItem, type TeamLeaving } from './leaving-records.js';
 import { SlackApp, escaped, migrateSlackTables, slackDeviceUser, slackRoute, type SlackPost } from './slack-app.js';
 import {
   InspectorConflictError,
@@ -166,6 +171,7 @@ import { hostnameServesWorkspace } from './service-access.js';
 import { accountChangeNeedsStepUp, allowedDomainRefusal, allowedEntryLabel, credentialRevokeNeedsStepUp, inviteEmailRefusal, isAccountRole, lastOwnerRefusal, seesMachine, TEAM_INVITE_TTL_MS, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type PersonCredentialKind } from '@gitspace/protocol/teams';
 import { API_CLIENT_CUTOVER_MS, API_CLIENTS_ENDED, BLOCKED_SIGNIN_TTL_MS, BLOCKED_WARNING_MS, apiClientCutoverStage, botAccountRoleRefusal, botHandleRefusal, botSignInRefusal, botSignInStage, sponsorLapse, sponsorRefusal, SponsorUseSchema, type BotBlockReason } from '@gitspace/protocol/bots';
 import { AuditDetailSchema, auditEntry, isAuditAction, SYSTEM_ACTOR, type AuditChange, type AuditEntry } from '@gitspace/protocol/audit';
+import { CUT_OFF_KINDS, cutOffDigest, LEFT_STEPS, SIGN_IN_LINK_TTL_MS, type CutOff, type LeftStep } from '@gitspace/protocol/people-contract';
 import type { AllowedDomain, PersonConnections, PersonView, PrincipalNotice, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { applyTeamJoins } from './account-team-rpc.js';
 import { machineProviderFor } from './machine-providers.js';
@@ -1006,6 +1012,10 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         INSERT OR IGNORE INTO inference_migration(id, version, revision) VALUES (1, 0, 0);
       `);
       this.ctx.storage.sql.exec(PASSKEY_TABLES);
+      this.ctx.storage.sql.exec(GITHUB_JOIN_TABLES);
+      this.ctx.storage.sql.exec(LEAVING_TABLES);
+      // Which browser invitations are sign-in links an Owner made for somebody without a passkey (`createSignInLink`).
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS sign_in_links (invite_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)');
       this.ctx.storage.sql.exec(PENDING_CONFIRMATION_TABLES);
       migrateSlackTables(this.ctx.storage.sql);
       this.ctx.storage.sql.exec('INSERT OR IGNORE INTO credential_snapshot(id, generation) VALUES (1, ?)', Date.now());
@@ -1445,13 +1455,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     if (inserted || backfilled) this.deviceCredentialsChanged();
   }
 
-  /** `joinPending`: the principal joined through an invitation whose projects and onboarding are not applied yet.
-   * `sponsor`: a bot's sponsor, null while it is blocked. */
+  /** `joinPending`: the principal joined, through an invitation or with GitHub, and their projects and onboarding are not
+   * applied yet. `sponsor`: a bot's sponsor, null while it is blocked. */
   private principalRecords(): PrincipalRecord[] {
     return this.ctx.storage.sql.exec<PrincipalRow & { join_pending: number; sponsor_principal: string | null }>(`
       SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.sponsor_principal,
         EXISTS (SELECT 1 FROM team_invites t JOIN browser_invitations b ON b.invite_id = t.invite_id
-          WHERE b.principal_id = p.principal_id AND b.status = 'redeemed' AND t.memberships_applied = 0) AS join_pending
+          WHERE b.principal_id = p.principal_id AND b.status = 'redeemed' AND t.memberships_applied = 0)
+        OR EXISTS (SELECT 1 FROM github_joiners g WHERE g.principal_id = p.principal_id AND g.applied = 0) AS join_pending
       FROM principals p
     `).toArray().map((row) => ({
       principalId: row.principal_id,
@@ -1481,12 +1492,14 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private personRows(principalId: string | null): PersonView[] {
     const config = this.config();
     if (!config) return [];
-    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null; handle: string | null; description: string | null; sponsor_principal: string | null; sponsor_name: string | null; former_sponsor: string | null; former_name: string | null; blocked_at: number | null; blocked_reason: string | null }>(`
+    const rows = this.ctx.storage.sql.exec<PrincipalRow & { email: string | null; passkeys: number; last_use: number | null; handle: string | null; description: string | null; sponsor_principal: string | null; sponsor_name: string | null; former_sponsor: string | null; former_name: string | null; blocked_at: number | null; blocked_reason: string | null; github_login: string | null; github_organization: string | null; github_joined_at: number | null }>(`
       SELECT p.principal_id, p.kind, p.display_name, p.created_at, p.account_role, p.status, p.email, p.handle, p.description, p.sponsor_principal,
         COALESCE(s.display_name, s.email, s.principal_id) AS sponsor_name, p.former_sponsor, COALESCE(f.display_name, f.email, f.principal_id) AS former_name, p.blocked_at, p.blocked_reason,
+        g.login AS github_login, g.organization_login AS github_organization, g.joined_at AS github_joined_at,
         (SELECT COUNT(*) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id AND k.revoked_at IS NULL) AS passkeys,
         (SELECT MAX(k.last_used_at) FROM passkeys k WHERE COALESCE(k.principal_id, ?) = p.principal_id) AS last_use
       FROM principals p LEFT JOIN principals s ON s.principal_id = p.sponsor_principal LEFT JOIN principals f ON f.principal_id = p.former_sponsor
+        LEFT JOIN github_joiners g ON g.principal_id = p.principal_id
       WHERE p.kind IN ('person', 'bot') AND (? IS NULL OR p.principal_id = ?) ORDER BY p.created_at, p.principal_id
     `, config.user_id, config.user_id, principalId, principalId).toArray();
     return rows.map((row) => {
@@ -1504,6 +1517,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
             at: new Date(row.blocked_at).toISOString(), expiresAt: new Date(row.blocked_at + BLOCKED_SIGNIN_TTL_MS).toISOString(),
           },
         },
+        ...(row.github_login === null || row.github_organization === null || row.github_joined_at === null ? {} : { github: { login: row.github_login, organization: row.github_organization, joinedAt: new Date(row.github_joined_at).toISOString() } }),
       };
     });
   }
@@ -1627,41 +1641,48 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return person ? { status: 'ok', value: person } : publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
   }
 
-  /** Removes a principal as `actor` (`changePrincipal`): their requests are refused, their passkeys revoked and their
-   * pending browser invitations cancelled in the same transaction; then each device grant acting as them is revoked as
-   * a removal, so the team machines they paired and the browsers of people who joined on their invitations keep working
-   * (`issuerVouching`). The row stays, so history keeps their name. A bot's sign-ins act as the bot, so they stay. */
-  async removePrincipal(input: { principalId: string; actor: TeamActor; handBotsTo?: Readonly<Record<string, string>> }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
-    const changed = this.changePrincipal(input.principalId, 'removed', input.actor, input.handBotsTo ?? {});
+  /** Removes a principal as `actor` (`changePrincipal`; null: they left `organization` on GitHub): their requests are
+   * refused, their passkeys revoked and their pending browser invitations cancelled in the same transaction, with a
+   * record of the leaving; then each device grant acting as them is revoked as a removal, so the team machines they
+   * paired and the browsers of people who joined on their invitations keep working (`issuerVouching`). The row stays, so
+   * history keeps their name. A bot's sign-ins act as the bot, so they stay. The caller does the other steps
+   * (`leaveTeam`); should it stop, the alarm does. */
+  async removePrincipal(input: { principalId: string; actor: TeamActor | null; handBotsTo?: Readonly<Record<string, string>>; organization?: string | null; stopAgents?: boolean }): Promise<CredentialVaultResult<{ principalId: string; revokedDevices: number; revokedPasskeys: number }>> {
+    const { principalId } = input;
+    const changed = this.changePrincipal(principalId, 'removed', input.actor, input.handBotsTo ?? {}, { organization: input.organization ?? null, stopAgents: input.stopAgents ?? true });
     if (changed.status === 'error') return changed;
-    const verifier = this.verifier();
-    const devices = this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === input.principalId);
-    for (const record of devices) {
-      const revoked = await this.revokeDeviceGrant(record.binding.deviceId, undefined, true);
-      if (revoked.status === 'error') return revoked;
-    }
-    return { status: 'ok', value: { principalId: input.principalId, revokedDevices: devices.length, revokedPasskeys: changed.value.revokedPasskeys } };
+    const signedOut = await this.signOutLeaver(principalId);
+    const leaving = this.leavings.find({ principalId, projectId: null });
+    if (leaving) this.leavings.record(leaving, 'signed-out', signedOut.items, signedOut.failed === 0);
+    return { status: 'ok', value: { principalId, revokedDevices: signedOut.items.length, revokedPasskeys: changed.value.revokedPasskeys } };
   }
 
   /**
    * One account-role change or removal, decided and written in one transaction, so two changes cannot each leave the
    * other Owner last: the actor's role (read here) must allow it (`whyChangeAccountRole`), the last active Owner stays,
    * a promotion or any Owner's change spends the actor's step-up, and the change is audited. Setting the role a person
-   * already holds changes nothing.
+   * already holds changes nothing. A removal also records the leaving (`leavings`), with the steps `leaving.ts` does next.
+   * `actor` null: the person left `leaving.organization` on GitHub and GitSpace removes them; never an Owner.
    */
-  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor, handBotsTo: Readonly<Record<string, string>>): CredentialVaultResult<{ revokedPasskeys: number }> {
+  private changePrincipal(principalId: string, next: AccountRole | 'removed', actor: TeamActor | null, handBotsTo: Readonly<Record<string, string>>, leaving?: { organization: string | null; stopAgents: boolean }): CredentialVaultResult<{ revokedPasskeys: number }> {
     const config = this.config();
     if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
     const { sql } = this.ctx.storage;
+    const by = actor?.principalId ?? SYSTEM_ACTOR;
     let blocked = 0;
+    let begun = false;
     const result = this.ctx.storage.transactionSync((): CredentialVaultResult<{ revokedPasskeys: number }> => {
       const row = sql.exec<PrincipalRow>('SELECT principal_id, kind, display_name, created_at, account_role, status FROM principals WHERE principal_id = ?', principalId).toArray()[0];
       if (!row || row.status === 'removed') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
-      const actorRole = this.activeRole(actor.principalId);
-      if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not on this team');
       const current = isAccountRole(row.account_role) ? row.account_role : 'owner';
-      const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
-      if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      if (actor === null) {
+        if (current === 'owner') return publicError('OWNER_STAYS', `${row.display_name ?? principalId} is an Owner: only an Owner removes them`);
+      } else {
+        const actorRole = this.activeRole(actor.principalId);
+        if (!actorRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Not on this team');
+        const forbidden = whyChangeAccountRole({ actor: actorRole, current, next });
+        if (forbidden) return publicError('ACCOUNT_ROLE_FORBIDDEN', forbidden);
+      }
       const botRole = row.kind === 'bot' && next !== 'removed' ? botAccountRoleRefusal(next) : null;
       if (botRole) return publicError('ACCOUNT_ROLE_FORBIDDEN', botRole);
       if (next === current) return { status: 'ok', value: { revokedPasskeys: 0 } };
@@ -1675,7 +1696,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       const bots = reason ? this.sponsoredBots(principalId, handBotsTo) : null;
       if (bots?.status === 'error') return bots;
       let confirmedWith: string | null = null;
-      if (accountChangeNeedsStepUp({ current, next })) {
+      if (actor !== null && accountChangeNeedsStepUp({ current, next })) {
         if (actor.confirmedWith) confirmedWith = actor.confirmedWith;
         else {
           const stepped = this.passkeys.consumeStepUp({
@@ -1686,23 +1707,83 @@ export class CredentialVaultDO extends BudgetedDurableObject {
           confirmedWith = stepUpConfirmation(stepped.value);
         }
       }
-      let revokedPasskeys = 0;
+      let passkeys: PasskeyView[] = [];
+      let logins: string[] = [];
       if (next === 'removed') {
         sql.exec("UPDATE principals SET status = 'removed' WHERE principal_id = ?", principalId);
-        revokedPasskeys = sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId).rowsWritten;
-        sql.exec('DELETE FROM github_person_tokens WHERE principal_id = ?', principalId);
+        passkeys = this.passkeys.activeFor(config.user_id, principalId);
+        sql.exec('UPDATE passkeys SET revoked_at = ? WHERE COALESCE(principal_id, ?) = ? AND revoked_at IS NULL', Date.now(), config.user_id, principalId);
+        // Somebody a person removes can't join with GitHub again; somebody who left their organization can, once back in it.
+        if (actor !== null) this.githubJoin.bar(principalId, this.githubJoin.accountsOf(principalId));
+        logins = [...new Set(sql.exec<{ login: string }>('DELETE FROM github_person_tokens WHERE principal_id = ? RETURNING login', principalId).toArray().map((token) => token.login))];
         sql.exec("UPDATE browser_invitations SET status = 'cancelled' WHERE principal_id = ? AND status = 'pending'", principalId);
       } else {
         sql.exec('UPDATE principals SET account_role = ? WHERE principal_id = ?', next, principalId);
       }
-      this.audit({ actor: actor.principalId, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
-      if (reason && bots) blocked = this.lapseSponsor(principalId, reason, bots.value, actor.principalId);
-      return { status: 'ok', value: { revokedPasskeys } };
+      if (current === 'owner') this.cancelSignInLinks('created_by', principalId);
+      if (actor === null) this.audit({ actor: by, action: 'github.leave', subject: principalId, detail: { from: current, organization: leaving?.organization ?? '' } });
+      else this.audit({ actor: by, action: next === 'removed' ? 'person.remove' : 'person.role', subject: principalId, detail: { from: current, to: next }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
+      if (reason && bots) blocked = this.lapseSponsor(principalId, reason, bots.value, by);
+      // Someone invited who never came leaves nothing.
+      if (next === 'removed' && (row.status === null || row.status === 'active')) {
+        this.leavings.begin({
+          principalId, projectId: null, actor: actor === null ? null : by, organization: leaving?.organization ?? null,
+          unfinished: LEFT_STEPS.filter((step) => step !== 'bots' && step !== 'github' && (step !== 'agents' || leaving?.stopAgents !== false)),
+          ended: {
+            'signed-out': passkeys.map((passkey) => ({ key: passkey.credentialId, name: passkey.label, projectId: null })),
+            bots: (bots?.value ?? []).map((bot) => ({ key: bot.principalId, name: bot.name, projectId: null })),
+            github: logins.map((login) => ({ key: login, name: login, projectId: null })),
+          },
+        }, Date.now());
+        begun = true;
+      }
+      return { status: 'ok', value: { revokedPasskeys: passkeys.length } };
     });
     if (result.status === 'ok') this.deviceCredentialsChanged();
     if (blocked > 0) this.ctx.waitUntil(this.scheduleAlarm(Date.now() + BLOCKED_WARNING_MS));
+    if (begun) this.ctx.waitUntil(this.scheduleAlarm(Date.now() + LEAVING_LEASE_MS));
     return result;
   }
+
+  /** Signs somebody who left out everywhere: each device grant acting as them is revoked as a removal. Answers the
+   * devices signed out, and how many still stand; calling it again tries those. */
+  async signOutLeaver(principalId: string): Promise<{ items: LeftItem[]; failed: number }> {
+    const verifier = this.verifier();
+    const live = () => this.listDeviceGrants().filter((record) => record.revokedAt === null && verifier.authorPrincipal(record.binding.deviceId) === principalId);
+    const devices = live();
+    for (const record of devices) {
+      try { await this.revokeDeviceGrant(record.binding.deviceId, undefined, true); }
+      catch (error) { console.error(JSON.stringify({ event: 'leaver_sign_out_failed', principalId, deviceId: record.binding.deviceId, message: error instanceof Error ? error.message : String(error) })); }
+    }
+    const standing = new Set(live().map((record) => record.binding.deviceId));
+    return {
+      items: devices.filter((record) => !standing.has(record.binding.deviceId)).map((record) => ({ key: record.binding.deviceId, name: record.binding.label, projectId: null })),
+      failed: standing.size,
+    };
+  }
+
+  /** Somebody (`actor`; null: GitHub) takes `principalId` out of a project: what is to end there (`leaving.ts`). */
+  beginProjectLeaving(input: { principalId: string; projectId: string; actor: string | null }): Leaving | null {
+    this.ctx.storage.transactionSync(() => this.leavings.begin({ ...input, organization: null, unfinished: ['handles', 'automations', 'agents', 'shares'], ended: {} }, Date.now()));
+    this.ctx.waitUntil(this.scheduleAlarm(Date.now() + LEAVING_LEASE_MS));
+    return this.leavings.find(input);
+  }
+  leavingOf(key: LeavingKey): Leaving | null { return this.leavings.find(key); }
+  /** Everyone whose leaving of the team is recorded, and the unfinished leavings no worker is at, which are the caller's
+   * to finish now (`finishLeavings`). */
+  claimLeavings(): { recorded: string[]; unfinished: Leaving[] } {
+    return { recorded: this.leavings.team().map((leaving) => leaving.principalId), unfinished: this.leavings.claim(Date.now(), 'any') };
+  }
+  recordLeft(input: { leaving: LeavingKey & { leftAt: number }; what: LeftStep; items: LeftItem[]; done: boolean }): void {
+    this.leavings.record(input.leaving, input.what, input.items, input.done);
+  }
+  async settleLeaving(leaving: LeavingKey & { leftAt: number }): Promise<void> {
+    this.leavings.settle(leaving, Date.now());
+    await this.scheduleAlarm(this.leavings.nextAt());
+  }
+  dropLeaving(leaving: LeavingKey & { leftAt: number }): void { this.leavings.drop(leaving); }
+  /** Everyone who left the team, the latest first, with what ended. */
+  teamLeavings(): TeamLeaving[] { return this.leavings.team(); }
 
   /** The active bots `sponsorId` sponsors, each with the Owner or Admin `handBotsTo` names for it, or `block`; refused
    * when a named heir can't sponsor (`sponsorRefusal`) or is `sponsorId`. Read before anything is written. */
@@ -1990,6 +2071,74 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     const targetRole = this.activeRole(principalId);
     if (!targetRole) return 'No such person is on this team';
     return whyRevokeCredential({ actor: actorRole, target: targetRole, own: actor === principalId });
+  }
+
+  /**
+   * Cuts off what a lost device of `principalId`'s held, as `actor`, decided and written in one transaction: the actor's
+   * role must allow it (`whyRevokeCredential`), the browser asking is never cut off, every browser, passkey and MCP
+   * client of `cut` must be the person's, and one `team.device.lost` step-up names all of it. Each is revoked, audited
+   * and noticed as `revokePrincipalCredential` does one, beside a `device.lost` row counting everything in `cut`; the
+   * caller has checked its machines and Chromes, and ends those next.
+   */
+  async cutOffCredentials(input: { principalId: string; cut: CutOff; actor: TeamActor }): Promise<CredentialVaultResult<{ passkeysLeft: number }>> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const { principalId, cut, actor } = input;
+    const { sql } = this.ctx.storage;
+    const verifier = this.verifier(), paired = this.pairedMachines();
+    const decided = this.ctx.storage.transactionSync((): CredentialVaultResult<string[]> => {
+      const refusal = this.credentialRevokeRefusal(actor.principalId, principalId);
+      if (refusal) return publicError('ACCOUNT_ROLE_FORBIDDEN', refusal);
+      const count = CUT_OFF_KINDS.reduce((sum, kind) => sum + new Set(cut[kind]).size, 0);
+      if (count === 0) return publicError('NOTHING_TO_CUT_OFF', 'Name what the device held');
+      const theirs = (deviceId: string) => this.deviceGrant(deviceId)?.revokedAt === null && verifier.authorPrincipal(deviceId) === principalId;
+      const missing = (what: string) => publicError('CREDENTIAL_NOT_FOUND', `No such ${what} is connected for this person: nothing was cut off`);
+      const clients: { id: string; label: string; deviceId: string }[] = [];
+      for (const id of new Set(cut.mcpClients)) {
+        const row = sql.exec<{ label: string; device_id: string }>('SELECT label, device_id FROM mcp_connections WHERE id = ?', id).toArray()[0];
+        if (!row || !theirs(row.device_id)) return missing('MCP client');
+        clients.push({ id, label: row.label, deviceId: row.device_id });
+      }
+      const devices: { id: string; label: string }[] = [];
+      for (const id of new Set(cut.devices)) {
+        const record = this.deviceGrant(id);
+        if (!record || !theirs(id) || sql.exec('SELECT 1 FROM mcp_connections WHERE device_id = ?', id).toArray().length) return missing('device');
+        devices.push({ id, label: record.binding.label });
+      }
+      if (devices.some((device) => device.id === actor.deviceId) || clients.some((client) => client.deviceId === actor.deviceId)) return publicError('CURRENT_DEVICE', 'This is the browser you’re using: it is never cut off. Sign out of it here instead');
+      const held = new Map(this.passkeys.activeFor(config.user_id, principalId).map((passkey) => [passkey.credentialId, passkey.label]));
+      if (cut.passkeys.some((id) => !held.has(id))) return missing('passkey');
+      let confirmedWith = actor.confirmedWith ?? null;
+      if (confirmedWith === null) {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: actor.deviceId, action: { purpose: 'team.device.lost', targets: [principalId, cutOffDigest(cut)] }, proof: actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
+      const by = { actor: actor.principalId, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null };
+      this.audit({ ...by, action: 'device.lost', subject: principalId, detail: { count: String(count) } });
+      for (const id of new Set(cut.passkeys)) {
+        const label = this.passkeys.revokeFor(config.user_id, principalId, id);
+        if (label !== null) this.recordCredentialRevocation({ ...by, principalId, kind: 'passkey', id, label });
+      }
+      for (const client of clients) {
+        this.recordDeviceRevocation(client.deviceId);
+        sql.exec('DELETE FROM mcp_connections WHERE id = ?', client.id);
+        sql.exec('DELETE FROM mcp_oauth_tokens WHERE connection_id = ?', client.id);
+        this.recordCredentialRevocation({ ...by, principalId, kind: 'mcp-client', id: client.id, label: client.label });
+      }
+      if (clients.length > 0) this.advanceMcpAccessRevision();
+      for (const device of devices) {
+        this.recordDeviceRevocation(device.id);
+        this.recordCredentialRevocation({ ...by, principalId, kind: 'device', id: device.id, label: device.label });
+      }
+      return { status: 'ok', value: [...devices.map((device) => device.id), ...clients.map((client) => client.deviceId)] };
+    });
+    if (decided.status === 'error') return decided;
+    // They are refused from here on; the relay also checks its open sessions against the registry (`deviceCredentialsChanged`).
+    await this.endRevokedDevices(decided.value, paired, actor.principalId).catch((error: unknown) => {
+      console.error(JSON.stringify({ event: 'cut_off_sessions_failed', principalId, message: error instanceof Error ? error.message : String(error) }));
+    });
+    return { status: 'ok', value: { passkeysLeft: this.passkeys.activeFor(config.user_id, principalId).length } };
   }
 
   /** Audits a revocation of what `principalId` connected and leaves them a notice. A plugin sign-in, revoked in the
@@ -2395,6 +2544,48 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
   }
 
+  /**
+   * Registers a sign-in link: `invite`, a link the actor's browser signed, signs `principalId` in on one browser, once,
+   * within a day, so a person with no passkey left can add one. Only an Owner makes one, for an active person who has no
+   * passkey and is not themself, and it spends the `team.sign-in-link.create` step-up naming both. A link made for them
+   * before ends, and so does this one when they add a passkey or leave (`cancelSignInLinks`).
+   */
+  createSignInLink(input: { principalId: string; invite: SignedDeviceInvite; actor: TeamActor }): CredentialVaultResult<{ expiresAt: string }> {
+    const config = this.config();
+    if (!config) return publicError('VAULT_UNCONFIGURED', 'Vault is not configured');
+    const { principalId, actor } = input, { invite } = input.invite;
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync((): CredentialVaultResult<{ expiresAt: string }> => {
+      if (this.activeRole(actor.principalId) !== 'owner') return publicError('ACCOUNT_ROLE_FORBIDDEN', 'Only an Owner makes a sign-in link');
+      const [person] = this.personRows(principalId);
+      if (!person || person.status !== 'active') return publicError('PRINCIPAL_NOT_FOUND', 'No such person is on this team');
+      const name = person.displayName ?? person.email ?? principalId;
+      if (person.kind === 'bot') return publicError('SIGN_IN_LINK_REFUSED', `${name} is a bot: it signs in with its own client, not with a link`);
+      if (principalId === actor.principalId) return publicError('SIGN_IN_LINK_REFUSED', 'You’re signed in: add a passkey for yourself instead');
+      if (person.passkeys > 0) return publicError('SIGN_IN_LINK_REFUSED', `${name} has a passkey: they sign in with it`);
+      if (!invite.canDelegate || !invite.capabilities.includes('devices.manage')) return publicError('INVALID_DEVICE_INVITE', 'A sign-in link must let its browser add a passkey: sign it delegating, with devices.manage');
+      const invalid = this.delegatedInviteRefusal(input.invite, actor.deviceId, { ttlMs: SIGN_IN_LINK_TTL_MS, lifetime: 'one day' }, Date.now());
+      if (invalid) return invalid;
+      let confirmedWith = actor.confirmedWith ?? null;
+      if (confirmedWith === null) {
+        const stepped = this.passkeys.consumeStepUp({ deviceId: actor.deviceId, action: { purpose: 'team.sign-in-link.create', targets: [principalId, invite.inviteId] }, proof: actor.stepUp });
+        if (stepped.status === 'error') return stepped;
+        confirmedWith = stepUpConfirmation(stepped.value);
+      }
+      this.cancelSignInLinks('principal_id', principalId);
+      sql.exec("INSERT INTO browser_invitations(invite_id, creator_device_id, invite_payload, expires_at, status, principal_id) VALUES (?, ?, ?, ?, 'pending', ?)",
+        invite.inviteId, actor.deviceId, credentialProtocolBase64.encode(deviceInvitePayload(invite)), invite.expiresAt, principalId);
+      sql.exec('INSERT INTO sign_in_links(invite_id, principal_id, created_by, created_at) VALUES (?, ?, ?, ?)', invite.inviteId, principalId, actor.principalId, Date.now());
+      this.audit({ actor: actor.principalId, action: 'sign-in-link.create', subject: principalId, detail: { inviteId: invite.inviteId }, confirmedWith, via: actor.via ?? null, viaDevice: actor.viaDevice ?? null });
+      return { status: 'ok', value: { expiresAt: new Date(invite.expiresAt).toISOString() } };
+    });
+  }
+
+  /** Ends the unused sign-in links for a person (`principal_id`), or those an Owner made (`created_by`). */
+  private cancelSignInLinks(whose: 'principal_id' | 'created_by', principalId: string): void {
+    this.ctx.storage.sql.exec(`UPDATE browser_invitations SET status = 'cancelled' WHERE status = 'pending' AND invite_id IN (SELECT invite_id FROM sign_in_links WHERE ${whose} = ?)`, principalId);
+  }
+
   /** Every team invitation, newest first. */
   teamInvites(): TeamInvite[] {
     return this.teamInviteRows(null).map(teamInviteView);
@@ -2575,7 +2766,75 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     devicePrincipal: (deviceId) => this.verifier().authorPrincipal(deviceId),
     admitDevice: (input) => this.admitDevice(input),
     audit: (change) => this.audit(change),
+    passkeyAdded: (principalId) => this.cancelSignInLinks('principal_id', principalId),
   });
+  /** People leaving the team or a project (`leaving-records.ts`), whose steps `leaving.ts` does. */
+  private readonly leavings = new LeavingRecords({ storage: this.ctx.storage, audit: (change) => this.audit(change) });
+  /** Joining with GitHub (`github-joiners.ts`). */
+  private readonly githubJoin = new GitHubJoinVault({
+    storage: this.ctx.storage,
+    accountUrl: this.env.ACCOUNT_URL,
+    config: () => this.config(),
+    deviceGrant: (deviceId) => this.deviceGrant(deviceId),
+    admitDevice: (input) => this.admitDevice(input),
+    activeRole: (principalId) => this.activeRole(principalId),
+    audit: (change) => this.audit(change),
+    seal: (value, context) => sealVaultText(value, credentialProtocolBase64.decode(this.requireConfig().vault_key), context),
+    open: (sealed, context) => openVaultText(sealed, credentialProtocolBase64.decode(this.requireConfig().vault_key), context),
+  });
+
+  githubJoinRules(): JoinRule[] { return this.githubJoin.rules(); }
+  githubJoiners(): Joiner[] { return this.githubJoin.joiners(); }
+
+  /** Who joined with GitHub and uses browser `deviceId`; null for anybody else's. */
+  githubJoinerOn(deviceId: string): string | null {
+    return this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT d.principal_id FROM device_principal d JOIN github_joiners j ON j.principal_id = d.principal_id WHERE d.device_id = ?', deviceId).toArray()[0]?.principal_id ?? null;
+  }
+  githubJoinStanding(identity: GitHubIdentity, principalIds: readonly string[]): JoinStanding { return this.githubJoin.standing(identity, principalIds); }
+  githubJoinStandings(people: readonly { id: number; login: string; principalIds: readonly string[] }[]): JoinStanding['status'][] { return this.githubJoin.standings(people); }
+  prepareGitHubJoinKey(): Promise<string | null> { return this.githubJoin.prepareKey(); }
+  setGitHubJoin(input: { organizationId: number; organization: string; on: boolean; writers: boolean; key: string | null; actor: TeamActor }): CredentialVaultResult<JoinRule[]> { return this.githubJoin.set(input); }
+  keepGitHubJoiners(organizationId: number, organization: string, by: string): void { this.githubJoin.keep(organizationId, organization, by); }
+  githubOrganizationRenamed(organizationId: number, organization: string): void { this.githubJoin.renamed(organizationId, organization); }
+  githubJoinerFollowed(principalId: string, now: { login: string; organizationId: number; organization: string }): void { this.githubJoin.followed(principalId, now); }
+  recordGitHubRole(principalId: string, change: RoleChange, actor: string): void { this.githubJoin.recordRole(principalId, change, actor); }
+  teamNews(reader: string): JoinNewsCopy[] { return this.githubJoin.news(reader); }
+
+  /** Admits a browser as somebody who joined with GitHub (`GitHubJoinVault.admit`). */
+  async admitGitHubJoiner(input: Admission): Promise<CredentialVaultResult<{ principalId: string; returning: boolean }>> {
+    const admitted = await this.githubJoin.admit(input);
+    if (admitted.status === 'ok') this.deviceCredentialsChanged();
+    return admitted;
+  }
+  githubJoinApplied(principalId: string, projects: readonly NewsProject[]): void {
+    if (!this.githubJoin.applied(principalId, projects)) return;
+    this.deviceCredentialsChanged();
+    this.needsYouChanged();
+  }
+  tellTeam(news: JoinNews): void {
+    this.githubJoin.tell(news);
+    this.needsYouChanged();
+  }
+  clearTeamNews(reader: string, ids: readonly number[]): number {
+    const cleared = this.githubJoin.clearNews(reader, ids);
+    if (cleared > 0) this.needsYouChanged();
+    return cleared;
+  }
+  /** Keeps somebody a person removed from joining with GitHub again: by the login they gave in Settings and by `login`,
+   * which whoever removed them named, beside the accounts the removal itself recorded. */
+  async barFromGitHub(input: { principalId: string; login: string | null }): Promise<void> {
+    this.githubJoin.bar(input.principalId, await acrossRelease(() => accountObject(this.env.GITHUB_APP, this.env.ACCOUNT_ID).accountsNamed(input.principalId, input.login)));
+  }
+  /** Who signed in with GitHub, for joining: their account's number, login and shown name. The token is dropped. */
+  async githubIdentity(clientId: string, code: string, redirectUri: string): Promise<GitHubIdentity> {
+    const answer = await this.githubUserGrant({ client_id: clientId, code, redirect_uri: redirectUri }, 'GitHub did not accept this sign-in');
+    return githubRequest('/user', { token: answer.access_token, schema: z.object({ id: z.number().int().positive(), login: GitHubLoginSchema, name: z.string().nullable().default(null) }) });
+  }
+  private requireConfig(): { user_id: string; root_public_key: string; vault_key: string } {
+    const config = this.config();
+    if (!config) throw new Error('This team has no credential vault');
+    return config;
+  }
 
   /** `POST /v1/passkeys/<operation>`: list, challenge, register and revoke, from a signed-in account-wide browser. */
   passkeyRequest(input: { operation: PasskeyOperation; header: string | null; stepUp: string | null; target: string; body: Uint8Array; accountName: string }) {
@@ -3165,7 +3424,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     }
     const issuerChain: DeviceGrantRecord[] = [];
     let issuerId: string | null = row.creator_device_id;
-    while (issuerId && issuerChain.length < 4) {
+    while (issuerId && issuerChain.length < MAX_DELEGATION_DEPTH) {
       const issuer = this.deviceGrant(issuerId);
       if (!issuer || issuerChain.some((record) => record.binding.deviceId === issuerId)) return publicError('PAIRING_FORBIDDEN', 'Browser issuer chain is unavailable');
       issuerChain.push(issuer);
@@ -3326,8 +3585,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   async revokeDeviceGrant(deviceId: string, actor?: string, removal = false): Promise<CredentialVaultResult<{ deviceId: string; revokedAt: number }>> {
     // Machines paired through this browser lose their credential with it, unless a removal revokes it
     // (`issuerVouching`): detach them like any revoked machine.
-    const paired = this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
-      .map((row) => row.machine_id).filter((machineId) => this.verifier().machine(machineId, Date.now()) !== null);
+    const paired = this.pairedMachines();
     const result = this.ctx.storage.transactionSync(() => {
       const before = this.deviceGrant(deviceId);
       const holder = this.verifier().authorPrincipal(deviceId);
@@ -3338,7 +3596,20 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       return revoked;
     });
     if (result.status === 'error') return result;
-    await this.env.RELAY.getByName(this.env.RELAY_NAME).serviceRevokeDevice(deviceId);
+    await this.endRevokedDevices([deviceId], paired, actor ?? SYSTEM_ACTOR);
+    return result;
+  }
+  /** The machines paired through a browser whose credential is valid now. */
+  private pairedMachines(): string[] {
+    const verifier = this.verifier(), now = Date.now();
+    return this.ctx.storage.sql.exec<{ machine_id: string }>('SELECT machine_id FROM credential_devices WHERE grant_json IS NOT NULL').toArray()
+      .map((row) => row.machine_id).filter((machineId) => verifier.machine(machineId, now) !== null);
+  }
+  /** After `by` revoked `deviceIds`: their live service sessions end, and of `paired`, the machines whose credential was
+   * valid before, those that lost it with them are detached. */
+  private async endRevokedDevices(deviceIds: readonly string[], paired: readonly string[], by: string): Promise<void> {
+    const relay = this.env.RELAY.getByName(this.env.RELAY_NAME);
+    const ended = await Promise.allSettled(deviceIds.map((deviceId) => relay.serviceRevokeDevice(deviceId)));
     for (const machineId of paired) {
       if (this.verifier().machine(machineId, Date.now())) continue;
       // The revocation stands either way: the catalog's sweep of every workspace releases what this left.
@@ -3348,8 +3619,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     }
     // The legacy API clients' Needs-you row goes with the last of them.
-    if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by: actor ?? SYSTEM_ACTOR, resolution: 'none left' });
-    return result;
+    if (!this.legacyApiClientIds().length) this.resolveAttention({ subjectKey: API_CLIENTS_ATTENTION, by, resolution: 'none left' });
+    for (const outcome of ended) if (outcome.status === 'rejected') throw outcome.reason;
   }
   private recordDeviceRevocation(deviceId: string, removal = false): CredentialVaultResult<{ deviceId: string; revokedAt: number }> {
     const revokedAt = Date.now();
@@ -4348,8 +4619,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return this.scheduleAlarm(Math.min(Date.parse(state.expiresAt), 'nextPollAt' in state ? Date.parse(state.nextPollAt) : Infinity));
   }
 
-  /** Forwards the audit outbox, moves blocked bots and the legacy API clients on, advances provider logins, and sets the
-   * next alarm while any has work left. */
+  /** Forwards the audit outbox, moves blocked bots and the legacy API clients on, tries the unfinished steps of people's
+   * leavings again, advances provider logins, and sets the next alarm while any has work left. */
   async alarm(): Promise<void> {
     await this.forwardAudit();
     const bots = await this.advanceBlockedBots();
@@ -4363,6 +4634,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
         console.error(JSON.stringify({ event: 'slack_pulse_failed', channel: item.channelId, threadTs: item.threadTs, message: error instanceof Error ? error.message : String(error) }));
       }));
     }
+    // Claimed here, so the next alarm set below already counts each as being worked on.
+    const leavings = this.leavings.claim(Date.now(), 'due');
+    if (leavings.length > 0) this.ctx.waitUntil(finishLeavings(this.env, leavings));
     this.ensureCloudLoginStorage();
     const rows = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
     if (rows.length) await this.ctx.storage.setAlarm(Date.now() + 30_000);
@@ -4377,7 +4651,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await this.ctx.blockConcurrencyWhile(async () => {
       const config = this.config();
       const pending = this.ctx.storage.sql.exec<CloudLoginRow>("SELECT * FROM cloud_provider_logins WHERE status != 'done'").toArray();
-      let next = Math.min(bots, apiClients);
+      let next = Math.min(bots, apiClients, this.leavings.nextAt());
       for (const row of pending) {
         if (row.status === 'busy') { next = Math.min(next, Date.now() + 30_000); continue; }
         if (isUpstreamOAuthProvider(row.provider)) { next = Math.min(next, Date.now() + 20_000, row.expires_at); continue; }
@@ -6225,8 +6499,18 @@ const worker = {
           return Response.json(result, { status: result.status === 'ok' ? 200 : 403, headers });
         }
         const input: unknown = JSON.parse(new TextDecoder().decode(body));
-        const result = await acrossRelease(async () => passkeySignInRoute?.[1] === 'options' ? vault().passkeySignInOptions(input) : vault().passkeySignIn(input));
-        return Response.json(result, { status: result.status === 'ok' ? 200 : 400, headers });
+        if (passkeySignInRoute?.[1] === 'options') {
+          const options = await acrossRelease(async () => vault().passkeySignInOptions(input));
+          return Response.json(options, { status: options.status === 'ok' ? 200 : 400, headers });
+        }
+        const signedIn = await acrossRelease(async () => vault().passkeySignIn(input));
+        if (signedIn.status === 'error') return Response.json(signedIn, { status: 400, headers });
+        // Whoever joined with GitHub is looked up there as they sign in: leaving the organization ends their access.
+        const joiner = await acrossRelease(async () => vault().githubJoinerOn(signedIn.value.deviceId));
+        if (joiner !== null && !await acrossRelease(() => accountObject(env.GITHUB_APP, env.ACCOUNT_ID).joinerSigningIn(joiner))) {
+          return Response.json(publicError('PRINCIPAL_REMOVED', 'You are not in the GitHub organization you joined this team from any more, so your access ended.'), { status: 403, headers });
+        }
+        return Response.json(signedIn, { headers });
       } catch (error) {
         if (error instanceof ReleaseUpdatingError) return Response.json(publicError('RELEASE_UPDATING', error.message), { status: 503, headers });
         return Response.json(publicError('INVALID_PASSKEY_REQUEST', error instanceof Error ? error.message : 'Invalid passkey request'), { status: 400, headers });
@@ -6583,6 +6867,8 @@ const worker = {
       const name = inviter.name ?? ((await principalObject(env.USER_SETTINGS, inviter.principalId).get('team-invite')).profile.displayName || null);
       return Response.json({ status: 'ok', value: { team: account.value.handle, ...invitation, inviter: name } }, { headers: cors });
     }
+    const joining = await joinRoute(request, env, url);
+    if (joining) return joining;
     // GitHub reaches these without a GitSpace credential: webhooks carry the App's signature, callbacks a one-time state.
     if (url.pathname.startsWith('/github/')) {
       const github = await githubRoute(request, env, url);

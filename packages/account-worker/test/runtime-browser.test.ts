@@ -135,9 +135,9 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
   };
   /** Repository files in the cloud working copy, by path, and the commit holding each (`skillCommit`). */
   const skills = new Map<string, string>();
-  /** What the relay keeps that these tests never reach: secure input and capture share links; and the fixture's Chromes
-   * are the acting person's, refusing them nothing. */
-  const relayElse = { async browserRelaySecureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); }, async browserCaptureShares(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareCreate(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareRevoke(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserRelayOwnerRefusal() { return null; } };
+  /** What the relay keeps that these tests never reach: secure input and capture share links; the fixture's Chromes are
+   * the acting person's, refusing them nothing, and who made a share link is not kept. */
+  const relayElse = { async browserRelaySecureFill(): Promise<never> { throw new Error('This fixture fills no secure input'); }, async browserCaptureShares(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareCreate(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserCaptureShareRevoke(): Promise<never> { throw new Error('This fixture keeps no capture shares'); }, async browserRelayOwnerRefusal() { return null; }, async browserShareMadeBy() {} };
   const env = { ACCOUNT_ID: 'account', ACCOUNT_URL: 'https://account.example', RELAY_NAME: 'account-relay', RELAY: { getByName: () => ({ ...relayElse, ...(relayObject ?? relay) }) }, BROWSER_SESSION, ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: async (body: RuntimeBrowserAuthorityCertificateBody) => signRuntimeBrowserAuthorityCertificate(body, signingRoot.privateKey) }) }, FLEET_CATALOG: { getByName: () => ({ getMachine: async (id: string) => machines.get(id) ?? null }) } };
   /** The workspace's running services at their workspace URLs. */
   const services: WorkspaceServiceUrl[] = [];

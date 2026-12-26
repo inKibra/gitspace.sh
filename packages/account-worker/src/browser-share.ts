@@ -71,6 +71,9 @@ const ShareRecord = z.object({
   // most a day and stays listed a day after it ends).
   page: Page, icon: RuntimeBrowserShareIconSchema.nullable().default(null), viewport: Viewport.nullable(), comment: z.boolean(), createdAt: z.iso.datetime(), expiresAt: z.iso.datetime(),
   endedAt: z.iso.datetime().nullable(), endReason: RuntimeBrowserShareEndSchema.nullable(),
+  /** Who shared it from a workspace's Browser tab (`madeBy`), so their leaving ends it. Null for one made on the Chrome
+   * itself, which is its owner's, and for one stored before shares named their maker. */
+  sharedBy: z.string().nullable().default(null),
 });
 type ShareRecord = z.infer<typeof ShareRecord>;
 type ShareEnd = NonNullable<ShareRecord['endReason']>;
@@ -107,6 +110,8 @@ type ShareReply = { ok: true; value: Record<string, unknown> } | BrowserRequestF
 export type BrowserShareHost = {
   /** A confirmed Chrome: its name, generation and the protocol its extension last reported. */
   pairing(pairingId: string): Promise<{ name: string; generation: number; protocol: number } | undefined>;
+  /** Whose a Chrome is; null for a team Chrome and one no longer paired. */
+  owner(pairingId: string): Promise<string | null>;
   /** Whether the Chrome's extension is connected now. */
   online(pairingId: string): boolean;
   /** A command to the Chrome's extension, answered with its result. */
@@ -242,7 +247,7 @@ export class BrowserShares {
     const record: ShareRecord = {
       shareId: crypto.randomUUID(), secret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), pairingId, targetId: input.targetId, workspace: held,
       page: { url: tab.url.slice(0, 8192), title: tab.title.slice(0, 500) }, icon: tab.icon ?? null, viewport: null, comment: input.comment,
-      createdAt: iso(now), expiresAt: iso(now + minutes.data * 60_000), endedAt: null, endReason: null,
+      createdAt: iso(now), expiresAt: iso(now + minutes.data * 60_000), endedAt: null, endReason: null, sharedBy: null,
     };
     await this.ctx.storage.put(`${SHARE}${record.shareId}`, record);
     await this.audit(record.shareId, 'created', 'you', false, `${input.comment ? 'View, point and comment' : 'View and point'} for ${minutes.data} minutes`);
@@ -421,6 +426,25 @@ export class BrowserShares {
   /** The Chrome was unpaired: its shares end as revoked. */
   async endPairing(pairingId: string): Promise<void> {
     for (const record of await this.live(pairingId)) await this.end(record, 'revoked', 'you');
+  }
+
+  /** Records who made a share from a workspace's Browser tab. */
+  async madeBy(shareId: string, principalId: string): Promise<void> {
+    const record = await this.current(shareId);
+    if (record && record.sharedBy === null) await this.ctx.storage.put(`${SHARE}${shareId}`, { ...record, sharedBy: principalId } satisfies ShareRecord);
+  }
+
+  /** `principalId` left the team, or a project (`projectId`): the live shares they made there end, those made on their own
+   * Chrome included. Answers the pages they showed. */
+  async endSharesOf(principalId: string, projectId: string | null): Promise<{ id: string; name: string; projectId: string | null }[]> {
+    const ended: { id: string; name: string; projectId: string | null }[] = [];
+    for (const record of await this.records()) {
+      if (record.endedAt || (projectId !== null && record.workspace?.projectId !== projectId)) continue;
+      if ((record.sharedBy ?? await this.host.owner(record.pairingId)) !== principalId) continue;
+      await this.end(record, 'revoked', 'GitSpace');
+      ended.push({ id: record.shareId, name: record.page.title || record.page.url, projectId: record.workspace?.projectId ?? null });
+    }
+    return ended;
   }
 
   /** A workspace group ended (revoked, or its workspace retired): shares of its tabs end as closed. */

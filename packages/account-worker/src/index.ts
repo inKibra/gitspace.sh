@@ -514,6 +514,9 @@ export class UserRelayDO extends BudgetedDurableObject {
   browserRelayPowers(projectId: string, workspaceId: string) { return this.browserRelay.powers(projectId, workspaceId); }
   browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean) { return this.browserRelay.everything(projectId, workspaceId, pairingId, on); }
   browserRelayUnpair(viewer: BrowserViewer, pairingId: string) { return this.browserRelay.unpair(viewer, pairingId); }
+  /** Somebody left the team: every Chrome of theirs is unpaired, as `actor`; the Chromes a person paired. */
+  browserRelayUnpairAllOf(principalId: string, actor: string) { return this.browserRelay.unpairAllOf(principalId, actor); }
+  browserRelayPairingsOf(principalId: string) { return this.browserRelay.pairingsOf(principalId); }
   browserRelayConfirm(viewer: BrowserViewer, pairingId: string, fingerprint: string) { return this.browserRelay.confirm(viewer, pairingId, fingerprint); }
   browserRelaySetChrome(viewer: BrowserViewer, pairingId: string, change: { name?: string; note?: string }) { return this.browserRelay.setChrome(viewer, pairingId, change); }
   /** `viewer` makes one of their own Chromes their default Chrome, or with null has none. */
@@ -543,6 +546,10 @@ export class UserRelayDO extends BudgetedDurableObject {
   browserRelayShare(request: BrowserSignedRequest, body: unknown) { return this.browserRelay.shareRequest(request, body); }
   browserSharePreview(shareId: string, secret: string, owner: boolean) { return this.browserRelay.sharePreview(shareId, secret, owner); }
   browserShareJoin(shareId: string, secret: string) { return this.browserRelay.shareJoin(shareId, secret); }
+  /** Who made a share from a workspace's Browser tab; and ending every tab and capture share of somebody who left the
+   * team, or a project. */
+  browserShareMadeBy(shareId: string, principalId: string) { return this.browserRelay.shareMadeBy(shareId, principalId); }
+  browserEndSharesOf(principalId: string, projectId: string | null) { return this.browserRelay.endSharesOf(principalId, projectId); }
   /** Comments (`browser-comments.ts`): a request your Chrome's in-page comment tool signed, and a thread a workspace
    * changed (the agent's or the Browser tab's), for its share's viewers and the workspace's Chromes. */
   browserRelayComment(request: BrowserSignedRequest, body: unknown) { return this.browserRelay.commentRequest(request, body); }
@@ -552,7 +559,8 @@ export class UserRelayDO extends BudgetedDurableObject {
   /** Capture share links (`browser-capture-share.ts`): a workspace's from its Browser tab, a request your Chrome signed,
    * and a link's greeting, open, file check and comments. */
   browserCaptureShares(workspace: { projectId: string; workspaceId: string }) { return this.browserRelay.captureShareList(workspace); }
-  browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }) { return this.browserRelay.captureShareCreate(workspace, input); }
+  /** `by`: who shares it; a workspace on the release before it names nobody. */
+  browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: string | null = null) { return this.browserRelay.captureShareCreate(workspace, input, by); }
   browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string) { return this.browserRelay.captureShareRevoke(workspace, captureShareId); }
   browserCaptureShareChrome(request: BrowserSignedRequest, body: unknown) { return this.browserRelay.captureShareRequest(request, body); }
   browserCaptureSharePreview(captureShareId: string, secret: string) { return this.browserRelay.captureSharePreview(captureShareId, secret); }

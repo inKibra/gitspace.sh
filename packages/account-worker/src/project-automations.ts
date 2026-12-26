@@ -19,6 +19,8 @@ import {
   automationFields,
   automationSubjectKey,
   automationSubjectName,
+  describeAutomationAction,
+  describeAutomationTrigger,
   nextAutomationRunAt,
   parseAutomationSchedule,
   renderAutomationInstruction,
@@ -456,6 +458,10 @@ interface AutomationRow extends Record<string, SqlStorageValue> {
    * and for an automation no person enabled (a default, a proposal). */
   enabled_by: string | null;
   enabled_by_name: string | null;
+  /** Whose leaving paused it, with their name then: it is off until someone saves, approves or settles it. Null while it
+   * is not paused. */
+  paused_for: string | null;
+  paused_for_name: string | null;
   /** 1 while its latest ended run failed: Needs you has its row open. */
   failing: number;
 }
@@ -641,7 +647,9 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
           phases_json TEXT,
           enabled_by TEXT,
           enabled_by_name TEXT,
-          failing INTEGER NOT NULL DEFAULT 0
+          failing INTEGER NOT NULL DEFAULT 0,
+          paused_for TEXT,
+          paused_for_name TEXT
         );
         CREATE TABLE IF NOT EXISTS automation_runs(
           id TEXT PRIMARY KEY,
@@ -770,6 +778,8 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     if (automations.length > 0 && !automations.includes('phases_json')) sql.exec('ALTER TABLE automations ADD COLUMN phases_json TEXT');
     // Objects written before Needs you lack who enabled each automation and whether it is failing.
     if (automations.length > 0 && !automations.includes('enabled_by')) sql.exec('ALTER TABLE automations ADD COLUMN enabled_by TEXT; ALTER TABLE automations ADD COLUMN enabled_by_name TEXT; ALTER TABLE automations ADD COLUMN failing INTEGER NOT NULL DEFAULT 0');
+    // Objects written before people's leaving paused their automations lack whose leaving did.
+    if (automations.length > 0 && !automations.includes('paused_for')) sql.exec('ALTER TABLE automations ADD COLUMN paused_for TEXT; ALTER TABLE automations ADD COLUMN paused_for_name TEXT');
     const recorded = columns('automation_runs');
     if (recorded.length > 0 && !recorded.includes('phase')) sql.exec('ALTER TABLE automation_runs ADD COLUMN phase TEXT');
     if (recorded.length > 0 && !recorded.includes('skip_reason')) sql.exec('ALTER TABLE automation_runs ADD COLUMN skip_reason TEXT');
@@ -908,7 +918,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       const automation = this.requiredAutomation(input.automationId);
       if (automation.revision !== input.revision) refuse('revision', `This automation changed since revision ${input.revision}; review revision ${automation.revision} before approving it`);
       if (automation.proposal_json !== null) {
-        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=? WHERE id=?',
+        this.ctx.storage.sql.exec('UPDATE automations SET proposal_json=NULL, enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?',
           automation.cron === null ? null : nextAutomationRunAt(automation.cron, Date.now()), Date.now(), input.by.principalId, input.by.name, automation.id);
         await this.changed(projectId);
       }
@@ -916,12 +926,57 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     });
   }
 
-  /** Switches an automation off at once; a proposal stays a proposal. */
+  /** Somebody (`principalId`, `name` then) left the team or this project: every automation they turned on is off, waiting
+   * for someone to decide it (`settlePaused`), and its queued runs are skipped; a run already working finishes. Answers
+   * every automation paused for them, those of an earlier call included, so calling it again changes nothing. */
+  async pauseEnabledBy(input: { projectId: string; principalId: string; name: string }): Promise<{ automationId: string; name: string }[]> {
+    const projectId = this.ensureProject(input.projectId);
+    const now = Date.now();
+    const paused = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql.exec<{ id: string }>('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=?, paused_for=?, paused_for_name=? WHERE enabled=1 AND enabled_by=? RETURNING id',
+        now, input.principalId, input.name, input.principalId).toArray();
+      for (const { id } of rows) {
+        for (const run of this.rows<RunRow>("SELECT * FROM automation_runs WHERE automation_id=? AND state='queued'", id)) this.finish(run, 'skipped', `Skipped: ${input.name}, who turned it on, left`, now);
+      }
+      return rows.length;
+    });
+    if (paused > 0) await this.changed(projectId);
+    return this.rows<{ id: string; name: string }>('SELECT id, name FROM automations WHERE paused_for=? ORDER BY name, id', input.principalId).map((row) => ({ automationId: row.id, name: row.name }));
+  }
+
+  /** The automations still paused for `principalId`, each with what starts it and what it does in one line. */
+  pausedAutomations(input: { projectId: string; principalId: string }): { automationId: string; revision: number; name: string; when: string; does: string }[] {
+    this.ensureProject(input.projectId);
+    return this.rows<AutomationRow>('SELECT * FROM automations WHERE paused_for=? ORDER BY name, id', input.principalId).map((row) => {
+      const automation = this.automation(row);
+      return { automationId: row.id, revision: row.revision, name: row.name, when: describeAutomationTrigger(automation.trigger), does: describeAutomationAction(automation.action, row.target_name) };
+    });
+  }
+
+  /** A person (`by`) decides an automation paused when whoever turned it on left, at the revision they reviewed: `keep`
+   * turns it on in their own name; otherwise it stays off. A later change refuses it, and so does one not paused. */
+  async settlePaused(input: { projectId: string; automationId: string; revision: number; keep: boolean; by: EnabledBy }): Promise<AutomationOutcome<AutomationView>> {
+    return settled(async () => {
+      const projectId = this.ensureProject(input.projectId);
+      const automation = this.requiredAutomation(input.automationId);
+      if (automation.revision !== input.revision) refuse('revision', `This automation changed since revision ${input.revision}; review revision ${automation.revision} before deciding it`);
+      if (automation.paused_for === null) refuse('paused', 'This automation is not paused: someone decided it already');
+      const now = Date.now();
+      if (input.keep) {
+        this.ctx.storage.sql.exec('UPDATE automations SET enabled=1, next_run_at=?, updated_at=?, enabled_by=?, enabled_by_name=?, paused_for=NULL, paused_for_name=NULL WHERE id=?',
+          automation.cron === null ? null : nextAutomationRunAt(automation.cron, now), now, input.by.principalId, input.by.name, automation.id);
+      } else this.ctx.storage.sql.exec('UPDATE automations SET updated_at=?, paused_for=NULL, paused_for_name=NULL WHERE id=?', now, automation.id);
+      await this.changed(projectId);
+      return this.automationView(projectId, this.requiredAutomation(automation.id));
+    });
+  }
+
+  /** Switches an automation off at once; a proposal stays a proposal, and one paused by a leaving is decided: off. */
   async disable(input: { projectId: string; automationId: string }): Promise<AutomationOutcome<AutomationView>> {
     return settled(async () => {
       const projectId = this.ensureProject(input.projectId);
       const automation = this.requiredAutomation(input.automationId);
-      this.ctx.storage.sql.exec('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=? WHERE id=?', Date.now(), automation.id);
+      this.ctx.storage.sql.exec('UPDATE automations SET enabled=0, next_run_at=NULL, updated_at=?, paused_for=NULL, paused_for_name=NULL WHERE id=?', Date.now(), automation.id);
       await this.changed(projectId);
       return this.automationView(projectId, this.requiredAutomation(automation.id));
     });
@@ -2021,7 +2076,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       }
       this.ctx.storage.sql.exec(`
         UPDATE automations SET revision=revision+1, name=?, trigger_json=?, conditions_json=?, action_json=?, phases_json=?, cron=?, target_name=?, enabled=?, proposal_json=?, next_run_at=?, updated_at=?,
-          enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name)
+          enabled_by=COALESCE(?, enabled_by), enabled_by_name=COALESCE(?, enabled_by_name), paused_for=NULL, paused_for_name=NULL
         WHERE id=?
       `, draft.name, ...definition, cron, input.targetName, enabled ? 1 : 0, proposal, nextRunAt, now, by?.principalId ?? null, by?.name ?? null, input.id);
       return input.id;
@@ -2337,6 +2392,7 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
       ...(automation.phases === undefined ? {} : { phases: automation.phases }),
       createdBy: row.created_by,
       enabledBy: row.enabled_by === null ? null : { principalId: row.enabled_by, name: row.enabled_by_name ?? row.enabled_by },
+      ...(row.paused_for === null ? {} : { pausedFor: { principalId: row.paused_for, name: row.paused_for_name ?? row.paused_for } }),
       isDefault: row.default_key !== null,
       proposal: proposal === null ? null : { ...proposal, proposedAt: new Date(proposal.proposedAt) },
       nextRunAt: row.next_run_at === null ? null : new Date(row.next_run_at),

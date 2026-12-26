@@ -4229,13 +4229,13 @@ describe('the workspace handle', () => {
         await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', env.ACCOUNT_ID, designer.principalId]));
 
         expect(await holders(engineer, 'workspace.handle.claim', spaceId)).toEqual([engineer.principalId]);
-        const release = vi.spyOn(UserProjectIndexDO.prototype, 'releaseHandles').mockImplementationOnce(() => { throw new Error('index unavailable'); });
+        const release = vi.spyOn(UserProjectIndexDO.prototype, 'leaveHandles').mockImplementationOnce(() => { throw new Error('index unavailable'); });
         expect(parse((await call(owner, 'people.remove', { principalId: engineer.principalId })).text)).toMatchObject({ status: 'ok' });
         release.mockRestore();
         expect((await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).holders).toEqual([engineer.principalId]);
         expect(parse((await call(owner, 'people.list', {})).text)).toMatchObject({ status: 'ok' });
         expect((await handle(owner, 'workspace.handle.read', { workspaceId: spaceId })).holders).toEqual([]);
-        await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', 'system', engineer.principalId]));
+        await vi.waitFor(async () => expect((await subjectRows(spaceId)).at(-1)).toEqual(['handle.release', env.ACCOUNT_ID, engineer.principalId]));
       });
     });
   });

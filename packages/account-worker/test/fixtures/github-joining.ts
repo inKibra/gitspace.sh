@@ -1,0 +1,200 @@
+// A stand-in for GitHub, as joining with GitHub asks it: an App, one organization it is installed on, the people there and
+// what each can do in its repositories. A test changes what it holds and GitSpace reads that. And a browser that joins.
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { env, SELF } from 'cloudflare:test';
+import { createDeviceBinding, credentialProtocolBase64 } from '@gitspace/protocol';
+import { JOIN_API_PATH, JoinAnswerSchema, JoinStartSchema, type JoinAnswer } from '@gitspace/protocol/people-contract';
+import { http, HttpResponse, type HttpResponseResolver } from 'msw';
+import { expect } from 'vitest';
+import { z } from 'zod';
+import { network } from '../network.js';
+import { answerSchema, type TestBrowser } from './passkeys.js';
+
+const API = 'https://api.github.com';
+const WEBHOOK_SECRET = 'webhook-secret-from-github';
+type Use = 'read' | 'write' | 'admin';
+export interface Person { id: number; login: string; name: string | null }
+interface Repository { name: string; public: boolean; people: Map<number, Use> }
+
+const github = () => env.GITHUB_APP.getByName(env.ACCOUNT_ID);
+export const INSTALLATION = 91;
+
+export class GitHubStandIn {
+  readonly people = new Map<number, Person>();
+  /** The organization's number stays while its login changes. */
+  organization = { id: 501, login: 'crumbco' };
+  readonly members = new Set<number>();
+  readonly repositories: Repository[] = [];
+  permissions: Record<string, string> = { metadata: 'read', contents: 'write', members: 'read' };
+  /** GitHub answers nothing. */
+  down = false;
+  installed = true;
+
+  person(id: number, login: string, name: string | null = null): Person {
+    const person = { id, login, name };
+    this.people.set(id, person);
+    return person;
+  }
+  member(id: number, login: string, name: string | null = null): Person {
+    this.members.add(id);
+    return this.person(id, login, name);
+  }
+  repository(name: string, people: Record<number, Use>, open = false): Repository {
+    const repository = { name, public: open, people: new Map(Object.entries(people).map(([id, use]) => [Number(id), use])) };
+    this.repositories.push(repository);
+    return repository;
+  }
+
+  private called(login: unknown): Person | undefined { return [...this.people.values()].find((person) => person.login.toLowerCase() === String(login).toLowerCase()); }
+
+  /** Answers GitSpace's requests to GitHub until the test ends. */
+  listen(): void {
+    const missing = () => HttpResponse.json({ message: 'Not Found' }, { status: 404 });
+    const token = (request: { headers: Headers }) => request.headers.get('authorization')?.replace(/^Bearer /u, '') ?? '';
+    /** An answer to an installation token; `members`: only to one that may read who is in the organization. */
+    const answer = (members: boolean, make: (params: Record<string, unknown>, url: URL) => Response): HttpResponseResolver => ({ request, params }) => {
+      if (this.down) return HttpResponse.json({ message: 'Unavailable' }, { status: 503 });
+      if (!token(request).startsWith('installation:')) return HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
+      if (members && !token(request).includes('members')) return HttpResponse.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+      return make(params, new URL(request.url));
+    };
+    const page = (rows: readonly object[], url: URL) => {
+      const [size, number] = [Number(url.searchParams.get('per_page')), Number(url.searchParams.get('page'))];
+      return HttpResponse.json(rows.slice(size * (number - 1), size * number));
+    };
+    const organization = (params: Record<string, unknown>) => String(params.organization).toLowerCase() === this.organization.login.toLowerCase();
+    const repositoryAt = (params: Record<string, unknown>) => this.repositories.find((repository) => repository.name.toLowerCase() === `${params.owner}/${params.repository}`.toLowerCase());
+    network.use(
+      http.get(`${API}/app`, () => HttpResponse.json({ permissions: { metadata: 'read', members: 'read' } })),
+      http.get(`${API}/app/installations/${INSTALLATION}`, () => {
+        if (this.down) return HttpResponse.json({ message: 'Unavailable' }, { status: 503 });
+        if (!this.installed) return missing();
+        return HttpResponse.json({ id: INSTALLATION, account: { ...this.organization, type: 'Organization' }, repository_selection: 'all', permissions: this.permissions, created_at: '2026-10-17T12:00:00Z' });
+      }),
+      http.post(`${API}/app/installations/${INSTALLATION}/access_tokens`, async ({ request }) => {
+        if (this.down) return HttpResponse.json({ message: 'Unavailable' }, { status: 503 });
+        const { permissions = {} } = z.object({ permissions: z.record(z.string(), z.string()).optional() }).parse(await request.json().catch(() => ({})));
+        if (permissions.members && !this.permissions.members) return HttpResponse.json({ message: 'The permissions requested are not granted to this installation.' }, { status: 422 });
+        return HttpResponse.json({ token: `installation:${Object.keys(permissions).join('+')}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      }),
+      http.get(`${API}/installation/repositories`, answer(false, () => HttpResponse.json({ total_count: this.repositories.length, repositories: this.repositories.map(({ name }) => ({ full_name: name })) }))),
+      http.get(`${API}/orgs/:organization/members`, answer(true, (params, url) => organization(params) ? page([...this.members].flatMap((id) => this.people.get(id) ?? []).map(({ id, login }) => ({ id, login })), url) : missing())),
+      http.get(`${API}/orgs/:organization/memberships/:login`, answer(true, (params) => {
+        const person = this.called(params.login);
+        if (!organization(params) || !person || !this.members.has(person.id)) return missing();
+        return HttpResponse.json({ state: 'active', organization: { id: this.organization.id }, user: { id: person.id } });
+      })),
+      http.get(`${API}/user/:id`, answer(false, (params) => {
+        const person = this.people.get(Number(params.id));
+        return person ? HttpResponse.json({ id: person.id, login: person.login }) : missing();
+      })),
+      http.get(`${API}/users/:login`, answer(false, (params) => {
+        const person = this.called(params.login);
+        return person ? HttpResponse.json({ id: person.id }) : missing();
+      })),
+      http.get(`${API}/repos/:owner/:repository`, answer(false, (params) => {
+        const repository = repositoryAt(params);
+        return repository ? HttpResponse.json({ full_name: repository.name }) : missing();
+      })),
+      http.get(`${API}/repos/:owner/:repository/collaborators`, answer(false, (params, url) => {
+        const repository = repositoryAt(params);
+        return repository ? page([...repository.people].map(([id, use]) => ({ id, permissions: { pull: true, push: use !== 'read', admin: use === 'admin' } })), url) : missing();
+      })),
+      http.get(`${API}/repos/:owner/:repository/collaborators/:login/permission`, answer(false, (params) => {
+        const repository = repositoryAt(params);
+        const person = this.called(params.login);
+        if (!repository || !person) return missing();
+        return HttpResponse.json({ permission: repository.people.get(person.id) ?? (repository.public ? 'read' : 'none'), user: { id: person.id } });
+      })),
+      http.get(`${API}/repos/:owner/:repository/collaborators/:login`, answer(false, (params) => {
+        const person = this.called(params.login);
+        return person && repositoryAt(params)?.people.has(person.id) ? new HttpResponse(null, { status: 204 }) : missing();
+      })),
+      http.post(`${API}/graphql`, answer(true, () => HttpResponse.json({ data: { organization: { membersWithRole: {
+        pageInfo: { hasNextPage: false, endCursor: null }, nodes: [...this.members].flatMap((id) => this.people.get(id) ?? []).map(({ id, name }) => ({ databaseId: id, name })),
+      } } } }))),
+      // Signing in with GitHub: the code names the person.
+      http.post('https://github.com/login/oauth/access_token', async ({ request }) => {
+        if (this.down) return new HttpResponse(null, { status: 503 });
+        const body = await request.text();
+        const code = body.startsWith('{') ? z.object({ code: z.string() }).parse(JSON.parse(body)).code : new URLSearchParams(body).get('code');
+        return HttpResponse.json({ access_token: `person:${code}`, token_type: 'bearer', scope: '' });
+      }),
+      http.get(`${API}/user`, ({ request }) => {
+        const person = this.people.get(Number(token(request).replace('person:', '')));
+        return person ? HttpResponse.json(person) : HttpResponse.json({ message: 'Bad credentials' }, { status: 401 });
+      }),
+    );
+  }
+
+  /** The team's App, installed on the organization from GitSpace. The vault exists already. */
+  async install(): Promise<void> {
+    this.listen();
+    const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+    if (!('privateKey' in pair)) throw new Error('RSA generation returned no key pair');
+    const pem = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)))).replace(/(.{64})/gu, '$1\n');
+    network.use(http.post(`${API}/app-manifests/:code/conversions`, () => HttpResponse.json({
+      id: 4242, slug: 'crumb-gitspace', name: 'Crumb GitSpace', html_url: 'https://github.com/apps/crumb-gitspace', owner: { login: this.organization.login, type: 'Organization' },
+      client_id: 'Iv1.client', client_secret: 'client-secret', webhook_secret: WEBHOOK_SECRET, pem: `-----BEGIN PRIVATE KEY-----\n${pem}\n-----END PRIVATE KEY-----\n`,
+    }, { status: 201 })));
+    const form = await github().startApp({ kind: 'organization', login: this.organization.login });
+    await SELF.fetch(`${env.ACCOUNT_URL}/github/app/created?code=manifest&state=${new URL(form.action).searchParams.get('state')}`, { redirect: 'manual' });
+    const state = new URL((await github().startInstall()).url).searchParams.get('state');
+    await SELF.fetch(`${env.ACCOUNT_URL}/github/installed?installation_id=${INSTALLATION}&setup_action=install&state=${state}`, { redirect: 'manual' });
+    expect((await github().state()).installations).toHaveLength(1);
+  }
+
+  /** A delivery of `event`, signed as GitHub signs it unless `signed` is false. */
+  async tell(event: string, payload: object, signed = true): Promise<number> {
+    const body = JSON.stringify({ ...payload, installation: { id: INSTALLATION } });
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(signed ? WEBHOOK_SECRET : 'another-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)));
+    const response = await SELF.fetch(`${env.ACCOUNT_URL}/github/webhook`, { method: 'POST', body, headers: {
+      'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': crypto.randomUUID(), 'x-hub-signature-256': `sha256=${[...mac].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`,
+    } });
+    return response.status;
+  }
+}
+
+/** Somebody's browser on the joining page. */
+export class JoiningBrowser {
+  readonly key = crypto.getRandomValues(new Uint8Array(32));
+  readonly deviceId = crypto.randomUUID();
+  cookie = '';
+  state = '';
+  private inviteId = '';
+
+  private post(step: string, body: object, headers: Record<string, string> = {}): Promise<Response> {
+    return SELF.fetch(new URL(`${JOIN_API_PATH}/${step}`, env.ACCOUNT_URL), { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', origin: new URL(env.ACCOUNT_URL).origin, cookie: this.cookie, ...headers } });
+  }
+  async start(headers: Record<string, string> = {}): Promise<Response> {
+    const response = await this.post('start', { deviceSigningPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(this.key)) }, headers);
+    const answered = answerSchema.parse(await response.clone().json());
+    if (answered.status === 'ok') {
+      const start = JoinStartSchema.parse(answered.value);
+      this.inviteId = start.inviteId;
+      this.state = new URL(start.url).searchParams.get('state') ?? '';
+      this.cookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
+    }
+    return response;
+  }
+  /** GitHub sends a browser back with `person`'s sign-in; `cookie`: this one's, unless it is another browser. */
+  back(person: Pick<Person, 'id'> | null, cookie = this.cookie): Promise<Response> {
+    const url = new URL('/github/callback', env.ACCOUNT_URL);
+    url.searchParams.set('state', this.state);
+    if (person) url.searchParams.set('code', String(person.id));
+    return SELF.fetch(url, { redirect: 'manual', headers: { cookie } });
+  }
+  async finish(deviceId: string = this.deviceId): Promise<JoinAnswer> {
+    const binding = createDeviceBinding({ inviteId: this.inviteId, deviceId, signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(this.key)), label: 'Laptop', boundAt: Date.now(), signingPrivateKey: this.key });
+    return JoinAnswerSchema.parse(answerSchema.parse(await (await this.post('finish', { binding })).json()).value);
+  }
+}
+
+/** `person` joins from a new browser: what became of it, and the browser. */
+export async function joinAs(person: Pick<Person, 'id'>): Promise<{ answer: JoinAnswer; browser: TestBrowser & JoiningBrowser }> {
+  const browser = new JoiningBrowser();
+  await browser.start();
+  await browser.back(person);
+  return { answer: await browser.finish(), browser };
+}

@@ -945,7 +945,9 @@ export async function resolveStepUp<T extends { path: string; input: unknown }>(
         if (target.status === 'active' && lastOwnerRefusal({ activeOwners, current: target.accountRole, next }) !== null) continue;
         if (!accountChangeNeedsStepUp({ current: target.accountRole, next })) continue;
       }
-    } else if (item.path === 'people.revoke') {
+    } else if (item.path === 'people.signInLink') {
+      if (actor.accountRole !== 'owner') continue;
+    } else if (item.path === 'people.revoke' || item.path === 'people.cutOff') {
       const targetId = stepUp.action.targets[0];
       if (targetId) {
         const target = (await accountObject(env.CREDENTIALS, userId).teamPeople()).find((person) => person.principalId === targetId);

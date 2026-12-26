@@ -299,6 +299,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
         const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId);
         return pairing?.state === 'confirmed' ? { name: chromeName(pairing), generation: pairing.generation, protocol: pairing.extension?.protocol ?? 0 } : undefined;
       },
+      owner: pairingId => this.ownerOf(pairingId),
       online: pairingId => !!this.connection(pairingId),
       request: async (pairingId, command) => this.request(pairingId, command),
       notify: (pairingId, message) => { this.connection(pairingId)?.socket.send(JSON.stringify(message)); },
@@ -341,6 +342,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
         const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId && item.state === 'confirmed');
         return pairing ? chromeName(pairing) : undefined;
       },
+      owner: pairingId => this.ownerOf(pairingId),
       schedule,
     }, account);
   }
@@ -770,8 +772,32 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     if (refused) return refused;
     const pairing = (await this.registry()).pairings.find(item => item.pairingId === pairingId);
     if (!pairing) return { ok: false, status: 404, code: 'PAIRING_NOT_FOUND', message: 'Unknown browser pairing' };
+    const failed = await this.forgetPairing(pairing, viewer.principalId);
+    return failed ?? { ok: true, value: await this.status(viewer) };
+  }
+  /** `principalId` left the team: `actor` (`SYSTEM_ACTOR` when GitSpace ended their access) unpairs every Chrome of
+   * theirs. Answers those unpaired, and how many could not be recorded, which stay paired until it is called again. */
+  async unpairAllOf(principalId: string, actor: string): Promise<{ unpaired: { pairingId: string; name: string }[]; failed: number }> {
+    const unpaired: { pairingId: string; name: string }[] = [];
+    let failed = 0;
+    for (const pairing of (await this.registry()).pairings.filter(item => item.ownerPrincipal === principalId)) {
+      if (await this.forgetPairing(pairing, actor) === null) unpaired.push({ pairingId: pairing.pairingId, name: chromeName(pairing) });
+      else failed++;
+    }
+    return { unpaired, failed };
+  }
+  /** The Chromes `principalId` paired, by pairing. */
+  async pairingsOf(principalId: string): Promise<string[]> {
+    return (await this.registry()).pairings.filter(item => item.ownerPrincipal === principalId).map(item => item.pairingId);
+  }
+  private async ownerOf(pairingId: string): Promise<string | null> {
+    return (await this.registry()).pairings.find(item => item.pairingId === pairingId)?.ownerPrincipal ?? null;
+  }
+  /** Unpairs a Chrome as `actor`, recorded first (`unpair`); null once done, else why not. */
+  private async forgetPairing(pairing: StoredPairing, actor: string): Promise<BrowserRequestFailure | null> {
+    const { pairingId } = pairing;
     try {
-      await this.team.chromeUnpaired({ actor: viewer.principalId, owner: pairing.ownerPrincipal, name: chromeName(pairing), pairingId });
+      await this.team.chromeUnpaired({ actor, owner: pairing.ownerPrincipal, name: chromeName(pairing), pairingId });
     } catch (error) {
       console.warn(JSON.stringify({ event: 'browser_unpair_unrecorded', pairingId, error: String(error) }));
       return { ok: false, status: 503, code: 'UNPAIR_UNRECORDED', message: `"${chromeName(pairing)}" is still paired: GitSpace could not write its unpairing to the audit log. Try again.` };
@@ -794,7 +820,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     });
     await this.shareLinks.endPairing(pairingId);
     this.watches.endPairing(pairingId);
-    return { ok: true, value: await this.status(viewer) };
+    return null;
   }
   /** A confirmed Chrome's name, its extension's protocol and whose it is; undefined for one not paired. */
   async chrome(pairingId: string): Promise<{ name: string; protocol: number; owner: RuntimeBrowserOwner } | undefined> {
@@ -1490,6 +1516,12 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
     await this.approved(input.projectId, group.pairingId, group.generation);
     return this.shareLinks.create(group.pairingId, input, { projectId: input.projectId, workspaceId: input.workspaceId, groupId: input.groupId });
   }
+  /** Who made a share from a workspace's Browser tab, recorded so their leaving ends it (`endSharesOf`). */
+  shareMadeBy(shareId: string, principalId: string): Promise<void> { return this.shareLinks.madeBy(shareId, principalId); }
+  /** `principalId` left the team, or a project: their tab shares and capture shares there end. Answers what they shared. */
+  async endSharesOf(principalId: string, projectId: string | null): Promise<{ id: string; name: string; projectId: string | null }[]> {
+    return [...await this.shareLinks.endSharesOf(principalId, projectId), ...await this.captureShares.endSharesOf(principalId, projectId)];
+  }
   /** You end one of a workspace's share links. */
   shareRevoke(projectId: string, workspaceId: string, shareId: string): Promise<RuntimeBrowserShare> { return this.shareLinks.revoke(projectId, workspaceId, shareId); }
   /** A share link you pasted into a workspace connects its tab to that workspace's group on its Chrome (`groupId`); with
@@ -1514,7 +1546,7 @@ export class AccountBrowserRelay implements AccountBrowserTransport {
   /** Capture share links (`browser-capture-share.ts`): a workspace's, made from its Browser tab, ended from it; a
    * request your Chrome signed (its saved card's Share); a link's greeting, open, file check and comments. */
   captureShareList(workspace: { projectId: string; workspaceId: string }) { return this.captureShares.list(workspace); }
-  captureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }) { return this.captureShares.create(workspace, input, { name: 'you', pairingId: null }); }
+  captureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: string | null) { return this.captureShares.create(workspace, input, { name: 'you', pairingId: null, principalId: by }); }
   captureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string) { return this.captureShares.revoke(workspace, captureShareId); }
   async captureShareRequest(request: BrowserSignedRequest, body: unknown) {
     const signer = await browserRequestSigner(this.ctx.storage, pairingId => this.signingKey(pairingId), 'share', request);

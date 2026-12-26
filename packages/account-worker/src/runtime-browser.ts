@@ -76,8 +76,10 @@ type BrowserEnvironment = {
   RELAY?: { getByName(name: string): { browserRelayPlacement(projectId: string, pairingId: string | undefined, use: BrowserUse): Promise<RuntimeAccountBrowserPlacement>; browserRelayProjectSettings(projectId: string, use: BrowserUse): Promise<RuntimeProjectBrowserSettings>; browserRelayExecute(authorization: RuntimeAccountBrowserAuthorization): Promise<RuntimeToolResult>; browserRelaySecureFill(authorization: RuntimeAccountBrowserAuthorization, value: string): Promise<RuntimeSecureFillResult> }
     // Whose a Chrome is (`browser-owners.ts`): its owner alone watches, takes over, shares and allows Everything on it.
     & { browserRelayOwnerRefusal(target: { pairingId: string } | { groupId: string }, principalId: string): Promise<string | null> }
+    // Who made a share link from the Browser tab, so their leaving ends it.
+    & { browserShareMadeBy(shareId: string, principalId: string): Promise<void> }
     // Capture share links (`browser-capture-share.ts`), kept by the relay.
-    & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
+    & { browserCaptureShares(workspace: { projectId: string; workspaceId: string }): Promise<RuntimeBrowserCaptureShare[]>; browserCaptureShareCreate(workspace: { projectId: string; workspaceId: string }, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: string): Promise<RuntimeBrowserCaptureShare>; browserCaptureShareRevoke(workspace: { projectId: string; workspaceId: string }, captureShareId: string): Promise<RuntimeBrowserCaptureShare> }
     // Browser powers and Everything (`browser-powers.ts`), kept by the relay per approval and per workspace.
     & { browserRelayPowers(projectId: string, workspaceId: string): Promise<ChromePowers[]>; browserRelayEverything(projectId: string, workspaceId: string, pairingId: string, on: boolean): Promise<BrowserEverything | null> } };
 };
@@ -637,7 +639,7 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
         return relay.browserCaptureShareRevoke(identity, command.captureShareId);
       }
       if (!command.captureId || command.comment === undefined || command.expiresInMinutes === undefined) throw new Error('A capture share names its capture, comments and expiry');
-      return relay.browserCaptureShareCreate(identity, { captureId: command.captureId, comment: command.comment, expiresInMinutes: command.expiresInMinutes });
+      return relay.browserCaptureShareCreate(identity, { captureId: command.captureId, comment: command.comment, expiresInMinutes: command.expiresInMinutes }, by);
     }
     // Everything (`browser-powers.ts`) for this workspace on one of your Chromes, from its Browser tab, which reads the
     // overview again.
@@ -680,8 +682,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (command.action === 'shares' || command.action === 'shareCreate' || command.action === 'shareRevoke' || command.action === 'shareConnect') {
       // A tab of a person's own Chrome is shared by that person alone.
       if (command.action === 'shareCreate' && command.groupId && env.RELAY) {
-        const refusal = await env.RELAY.getByName(env.RELAY_NAME).browserRelayOwnerRefusal({ groupId: command.groupId }, by);
+        const relay = env.RELAY.getByName(env.RELAY_NAME), refusal = await relay.browserRelayOwnerRefusal({ groupId: command.groupId }, by);
         if (refusal) throw new Error(refusal);
+        const made = RuntimeBrowserShareSchema.parse(await account.share(conversationId, command));
+        await acrossRelease(() => relay.browserShareMadeBy(made.shareId, by));
+        return made;
       }
       return share(conversationId, command);
     }

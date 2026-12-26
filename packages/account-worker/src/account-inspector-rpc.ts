@@ -602,7 +602,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   const createShare = server.implement(inspectorCreateArtifactShareContract).handler(async ({ input, errors }) => {
     try {
       const source = await visibleContext(input.spaceId, undefined, input.expectedGeneration);
-      return ok(await new InspectorCloudArtifacts(env, userId, source).createShare(input.url, input.hash, input.expiresAt));
+      return ok(await new InspectorCloudArtifacts(env, userId, source).createShare(input.url, input.hash, input.expiresAt, principalId));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));
@@ -678,7 +678,7 @@ export function inspectorCloudProcedures(env: Env, userId: string, viewer: Proje
   });
   const createGuideShareHandler = server.implement(inspectorCreateGuideShareContract).handler(async ({ input, errors }) => {
     try {
-      return ok(await createGuideShare(env, await visibleContext(input.spaceId, undefined, input.expectedGeneration), input.expiresAt));
+      return ok(await createGuideShare(env, await visibleContext(input.spaceId, undefined, input.expectedGeneration), input.expiresAt, principalId));
     } catch (error) {
       if (error instanceof InspectorWorkspaceMissing) return err(errors.WorkspaceNotFound({ workspaceId: error.spaceId }));
       if (error instanceof InspectorGenerationConflict) return err(errors.SpaceGenerationConflict({ spaceId: error.spaceId, expected: error.expected, actual: error.actual }));

@@ -28,7 +28,7 @@ async function fixture(chrome: Partial<RuntimeProjectBrowserSettings['browsers']
     ACCOUNT_ID: 'account', RELAY_NAME: 'relay', ACCOUNT_URL: 'https://account.test',
     ACCOUNT_STATE: { getByName: () => ({ certifyBrowserAuthority: unused }) },
     FLEET_CATALOG: { getByName: () => ({ getMachine: async () => machine }) },
-    RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null }) },
+    RELAY: { getByName: () => ({ browserRelayPlacement: unused, browserRelayExecute: unused, browserRelaySecureFill: unused, browserRelayProjectSettings: async () => settings, browserCaptureShares: unused, browserCaptureShareCreate: unused, browserCaptureShareRevoke: unused, browserRelayPowers: unused, browserRelayEverything: unused, browserRelayOwnerRefusal: async () => null, browserShareMadeBy: unused }) },
     BROWSER_SESSION: { getByName: () => ({ execute: unused, preview: unused, closeTab: unused, captureStart: unused, captureStop: unused, holders: unused, takeOver: unused, resume: unused, secureFill: unused,
       async overview() { return { tabs: [{ targetId: 'checkout', url: 'https://shop.example/pay', title: 'Pay' }, { targetId: 'captcha', url: 'https://example.com/', title: 'Check' }], running: 0, held: [held('captcha')] }; } }) },
   };

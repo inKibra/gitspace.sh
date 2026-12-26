@@ -735,6 +735,31 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       validateOwner(ownerInput), validateProjectId(projectIdInput), validateSecretName(nameInput)).toArray().length > 0;
   }
 
+  /** The names of what `owner` stored for themself: their scripts, the values they set for what projects ask, their saved
+   * site logins (by site) and, a bot's, its own secrets. Never a value. */
+  personalStored(ownerInput: string): { scripts: string[]; secrets: string[] } {
+    const owner = validateOwner(ownerInput);
+    const { sql } = this.ctx.storage;
+    const values = sql.exec<{ name: string }>('SELECT name FROM personal_secrets WHERE owner_principal = ? ORDER BY name, project_id', owner).toArray().map((row) => row.name);
+    const own = sql.exec<{ name: string; site: string | null }>("SELECT name, site FROM secrets WHERE scope = 'personal' AND scope_id = ? ORDER BY site, name", owner).toArray()
+      .map((row) => row.site === null ? row.name : new URL(row.site).host);
+    return { scripts: this.scripts.ownedBy(owner).map((script) => script.name), secrets: [...values, ...own] };
+  }
+
+  /** Deletes everything `personalStored` names, for good. Answers how many there were and the scripts' ids, whose open
+   * approvals the caller closes. */
+  deletePersonalStored(ownerInput: string): { deleted: number; scriptIds: string[] } {
+    const owner = validateOwner(ownerInput);
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      const values = sql.exec('DELETE FROM personal_secrets WHERE owner_principal = ? RETURNING name', owner).toArray().length;
+      const own = sql.exec("DELETE FROM secrets WHERE scope = 'personal' AND scope_id = ? RETURNING name", owner).toArray().length;
+      sql.exec("DELETE FROM secret_rules WHERE scope = 'personal' AND scope_id = ?", owner);
+      const scriptIds = this.scripts.deleteOwnedBy(owner);
+      return { deleted: values + own + scriptIds.length, scriptIds };
+    });
+  }
+
   /** Narrows the ask's rule for `owner`'s own value (`narrowRule`: never wider than the project's), or returns it to
    * the project's rule (`rule` null). `projectName` and `roleNames` name the project and its roles in a refusal. */
   setPersonalRule(input: { owner: string; projectId: string; name: string; rule: unknown; projectName: string; roleNames: Readonly<Record<string, string>> }): PersonalSecret {

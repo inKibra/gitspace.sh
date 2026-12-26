@@ -50,6 +50,9 @@ const CaptureShareRecord = z.object({
   pairingId: z.string().uuid().nullable(),
   name: z.string(), page: z.object({ url: z.string(), title: z.string() }), durationMs: z.number().int().nonnegative(), comment: z.boolean(),
   createdAt: z.iso.datetime(), expiresAt: z.iso.datetime(), endedAt: z.iso.datetime().nullable(), endReason: RuntimeBrowserCaptureShareEndSchema.nullable(),
+  /** Who shared it, so their leaving ends it; null for one a team Chrome's saved card made, and for one stored before
+   * capture shares named their maker, which is its Chrome's owner's when it has a Chrome. */
+  sharedBy: z.string().nullable().default(null),
 });
 type CaptureShareRecord = z.infer<typeof CaptureShareRecord>;
 /** What an open's viewer token holds: comment requests present it. `principalId`: whom a signed-in device acts as, none
@@ -76,6 +79,8 @@ export type BrowserCaptureShareHost = {
   group(pairingId: string, groupId: string): Promise<Workspace | undefined>;
   /** A confirmed Chrome's name. */
   chrome(pairingId: string): Promise<string | undefined>;
+  /** Whose a Chrome is; null for a team Chrome and one no longer paired. */
+  owner(pairingId: string): Promise<string | null>;
   /** Re-arms the host's alarm at its earliest deadline, `nextDeadline` among them, or clears it. */
   schedule(): Promise<void>;
 };
@@ -165,9 +170,9 @@ export async function serveBrowserCaptureShare(request: Request, env: Env): Prom
 export class BrowserCaptureShares {
   constructor(private readonly storage: DurableObjectStorage, private readonly host: BrowserCaptureShareHost, private readonly account: { url: string; name(): Promise<string> }) {}
 
-  /** Shares a saved capture of a workspace (from its Browser tab, `by` `you`; or a Chrome's saved card). While a share of
-   * the capture lives, that one is the answer. */
-  async create(workspace: Workspace, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: { name: string; pairingId: string | null }): Promise<RuntimeBrowserCaptureShare> {
+  /** Shares a saved capture of a workspace (from its Browser tab, `by` `you`; or a Chrome's saved card); `principalId`:
+   * the person sharing it, null when unknown. While a share of the capture lives, that one is the answer. */
+  async create(workspace: Workspace, input: { captureId: string; comment: boolean; expiresInMinutes: number }, by: { name: string; pairingId: string | null; principalId: string | null }): Promise<RuntimeBrowserCaptureShare> {
     const minutes = RuntimeBrowserCaptureShareExpirySchema.safeParse(input.expiresInMinutes);
     if (!minutes.success) throw new Error('A capture share lasts 1 hour, 1 day, 7 days or 30 days');
     const live = (await this.records()).find(record => !record.endedAt && record.captureId === input.captureId && record.workspace.projectId === workspace.projectId && record.workspace.workspaceId === workspace.workspaceId);
@@ -180,7 +185,7 @@ export class BrowserCaptureShares {
       captureShareId: crypto.randomUUID(), secret: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), captureId: input.captureId, workspace: { projectId: workspace.projectId, workspaceId: workspace.workspaceId },
       // The recording's length: its video's, else from its start to its end.
       pairingId: by.pairingId, name: capture.name, page: capture.page, durationMs: capture.tracks.video?.durationMs ?? (capture.endedAt ? Math.max(0, Date.parse(capture.endedAt) - Date.parse(capture.startedAt)) : 0), comment: input.comment,
-      createdAt: iso(now), expiresAt: iso(now + minutes.data * 60_000), endedAt: null, endReason: null,
+      createdAt: iso(now), expiresAt: iso(now + minutes.data * 60_000), endedAt: null, endReason: null, sharedBy: by.principalId,
     };
     await this.storage.put(`${RECORD}${record.captureShareId}`, record);
     await this.audit(record.captureShareId, 'created', by.name, false, `${input.comment ? 'View and comment' : 'View'} for ${minutes.data} minutes`);
@@ -204,7 +209,7 @@ export class BrowserCaptureShares {
     try {
       const capture = await this.host.capture(workspace, input.captureId);
       if (capture && capture.target?.groupId !== input.groupId) throw new Error('This capture was not recorded in that group');
-      return { ok: true, value: { captureShare: await this.create(workspace, input, { name: (await this.host.chrome(pairingId)) ?? 'Chrome', pairingId }) } };
+      return { ok: true, value: { captureShare: await this.create(workspace, input, { name: (await this.host.chrome(pairingId)) ?? 'Chrome', pairingId, principalId: await this.host.owner(pairingId) }) } };
     } catch (error) { return refusal(409, 'CAPTURE_SHARE_REFUSED', described(error)); }
   }
 
@@ -220,6 +225,19 @@ export class BrowserCaptureShares {
     const record = await this.current(captureShareId);
     if (!record || record.workspace.projectId !== workspace.projectId || record.workspace.workspaceId !== workspace.workspaceId) throw new Error('Unknown capture share');
     return this.view(await this.end(record, 'revoked', 'you'));
+  }
+
+  /** `principalId` left the team, or a project (`projectId`): the live capture shares they made there end. Answers the
+   * captures they shared. */
+  async endSharesOf(principalId: string, projectId: string | null): Promise<{ id: string; name: string; projectId: string }[]> {
+    const ended: { id: string; name: string; projectId: string }[] = [];
+    for (const record of await this.records()) {
+      if (record.endedAt || (projectId !== null && record.workspace.projectId !== projectId)) continue;
+      if ((record.sharedBy ?? (record.pairingId === null ? null : await this.host.owner(record.pairingId))) !== principalId) continue;
+      await this.end(record, 'revoked', 'GitSpace');
+      ended.push({ id: record.captureShareId, name: record.name, projectId: record.workspace.projectId });
+    }
+    return ended;
   }
 
   /** The greeting before anyone opens the recording; null for an unknown share or a wrong secret alike. */

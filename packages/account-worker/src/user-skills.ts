@@ -4,7 +4,7 @@ import {
 } from '@gitspace/protocol/skills-contract';
 import { z } from 'zod';
 import { accountObject, personalObjectName, principalObject } from './account-objects.js';
-import { onEitherRelease } from './release-worker.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
 interface SkillOverrideRow extends Record<string, SqlStorageValue> {
@@ -228,6 +228,17 @@ export class UserSkillsDO extends BudgetedDurableObject {
     const skill = this.find(scope, id);
     return skill ? { status: 'ok', skill } : { status: 'absent' };
   }
+
+  /** The names of the skills written in this list, and of the GitSpace skills it changes. */
+  stored(): string[] {
+    const names = new Map<string, string>(DEFAULT_GITSPACE_SKILLS.map((skill) => [skill.id, skill.name]));
+    return this.ctx.storage.sql.exec<{ skill_id: string }>('SELECT skill_id FROM written_skills UNION SELECT skill_id FROM user_skill_overrides ORDER BY skill_id').toArray().map((row) => names.get(row.skill_id) ?? row.skill_id);
+  }
+
+  /** Drops all of it: the skills of someone who left, deleted for good. How many there were. */
+  clear(): number {
+    return this.ctx.storage.transactionSync(() => ['written_skills', 'user_skill_overrides'].reduce((count, table) => count + this.ctx.storage.sql.exec(`DELETE FROM ${table} RETURNING skill_id`).toArray().length, 0));
+  }
 }
 
 /** A skill list, bound to whose it is (`UserSkillsDO`). */
@@ -240,6 +251,12 @@ export interface SkillList {
   remove(id: string, expectedRevision: number): Promise<Exclude<SkillChange, { status: 'ok' }> | { status: 'ok' }>;
   list(): Promise<SkillView[]>;
   update(input: SkillUpdate): Promise<SkillView>;
+}
+
+/** What someone's own skill list holds, for what they leave behind on the team: the names, and deleting it. */
+export interface StoredSkills {
+  names(): Promise<string[]>;
+  delete(): Promise<number>;
 }
 
 function skillList(stub: DurableObjectStub<UserSkillsDO>, scope: SkillListScope): SkillList {
@@ -265,4 +282,10 @@ export function teamSkills(env: Env, accountId: string): SkillList & { assign(id
 /** `principalId`'s own skills, on only while they act or hold a workspace (TEAMS-DESIGN §7). */
 export function personalSkills(env: Env, accountId: string, principalId: string): SkillList {
   return skillList(principalObject(env.USER_SKILLS, personalObjectName(accountId, principalId)), 'personal');
+}
+
+/** What `principalId`'s own list, which `personalSkills` reads, holds. */
+export function storedSkills(env: Env, accountId: string, principalId: string): StoredSkills {
+  const stub = principalObject(env.USER_SKILLS, personalObjectName(accountId, principalId));
+  return { names: () => acrossRelease(async () => stub.stored()), delete: () => acrossRelease(async () => stub.clear()) };
 }

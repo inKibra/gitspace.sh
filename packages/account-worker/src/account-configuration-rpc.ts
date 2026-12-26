@@ -65,6 +65,7 @@ import {
   updateAutomationContract,
   deleteAutomationContract,
   approveAutomationContract,
+  settlePausedAutomationContract,
   runAutomationNowContract,
   cancelAutomationRunContract,
   retryAutomationRunContract,
@@ -93,6 +94,7 @@ import {
   spaceApiMintOidcTokenContract,
   spaceApiRotateOidcKeysContract,
 } from '@gitspace/protocol/rpc-contract';
+import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
@@ -107,7 +109,7 @@ import { connectionGrant, ProjectMcpGrantNotFoundError, ProjectMcpGrantRevisionC
 import { SkillRevisionConflict, personalSkills, teamSkills } from './user-skills.js';
 import { McpConnectionNotFoundError, McpConnectionRevisionConflictError, McpConnectionValidationError, validateComposioToolPolicy } from './local-mcp.js';
 import { acrossRelease } from './release-worker.js';
-import { automationFailureMessage } from './project-automations.js';
+import { automationFailureMessage, type AutomationOutcome } from './project-automations.js';
 import { ComposioPluginGateway } from './composio-plugins.js';
 import { mcpOAuthGranted, probeMcpSignIn, resetMcpSignIn, startMcpSignIn } from './mcp-oauth.js';
 import { signComposioState } from './application.js';
@@ -903,6 +905,20 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'approveAutomation', message: failure(error) }));
     }
   });
+  const settlePausedAutomation = server.implement(settlePausedAutomationContract).handler(async ({ input, errors }) => {
+    try {
+      await project(input.projectId);
+      const by = { principalId, name: await person() };
+      const outcome = await acrossRelease<AutomationOutcome<AutomationView>>(async () => automations(input.projectId).settlePaused({ ...input, by }));
+      if (outcome.status === 'ok') return ok(outcome.value);
+      const refused = outcome.failure;
+      if (refused.kind === 'invalid') return err(errors.AutomationInvalid({ field: refused.field, message: refused.message }));
+      if (refused.kind === 'notFound') return err(errors.AutomationNotFound({ projectId: input.projectId, automationId: refused.automationId }));
+      return err(errors.OperationFailed({ operation: 'settlePausedAutomation', message: automationFailureMessage(refused) }));
+    } catch (error) {
+      return err(errors.OperationFailed({ operation: 'settlePausedAutomation', message: failure(error) }));
+    }
+  });
   const runAutomationNow = server.implement(runAutomationNowContract).handler(async ({ input, errors }) => {
     try {
       await project(input.projectId);
@@ -1195,7 +1211,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },
-    automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
+    automations: { list: listAutomations, create: createAutomation, update: updateAutomation, delete: deleteAutomation, approve: approveAutomation, settlePaused: settlePausedAutomation, runNow: runAutomationNow, cancelRun: cancelAutomationRun, retryRun: retryAutomationRun, runs: automationRuns, test: testAutomation, events: automationEvents, authors: automationAuthors, runOnEvent: runAutomationOnEvent, link: linkAutomationSubject, unlink: unlinkAutomationSubject, updateSettings: updateAutomationSettings, overview: automationsOverview, exceptions: { list: listAutomationExceptions, set: setAutomationException }, codemodeChannels: automationCodemodeChannels, codemodeReceipts: automationCodemodeReceipts, resetCodemodeChannel: resetAutomationCodemodeChannel, fireCodemodeTimer: fireAutomationCodemodeTimer },
     spaceApi: { get: spaceApiGet, approve: spaceApiApprove, decline: spaceApiDecline, save: spaceApiSave, disable: spaceApiDisable, test: spaceApiTest, resetChannel: spaceApiResetChannel, mintOidcToken: spaceApiMintOidcToken, rotateOidcKeys: spaceApiRotateOidcKeys },
     mcp: { discover, connections: { list: listConnections, create: createConnection, update: updateConnection, setEnabled: setConnectionEnabled, delete: deleteConnection, status: connectionStatus, signIn, test: testConnection }, grants: { list: listGrants, own: listOwnGrants, put: putGrant, delete: deleteGrant }, composio: { catalog, authorize, reconnect, refresh, tools, updateTools, disconnect } },
   };

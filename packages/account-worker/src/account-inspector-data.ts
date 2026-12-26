@@ -673,7 +673,8 @@ export class InspectorCloudArtifacts {
     return (await this.source.authority.listArtifactShares(scope.workspaceId, path)).map((record) => artifactShareView(this.env, this.userId, this.source.project.id, record, url));
   }
 
-  async createShare(url: string, hash: string, expiresAt: string | null) {
+  /** `by`: who shares it, whose leaving ends the link. */
+  async createShare(url: string, hash: string, expiresAt: string | null, by: string) {
     const { scope, path } = await this.resolve(url);
     // A share publishes the file: a worktree session shares only its own drive and the project's.
     if (this.source.workspace.kind !== 'base' && scope.workspaceId !== this.source.workspace.id && scope.workspaceId !== this.source.project.id) {
@@ -696,7 +697,7 @@ export class InspectorCloudArtifacts {
       scopeId: scope.id, workspaceId: scope.workspaceId, path, hash: hash as `sha256:${string}`,
       size: entry.size, mediaType: entry.mediaType, ...(entry.object ? { object: entry.object } : {}), createdAt: new Date().toISOString(),
       expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(), revokedAt: null,
-    });
+    }, by);
     return artifactShareView(this.env, this.userId, this.source.project.id, record, url);
   }
 

@@ -509,6 +509,22 @@ export class ScriptLibrary {
     });
   }
 
+  /** Every script in `principalId`'s own library, revoked and pending ones included, by name. */
+  ownedBy(principalId: string): { id: string; name: string }[] {
+    return this.storage.sql.exec<{ id: string; name: string }>("SELECT id, name FROM approved_scripts WHERE scope = 'personal' AND scope_id = ? ORDER BY name", principalId).toArray();
+  }
+
+  /** Deletes `principalId`'s own library, every version of each script, in the caller's transaction. The records of its
+   * runs stay. Answers the ids of the scripts deleted. */
+  deleteOwnedBy(principalId: string): string[] {
+    const ids = this.ownedBy(principalId).map((script) => script.id);
+    for (const id of ids) {
+      this.storage.sql.exec('DELETE FROM approved_script_versions WHERE script_id = ?', id);
+      this.storage.sql.exec('DELETE FROM approved_scripts WHERE id = ?', id);
+    }
+    return ids;
+  }
+
   /** The script and version a decision names, once a project-scope decision names the version's own project. */
   private decidable(input: { readonly scriptId: string; readonly n: number; readonly scope: ScriptScopeKind; readonly projectId?: string }): { script: ScriptRow; version: VersionRow } {
     const script = this.requireScript(input.scriptId);

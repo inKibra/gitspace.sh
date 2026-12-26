@@ -33,6 +33,7 @@ import { AccountDirectoryProjection, DirectoryPublisher, directoryPublicationSch
 import { accountDirectorySlices, workspaceStatusRowSchema, type AccountDirectoryMessage, type AccountDirectorySnapshot, type JoinableProject, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
 import { sliceCeiling, type SliceCeiling } from '@gitspace/protocol/mcp-slice';
 import { ACCOUNT_ROLES, DEFAULT_PROJECT_ROLES, HANDLE_REQUEST_TTL_MS, isProjectAction, seesMachine, whyAccount, whyMembers, type AccountAction, type AccountRole, type ProjectAction, type ProjectRole } from '@gitspace/protocol/teams';
+import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import type { HandleRequest, PersonPresence, ProjectRoleView, WorkspaceHandle } from '@gitspace/protocol/rpc-contract';
 import { streamCursorSchema } from '@gitspace/protocol-sync';
 import { activeAccount, accountAccessResponse, accountStatus } from './account-access.js';
@@ -133,8 +134,9 @@ export type ProjectRoleRecord = Omit<ProjectRole, 'allowed'> & { allowed: Projec
  * in every project. A Member is not told that a project they are not in exists; an Admin, who sees every project's
  * name, is told they are not in it. */
 export type ProjectAccess = { status: 'member'; project: string; role: ProjectRoleRecord } | { status: 'refused'; reason: string };
-/** One membership row of a project, with its role's name. */
-export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string }
+/** One membership row of a project, with its role's name. `source`: whether GitHub gives the role and changes it, and who
+ * set the place by hand (`followGitHub`). */
+export interface ProjectMembership { principalId: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; addedBy: string; addedAt: string; source: { follows: boolean; by: string | null } }
 const PROJECT_NOT_IN_ACCOUNT = 'Project does not belong to this team';
 
 /** A directory project's `viewerRole`, as sent. */
@@ -593,9 +595,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
         CREATE INDEX IF NOT EXISTS workspace_statuses_project ON workspace_statuses(project_id);
         CREATE TABLE IF NOT EXISTS automation_summaries(project_id TEXT PRIMARY KEY,total INTEGER NOT NULL,on_count INTEGER NOT NULL,proposed INTEGER NOT NULL,working INTEGER NOT NULL,queued INTEGER NOT NULL,failed_today INTEGER NOT NULL,failed_day INTEGER NOT NULL,runs_json TEXT NOT NULL);
         -- Who is in each project, and as which project role. Owners have no rows: they are Lead in every project. A
-        -- project with no rows is seen by Owners alone.
+        -- project with no rows is seen by Owners alone. follows_github: GitHub gave the role and changes it (added later).
         CREATE TABLE IF NOT EXISTS project_members(project_id TEXT NOT NULL,principal_id TEXT NOT NULL,role_id TEXT NOT NULL,joined_via TEXT NOT NULL CHECK(joined_via IN ('direct','join')),added_by TEXT NOT NULL,added_at TEXT NOT NULL,PRIMARY KEY(project_id,principal_id));
         CREATE INDEX IF NOT EXISTS project_members_principal ON project_members(principal_id);
+        -- Who last set someone's place in a project by hand, being out of it included: GitHub leaves that place alone.
+        CREATE TABLE IF NOT EXISTS hand_set_roles(project_id TEXT NOT NULL,principal_id TEXT NOT NULL,set_by TEXT NOT NULL,set_at INTEGER NOT NULL,PRIMARY KEY(project_id,principal_id));
         -- Edited default roles and custom roles; an unedited default role has no row (DEFAULT_PROJECT_ROLES), and Lead,
         -- which is fixed, never has one.
         CREATE TABLE IF NOT EXISTS project_roles(role_id TEXT PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,custom INTEGER NOT NULL,allowed_json TEXT NOT NULL);
@@ -625,6 +629,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
       this.ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS workspace_stars_principal ON workspace_stars(principal_id, starred_at DESC)');
       // Who shares which service URL (`service-shares.ts`); `ending`: they left, and their shares there are still to end.
       this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS service_sharers(hostname TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,principal_id TEXT NOT NULL,ending INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(hostname,workspace_id,principal_id))');
+      // What people who left were driving (`leaveHandles`), of the team (`scope` '') or of one project; `settled`: someone
+      // drives it since, or it was left free for anyone. `left_projects`: projects whose only Lead they were.
+      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS left_handles(principal_id TEXT NOT NULL,scope TEXT NOT NULL,workspace_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,settled INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(principal_id,scope,workspace_id))");
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS left_projects(principal_id TEXT NOT NULL,project_id TEXT NOT NULL,left_at INTEGER NOT NULL,PRIMARY KEY(principal_id,project_id))');
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(project_members)').toArray().some((column) => column.name === 'follows_github')) this.ctx.storage.sql.exec('ALTER TABLE project_members ADD COLUMN follows_github INTEGER NOT NULL DEFAULT 0');
       // One-time: rows stored before the waiting list hold what the main conversation waited on; they become one-item lists.
       for (const row of this.ctx.storage.sql.exec<{ workspace_id: string; waiting_json: string }>("SELECT workspace_id,waiting_json FROM workspace_statuses WHERE waiting_json IS NOT NULL AND waiting_json NOT LIKE '{\"items\"%'").toArray()) {
         const legacy = LegacyWaitingOnSchema.safeParse(JSON.parse(row.waiting_json));
@@ -749,20 +758,79 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return { key: JSON.stringify(machines === null ? [viewer.accountRole, memberships] : [viewer.accountRole, memberships, viewer.principalId]), projects, machines, joinable: admin ? this.joinable(memberOf) : null };
   }
 
-  /** Puts a principal in a project as `roleId`, or changes their role there. The caller has decided who may
-   * (`whyMembers`, `whyChangeMemberRole`). Their open tabs read their directory again. */
-  putProjectMember(input: { projectId: string; principalId: string; roleId: string; joinedVia: 'direct' | 'join'; addedBy: string }): void {
+  /** Puts a principal in a project as `roleId`, or changes their role there, by hand: `by` (else `addedBy`) decided it, and
+   * GitHub leaves it alone from then on (`followGitHub`). The caller has decided who may (`whyMembers`,
+   * `whyChangeMemberRole`). Their open tabs read their directory again. */
+  putProjectMember(input: { projectId: string; principalId: string; roleId: string; joinedVia: 'direct' | 'join'; addedBy: string; by?: string }): void {
     if (!this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', input.projectId).toArray().length) throw new Error(PROJECT_NOT_IN_ACCOUNT);
     if (!DEFAULT_ROLES.has(input.roleId) && !this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', input.roleId).toArray().length) throw new Error(`Project role ${input.roleId} does not exist`);
     const before = new Set(this.memberships(input.principalId).keys());
     this.ctx.storage.transactionSync(() => {
-      this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,?,?,?)
-        ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString());
-      this.doubtShares(input.principalId);
+      this.writeMember(input, false);
+      this.markByHand(input.projectId, input.principalId, input.by ?? input.addedBy);
     });
     this.resendMemberships(input.principalId, before);
     // Admins' member counts changed.
     this.broadcastDirectory();
+  }
+
+  /** In the caller's transaction: a membership row, or its new role; `follows`, GitHub gives it. */
+  private writeMember(input: { projectId: string; principalId: string; roleId: string; joinedVia: 'direct' | 'join'; addedBy: string }, follows: boolean): void {
+    this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at,follows_github) VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id,follows_github=excluded.follows_github`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString(), follows ? 1 : 0);
+    this.doubtShares(input.principalId);
+  }
+  private markByHand(projectId: string, principalId: string, by: string): void {
+    this.ctx.storage.sql.exec('INSERT INTO hand_set_roles(project_id,principal_id,set_by,set_at) VALUES(?,?,?,?) ON CONFLICT(project_id,principal_id) DO UPDATE SET set_by=excluded.set_by,set_at=excluded.set_at', projectId, principalId, by, Date.now());
+  }
+
+  /** Gives somebody who joined with GitHub the project roles GitHub gives them now: `roles` has every project GitSpace
+   * could read their access to, null where they have none. A place somebody set by hand stays (`hand_set_roles`), and so
+   * does a row GitHub did not give. Answers what changed; `to` null where they have to leave a project they are still in,
+   * which the caller ends as any leaving of a project ends (`leaveProject`). */
+  followGitHub(input: { principalId: string; roles: readonly { projectId: string; roleId: 'contributor' | 'viewer' | null }[] }): { projectId: string; project: string; from: string | null; to: string | null }[] {
+    const { sql } = this.ctx.storage;
+    const before = new Set(this.memberships(input.principalId).keys());
+    const changes = this.ctx.storage.transactionSync(() => input.roles.flatMap(({ projectId, roleId }) => {
+      const project = sql.exec<{ name: string }>('SELECT name FROM user_projects WHERE project_id=?', projectId).toArray()[0];
+      if (!project || sql.exec('SELECT 1 FROM hand_set_roles WHERE project_id=? AND principal_id=?', projectId, input.principalId).toArray().length) return [];
+      const held = sql.exec<{ role_id: string; follows_github: number }>('SELECT role_id,follows_github FROM project_members WHERE project_id=? AND principal_id=?', projectId, input.principalId).toArray()[0];
+      if (held?.follows_github === 0 || (held?.role_id ?? null) === roleId) return [];
+      if (roleId !== null) this.writeMember({ projectId, principalId: input.principalId, roleId, joinedVia: 'direct', addedBy: SYSTEM_ACTOR }, true);
+      return [{ projectId, project: project.name, from: held?.role_id ?? null, to: roleId }];
+    }));
+    if (changes.some((change) => change.to !== null)) {
+      this.resendMemberships(input.principalId, before);
+      this.broadcastDirectory();
+    }
+    return changes;
+  }
+
+  /** GitHub decides `principalId`'s role in a project again. The caller has read what GitHub gives them there, and applies
+   * it next (`followGitHub`). */
+  forgetHandSetRole(projectId: string, principalId: string): void {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM hand_set_roles WHERE project_id=? AND principal_id=?', projectId, principalId);
+      this.ctx.storage.sql.exec('UPDATE project_members SET follows_github=1 WHERE project_id=? AND principal_id=?', projectId, principalId);
+    });
+  }
+
+  /** Drops every place `principalId` had in a project, by GitHub and by hand: someone who left and joins again starts
+   * without what they had. */
+  forgetMemberships(principalId: string): void {
+    const before = new Set(this.memberships(principalId).keys());
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec('DELETE FROM project_members WHERE principal_id=?', principalId);
+      this.ctx.storage.sql.exec('DELETE FROM hand_set_roles WHERE principal_id=?', principalId);
+    });
+    if (before.size > 0) { this.resendMemberships(principalId, before); this.broadcastDirectory(); }
+  }
+
+  /** The projects somebody took `principalId` out of by hand, so GitHub doesn't put them back, with who did. */
+  keptOut(principalId: string): { projectId: string; project: string; by: string }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; set_by: string }>(
+      'SELECT h.project_id,p.name,h.set_by FROM hand_set_roles h JOIN user_projects p ON p.project_id=h.project_id LEFT JOIN project_members m ON m.project_id=h.project_id AND m.principal_id=h.principal_id WHERE h.principal_id=? AND m.project_id IS NULL ORDER BY p.name', principalId,
+    ).toArray().map((row) => ({ projectId: row.project_id, project: row.name, by: row.set_by }));
   }
 
   /** Puts a person who joined through an invitation in its projects, `addedBy` its sender. A project deleted since, or
@@ -784,13 +852,12 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** Takes a principal out of a project; their open tabs drop it, they let go of every handle there (a workspace no one
    * else holds is free, its requests cancelled) and their open requests there are cancelled (Q-H8), in one step; then
-   * their cleared shells there close. Answers the workspaces they let go of; null when they were not in it. */
-  async removeProjectMember(projectId: string, principalId: string): Promise<{ workspaceId: string; projectId: string }[] | null> {
+   * their cleared shells there close. `by`: who took them out by hand, so GitHub doesn't put them back; null when GitHub
+   * did. Answers the workspaces they let go of; null when they were not in it. For a worker on the release before
+   * `leaveHandles`, which also records what is left to end. */
+  async removeProjectMember(projectId: string, principalId: string, by: string | null = null): Promise<{ workspaceId: string; projectId: string }[] | null> {
     const before = new Set(this.memberships(principalId).keys());
-    const released = this.ctx.storage.transactionSync(() => {
-      const gone = this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
-      return gone ? this.dropHandles(principalId, projectId) : null;
-    });
+    const released = this.ctx.storage.transactionSync(() => this.takeOut(projectId, principalId, by) ? this.dropHandles(principalId, projectId) : null);
     if (released === null) return null;
     for (const handle of released) this.sendHolders(handle.workspaceId);
     this.resendMemberships(principalId, before);
@@ -798,6 +865,108 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     await closeShellsOnLetGo(this.env, released.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
     await this.endLeftShares();
     return released;
+  }
+
+  /** In the caller's transaction: a principal's membership row goes; false when they were not in the project. */
+  private takeOut(projectId: string, principalId: string, by: string | null): boolean {
+    const gone = this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=? AND principal_id=? RETURNING project_id', projectId, principalId).toArray().length > 0;
+    if (gone && by !== null) this.markByHand(projectId, principalId, by);
+    return gone;
+  }
+
+  /** Somebody leaves the team (`projectId` null), or one project, which takes them out of it (`by`: `removeProjectMember`):
+   * they let go of every handle there and their open requests are cancelled, in one step with a record of what they were
+   * driving and, leaving the team, of the projects whose only Lead they were among `people`, the active people and bots
+   * left. Answers the workspaces they were driving. `leftAt` names this leaving: calling it again for the same one
+   * answers the same. */
+  async leaveHandles(input: { principalId: string; projectId: string | null; leftAt: number; people: readonly string[]; by: string | null }): Promise<{ workspaceId: string; projectId: string }[]> {
+    const { sql } = this.ctx.storage;
+    const { principalId, projectId, leftAt } = input, scope = projectId ?? '';
+    const before = new Set(this.memberships(principalId).keys());
+    this.ctx.storage.transactionSync(() => {
+      sql.exec('DELETE FROM left_handles WHERE principal_id=? AND scope=? AND left_at<>?', principalId, scope, leftAt);
+      if (projectId === null) {
+        sql.exec('DELETE FROM left_projects WHERE principal_id=? AND left_at<>?', principalId, leftAt);
+        for (const led of this.withoutLead(sql.exec<{ project_id: string }>('SELECT project_id FROM project_members WHERE principal_id=? AND role_id=?', principalId, DEFAULT_PROJECT_ROLES.lead.id).toArray().map((row) => row.project_id), input.people)) {
+          sql.exec('INSERT OR IGNORE INTO left_projects(principal_id,project_id,left_at) VALUES(?,?,?)', principalId, led, leftAt);
+        }
+      }
+      if (projectId !== null) this.takeOut(projectId, principalId, input.by);
+      for (const handle of this.dropHandles(principalId, projectId)) {
+        sql.exec('INSERT INTO left_handles(principal_id,scope,workspace_id,project_id,left_at,settled) VALUES(?,?,?,?,?,0) ON CONFLICT(principal_id,scope,workspace_id) DO UPDATE SET project_id=excluded.project_id,left_at=excluded.left_at,settled=0',
+          principalId, scope, handle.workspaceId, handle.projectId, leftAt);
+      }
+    });
+    const workspaces = this.leftHandles(principalId, projectId);
+    for (const handle of workspaces) this.sendHolders(handle.workspaceId);
+    if (projectId !== null) {
+      this.resendMemberships(principalId, before);
+      this.broadcastDirectory();
+    }
+    await closeShellsOnLetGo(this.env, projectId === null ? [{ principalId, workspaceId: null }] : workspaces.map((handle) => ({ principalId, workspaceId: handle.workspaceId })));
+    return workspaces;
+  }
+
+  /** What somebody was driving when they left the team (`projectId` null) or a project. */
+  private leftHandles(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
+    return this.ctx.storage.sql.exec<{ workspace_id: string; project_id: string }>('SELECT workspace_id,project_id FROM left_handles WHERE principal_id=? AND scope=? ORDER BY workspace_id', principalId, projectId ?? '').toArray()
+      .map((row) => ({ workspaceId: row.workspace_id, projectId: row.project_id }));
+  }
+
+  /** Those of `leftHandles` nobody drives now: their agents stop. */
+  leftUndriven(principalId: string, projectId: string | null): { workspaceId: string; projectId: string }[] {
+    return this.leftHandles(principalId, projectId).filter((handle) => this.handleHolders(handle.workspaceId).length === 0);
+  }
+
+  /** Somebody's leaving a project is done with: nothing lists what they were driving there. */
+  forgetLeftProjectHandles(principalId: string, projectId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE principal_id=? AND scope=?', principalId, projectId);
+  }
+
+  /** Of `projectIds`, those where none of `people` is a Lead. */
+  private withoutLead(projectIds: readonly string[], people: readonly string[]): string[] {
+    const active = new Set(people);
+    return projectIds.filter((projectId) => !this.ctx.storage.sql.exec<{ principal_id: string }>('SELECT principal_id FROM project_members WHERE project_id=? AND role_id=?', projectId, DEFAULT_PROJECT_ROLES.lead.id).toArray()
+      .some((row) => active.has(row.principal_id)));
+  }
+
+  /** What somebody who left the team left here: the open workspaces they were driving that nobody drove since, and the
+   * projects whose only Lead they were that have none among `people` still. A project's base workspace has its name. */
+  async leftBehind(principalId: string, people: readonly string[]): Promise<{ workspaces: { projectId: string; project: string; workspaceId: string; name: string }[]; withoutLead: { projectId: string; project: string }[] }> {
+    const { sql } = this.ctx.storage;
+    const held = sql.exec<{ workspace_id: string; project_id: string; name: string }>(`SELECT l.workspace_id,l.project_id,p.name FROM left_handles l JOIN workspace_projects w ON w.workspace_id=l.workspace_id JOIN user_projects p ON p.project_id=l.project_id
+      WHERE l.principal_id=? AND l.scope='' AND l.settled=0 ORDER BY p.name,l.workspace_id`, principalId).toArray();
+    const open = new Map(held.length === 0 ? [] : (await this.directorySnapshot()).workspaces.map((workspace) => [workspace.id, workspace]));
+    const led = sql.exec<{ project_id: string; name: string }>('SELECT l.project_id,p.name FROM left_projects l JOIN user_projects p ON p.project_id=l.project_id WHERE l.principal_id=? ORDER BY p.name', principalId).toArray();
+    const leaderless = new Set(this.withoutLead(led.map((row) => row.project_id), people));
+    return {
+      workspaces: held.flatMap((row) => {
+        const workspace = open.get(row.workspace_id);
+        if (workspace !== undefined && workspace.lifecycle !== 'active') return [];
+        return [{ projectId: row.project_id, project: row.name, workspaceId: row.workspace_id, name: workspace?.name ?? (row.workspace_id === row.project_id ? row.name : row.workspace_id) }];
+      }),
+      withoutLead: led.filter((row) => leaderless.has(row.project_id)).map((row) => ({ projectId: row.project_id, project: row.name })),
+    };
+  }
+
+  /** The workspaces somebody who left was driving in `projectIds` (null: everywhere) stay free for anyone to take: they
+   * are off the list of what the person left. */
+  leaveLeftWorkspaces(principalId: string, projectIds: readonly string[] | null): void {
+    this.ctx.storage.sql.exec("UPDATE left_handles SET settled=1 WHERE principal_id=? AND scope='' AND (? IS NULL OR project_id IN (SELECT value FROM json_each(?)))", principalId, projectIds === null ? null : 1, JSON.stringify(projectIds ?? []));
+  }
+
+  /** A project whose only Lead left is the Owners' to run: it is off the list of what the person left. */
+  leaveLeftProject(principalId: string, projectId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE principal_id=? AND project_id=?', principalId, projectId);
+  }
+
+  /** Ends every service link somebody who left the team (`projectId` null) or a project made there. Answers the service
+   * URLs whose links ended, and how many could not be reached; calling it again tries those. */
+  async endLeaverShares(principalId: string, projectId: string | null): Promise<{ ended: { hostname: string; projectId: string }[]; failed: number }> {
+    const { sql } = this.ctx.storage;
+    const rows = sql.exec<{ hostname: string; workspace_id: string; project_id: string }>('UPDATE service_sharers SET ending=1 WHERE principal_id=? AND (? IS NULL OR project_id=?) RETURNING hostname,workspace_id,project_id', principalId, projectId, projectId).toArray();
+    const ended = await Promise.all(rows.map(async (row) => await this.endShare(row.hostname, row.workspace_id, principalId) ? { hostname: row.hostname, projectId: row.project_id } : null));
+    return { ended: ended.filter((share) => share !== null), failed: ended.filter((share) => share === null).length };
   }
 
   /** People removed from the account let go of every handle they hold, their open requests are cancelled, and their
@@ -853,12 +1022,19 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   /** Ends the shares of people who left their project or the team. One that fails is tried again as `endLostShares` says. */
   private async endLeftShares(): Promise<void> {
     const rows = this.ctx.storage.sql.exec<{ hostname: string; workspace_id: string; principal_id: string }>('SELECT hostname,workspace_id,principal_id FROM service_sharers WHERE ending=1').toArray();
-    await Promise.all(rows.map(async ({ hostname, workspace_id: workspaceId, principal_id: principalId }) => {
-      try {
-        await acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
-        this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=1', hostname, workspaceId, principalId);
-      } catch (error) { console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) })); }
-    }));
+    await Promise.all(rows.map((row) => this.endShare(row.hostname, row.workspace_id, row.principal_id)));
+  }
+
+  /** Ends what a person who left shares of one service URL; false, logged, when it could not be reached. */
+  private async endShare(hostname: string, workspaceId: string, principalId: string): Promise<boolean> {
+    try {
+      await acrossRelease(() => this.env.HOSTED_ROUTES.getByName(hostname).endSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
+      this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=1', hostname, workspaceId, principalId);
+      return true;
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) }));
+      return false;
+    }
   }
 
   /** In the caller's transaction: `principalId` lets go of their handles (in `projectId`, else everywhere), and the
@@ -879,19 +1055,21 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
 
   /** A project's membership rows, oldest first, with each role's name. Owners have none. */
   projectMembers(projectId: string): ProjectMembership[] {
-    return this.ctx.storage.sql.exec<{ principal_id: string; role_id: string; joined_via: string; added_by: string; added_at: string }>(
-      'SELECT principal_id,role_id,joined_via,added_by,added_at FROM project_members WHERE project_id=? ORDER BY added_at,principal_id', projectId,
+    return this.ctx.storage.sql.exec<{ principal_id: string; role_id: string; joined_via: string; added_by: string; added_at: string; follows_github: number; set_by: string | null }>(
+      `SELECT m.principal_id,m.role_id,m.joined_via,m.added_by,m.added_at,m.follows_github,h.set_by FROM project_members m
+       LEFT JOIN hand_set_roles h ON h.project_id=m.project_id AND h.principal_id=m.principal_id WHERE m.project_id=? ORDER BY m.added_at,m.principal_id`, projectId,
     ).toArray().map((row) => ({
       principalId: row.principal_id, roleId: row.role_id, role: this.projectRole(row.role_id).name,
-      joinedVia: row.joined_via === 'join' ? 'join' : 'direct', addedBy: row.added_by, addedAt: row.added_at,
+      joinedVia: row.joined_via === 'join' ? 'join' : 'direct', addedBy: row.added_by, addedAt: row.added_at, source: { follows: row.follows_github === 1, by: row.set_by },
     }));
   }
 
   /** The projects a principal has a row in, by name, with their role in each. */
-  principalProjects(principalId: string): { projectId: string; project: string; roleId: string; role: string; joinedVia: 'direct' | 'join' }[] {
-    return this.ctx.storage.sql.exec<{ project_id: string; name: string; role_id: string; joined_via: string }>(
-      'SELECT m.project_id,p.name,m.role_id,m.joined_via FROM project_members m JOIN user_projects p ON p.project_id=m.project_id WHERE m.principal_id=? ORDER BY p.name', principalId,
-    ).toArray().map((row) => ({ projectId: row.project_id, project: row.name, roleId: row.role_id, role: this.projectRole(row.role_id).name, joinedVia: row.joined_via === 'join' ? 'join' : 'direct' }));
+  principalProjects(principalId: string): { projectId: string; project: string; roleId: string; role: string; joinedVia: 'direct' | 'join'; source: { follows: boolean; by: string | null } }[] {
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; role_id: string; joined_via: string; follows_github: number; set_by: string | null }>(
+      `SELECT m.project_id,p.name,m.role_id,m.joined_via,m.follows_github,h.set_by FROM project_members m JOIN user_projects p ON p.project_id=m.project_id
+       LEFT JOIN hand_set_roles h ON h.project_id=m.project_id AND h.principal_id=m.principal_id WHERE m.principal_id=? ORDER BY p.name`, principalId,
+    ).toArray().map((row) => ({ projectId: row.project_id, project: row.name, roleId: row.role_id, role: this.projectRole(row.role_id).name, joinedVia: row.joined_via === 'join' ? 'join' : 'direct', source: { follows: row.follows_github === 1, by: row.set_by } }));
   }
 
   /** Every project role: Lead, the defaults with their edits, then custom roles by name, each with how many
@@ -1023,8 +1201,10 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
   }
 
   /** A workspace's holders changed: its status row goes to the tabs (`sendStatus`), and a `settings` notice naming it to
-   * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). */
+   * the machines, whose checkouts of it apply its new first holder's Git profile (`runtime.repository.originAccess`). One
+   * that somebody drives is no longer what someone who left was driving. */
   private sendHolders(workspaceId: string): void {
+    this.ctx.storage.sql.exec('UPDATE left_handles SET settled=1 WHERE workspace_id=? AND settled=0 AND EXISTS (SELECT 1 FROM workspace_handles h WHERE h.workspace_id=left_handles.workspace_id)', workspaceId);
     this.sendStatus(workspaceId);
     this.watches.changed();
     this.ctx.waitUntil(notifyMachines(this.env, 'all', ['settings'], { workspaceId }));
@@ -1766,6 +1946,9 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM automation_summaries WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM board_triggers WHERE project_id=?', projectId);
     this.ctx.storage.sql.exec('DELETE FROM project_members WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM hand_set_roles WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE project_id=?', projectId);
+    this.ctx.storage.sql.exec('DELETE FROM left_projects WHERE project_id=?', projectId);
     const removed = this.ctx.storage.sql.exec(
       'DELETE FROM user_projects WHERE project_id=? RETURNING project_id',
       projectId,
@@ -1796,6 +1979,7 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     this.ctx.storage.sql.exec('DELETE FROM handle_seeds WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM workspace_stars WHERE workspace_id=?', workspaceId);
     this.ctx.storage.sql.exec('DELETE FROM service_sharers WHERE workspace_id=?', workspaceId);
+    this.ctx.storage.sql.exec('DELETE FROM left_handles WHERE workspace_id=?', workspaceId);
     return this.ctx.storage.sql.exec(
       'DELETE FROM workspace_projects WHERE workspace_id=? RETURNING workspace_id',
       workspaceId,
@@ -1961,6 +2145,9 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
         );
         CREATE INDEX IF NOT EXISTS guide_shares_workspace ON guide_shares(workspace_id);
         CREATE TABLE IF NOT EXISTS guide_share_states(token TEXT PRIMARY KEY, state_json TEXT NOT NULL);
+        -- Who made each artifact and guide link, so theirs end when they leave. Its own table: workers before it insert
+        -- into the two above by position and parse a guide's record strictly. A link made before it has no row.
+        CREATE TABLE IF NOT EXISTS share_makers(token TEXT PRIMARY KEY, principal_id TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS artifact_shares_path ON artifact_shares(workspace_id,path);
         CREATE INDEX IF NOT EXISTS project_events_entity ON project_events(entity,offset);
         CREATE INDEX IF NOT EXISTS operations_workspace_kind ON operations(workspace_id,kind,created_at);
@@ -3258,13 +3445,15 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return this.ctx.storage.sql.exec<{ provenance_json: string }>('SELECT provenance_json FROM artifact_copies ORDER BY copy_id').toArray().map((row) => JSON.parse(row.provenance_json) as ArtifactCopyRecord);
   }
 
-  createArtifactShare(record: ArtifactShareRecord): ArtifactShareRecord {
+  /** `by`: who makes the link, whose leaving ends it (`endSharesOf`); a worker on the release before it names nobody. */
+  createArtifactShare(record: ArtifactShareRecord, by: string | null = null): ArtifactShareRecord {
     return this.commit('artifact', record.workspaceId, () => {
     if (!/^[A-Za-z0-9_-]{43}$/u.test(record.token) || !/^sha256:[a-f0-9]{64}$/u.test(record.hash) || record.revokedAt !== null
       || (record.expiresAt !== null && (!Number.isFinite(Date.parse(record.expiresAt)) || Date.parse(record.expiresAt) <= Date.now()))) {
       throw new Error('Artifact share token, hash, or expiry is invalid');
     }
     this.ctx.storage.sql.exec('INSERT INTO artifact_shares VALUES(?,?,?,?,?,?)', record.token, record.workspaceId, record.path, record.expiresAt, null, JSON.stringify(record));
+    if (by !== null) this.ctx.storage.sql.exec('INSERT INTO share_makers(token,principal_id) VALUES(?,?)', record.token, by);
     return record;
     });
   }
@@ -3293,8 +3482,8 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   }
 
   /** A shared guide's workspace state is kept in `guide_share_states`, out of the strict `record_json` older workers
-   * parse, and joined back on reads. */
-  createGuideShare(record: GuideShareRecord): GuideShareRecord {
+   * parse, and joined back on reads. `by`: as `createArtifactShare`'s. */
+  createGuideShare(record: GuideShareRecord, by: string | null = null): GuideShareRecord {
     const parsed = guideShareRecordSchema.parse(record);
     if (parsed.expiresAt !== null && Date.parse(parsed.expiresAt) <= Date.now()) throw new Error('Choose an expiry in the future');
     const { state, ...guide } = parsed.guide;
@@ -3303,6 +3492,7 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
     return this.commit('guide-share', parsed.workspaceId, () => {
       this.ctx.storage.sql.exec('INSERT INTO guide_shares VALUES(?,?,?,?,?)', parsed.token, parsed.workspaceId, parsed.expiresAt, null, json);
       if (state) this.ctx.storage.sql.exec('INSERT INTO guide_share_states(token,state_json) VALUES(?,?)', parsed.token, JSON.stringify(state));
+      if (by !== null) this.ctx.storage.sql.exec('INSERT INTO share_makers(token,principal_id) VALUES(?,?)', parsed.token, by);
       return parsed;
     });
   }
@@ -3324,6 +3514,21 @@ export class ProjectAuthorityDO extends BudgetedDurableObject {
   revokeGuideShare(token: string, workspaceId: string): boolean {
     return this.commit('guide-share', workspaceId, () =>
       this.ctx.storage.sql.exec('UPDATE guide_shares SET revoked_at=? WHERE token=? AND workspace_id=? AND revoked_at IS NULL', new Date().toISOString(), token, workspaceId).rowsWritten > 0);
+  }
+
+  /** Ends every artifact and guide link `principalId` made in this project. Answers the files and guides whose links
+   * ended, by their link's token; none the next time. */
+  endSharesOf(principalId: string): { token: string; name: string }[] {
+    const { sql } = this.ctx.storage;
+    const now = new Date().toISOString();
+    const files = sql.exec<{ token: string; name: string }>('SELECT s.token,s.path AS name FROM artifact_shares s JOIN share_makers m ON m.token=s.token WHERE m.principal_id=? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)', principalId, now).toArray();
+    const guides = sql.exec<{ token: string; name: string }>("SELECT g.token,json_extract(g.record_json,'$.guide.title') AS name FROM guide_shares g JOIN share_makers m ON m.token=g.token WHERE m.principal_id=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?)", principalId, now).toArray();
+    if (files.length === 0 && guides.length === 0) return [];
+    return this.commit('artifact', null, () => {
+      for (const { token } of files) sql.exec('UPDATE artifact_shares SET revoked_at=? WHERE token=?', now, token);
+      for (const { token } of guides) sql.exec('UPDATE guide_shares SET revoked_at=? WHERE token=?', now, token);
+      return [...files, ...guides];
+    });
   }
 
   getArtifactPromotion(id: string): CanonicalArtifactPromotion | null {
