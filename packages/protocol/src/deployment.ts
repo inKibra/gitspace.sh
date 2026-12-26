@@ -502,3 +502,6 @@ export type PlatformRevertRequest = z.infer<typeof platformRevertRequestSchema>;
 
 /** Tenant → platform: the worker's own version stamp, served at `/healthz` and compared after upload. */
 export const WORKER_VERSION_HEADER = 'x-gitspace-worker-version';
+/** Account Worker → page: the release whose frontend served a file, and how many releases before the current one that is. */
+export const FRONTEND_RELEASE_HEADER = 'x-gitspace-frontend-release';
+export const FRONTEND_RELEASES_BEHIND_HEADER = 'x-gitspace-frontend-releases-behind';

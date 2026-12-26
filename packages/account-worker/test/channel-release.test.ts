@@ -284,8 +284,9 @@ it('launches a published release by its tag to every target with no machine, and
   expect(await (await worker.fetch(new Request(`${origin}/`), runtime)).text()).toBe('<main>v1.1.0</main>');
   // A tab opened on the former release still loads its parts: a file only that one has, and nothing that is no hashed file.
   const part = await worker.fetch(new Request(`${origin}/assets/part-v1.0.0.js`), runtime);
-  expect([part.status, part.headers.get('x-gitspace-frontend-release'), await part.text()]).toEqual([200, first.commit, '// v1.0.0']);
-  expect((await worker.fetch(new Request(`${origin}/assets/app-1.js`), runtime)).headers.get('x-gitspace-frontend-release')).toBe(next.commit);
+  expect([part.status, part.headers.get('x-gitspace-frontend-release'), part.headers.get('x-gitspace-frontend-releases-behind'), await part.text()]).toEqual([200, first.commit, '1', '// v1.0.0']);
+  const own = await worker.fetch(new Request(`${origin}/assets/app-1.js`), runtime);
+  expect([own.headers.get('x-gitspace-frontend-release'), own.headers.get('x-gitspace-frontend-releases-behind')]).toEqual([next.commit, '0']);
   for (const missing of ['assets/part-v0.9.0.js', 'part-v1.0.0.js']) expect((await worker.fetch(new Request(`${origin}/${missing}`), runtime)).status).toBe(404);
 });
 

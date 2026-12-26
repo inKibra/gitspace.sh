@@ -108,6 +108,8 @@ import {
   machineProtocolInputSchema,
   launchProgressSchema,
   launcherStartedInputSchema,
+  FRONTEND_RELEASE_HEADER,
+  FRONTEND_RELEASES_BEHIND_HEADER,
   WORKER_VERSION_HEADER,
   type DeploymentStatus,
   type ReleaseTarget,
@@ -5283,13 +5285,14 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     path = 'index.html';
     object = await releaseFile(env, ownerId, `${frontend.keyPrefix}/${path}`, method);
   }
-  let servedBy = frontend.sha;
+  let servedBy = frontend.sha, behind = 0;
   if (!object && path.startsWith('assets/')) {
     // A tab opened before the last release loads parts by that release's names, each named after its content.
-    for (const former of await acrossRelease(() => tenantReleases(env, ownerId).formerFrontends(FORMER_FRONTENDS))) {
+    for (const [index, former] of (await acrossRelease(() => tenantReleases(env, ownerId).formerFrontends(FORMER_FRONTENDS))).entries()) {
       object = await releaseFile(env, ownerId, `${former.keyPrefix}/${path}`, method);
       if (!object) continue;
       servedBy = former.sha;
+      behind = index + 1;
       break;
     }
   }
@@ -5301,7 +5304,8 @@ async function releaseFrontendResponse(request: Request, env: Env, pathname: str
     'cache-control': path.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     etag: object.etag,
     [WORKER_VERSION_HEADER]: WORKER_STAMP.version,
-    'x-gitspace-frontend-release': servedBy,
+    [FRONTEND_RELEASE_HEADER]: servedBy,
+    [FRONTEND_RELEASES_BEHIND_HEADER]: String(behind),
   });
   if (object.size !== null) headers.set('content-length', String(object.size));
   return new Response(object.body, { headers });
