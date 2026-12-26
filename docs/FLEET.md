@@ -548,6 +548,9 @@ before execution; there is no silent legacy alias.
   the key's `core.sshCommand` and the HTTPS-to-SSH GitHub rewrite. A coverage
   change sends machines the `settings` notice, which re-applies both. Existing
   non-GitSpace repositories are untouched.
+  A command an agent runs gets its GitHub token and its cleared shells only
+  while it runs (`toolDispatchOver`): until its machine answers, it is told to
+  stop, or its deadline passes. What it leaves running then asks in vain.
 - Physical/self-hosted machines join through the 1.x machine enrollment path.
   Every fleet definition carries a provider ID (`physical` or
   `cloudflare-sandbox`) in addition to presentation kind and shared notes. The
@@ -647,6 +650,10 @@ before execution; there is no silent legacy alias.
   `answered_from_previous_release`. A method a machine's request needs is added
   with such an older way, and one that former Workers call stays, because a team
   can go back to an earlier release.
+- A launch that replaces the Worker selects the computers and the web app only
+  once the platform runs that Worker (`workerLive`, `tenant-releases.ts`). When
+  it is refused or rolled back they stay on their release, and the launch's
+  error says so.
 - The first upgrade authenticates the old parent process before handing off.
   Native installations retain their original distribution bytes and select a
   derived bootstrap that loads the committed application. Provider installations
