@@ -2735,6 +2735,15 @@ export class ProjectAutomationsDO extends BudgetedDurableObject {
     };
   }
 
+  /** The webhook automations on in the project whose deliveries a secret signs, each with that secret's name. */
+  webhookSecrets(projectId: string): { id: string; name: string; secretName: string }[] {
+    this.ensureProject(projectId);
+    return this.rows<AutomationRow>('SELECT * FROM automations WHERE enabled=1 AND proposal_json IS NULL ORDER BY name').flatMap((row) => {
+      const { id, name, trigger } = this.automation(row);
+      return trigger.kind === 'webhook' && trigger.secretName ? [{ id, name, secretName: trigger.secretName }] : [];
+    });
+  }
+
   /** Delivers an edge-authenticated inbound HTTP webhook into one `trigger: webhook` automation.
    * Enforces 5-min delivery dedupe, causal hop-depth ≤ 1, 4-layer loop guard on wake actions,
    * `<untrusted_webhook_data>` framing, and optional synchronous codemode handshake responses (Slack/SharePoint). */

@@ -143,7 +143,7 @@ export const ASSISTANT_ALLOW: Readonly<Record<string, true>> = Object.fromEntrie
   'personal.providers.list', 'personal.providers.usage', 'devices.list',
   'people.list', 'people.get', 'people.presence', 'people.connections', 'people.notices', 'people.stars', 'bots.secretRequests.list', 'board', 'needsYou.list',
   'projects.members.list', 'projectRoles.list', 'team.domains.list', 'invites.list', 'audit.list', 'deployment.status',
-  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.bot.list', 'secrets.asks.list', 'configuration.values.get',
+  'secrets.list', 'secrets.account.list', 'secrets.rule.get', 'secrets.personal.list', 'secrets.personal.asked', 'secrets.bot.list', 'secrets.asks.list', 'secrets.asks.people', 'secrets.asks.waiting', 'secrets.uses', 'configuration.values.get',
   'environment.state', 'environment.get', 'environment.serviceTokens', 'environment.serviceShares', 'environment.revisions.list', 'environment.revisions.get',
   'storageIncidents.list',
   'github.state', 'github.person.get', 'github.person.email', 'github.projectAccess', 'github.repositoryAccess', 'github.remoteAccess',

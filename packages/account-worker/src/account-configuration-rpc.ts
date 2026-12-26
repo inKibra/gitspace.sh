@@ -96,6 +96,8 @@ import {
 import { ruleLine, secretRuleSubject, SecretRuleSchema, TEAM_SERVER_HOLDER, withShellForbidden, type SecretRuleTarget } from '@gitspace/protocol/secret-rules';
 import type { CodemodeChannelView, SpaceApiDryRunResponse, SpaceApiView } from '@gitspace/protocol/codemode-unit';
 import { SECRET_RULE_POLICY, whyAccount } from '@gitspace/protocol/teams';
+import { secretPeopleProcedures } from './account-secrets-rpc.js';
+import { boundSecrets } from './secret-uses.js';
 import type { AuditConfirmation } from './audit-batch.js';
 import { appendAuditBestEffort } from './turn-starters.js';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
@@ -123,12 +125,6 @@ function projectMcpGrantView(grant: ProjectMcpGrant) {
   return { ...grant, createdAt: new Date(grant.createdAt), updatedAt: new Date(grant.updatedAt) };
 }
 const noSkill = (id: string) => `There is no skill called ${id} here to read or change`;
-/** The project secret names a connection's environment or header bindings use; a value kept on the machine and a
- * Composio plugin bind none. */
-function boundSecrets(transport: McpTransport): string[] {
-  if (transport.type === 'composio') return [];
-  return (transport.type === 'stdio' ? transport.environment : transport.headers).flatMap((binding) => binding.secret.source === 'project' ? [binding.secret.name] : []);
-}
 
 /** Account configuration remains canonical; MCP discovery admits effects through the cloud runtime. Secret, MCP grant
  * and automation exception changes name the principal the device acts as. A project the principal is not in reads as
@@ -258,7 +254,7 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
   });
   const grantAccountSecret = server.implement(grantAccountSecretContract).handler(async ({ input, errors }) => {
     try {
-      await project(input.projectId); return ok(await secrets.grantAccount({ ...input, roleIds: await roleIds(), updatedBy: principalId }));
+      await project(input.projectId); return ok(await secrets.grantAccount({ ...input, updatedBy: principalId }));
     } catch (error) {
       return err(errors.OperationFailed({ operation: 'grantAccountSecret', message: error instanceof Error ? error.message : String(error) }));
     }
@@ -1186,14 +1182,16 @@ export function configurationCloudProcedures(env: Env, userId: string, deviceId:
       return err(errors.OperationFailed({ operation: 'spaceApiRotateOidcKeys', message: failure(error) }));
     }
   });
+  const people = secretPeopleProcedures(env, userId, viewer);
   return {
     secrets: {
       list: listSecrets, put: putSecret, delete: deleteSecret,
       account: { list: listAccountSecrets, put: putAccountSecret, delete: deleteAccountSecret, grant: grantAccountSecret, revoke: revokeAccountSecret },
       rule: { get: getSecretRule, set: setSecretRule },
-      personal: { list: listPersonalSecrets, set: setPersonalSecret, delete: deletePersonalSecret, rule: { set: setPersonalSecretRule } },
+      personal: { list: listPersonalSecrets, set: setPersonalSecret, delete: deletePersonalSecret, rule: { set: setPersonalSecretRule }, ...people.personal },
       bot: { list: listBotSecrets, set: setBotSecret, delete: deleteBotSecret, rule: { set: setBotSecretRule } },
-      asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk, rule: { set: setSecretAskRule } },
+      asks: { list: listSecretAsks, set: setSecretAsk, delete: deleteSecretAsk, rule: { set: setSecretAskRule }, ...people.asks },
+      uses: people.uses,
     },
     configuration: { values: { get: getValues, put: putValue, delete: deleteValue } },
     skills: { list: listSkills, update: updateSkill, library: skillLibrary, read: readSkill, create: createSkill, edit: editSkill, configure: configureSkill, assign: assignSkill, delete: deleteSkill },

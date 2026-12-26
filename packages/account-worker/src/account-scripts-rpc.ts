@@ -21,6 +21,12 @@ import { appendAuditBestEffort } from './turn-starters.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
+/** Whose own scripts `viewer` sees: theirs and their bots', every bot's for Owners and Admins. */
+export function scriptPrincipals(viewer: ProjectViewer, people: readonly PersonView[]): string[] {
+  const everywhere = whyAccount(viewer.accountRole, 'account.instructions') === null;
+  return [viewer.principalId, ...people.filter((person) => person.bot !== null && (everywhere || person.bot.sponsor?.principalId === viewer.principalId)).map((person) => person.principalId)];
+}
+
 /** `principalId` as a decider of a version submitted in `place`: their roles there, whose library "For me" puts it
  * in (theirs while they hold the workspace, else a bot's they sponsor while it holds it), and each bot's sponsor. Read
  * now, so a new holder decides a For-me request and one who let go no longer does. */
@@ -85,13 +91,11 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
   const namesOf = (people: readonly PersonView[]): Record<string, string> => Object.fromEntries(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
 
   const deciderIn = (people: readonly PersonView[], principalId: string, place: { projectId: string; workspaceId: string | null }) => scriptDeciderIn(env, userId, people, principalId, place);
-  /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), their own and
-   * their bots' (every bot's for Owners and Admins). */
+  /** The scripts the caller sees: the team's, their projects' (every project's for Owners and Admins), and those of
+   * `scriptPrincipals`. */
   const visibility = async (people: readonly PersonView[]) => {
     const everywhere = whyAccount(viewer.accountRole, 'account.instructions') === null;
-    const projects = everywhere ? null : (await index.visibleProjects(viewer)).map((project) => project.id);
-    const bots = people.filter((person) => person.bot !== null && (everywhere || person.bot.sponsor?.principalId === viewer.principalId)).map((person) => person.principalId);
-    return { projects, principals: [viewer.principalId, ...bots] };
+    return { projects: everywhere ? null : (await index.visibleProjects(viewer)).map((project) => project.id), principals: scriptPrincipals(viewer, people) };
   };
   const visibleScript = async (scriptId: string, people: readonly PersonView[]): Promise<ApprovedScriptView> => {
     const script = (await library.scriptList(await visibility(people))).find((entry) => entry.id === scriptId);

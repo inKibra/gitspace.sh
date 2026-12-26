@@ -3530,16 +3530,15 @@ describe('team management', () => {
       const { projectId, lead, engineer } = await secretsProject();
       const from = new Date().toISOString();
       const target = { scope: 'project', projectId, name: 'DEPLOY_KEY' };
-      const legacy = RuleView.parse(await value(engineer, 'secrets.rule.get', target));
-      expect(legacy).toMatchObject({ stored: false, revision: 0, rule: { accountRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false } });
-      expect(legacy.rule.projectRoles).toEqual([{ projectId, roles: expect.arrayContaining(['lead', 'engineer', 'viewer']) }]);
+      // A new secret starts with the project's Leads and Engineers.
+      expect(RuleView.parse(await value(engineer, 'secrets.rule.get', target))).toEqual({ stored: true, revision: 1, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false } });
       const leadsOnly = { accountRoles: [], projectRoles: [{ projectId, roles: ['lead'] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
       const change = { ...target, change: { kind: 'rule', rule: leadsOnly } };
       expect(await call(engineer, 'secrets.rule.set', change)).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'PROJECT_ROLE_FORBIDDEN', message: `Your project role in Saved inspection ${projectId} (Engineer) can't edit secret rules` } }) });
       expect((await call(lead, 'secrets.rule.set', change)).text).toContain('use your recovery key, to confirm this');
       expect((await call(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'SHARED']))).text).toContain('issued for another action');
-      expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 1 });
-      expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 1 } }]);
+      expect(await value(lead, 'secrets.rule.set', change, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: leadsOnly, stored: true, revision: 2 });
+      expect(z.array(z.object({ name: z.string(), rule: RuleView })).parse(await value(engineer, 'secrets.list', { projectId }))).toEqual([{ name: 'DEPLOY_KEY', rule: { rule: leadsOnly, stored: true, revision: 2 } }]);
       // A Lead who is not an Admin never forbids the shell, alone or in a whole rule.
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'shellForbidden', forbidden: true } })).text).toContain('Your team role (Member) can\'t manage team secrets');
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...leadsOnly, delivery: { kind: 'scripts' }, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
@@ -3555,18 +3554,18 @@ describe('team management', () => {
       await value(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']));
       const forbid = { ...target, change: { kind: 'shellForbidden', forbidden: true } };
       expect((await call(admin, 'secrets.rule.set', forbid)).text).toContain('use your recovery key, to confirm this');
-      expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 2 });
+      expect(await value(admin, 'secrets.rule.set', forbid, await stepUp(admin, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).toEqual({ rule: { ...shell, delivery: { kind: 'scripts' }, shellForbidden: true }, stored: true, revision: 3 });
       // The Lead keeps editing the rest of the rule; the shell stays forbidden.
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: shell } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Only Owners and Admins forbid or allow shell delivery');
       expect((await call(lead, 'secrets.rule.set', { ...target, change: { kind: 'rule', rule: { ...shell, shellForbidden: true } } }, await stepUp(lead, 'secret.rule.set', ['project', projectId, 'DEPLOY_KEY']))).text).toContain('Shell delivery is forbidden for DEPLOY_KEY');
 
       const team = { scope: 'team', name: 'SHARED' };
       // Its grant to the project is its rule there.
-      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 1, rule: { projectRoles: [{ projectId }] } });
+      expect(await value(lead, 'secrets.rule.get', team)).toMatchObject({ stored: true, revision: 2, rule: { accountRoles: ['owner', 'admin'], projectRoles: [{ projectId, roles: [] }] } });
       const owners = { accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false };
       expect(await call(lead, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: owners } })).toEqual({ status: 403, text: JSON.stringify({ error: { code: 'ACCOUNT_ROLE_FORBIDDEN', message: 'Your team role (Member) can\'t manage team secrets' } }) });
-      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 2 });
-      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true }, stored: true, revision: 3 });
+      expect(await value(admin, 'secrets.rule.set', { ...team, change: { kind: 'shellForbidden', forbidden: true } }, await stepUp(admin, 'secret.rule.set', ['team', 'SHARED']))).toMatchObject({ rule: { shellForbidden: true }, revision: 3 });
+      expect(await value(owner, 'secrets.rule.set', { ...team, change: { kind: 'rule', rule: { ...owners, shellForbidden: true } } }, await stepUp(owner, 'secret.rule.set', ['team', 'SHARED']))).toEqual({ rule: { ...owners, shellForbidden: true, projectRoles: [{ projectId, roles: [] }] }, stored: true, revision: 4 });
       expect(await ruleRows(from)).toEqual([
         [lead.principalId, projectId, 'DEPLOY_KEY', 'root'],
         [admin.principalId, projectId, 'DEPLOY_KEY', 'root'],
@@ -3640,6 +3639,93 @@ describe('team management', () => {
       expect(await value(engineer, 'secrets.personal.list', {})).toMatchObject([{ name: 'GITHUB_PASSWORD', bound: autofill, narrowed: null }]);
       expect(await value(lead, 'secrets.personal.list', {})).toMatchObject([{ name: 'GITHUB_PASSWORD', bound: autofill, narrowed: { delivery: { kind: 'scripts' } } }]);
       expect(await ruleRows(from)).toEqual([[lead.principalId, projectId, 'GITHUB_PASSWORD', 'root']]);
+    });
+
+    const PeopleView = z.array(z.object({ name: z.string(), askedBy: z.object({ principalId: z.string() }).nullable(), people: z.array(z.object({ principalId: z.string(), state: z.string(), note: z.string(), answer: z.string() })) }));
+
+    it('tells a project’s Leads and the Owner who still owes a value, never the value, and refuses an Engineer and an Admin who is not in the project', async () => {
+      const { owner, projectId, lead, engineer } = await secretsProject();
+      const viewer = await person('member');
+      await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: viewer.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: owner.userId });
+      await value(lead, 'secrets.asks.set', { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token' });
+      await value(engineer, 'secrets.personal.set', { projectId, name: 'FIGMA_TOKEN', value: 'private-secret-value' });
+      for (const reader of [lead, owner]) {
+        const { text } = await call(reader, 'secrets.asks.people', { projectId });
+        expect(text).not.toContain('private-secret-value');
+        const [ask] = PeopleView.parse(await value(reader, 'secrets.asks.people', { projectId }));
+        expect(ask?.askedBy).toEqual({ principalId: lead.principalId });
+        const states = new Map(ask?.people.map((entry) => [entry.principalId, entry.state]));
+        // A Viewer's role may not use it, so nobody waits for theirs.
+        expect([states.get(engineer.principalId), states.get(lead.principalId), states.get(viewer.principalId)]).toEqual(['set', 'waiting', undefined]);
+      }
+      expect(await call(engineer, 'secrets.asks.people', { projectId })).toMatchObject({ status: 403, text: expect.stringContaining('PROJECT_ROLE_FORBIDDEN') });
+      const admin = await person('admin');
+      expect((await call(admin, 'secrets.asks.people', { projectId })).text).not.toContain('FIGMA_TOKEN');
+    });
+
+    it('takes “I don’t have one” back to who asked and to nobody else, and the answer back to whoever said it', async () => {
+      const { owner, projectId, lead, engineer } = await secretsProject();
+      const ask = { projectId, name: 'FIGMA_TOKEN' };
+      await value(lead, 'secrets.asks.set', { ...ask, description: 'Your Figma token' });
+      const Asked = z.array(z.object({ name: z.string(), wanted: z.boolean(), askedBy: z.object({ principalId: z.string() }).nullable(), told: z.object({ note: z.string(), answer: z.object({ text: z.string() }).nullable() }).nullable() }));
+      const mine = async () => Asked.parse(await value(engineer, 'secrets.personal.asked'))[0];
+      expect(await mine()).toEqual({ name: 'FIGMA_TOKEN', wanted: true, askedBy: { principalId: lead.principalId }, told: null });
+      expect((await call(engineer, 'secrets.personal.decline', { ...ask, note: `ghp_${'a'.repeat(30)}` })).text).toContain('looks like a password or a key');
+      await value(engineer, 'secrets.personal.decline', { ...ask, note: 'I have no Figma account.' });
+      const waiting = async (caller: Caller) => z.array(z.object({ name: z.string(), person: z.object({ principalId: z.string() }), note: z.string() })).parse(await value(caller, 'secrets.asks.waiting'));
+      expect(await waiting(lead)).toEqual([{ name: 'FIGMA_TOKEN', person: { principalId: engineer.principalId }, note: 'I have no Figma account.' }]);
+      expect([await waiting(owner), await waiting(engineer)]).toEqual([[], []]);
+
+      const answer = (caller: Caller, reply: object) => call(caller, 'secrets.asks.answer', { ...ask, principalId: engineer.principalId, answer: reply });
+      expect(await answer(engineer, { kind: 'excused' })).toMatchObject({ status: 403, text: expect.stringContaining('PROJECT_ROLE_FORBIDDEN') });
+      expect((await answer(lead, { kind: 'where', text: 'Ask Maya to add you to the design team.' })).status).toBe(200);
+      expect(await mine()).toMatchObject({ wanted: true, told: { answer: { text: 'Ask Maya to add you to the design team.' } } });
+      expect(await waiting(lead)).toEqual([]);
+      expect((await answer(owner, { kind: 'excused' })).text).toContain('Nobody waits for an answer about FIGMA_TOKEN');
+
+      await value(engineer, 'secrets.personal.decline', { ...ask, note: '' });
+      await answer(lead, { kind: 'excused' });
+      expect(await mine()).toMatchObject({ wanted: false });
+      expect((await call(engineer, 'secrets.personal.decline', { ...ask, note: '' })).text).toContain('Nobody asks you for FIGMA_TOKEN');
+      await answer(lead, { kind: 'again' });
+      expect(await mine()).toMatchObject({ wanted: true, told: null });
+      // Adding a value ends what was said about having none.
+      await value(engineer, 'secrets.personal.decline', { ...ask, note: '' });
+      await value(engineer, 'secrets.personal.set', { ...ask, value: 'mine' });
+      expect([await waiting(lead), await mine()]).toMatchObject([[], { told: null }]);
+    });
+
+    it('sends what was said to every Lead once whoever asked no longer manages the project’s secrets', async () => {
+      const { owner, projectId, lead, engineer } = await secretsProject();
+      await value(lead, 'secrets.asks.set', { projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token' });
+      await value(engineer, 'secrets.personal.decline', { projectId, name: 'FIGMA_TOKEN', note: '' });
+      await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: lead.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: owner.userId });
+      expect(await value(owner, 'secrets.asks.waiting')).toMatchObject([{ name: 'FIGMA_TOKEN', person: { principalId: engineer.principalId } }]);
+      expect(await value(lead, 'secrets.asks.waiting')).toEqual([]);
+    });
+
+    it('names what uses each secret to those who see both, never another person’s own script, and nothing to a Viewer', async () => {
+      const { owner, projectId, lead, engineer } = await secretsProject();
+      const viewer = await person('member');
+      await env.USER_PROJECTS.getByName(owner.userId).putProjectMember({ projectId, principalId: viewer.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: owner.userId });
+      const store = env.PROJECT_SECRETS.getByName(owner.userId);
+      const submit = (name: string, scope: 'project' | 'personal', secrets: string[]) => store.submitScript({
+        name, description: 'Deploys', declaration: { body: 'echo deploy', manifest: { secrets, inputs: [], prompts: [], network: [], profile: null } }, scope, submittedBy: engineer.principalId, submittedVia: null,
+        projectId, projectName: 'Riverbend Bakery', workspaceId: null, conversationId: null,
+      });
+      await submit('deploy-preview', 'project', ['DEPLOY_KEY', 'SHARED']);
+      await submit('my-deploy', 'personal', ['DEPLOY_KEY']);
+      await value(owner, 'mcp.connections.create', { scope: 'team', connection: { id: 'ledger', label: 'Ledger', enabled: true, target: { kind: 'workspace' }, transport: { type: 'http', url: 'https://ledger.example/mcp', headers: [{ name: 'Authorization', secret: { source: 'project', name: 'SHARED' } }] }, timeoutMs: 5_000 } });
+      const Uses = z.array(z.object({ scope: z.string(), projectId: z.string().nullable(), name: z.string(), uses: z.array(z.object({ kind: z.string(), name: z.string() })) }));
+      const uses = async (caller: Caller) => Object.fromEntries(Uses.parse(await value(caller, 'secrets.uses')).map((entry) => [`${entry.scope}:${entry.name}`, entry.uses.map((use) => `${use.kind} ${use.name}`).sort()]));
+      // The connection is on in no project yet, so it gets nothing.
+      expect(await uses(lead)).toEqual({ 'project:DEPLOY_KEY': ['script deploy-preview'], 'team:SHARED': ['script deploy-preview'] });
+      await value(owner, 'mcp.grants.put', { projectId, connectionId: 'ledger', enabled: true, projectSpaceEnabled: true, workspacesEnabled: true, expectedRevision: 0 });
+      expect(await uses(engineer)).toEqual({ 'project:DEPLOY_KEY': ['script deploy-preview', 'script my-deploy'], 'team:SHARED': ['plugin Ledger', 'script deploy-preview'] });
+      expect(await uses(viewer)).toEqual({});
+      // A project's own secret of the name takes the team's place there.
+      await value(lead, 'secrets.put', { projectId, name: 'SHARED', value: 'private-secret-value' });
+      expect(await uses(lead)).toEqual({ 'project:DEPLOY_KEY': ['script deploy-preview'], 'project:SHARED': ['plugin Ledger', 'script deploy-preview'] });
     });
   });
 
@@ -3860,7 +3946,9 @@ describe('the workspace handle', () => {
     await secrets.put({ projectId, name: 'BUILD_KEY', value: 'build-value', updatedBy: owner.userId });
     await secrets.put({ projectId, name: 'OPEN', value: 'open-value', updatedBy: owner.userId });
     const roleIds = (await env.USER_PROJECTS.getByName(owner.userId).projectRoles()).map((role) => role.roleId);
-    await secrets.setRule({ target: { scope: 'project', projectId, name: 'BUILD_KEY' }, rule: { accountRoles: [], projectRoles: [{ projectId, roles: ['lead', 'engineer'] }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false }, roleIds, updatedBy: owner.userId });
+    const rule = (roles: string[]) => ({ accountRoles: [], projectRoles: [{ projectId, roles }], whileHolding: false, delivery: { kind: 'scripts' }, shellForbidden: false });
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'BUILD_KEY' }, rule: rule(['lead', 'engineer']), roleIds, updatedBy: owner.userId });
+    await secrets.setRule({ target: { scope: 'project', projectId, name: 'OPEN' }, rule: rule(roleIds), roleIds, updatedBy: owner.userId });
     const listed = async (fixture: Caller) => z.object({ value: z.object({ configuredSecrets: z.array(z.string()) }) }).parse(parse((await call(fixture, 'environment.get', { spaceId })).text)).value.configuredSecrets;
     expect(await listed(engineer)).toEqual(['BUILD_KEY', 'OPEN']);
     expect(await listed(designer)).toEqual(['OPEN']);

@@ -452,6 +452,34 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "idempotentHint": true,
     "openWorldHint": false
   },
+  "secrets.uses": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.asked": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.personal.decline": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.people": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.waiting": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  },
+  "secrets.asks.answer": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+  },
   "secrets.personal.list": {
     "readOnlyHint": true,
     "openWorldHint": false

@@ -529,6 +529,42 @@ export const PersonalSecretCodec = wire.object({
   narrowed: wire.nullable(SecretRuleCodec),
 });
 export type PersonalSecret = InputOf<typeof PersonalSecretCodec>;
+const NamedPrincipalCodec = wire.object({ principalId: wire.string, name: wire.string });
+/** How one person stands with a value their project asks for: `set`; `waiting`, not yet; `told`, they said they have
+ * none and nobody answered; `answered`, they were told where to get one; `excused`, they were told they need none. */
+export const SecretAskStateCodec = wire.enum(['set', 'waiting', 'told', 'answered', 'excused']);
+/** The people a project's ask waits for: whoever its rule lets use it there, bots left out. `note` is what they said,
+ * `answer` what they were told. Never a value. `askedBy`: who asks; null once they no longer manage the project's
+ * secrets, when its Leads answer. */
+export const SecretAskPeopleCodec = wire.object({
+  name: wire.string, askedBy: wire.nullable(NamedPrincipalCodec),
+  people: wire.array(wire.object({ principalId: wire.string, name: wire.string, state: SecretAskStateCodec, note: wire.string, answer: wire.string })),
+});
+export type SecretAskPeople = InputOf<typeof SecretAskPeopleCodec>;
+/** Someone who said they have no value to give for an ask, waiting for the caller's answer. */
+export const SecretAskToldCodec = wire.object({
+  projectId: wire.string, name: wire.string, description: wire.string, person: NamedPrincipalCodec, note: wire.string, at: wire.string,
+});
+export type SecretAskTold = InputOf<typeof SecretAskToldCodec>;
+/** What a project asks the caller, beside `PersonalSecretCodec`: `wanted` is whether it asks them (its rule lets them
+ * use it and nobody excused them), `askedBy` who does (null: the project's Leads), and `told` what they said when they
+ * have none, with the answer once there is one. */
+export const PersonalSecretAskedCodec = wire.object({
+  projectId: wire.string, name: wire.string, wanted: wire.boolean, askedBy: wire.nullable(NamedPrincipalCodec),
+  told: wire.nullable(wire.object({ note: wire.string, at: wire.string, answer: wire.nullable(wire.object({ text: wire.string, by: wire.string })) })),
+});
+export type PersonalSecretAsked = InputOf<typeof PersonalSecretAskedCodec>;
+/** Something the caller sees that gets a secret: an approved script (`owner`: whose own it is, null for the team's or a
+ * project's; `ranAt`: its last run in the caller's projects), an MCP connection whose settings name it, an automation
+ * whose webhook it signs, or a project's repository setup. `projectId`: whose it is, null for the team's or a person's. */
+export const SecretUseViewCodec = wire.object({
+  kind: wire.enum(['script', 'plugin', 'automation', 'environment']), id: wire.string, name: wire.string,
+  projectId: wire.nullable(wire.string), owner: wire.nullable(NamedPrincipalCodec), ranAt: wire.nullable(wire.string),
+});
+export type SecretUseView = InputOf<typeof SecretUseViewCodec>;
+/** What uses one secret: a team's (`projectId` null), a project's, or a value the project asks each person for. */
+export const SecretUsesCodec = wire.object({ scope: wire.enum(['team', 'project', 'ask']), projectId: wire.nullable(wire.string), name: wire.string, uses: wire.array(SecretUseViewCodec) });
+export type SecretUses = InputOf<typeof SecretUsesCodec>;
 /** One of a bot's own secrets (`secrets.bot.*`, TEAMS-DESIGN §10): its name, what it unlocks, its value's metadata
  * (never the value) and its rule. */
 export const BotSecretCodec = wire.object({
@@ -1395,6 +1431,28 @@ export const deleteSecretAskContract = gitspaceRpc.procedure().input(wire.object
  * the new rule; `cleared` counts them. */
 export const setSecretAskRuleContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, rule: SecretRuleCodec }))
   .output(wire.object({ ask: SecretAskCodec, cleared: wire.number })).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Who a project's asks wait for, and who set theirs, by name. For its Leads (`secrets.rules`). */
+export const secretAskPeopleContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.string }))
+  .output(wire.array(SecretAskPeopleCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Who told the caller they have no value for an ask of theirs, oldest first. */
+export const secretAsksWaitingContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(SecretAskToldCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Answers someone who has no value for an ask: where to get one, that they need none (`excused`: the project stops
+ * asking them), or, for someone excused, asks them again. */
+export const answerSecretAskContract = gitspaceRpc.procedure().input(wire.object({
+  ...PersonalSecretTargetFields, principalId: wire.string,
+  answer: wire.union([wire.object({ kind: wire.literal('where'), text: wire.string }), wire.object({ kind: wire.literal('excused') }), wire.object({ kind: wire.literal('again') })]),
+})).output(SecretAskPeopleCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** Whether each value the caller's projects ask for is wanted of them, by whom, and what they said if they have none. */
+export const askedPersonalSecretsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(PersonalSecretAskedCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Tells whoever asks for a value that the caller has none; `note` may be empty. Setting a value withdraws it. */
+export const declinePersonalSecretContract = gitspaceRpc.procedure().input(wire.object({ ...PersonalSecretTargetFields, note: wire.string }))
+  .output(PersonalSecretAskedCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** What uses each secret the caller sees, among what they see: other people's own scripts are never named. A secret
+ * nothing uses is left out. */
+export const secretUsesContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.array(SecretUsesCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const getConfigurationValuesContract = gitspaceRpc.procedure().input(wire.object({ projectId: wire.optional(wire.string) }))
   .output(ConfigurationValuesViewCodec).errors({ OperationFailed: rpcErrors.operationFailed }).query();
 export const putConfigurationValueContract = gitspaceRpc.procedure().input(wire.object({
@@ -4690,9 +4748,10 @@ export const gitspaceContract = gitspaceRpc.contract({
     delete: deleteProjectSecretContract,
     account: { list: listAccountSecretsContract, put: putAccountSecretContract, delete: deleteAccountSecretContract, grant: grantAccountSecretContract, revoke: revokeAccountSecretContract },
     rule: { get: getSecretRuleContract, set: setSecretRuleContract },
-    personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract } },
+    personal: { list: listPersonalSecretsContract, set: setPersonalSecretContract, delete: deletePersonalSecretContract, rule: { set: setPersonalSecretRuleContract }, asked: askedPersonalSecretsContract, decline: declinePersonalSecretContract },
     bot: { list: listBotSecretsContract, set: setBotSecretContract, delete: deleteBotSecretContract, rule: { set: setBotSecretRuleContract } },
-    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract } },
+    asks: { list: listSecretAsksContract, set: setSecretAskContract, delete: deleteSecretAskContract, rule: { set: setSecretAskRuleContract }, people: secretAskPeopleContract, waiting: secretAsksWaitingContract, answer: answerSecretAskContract },
+    uses: secretUsesContract,
   },
   configuration: { values: { get: getConfigurationValuesContract, put: putConfigurationValueContract, delete: deleteConfigurationValueContract } },
   environment: {

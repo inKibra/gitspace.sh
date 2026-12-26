@@ -9,13 +9,15 @@ import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
 import { RUNTIME_DISPATCH_SHELLS_MAX } from '@gitspace/protocol-runtime';
-import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk } from '@gitspace/protocol/rpc-contract';
+import type { AccountSecretMetadata, AskedSecretState, BotSecret, EffectiveSecretMetadata, ListedAccountSecret, ListedProjectSecret, PersonalSecret, SecretAsk, SecretUses } from '@gitspace/protocol/rpc-contract';
 import {
-  botSecretSubject, legacyRule, narrowRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule,
+  botSecretSubject, entryReaches, legacyRule, narrowRule, restrictedRule, ruleLine, ruleRefusal, secretRefusal, secretRuleSubject, SecretRuleSchema, startingRule, turnedOn,
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
 import { ScriptLibrary, type ScriptConversation, type ScriptDecision, type ScriptPromptRecord, type ScriptSecretRefusal, type ScriptSecretUse } from './approved-scripts.js';
+import { SecretAskReplies, type SecretAskAnswer, type SecretAskReply } from './secret-ask-replies.js';
+import { secretUses, type NamedUse } from './secret-uses.js';
 import { SponsorRequests, type SponsorRequestRecord } from './sponsor-requests.js';
 import { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -264,15 +266,27 @@ export interface ScriptDecisionInput {
   readonly by: ScriptDeciderContext;
   readonly people: Readonly<Record<string, string>>;
 }
+/** A project's ask with who asked, who set a value for it (never one) and what others said about having none. */
+export interface SecretAskRecord {
+  readonly projectId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly rule: SecretRule;
+  readonly askedBy: string;
+  readonly set: readonly string[];
+  readonly replies: readonly SecretAskReply[];
+}
 
 export class ProjectSecretsDO extends BudgetedDurableObject {
   private readonly scripts: ScriptLibrary;
   private readonly sponsorRequests: SponsorRequests;
+  private readonly askReplies: SecretAskReplies;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.scripts = new ScriptLibrary(ctx.storage);
     this.sponsorRequests = new SponsorRequests(ctx.storage);
+    this.askReplies = new SecretAskReplies(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS project_secret_config (
@@ -380,6 +394,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(secrets)').toArray().some((column) => column.name === 'description')) {
         this.ctx.storage.sql.exec('ALTER TABLE secrets ADD COLUMN description TEXT');
       }
+      // Who made an ask, whom an answer goes back to. One made before this column was its last editor's, `updated_by`.
+      if (!this.ctx.storage.sql.exec<{ name: string }>('PRAGMA table_info(secret_asks)').toArray().some((column) => column.name === 'asked_by')) {
+        this.ctx.storage.sql.exec('ALTER TABLE secret_asks ADD COLUMN asked_by TEXT');
+      }
       await this.moveToSecrets();
     });
   }
@@ -417,7 +435,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** Stores `rule` for a team or project secret once it parses (`SecretRuleSchema`) and passes the checks every rule
-   * passes (`ruleRefusal`), naming only known project roles, and only its own project's for a project secret. */
+   * passes (`ruleRefusal`), naming only known project roles, and only its own project's for a project secret. A project a
+   * team secret is on in with no project role of its own stays on: a page from before such projects leaves them out. */
   setRule(input: { target: SecretRuleTarget; rule: unknown; roleIds: readonly string[]; updatedBy: string }): ResolvedRule {
     const target = this.requireSecret(input.target);
     const parsed = SecretRuleSchema.safeParse(input.rule);
@@ -429,7 +448,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (target.scope === 'project' && rule.projectRoles.some((entry) => entry.projectId !== target.projectId)) throw new Error(`${target.name} is a project secret: its rule names only its own project’s roles`);
     const unknown = rule.projectRoles.flatMap((entry) => entry.roles).find((role) => !input.roleIds.includes(role));
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
-    this.writeRule(subject, rule, input.updatedBy);
+    const left = target.scope === 'team' ? (this.storedRule(subject)?.projectRoles ?? []).filter((entry) => entry.roles.length === 0 && !rule.projectRoles.some((kept) => kept.projectId === entry.projectId)) : [];
+    this.writeRule(subject, { ...rule, projectRoles: [...rule.projectRoles, ...left] }, input.updatedBy);
     return this.ruleView(target, input.roleIds);
   }
 
@@ -479,10 +499,10 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     });
   }
 
-  /** Lets a team secret reach `projectId`, as a grant did before rules: its rule gains that project with every role in
-   * `roleIds`, or keeps the roles it names there; the base/workspace flags become the entry's `applies` when either is
-   * off. A team secret with no rule gets today's behaviour for its one project (`legacyRule`). */
-  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; roleIds: readonly string[]; updatedBy: string }): AccountSecretMetadata {
+  /** Turns a team secret on in `projectId` for its project agent, its workspaces or both, or off there with neither: who
+   * may use it stays as its rule says (`turnedOn`). A team secret with no rule was never on anywhere, and starts with a
+   * new one's (`restrictedRule`). */
+  grantAccount(input: { name: string; projectId: string; projectSpaceEnabled?: boolean; workspacesEnabled?: boolean; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
     const row = this.accountRow(name);
@@ -491,12 +511,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const workspaces = input.workspacesEnabled === undefined ? true : input.workspacesEnabled;
     if (typeof base !== 'boolean' || typeof workspaces !== 'boolean') throw new Error('Secret grant applicability must be boolean');
     const subject = secretRuleSubject({ scope: 'team', name });
-    const stored = this.storedRule(subject);
-    this.writeRule(subject, stored === null ? legacyRule(subject, { roleIds: input.roleIds, grants: [{ projectId, base, workspaces }] }) : grantedRule(stored, { projectId, base, workspaces }, input.roleIds), input.updatedBy);
+    this.writeRule(subject, turnedOn(this.storedRule(subject) ?? restrictedRule(subject), projectId, { base, workspaces }), input.updatedBy);
     return this.accountMetadata(row);
   }
 
-  /** Stops a team secret reaching `projectId`: its rule drops that project. */
+  /** Turns a team secret off in `projectId`. Its rule keeps who may use it there, for when it is turned on again. */
   revokeAccount(input: { name: string; projectId: string; updatedBy: string }): AccountSecretMetadata {
     const name = validateSecretName(input.name);
     const projectId = validateProjectId(input.projectId);
@@ -504,8 +523,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (!row) throw new Error('Team secret does not exist');
     const subject = secretRuleSubject({ scope: 'team', name });
     const stored = this.storedRule(subject);
-    if (stored?.projectRoles.some((entry) => entry.projectId === projectId)) {
-      this.writeRule(subject, { ...stored, projectRoles: stored.projectRoles.filter((entry) => entry.projectId !== projectId) }, input.updatedBy);
+    if (stored?.projectRoles.some((entry) => entry.projectId === projectId && entryReaches(entry))) {
+      this.writeRule(subject, turnedOn(stored, projectId, { base: false, workspaces: false }), input.updatedBy);
     }
     return this.accountMetadata(row);
   }
@@ -555,8 +574,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     }));
   }
 
-  /** Adds an ask with the project's starting rule for it (its Leads and Engineers, only while holding), or changes an
-   * ask's description, keeping its rule. */
+  /** Adds an ask by `updatedBy` with the project's starting rule for it (its Leads and Engineers, only while holding), or
+   * changes an ask's description, keeping its rule and who asked. */
   setAsk(input: { projectId: string; name: string; description: string; updatedBy: string }): SecretAsk {
     const projectId = validateProjectId(input.projectId);
     const name = validateSecretName(input.name);
@@ -564,12 +583,74 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (!description || description.length > 500) throw new Error(`Say what each holder sets as ${name}, in up to 500 characters`);
     const rule = startingRule(secretRuleSubject({ scope: 'project', projectId, name }), false);
     this.ctx.storage.sql.exec(`
-      INSERT INTO secret_asks(project_id, name, description, rule_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(project_id, name) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at, updated_by = excluded.updated_by
-    `, projectId, name, description, JSON.stringify(rule), new Date().toISOString(), input.updatedBy);
+      INSERT INTO secret_asks(project_id, name, description, rule_json, updated_at, updated_by, asked_by) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_id, name) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at, updated_by = excluded.updated_by,
+        asked_by = COALESCE(secret_asks.asked_by, secret_asks.updated_by)
+    `, projectId, name, description, JSON.stringify(rule), new Date().toISOString(), input.updatedBy, input.updatedBy);
     const saved = this.listAsks(projectId).find((ask) => ask.name === name);
     if (!saved) throw new Error(`The ask for ${name} was not saved`);
     return saved;
+  }
+
+  /** What `projectIds` ask for, each with who asked, who set theirs and what others said, by principal id. */
+  askRecords(projectIds: readonly string[]): SecretAskRecord[] {
+    const wanted = JSON.stringify(projectIds);
+    const set = this.ctx.storage.sql.exec<{ project_id: string; name: string; owner_principal: string }>('SELECT project_id, name, owner_principal FROM personal_secrets WHERE project_id IN (SELECT value FROM json_each(?))', wanted).toArray();
+    const replies = this.askReplies.list(projectIds);
+    return this.ctx.storage.sql.exec<{ project_id: string; name: string; description: string; rule_json: string; asked_by: string }>(`
+      SELECT project_id, name, description, rule_json, COALESCE(asked_by, updated_by) AS asked_by FROM secret_asks
+      WHERE project_id IN (SELECT value FROM json_each(?)) ORDER BY project_id, name
+    `, wanted).toArray().map((row) => ({
+      projectId: row.project_id, name: row.name, description: row.description, rule: SecretRuleSchema.parse(JSON.parse(row.rule_json)), askedBy: row.asked_by,
+      set: set.filter((value) => value.project_id === row.project_id && value.name === row.name).map((value) => value.owner_principal),
+      replies: replies.filter((reply) => reply.projectId === row.project_id && reply.name === row.name),
+    }));
+  }
+
+  /** Records that `owner` has no value for what `projectId` asks as `name` (`SecretAskReplies.tell`). */
+  declineAsk(input: { owner: string; projectId: string; name: string; note: string }): void {
+    const owner = validateOwner(input.owner);
+    const projectId = validateProjectId(input.projectId);
+    const name = validateSecretName(input.name);
+    const ask = this.personalRows(owner).find((row) => row.project_id === projectId && row.name === name);
+    if (ask === undefined) throw new Error(`The project doesn’t ask holders for ${name}`);
+    if (ask.revision !== null) throw new Error(`You already added your ${name}`);
+    this.askReplies.tell({ projectId, name, principalId: owner, note: input.note });
+  }
+
+  /** Answers `principalId` about `projectId`'s ask `name`, as `by` (`SecretAskReplies.answer`). */
+  answerAsk(input: { projectId: string; name: string; principalId: string; answer: SecretAskAnswer; by: string }): void {
+    this.askReplies.answer({ ...input, projectId: validateProjectId(input.projectId), name: validateSecretName(input.name) });
+  }
+
+  /** What uses the team's secrets and those of `projects`: the approved scripts `principals` and `projects` see that a
+   * version waits for or stands approved in, and `others`. A bot's script gets the bot's own secret of a name first, so
+   * it uses none here by that name. */
+  secretUses(input: { projects: readonly string[]; principals: Readonly<Record<string, string>>; others: readonly NamedUse[] }): SecretUses[] {
+    const { projects, principals } = input;
+    const scripts = this.scripts.list({ projects, principals: Object.keys(principals) }).flatMap((script): NamedUse[] => {
+      const live = script.revokedAt === null ? script.versions.filter((version) => version.state === 'approved' || version.state === 'pending') : [];
+      const names = [...new Set(live.flatMap((version) => version.manifest.secrets))];
+      if (names.length === 0) return [];
+      const personal = script.scope === 'personal';
+      const own = new Set(personal ? this.botSecretRows(script.scopeId, names).map((row) => row.name) : []);
+      return [{
+        view: {
+          kind: 'script', id: script.id, name: script.name, projectId: script.scope === 'project' ? script.scopeId : null,
+          owner: personal ? { principalId: script.scopeId, name: principals[script.scopeId] ?? script.scopeId } : null,
+          ranAt: this.scripts.runs(script.id, 1, projects)[0]?.startedAt ?? null,
+        },
+        names: names.filter((name) => !own.has(name)), projects: script.scope === 'project' ? [script.scopeId] : projects,
+      }];
+    });
+    const byProject = (rows: readonly { project_id: string; name: string }[]) => new Map(projects.map((projectId) => [projectId, new Set(rows.filter((row) => row.project_id === projectId).map((row) => row.name))]));
+    const team = this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM secrets WHERE scope = 'team'").toArray().map(({ name }): [string, Set<string>] =>
+      [name, new Set((this.storedRule(secretRuleSubject({ scope: 'team', name }))?.projectRoles ?? []).filter(entryReaches).map((entry) => entry.projectId))]);
+    return secretUses([...scripts, ...input.others], {
+      project: byProject(this.ctx.storage.sql.exec<{ project_id: string; name: string }>("SELECT scope_id AS project_id, name FROM secrets WHERE scope = 'project'").toArray()),
+      team: new Map(team),
+      asks: byProject(this.ctx.storage.sql.exec<{ project_id: string; name: string }>('SELECT project_id, name FROM secret_asks').toArray()),
+    });
   }
 
   /** Sets the project's rule for what it asks as `name`, once it parses and passes the checks every project secret's
@@ -589,7 +670,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     if (unknown !== undefined) throw new Error(`No project role ${unknown} exists`);
     const names: SecretNames = { person: (id) => id, project: (id) => id, projectRole: (id) => id };
     const cleared = this.ctx.storage.transactionSync(() => {
-      const updated = this.ctx.storage.sql.exec('UPDATE secret_asks SET rule_json = ?, updated_at = ?, updated_by = ? WHERE project_id = ? AND name = ? RETURNING name',
+      const updated = this.ctx.storage.sql.exec('UPDATE secret_asks SET rule_json = ?, updated_at = ?, asked_by = COALESCE(asked_by, updated_by), updated_by = ? WHERE project_id = ? AND name = ? RETURNING name',
         JSON.stringify(rule), new Date().toISOString(), input.updatedBy, projectId, name).toArray();
       if (updated.length === 0) throw new Error(`The project doesn’t ask holders for ${name}`);
       const narrowings = this.ctx.storage.sql.exec<{ owner_principal: string; rule_json: string }>(
@@ -603,11 +684,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return { ask, cleared };
   }
 
-  /** Removes an ask and every person's value for it. */
+  /** Removes an ask, every person's value for it and what they said about it. */
   deleteAsk(projectIdInput: string, nameInput: string): boolean {
     const projectId = validateProjectId(projectIdInput);
     const name = validateSecretName(nameInput);
     return this.ctx.storage.transactionSync(() => {
+      this.askReplies.forget(projectId, name, null);
       this.ctx.storage.sql.exec('DELETE FROM personal_secrets WHERE project_id = ? AND name = ?', projectId, name);
       return this.ctx.storage.sql.exec('DELETE FROM secret_asks WHERE project_id = ? AND name = ? RETURNING name', projectId, name).toArray().length > 0;
     });
@@ -642,6 +724,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
         INSERT INTO personal_secrets(owner_principal, project_id, name, sealed_value, revision, rule_json, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?)
         ON CONFLICT(owner_principal, project_id, name) DO UPDATE SET sealed_value = excluded.sealed_value, revision = excluded.revision, updated_at = excluded.updated_at
       `, owner, projectId, name, sealedValue, revision, new Date().toISOString());
+      this.askReplies.forget(projectId, name, owner);
       return this.personalEntry(owner, projectId, name);
     });
   }
@@ -675,10 +758,12 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.personalEntry(owner, projectId, name);
   }
 
-  /** What `projectId` asks each holder for, and whether `owner` set theirs. */
+  /** What `projectId` asks each holder for, and whether `owner` set theirs; not what they were told they don't need. */
   askedStates(projectIdInput: string, ownerInput: string): AskedSecretState[] {
     const projectId = validateProjectId(projectIdInput);
-    return this.personalRows(validateOwner(ownerInput)).filter((row) => row.project_id === projectId)
+    const owner = validateOwner(ownerInput);
+    const excused = new Set(this.askReplies.list([projectId]).filter((reply) => reply.principalId === owner && reply.answer?.kind === 'excused').map((reply) => reply.name));
+    return this.personalRows(owner).filter((row) => row.project_id === projectId && !excused.has(row.name))
       .map((row) => ({ name: row.name, description: row.description, filled: row.revision !== null }));
   }
 
@@ -1398,22 +1483,30 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     `, subject.scope, subject.scopeId, subject.name, JSON.stringify(rule), new Date().toISOString(), updatedBy);
   }
 
-  /** Sets or replaces a secret's value, sealed under its scope at its next revision. Nothing runs between reading the
-   * revision and the write, which `blockConcurrencyWhile` keeps alone. */
+  /** Sets or replaces a secret's value, sealed under its scope at its next revision. A new team or project secret is saved
+   * with its few roles (`restrictedRule`); replacing one leaves its rule, or that it has none, as it is. Nothing runs
+   * between reading the revision and the write, which `blockConcurrencyWhile` keeps alone. */
   private async putSecret(input: { scope: 'team' | 'project' | 'personal'; scopeId: string; name: string; value: string; updatedBy: string; site: { origin: string; kind: string } | null; description?: string }): Promise<SecretRow> {
     const value = validateSecretValue(input.value);
     const config = this.config();
     if (!config) throw new Error('Project secrets are not configured');
     const sealedUnder = input.scope === 'team' ? ACCOUNT_SECRET_SCOPE : input.scope === 'project' ? input.scopeId : `${LOGIN_SECRET_SCOPE}${input.scopeId}`;
     return this.ctx.blockConcurrencyWhile(async () => {
-      const revision = (this.secretRow(input.scope, input.scopeId, input.name)?.revision ?? 0) + 1;
+      const current = this.secretRow(input.scope, input.scopeId, input.name);
+      const revision = (current?.revision ?? 0) + 1;
       const sealedValue = await seal(value, credentialProtocolBase64.decode(config.vault_key), sealedUnder, input.name, revision);
-      return this.ctx.storage.sql.exec<SecretRow>(`
-        INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
-          revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, description = excluded.description
-        RETURNING ${SECRET_COLUMNS}
-      `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy, input.description ?? null).one();
+      return this.ctx.storage.transactionSync(() => {
+        if (current === undefined && input.scope !== 'personal') {
+          const subject = secretRuleSubject(input.scope === 'team' ? { scope: 'team', name: input.name } : { scope: 'project', projectId: input.scopeId, name: input.name });
+          this.writeRule(subject, restrictedRule(subject), input.updatedBy);
+        }
+        return this.ctx.storage.sql.exec<SecretRow>(`
+          INSERT INTO secrets(scope, scope_id, name, sealed_value, revision, site, site_kind, updated_at, updated_by, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(scope, scope_id, name) DO UPDATE SET sealed_value = excluded.sealed_value,
+            revision = excluded.revision, updated_at = excluded.updated_at, updated_by = excluded.updated_by, description = excluded.description
+          RETURNING ${SECRET_COLUMNS}
+        `, input.scope, input.scopeId, input.name, sealedValue, revision, input.site?.origin ?? null, input.site?.kind ?? null, new Date().toISOString(), input.updatedBy, input.description ?? null).one();
+      });
     });
   }
 
@@ -1478,9 +1571,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.secretRow('team', '', name);
   }
 
-  /** A team secret's metadata, its `grants` the projects its rule reaches. */
+  /** A team secret's metadata, its `grants` the projects it is on in. */
   private accountMetadata(row: SecretRow): AccountSecretMetadata {
-    const reach = this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles ?? [];
+    const reach = (this.storedRule(secretRuleSubject({ scope: 'team', name: row.name }))?.projectRoles ?? []).filter(entryReaches);
     return {
       name: row.name,
       revision: row.revision,

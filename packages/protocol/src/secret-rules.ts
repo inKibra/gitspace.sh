@@ -105,6 +105,36 @@ export function startingRule(secret: SecretSubject, sensitive: boolean): SecretR
   return { ...defaultRoles(secret), whileHolding: true, delivery, shellForbidden: false };
 }
 
+/** The rule a new team or project secret is saved with: its few roles (`defaultRoles`), whoever holds, only to scripts
+ * and connections. */
+export function restrictedRule(secret: SecretSubject): SecretRule {
+  return { ...startingRule(secret, true), whileHolding: false };
+}
+
+type RuleProject = SecretRule['projectRoles'][number];
+/** Whether a rule's project entry reaches the project agent or the workspaces. One that reaches neither is a project the
+ * secret is off in: it keeps who may use it there, for when it is turned on again. */
+export function entryReaches({ applies }: RuleProject): boolean {
+  return applies === undefined || applies.base || applies.workspaces;
+}
+/** `rule` with its team secret on in a project for the agents `place` says, or off there with neither. It never lets
+ * anyone new use the secret: a project the rule has roles for keeps them, and one it doesn't name gets the roles that may
+ * use it in every project it is on in. A rule that lets nobody in starts with Owners and Admins. */
+export function turnedOn(rule: SecretRule, projectId: string, place: { readonly base: boolean; readonly workspaces: boolean }): SecretRule {
+  const current = rule.projectRoles.find((entry) => entry.projectId === projectId);
+  const on = place.base || place.workspaces;
+  if (current === undefined && !on) return rule;
+  const reaching = rule.projectRoles.filter(entryReaches);
+  const [first, ...others] = reaching.length > 0 ? reaching : rule.projectRoles;
+  const roles = current?.roles ?? first?.roles.filter((role) => others.every((entry) => entry.roles.includes(role))) ?? [];
+  const entry: RuleProject = place.base && place.workspaces ? { projectId, roles } : { projectId, roles, applies: { base: place.base, workspaces: place.workspaces } };
+  const nobody = rule.accountRoles.length === 0 && rule.projectRoles.every((candidate) => candidate.roles.length === 0);
+  return {
+    ...rule, accountRoles: nobody ? ['owner', 'admin'] : rule.accountRoles,
+    projectRoles: current === undefined ? [...rule.projectRoles, entry] : rule.projectRoles.map((candidate) => candidate === current ? entry : candidate),
+  };
+}
+
 /** Today's behaviour, for a secret with no stored rule: every role of each project it reaches (a team secret's granted
  * projects with their base/workspace flags, a project secret's own project), whoever holds, only to scripts (and the
  * implicit connection channel). Computed, never stored. */
@@ -211,6 +241,13 @@ function countsAs(role: AccountRole | null): readonly AccountRole[] {
   if (role === null) return [];
   return role === 'owner' ? ['owner', 'admin'] : [role];
 }
+/** Whether a rule on a team's or a project's secret lets someone with these roles use it in `projectId`, wherever it
+ * reaches there: one matching role is enough. */
+export function ruleAdmits(rule: SecretRule, projectId: string, who: Pick<SecretActor, 'accountRole' | 'projectRole'>): boolean {
+  const { projectRole } = who;
+  return countsAs(who.accountRole).some((role) => rule.accountRoles.includes(role))
+    || (projectRole !== null && rule.projectRoles.some((entry) => entry.projectId === projectId && entry.roles.includes(projectRole)));
+}
 
 function plural(name: string): string {
   return name.endsWith('s') ? name : `${name}s`;
@@ -227,7 +264,7 @@ export function rolesLine(secret: SecretSubject, rule: SecretRule, names: Secret
   if (account.includes('admin') && account.includes('member')) parts.push('Everyone on the team');
   else if (account.length) parts.push(andList(account.map((role) => role === 'admin' ? 'Owners and Admins' : plural(accountRoleName(role)))));
   for (const entry of rule.projectRoles) {
-    if (entry.roles.length) parts.push(`${andList(entry.roles.map((role) => plural(names.projectRole(role))))} in ${names.project(entry.projectId)}`);
+    if (entry.roles.length && entryReaches(entry)) parts.push(`${andList(entry.roles.map((role) => plural(names.projectRole(role))))} in ${names.project(entry.projectId)}`);
   }
   return parts.length ? parts.join(', ') : 'Nobody';
 }

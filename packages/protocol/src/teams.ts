@@ -597,6 +597,8 @@ export const PROCEDURE_POLICY = {
   'secrets.personal.set': personal,
   'secrets.personal.delete': personal,
   'secrets.personal.rule.set': SECRET_RULE_POLICY.personal.set,
+  'secrets.personal.asked': personal,
+  'secrets.personal.decline': personal,
   // A bot's own secrets, for the bot under "Settings for" (`BOT_MANAGED_PROCEDURES`); each handler refuses a person.
   'secrets.bot.list': personal,
   'secrets.bot.set': personal,
@@ -607,6 +609,12 @@ export const PROCEDURE_POLICY = {
   'secrets.asks.set': SECRET_RULE_POLICY.project.set,
   'secrets.asks.delete': SECRET_RULE_POLICY.project.set,
   'secrets.asks.rule.set': SECRET_RULE_POLICY.project.set,
+  // Who still owes a value, and answering them, are its Leads'. `waiting` lists what was told to the caller alone.
+  'secrets.asks.people': SECRET_RULE_POLICY.project.set,
+  'secrets.asks.answer': SECRET_RULE_POLICY.project.set,
+  'secrets.asks.waiting': personal,
+  // The handler names only secrets and uses the caller sees.
+  'secrets.uses': personal,
   'configuration.values.get': visible,
   'configuration.values.put': settings,
   'configuration.values.delete': settings,
