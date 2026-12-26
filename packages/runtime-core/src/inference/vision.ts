@@ -1,6 +1,7 @@
-import type { Api, ImageContent, Message, Model, Models, TextContent } from '@earendil-works/pi-ai';
+import type { Api, ImageContent, Message, Model, TextContent } from '@earendil-works/pi-ai';
 import type { InferenceProfile } from '@gitspace/protocol/inference';
-import { resolveVisionFallback, type ResolvedProfileModel } from './admission.js';
+import { resolveVisionFallback, runningAt, type RunModels } from './admission.js';
+import type { RunnableModel } from './named-models.js';
 
 /** Descriptions are kept by image content hash, so an image in history is described once, not every turn. */
 export interface ImageDescriptionCache {
@@ -10,7 +11,7 @@ export interface ImageDescriptionCache {
 export interface DescribeImagesInput {
   model: Model<Api>;
   settings: InferenceProfile['settings'];
-  models: Models;
+  models: RunModels;
   messages: readonly Message[];
   cache: ImageDescriptionCache;
   signal?: AbortSignal;
@@ -25,7 +26,7 @@ const PROMPT = 'Describe this image for an assistant that cannot see it. Transcr
  */
 export async function describeImagesForModel(input: DescribeImagesInput): Promise<Message[] | undefined> {
   if (input.model.input.includes('image')) return undefined;
-  let fallback: ResolvedProfileModel | null | undefined;
+  let fallback: RunnableModel | null | undefined;
   let changed = false;
   const described: Message[] = [];
   for (const message of input.messages) {
@@ -41,7 +42,7 @@ export async function describeImagesForModel(input: DescribeImagesInput): Promis
       const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
       let description = await input.cache.read(hash);
       if (description === undefined) {
-        const reply = await input.models.completeSimple(vision.model, { messages: [{ role: 'user', content: [{ type: 'text', text: PROMPT }, block], timestamp: Date.now() }] }, { ...(input.signal ? { signal: input.signal } : {}), ...(vision.thinking === null || vision.thinking === 'off' ? {} : { reasoning: vision.thinking }) });
+        const reply = await runningAt(input.models, vision.at).completeSimple(vision.model, { messages: [{ role: 'user', content: [{ type: 'text', text: PROMPT }, block], timestamp: Date.now() }] }, { ...(input.signal ? { signal: input.signal } : {}), ...(vision.thinking === null || vision.thinking === 'off' ? {} : { reasoning: vision.thinking }) });
         if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(`Vision fallback ${label} could not describe an image: ${reply.errorMessage ?? reply.stopReason}`);
         description = reply.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n').trim();
         if (!description) throw new Error(`Vision fallback ${label} returned no description`);

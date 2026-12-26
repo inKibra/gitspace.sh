@@ -29,7 +29,8 @@ export interface InferenceController {
   /** Renames a role, or (`to` null) deletes it; answers how many automations changed and the projects whose automations
    * still name it. */
   changeRole(profileId: string, role: string, to: string | null): Promise<{ automations: number; missed: readonly string[] }>;
-  setAssistant(profileId: string | null, model: string | null): Promise<void>;
+  /** `then`: where the model goes on once its provider has run out. */
+  setAssistant(profileId: string | null, model: string | null, then?: readonly string[]): Promise<void>;
 }
 
 export const InferenceContext = createContext<InferenceController | null>(null);
@@ -139,7 +140,7 @@ export function InferenceProvider({ children }: { children: ReactNode }) {
       commit(team);
       return { automations, missed };
     }),
-    setAssistant: (profileId, model) => inTurn(async () => commit(await keep(rpcClient.inference.assistant.set({ profileId, model })))),
+    setAssistant: (profileId, model, then = []) => inTurn(async () => commit(await keep(rpcClient.inference.assistant.set({ profileId, model, ...(then.length ? { then: [...then] } : {}) })))),
   };
   return <InferenceContext.Provider value={value}>{children}</InferenceContext.Provider>;
 }

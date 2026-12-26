@@ -2,15 +2,15 @@ import { accountObject } from './account-objects.js';
 import { z } from 'zod';
 import type { AnyModel, Message, Models } from '@earendil-works/pi-ai';
 import { DEFAULT_WEB_SEARCH_DESCRIPTION_CHARS, DEFAULT_WEB_SEARCH_LIMIT, createAIWebSearch, type WebSearchProvider } from 'agents/websearch';
-import { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, applyInferenceSettings, defaultServiceSelector, inferenceProfileSchema, inferenceSettingsSchema, modelRoleThinkingSchema, parseServiceSelector, type InferenceProfile } from '@gitspace/protocol/inference';
-import { BUILT_IN_ROLE_NOTES, roleLabel, upgradedSettings } from '@gitspace/protocol/inference-profiles';
+import { DEFAULT_SEARCH_SELECTOR, SERVICE_OFF, applyInferenceSettings, defaultServiceSelector, inferenceProfileSchema, inferenceSettingsSchema, modelRoleThinkingSchema, parseServiceSelector, serviceSelectorsOf, type InferenceProfile } from '@gitspace/protocol/inference';
+import { BUILT_IN_ROLE_NOTES, allowsModel, personalKinds, roleLabel, upgradedSettings } from '@gitspace/protocol/inference-profiles';
 import { companyProvider, providersNamed, storedModel } from '@gitspace/protocol-runtime/model-providers';
 import { connectedProviders, heldProfile, projectInference, vaultAccess, type RunProfile } from './vault-inference.js';
 import { RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, RuntimeWebSearchArgumentsSchema, type RuntimeSnapshot, type RuntimeToolResult, type ServiceUsage } from '@gitspace/protocol-runtime';
 import { ModelSelectionIntentSchema, type ModelSelectionIntent, type SessionControlView } from '@gitspace/protocol-runtime/session-controls';
 import {
   createVaultModels, createRunModelsRouter, createRequestGate,
-  resolveModelSelection, resolveProfileModel, resolveAvailableProfileModel, StoredPiModelSchema, ProfileCatalogSchema, modelAvailability, modelEditTool, chooseProfileImageModel, generateProfileImage, runProfileCompletion, runProfileDecision, describeImagesForModel,
+  resolveModelSelection, resolveProfileModel, resolveAvailableProfileModel, withinRoleLimit, chooseProfileSearchModel, StoredPiModelSchema, ProfileCatalogSchema, modelAvailability, modelEditTool, chooseProfileImageModel, generateProfileImage, runProfileCompletion, runProfileDecision, describeImagesForModel,
   companyModel, connectionAccount, harnessModels,
   type AttemptRunner, type CredentialPins, type CredentialRotation, type ProfileDecision, type ProfileModels, type VaultModels, type WebSearchAnswer, type WebSearchHit,
 } from '@gitspace/runtime-core/inference';
@@ -56,13 +56,14 @@ const MODEL_SEARCH_TIMEOUT_MS = 120_000;
 /** The agent tool each Service runs, by its setting: `SERVICE_OFF` there and the profile's conversations are not offered it. */
 const SERVICE_TOOLS: Readonly<Record<string, string>> = { search: 'web_search', images: 'generate_image' };
 /** An admission as it is kept: in the form a former release reads, so a turn a rollback interrupts goes on there, with
- * what this release holds beside it (`held`). `actor`: who the request runs as (`acting-person.ts`); an admission with
+ * what this release holds beside it (`held`: `at` when the request may use its model at several providers). `actor`: who the request runs as (`acting-person.ts`); an admission with
  * none runs as the system. */
-const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional(), held: z.object({ settings: inferenceSettingsSchema, roleNotes: z.record(z.string(), z.string()), provider: z.string() }).optional() });
-/** `model` is at the provider it runs at; `former` is the profile as a former release reads it. */
-type Admission = Omit<z.infer<typeof admissionSchema>, 'profile' | 'held' | 'model'> & { profile: RunProfile; former: InferenceProfile; model: AnyModel };
-function keptAdmission({ profile, former, model, ...admission }: Admission): z.infer<typeof admissionSchema> {
-  return admissionSchema.parse({ ...admission, profile: former, model: companyModel(model), held: { settings: profile.settings, roleNotes: profile.roleNotes, provider: model.provider } });
+const admissionSchema = z.object({ requestId: z.string(), conversationId: z.string(), profile: inferenceProfileSchema, assignmentRevision: z.number().int().nonnegative().nullable(), selection: ModelSelectionIntentSchema, model: StoredPiModelSchema, thinking: modelRoleThinkingSchema.optional(), role: z.string().optional(), actor: AdmissionActorSchema.optional(), held: z.object({ settings: inferenceSettingsSchema, roleNotes: z.record(z.string(), z.string()), provider: z.string(), at: z.array(StoredPiModelSchema).optional() }).optional() });
+/** `model` is at the provider it starts at, `at` that model at each provider the request may use (`RunnableModel`);
+ * `former` is the profile as a former release reads it. */
+type Admission = Omit<z.infer<typeof admissionSchema>, 'profile' | 'held' | 'model'> & { profile: RunProfile; former: InferenceProfile; model: AnyModel; at: readonly AnyModel[] };
+function keptAdmission({ profile, former, model, at, ...admission }: Admission): z.infer<typeof admissionSchema> {
+  return admissionSchema.parse({ ...admission, profile: former, model: companyModel(model), held: { settings: profile.settings, roleNotes: profile.roleNotes, provider: model.provider, ...(at.length > 1 ? { at } : {}) } });
 }
 const pinSchema = z.object({ credentialId: z.string(), owner: z.string().optional() });
 /** The person's own account that last paid for this workspace's requests of a model role (TEAMS-DESIGN §7, Q-P1). */
@@ -102,14 +103,14 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   /**
    * Who may pay `admission`'s model calls with their own accounts, read at each call: its actor and the workspace's
    * handle holders, none for the system (TEAMS-DESIGN §7). The owned account that paid last stays the workspace's for
-   * the admission's model role until it is out.
+   * the admission's model role until it is out, kept by its company's name, as before the four providers.
    */
   function rotationFor(conversationId: string, admission: Admission): CredentialRotation {
     const role = admission.role ?? 'default';
     const actor = admission.actor === undefined || admission.actor.principalId === SYSTEM_ACTOR ? null : admission.actor.principalId;
     return {
       async payers(provider) {
-        const stored = await ctx.storage.get<unknown>(key('rotation', role, provider));
+        const stored = await ctx.storage.get<unknown>(key('rotation', role, companyProvider(provider)));
         return { actor, people: actor === null ? [] : [...new Set([actor, ...await holders()])], sticky: stored === undefined ? null : rotationSchema.parse(stored).credentialId };
       },
       async paid(provider, account) {
@@ -119,17 +120,22 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           await ctx.storage.put(key('payer', conversationId), payer);
           payers.set(conversationId, written);
         }
-        if (account.owner !== undefined) await ctx.storage.put(key('rotation', role, provider), rotationSchema.parse({ credentialId: account.id, owner: account.owner, since: Date.now() }));
+        if (account.owner !== undefined) await ctx.storage.put(key('rotation', role, companyProvider(provider)), rotationSchema.parse({ credentialId: account.id, owner: account.owner, since: Date.now() }));
       },
     };
   }
-  /** An admission read back; one a former release kept is put at the providers its profile is connected to. */
+  /** An admission read back; one a former release kept may use every provider its profile is connected to that its
+   * model's company has. */
   async function readAdmission(value: unknown): Promise<Admission> {
     const { profile: former, held, model, ...admission } = admissionSchema.parse(value), { id, name, revision } = former;
-    if (held) return { ...admission, former, profile: { id, name, revision, settings: held.settings, roleNotes: held.roleNotes }, model: { ...model, provider: held.provider } };
+    if (held) {
+      const own = { ...model, provider: held.provider };
+      return { ...admission, former, profile: { id, name, revision, settings: held.settings, roleNotes: held.roleNotes }, model: own, at: held.at ?? [own] };
+    }
     const connected = await connectedProviders(vault(), id, admission.actor ? [admission.actor.principalId] : []).catch((): string[] => []);
-    const named = providersNamed(model.provider);
-    return { ...admission, former, profile: { id, name, revision, settings: upgradedSettings(former.settings, connected), roleNotes: {} }, model: { ...model, provider: named.find(provider => connected.includes(provider)) ?? named[0] ?? model.provider } };
+    const settings = upgradedSettings(former.settings, connected), named = providersNamed(model.provider).filter(provider => allowsModel(settings, provider, model.id)), there = named.filter(provider => connected.includes(provider));
+    const at = (there.length ? there : named.length ? named : [model.provider]).map(provider => ({ ...model, provider }));
+    return { ...admission, former, profile: { id, name, revision, settings, roleNotes: {} }, model: at[0] ?? model, at };
   }
   function catalog(profile: RunProfile): Promise<VaultModels> {
     // People's own models are in the settings, so two people's turns on one revision may need two catalogs.
@@ -155,7 +161,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
   function admittedView(conversationId: string, admission: Admission, fastMode: boolean): { id: string; models: Promise<ProfileModels> } {
     const id = JSON.stringify(['admitted', conversationId, admission.profile.id, admission.profile.revision, admission.requestId, fastMode]);
     const attribution = { principalId: admission.actor?.principalId ?? SYSTEM_ACTOR, projectId: identity.projectId, workspaceId: identity.workspaceId };
-    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: [admission.model], fastMode, rotation: rotationFor(conversationId, admission), attribution })) };
+    return { id, models: admitted.get(id)?.models ?? catalog(admission.profile).then(models => models.scope({ pins: pinsFor(admission.profile.id, conversationId), pinnedModels: admission.at, fastMode, rotation: rotationFor(conversationId, admission), attribution })) };
   }
   function retain(conversationId: string, admission: Admission, fastMode: boolean) {
     const { id, models } = admittedView(conversationId, admission, fastMode);
@@ -223,7 +229,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
       admittedRequests.push(await readAdmission(stored));
     }
     const admission = admittedRequests[0] ?? await active(conversationId);
-    if (admittedRequests.some(candidate => candidate.profile.id !== admission.profile.id || candidate.profile.revision !== admission.profile.revision || candidate.model.provider !== admission.model.provider || candidate.model.id !== admission.model.id)) throw new Error('Queued messages span different inference admissions; submit them as separate runs');
+    if (admittedRequests.some(candidate => candidate.profile.id !== admission.profile.id || candidate.profile.revision !== admission.profile.revision || candidate.model.id !== admission.model.id || !candidate.at.some(({ provider }) => admission.at.some(own => own.provider === provider)))) throw new Error('Queued messages span different inference admissions; submit them as separate runs');
     const { id, entry } = retain(conversationId, admission, serving.fastMode);
     entry.requests++;
     const settle = () => { entry.requests--; release(id); };
@@ -280,16 +286,17 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           })
           : models;
         // A role runs its first model an account serves now, in the order the profile gives; never one it does not name.
-        const selected = inherited && !input.selection ? { model: inherited.model, thinking: inherited.thinking, role: inherited.role }
-          : selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, admissionModels), role: 'default' }
-          : await resolveModelSelection(resolved.profile.settings, admissionModels, selection);
-        admission = { requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, former: resolved.former, assignmentRevision: resolved.assignmentRevision, selection, ...selected, ...(actor === undefined ? {} : { actor }) };
+        const chosen = inherited && !input.selection ? { model: inherited.model, at: inherited.at, thinking: inherited.thinking, role: inherited.role }
+          : withinRoleLimit(resolved.profile.settings, selection.kind === 'default' || (selection.kind === 'role' && selection.role === 'default') ? { ...await resolveAvailableProfileModel(resolved.profile.settings, admissionModels), role: 'default' }
+            : await resolveModelSelection(resolved.profile.settings, admissionModels, selection));
+        admission = { requestId: input.requestId, conversationId: input.conversationId, profile: resolved.profile, former: resolved.former, assignmentRevision: resolved.assignmentRevision, selection, ...chosen, ...(actor === undefined ? {} : { actor }) };
         await ctx.storage.put(admissionKey, keptAdmission(admission));
       }
       await admit(input.conversationId, admission);
       const settings = admission.profile.settings;
       const withoutTools = Object.entries(SERVICE_TOOLS).flatMap(([service, tool]) => settings[service] === SERVICE_OFF ? [tool] : []);
-      return { ...storedModel(admission.model.provider, admission.model.id), ...(admission.thinking === undefined ? {} : { thinking: admission.thinking }), ...(admission.role === undefined ? {} : { role: admission.role }), withoutTools };
+      // Named by its company alone, it may go on at each of its providers when it is asked for again.
+      return { ...(admission.at.length > 1 ? { provider: companyProvider(admission.model.provider), modelId: admission.model.id } : storedModel(admission.model.provider, admission.model.id)), ...(admission.thinking === undefined ? {} : { thinking: admission.thinking }), ...(admission.role === undefined ? {} : { role: admission.role }), withoutTools };
     },
     bindInferenceConversation,
     refuseRequest(signal: AbortSignal, reason: string) { refusals.set(signal, reason); },
@@ -308,18 +315,18 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
      * change it. */
     async generateImage(input: { args: z.infer<typeof RuntimeGenerateImageArgumentsSchema>; conversationId: string; signal?: AbortSignal }): Promise<RuntimeToolResult['content']> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
-      const configured = admission.profile.settings.images;
-      if (configured === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
-      const selected = input.args.model ?? (typeof configured === 'string' ? configured : undefined);
+      const { settings } = admission.profile;
+      if (settings.images === SERVICE_OFF) throw new Error('Image generation is off in this inference profile. Turn it on in Inference → Other models.');
+      const selected = input.args.model ?? serviceSelectorsOf(settings.images)[0];
       const target = selected === undefined ? null : parseServiceSelector(selected);
       let selector = selected ?? defaultServiceSelector('images', await aiOffers.services(env.AI));
       try {
         if (target?.provider !== 'cloudflare') {
           const models = await admittedView(input.conversationId, admission, false).models;
-          const model = await chooseProfileImageModel(models, admission.profile.settings, selected, input.signal);
-          if (model) {
-            selector = `${model.provider}/${model.id}`;
-            return await generateProfileImage(models, model, input.args, input.signal);
+          const chosen = await chooseProfileImageModel(models, settings, input.args.model, input.signal);
+          if (chosen) {
+            selector = `${chosen.model.provider}/${chosen.model.id}`;
+            return await generateProfileImage(models, chosen, input.args, input.signal);
           }
           if (selected !== undefined) throw new Error('no credential of this profile can use that model');
         }
@@ -350,9 +357,9 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
      * search on the profile's own credentials. A failure names the selector and where to change it. */
     async webSearch(input: RuntimeWebSearchInput): Promise<RuntimeWebSearchResult> {
       const admission = input.signal ? scopes.get(input.signal)?.admission ?? await active(input.conversationId) : await active(input.conversationId);
-      const configured = admission.profile.settings.search;
-      if (configured === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
-      const selector = typeof configured === 'string' ? configured : DEFAULT_SEARCH_SELECTOR;
+      const { settings } = admission.profile;
+      if (settings.search === SERVICE_OFF) throw new Error('Web search is off in this inference profile. Turn it on in Inference → Other models.');
+      let [selector = DEFAULT_SEARCH_SELECTOR] = serviceSelectorsOf(settings.search);
       const target = parseServiceSelector(selector);
       const limit = input.args.limit ?? DEFAULT_WEB_SEARCH_LIMIT;
       const deadline = AbortSignal.timeout(target?.provider === 'cloudflare' ? CLOUDFLARE_SEARCH_TIMEOUT_MS : MODEL_SEARCH_TIMEOUT_MS);
@@ -368,9 +375,10 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           found = { answer: null, results: response.items.map(item => ({ title: item.title, url: item.url, ...(item.description ? { description: item.description } : {}), ...(item.lastModifiedDate ? { lastModified: item.lastModifiedDate } : {}) })) };
         } else {
           const models = await admittedView(input.conversationId, admission, false).models;
-          const model = models.getModel(target.provider, target.id);
-          if (!model || !(await models.getAvailable(target.provider)).some(available => available.id === target.id)) throw new Error('no credential of this profile can use that model');
-          found = await models.webSearch(model, { query: input.args.query, limit }, signal);
+          const chosen = await chooseProfileSearchModel(models, settings);
+          if (!chosen) throw new Error('no credential of this profile can use that model');
+          selector = `${chosen.model.provider}/${chosen.model.id}`;
+          found = await models.among(chosen.at).webSearch(chosen.model, { query: input.args.query, limit }, signal);
         }
       } catch (error) {
         if (input.signal?.aborted) throw error;
@@ -394,7 +402,7 @@ export async function createCloudRuntimeInference(ctx: DurableObjectState, env: 
           modelsStore: new InMemoryModelsStore(),
           pins: { read: async () => null, write: readonly },
           vault: {
-            list: async (_profileId, provider) => accounts.filter(account => provider === undefined || account.provider === provider),
+            list: async (_profileId, provider) => accounts.filter(account => provider === undefined || [provider].flat().includes(account.provider)),
             resolve: readonly, recordFailure: readonly, recordSpend: readonly,
             catalog: async () => resolved.catalogJson === null ? {} : ProfileCatalogSchema.parse(JSON.parse(resolved.catalogJson)),
           },

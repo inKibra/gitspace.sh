@@ -207,9 +207,14 @@ describe('Needs you in Settings', () => {
     expect(await inSettings(owner, id)).toEqual([]);
 
     const vault = env.CREDENTIALS.getByName(env.ACCOUNT_ID), laptop = `laptop-${crypto.randomUUID()}`;
+    await catalog.putMachine({ id: laptop, label: 'Mina’s laptop', kind: 'physical', provider: 'physical', state: 'online', desiredState: 'online', rpcEndpoint: '/rpc', notes: '', lifecycleRevision: 1, operationId: null, error: null, owner: mina.principalId });
     await vault.raiseProfileMachine({ machineId: laptop, machine: 'Mina’s laptop', profileId: 'ovens', name: 'Ovens', n: 2, hash: 'b'.repeat(64), owner: mina.principalId });
     expect(await inSettings(mina, laptop)).toEqual(['my-machines: Ovens setup v2 wants to run on Mina’s laptop']);
     expect(await inSettings(owner, laptop)).toEqual([]);
+    // Once the computer is removed there is nowhere to run it, so nothing waits.
+    await catalog.removeMachine(laptop);
+    expect(await inSettings(mina, laptop)).toEqual([]);
+    expect((await vault.openAttention()).filter(({ subjectKey }) => subjectKey.includes(laptop))).toEqual([]);
   });
 
   it('asks who signs a plugin in, once a project uses it: a person for their own, an Owner or Admin for the team’s', async () => {

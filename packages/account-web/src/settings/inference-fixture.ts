@@ -44,7 +44,7 @@ export function team(): TeamInference {
       profile('shop', 'Ovens and shop', ['anthropic/*', 'chatgpt-subscription/gpt-6', 'openai/gpt-6', 'openai/gpt-6-mini'], { default: ['openai/gpt-6'], deep: ['chatgpt-subscription/gpt-6:high', 'pi/default'], fast: 'openai/gpt-6-mini' }, { ownModels: false }),
     ],
     assignments: [{ projectId: 'riverbend', profileId: 'main', revision: 1, followsDefault: true }, { projectId: 'oven-ops', profileId: 'shop', revision: 1, followsDefault: false }, { projectId: 'storefront', profileId: 'shop', revision: 1, followsDefault: false }],
-    assistant: { profileId: null, model: null },
+    assistant: { profileId: null, model: null, then: [] },
   };
 }
 export const PROJECTS = [{ id: 'riverbend', name: 'Riverbend Bakery' }, { id: 'oven-ops', name: 'Oven Ops' }, { id: 'storefront', name: 'Storefront' }];
@@ -101,7 +101,7 @@ export function inferenceServer(start: { team?: TeamInference; accounts?: Record
         },
       },
       role: { change: async (input: { profileId: string; role: string; to: string | null }) => { noted('inference.role.change', input); const used = world.automations.filter(({ action }) => action.kind === 'startWorkspace' && action.role === input.role); const now = world.team.profiles.find(({ id }) => id === input.profileId); const roles = now?.settings.modelRoles; const entries = roles !== null && typeof roles === 'object' && !Array.isArray(roles) ? Object.entries(roles) : []; edit(input.profileId, { settings: { ...now?.settings, modelRoles: Object.fromEntries(entries.flatMap(([id, value]) => id !== input.role ? [[id, value]] : input.to === null ? [] : [[input.to, value]])) } }); return ok({ team: world.team, automations: used.length, missed: ['storefront'] }); } },
-      assistant: { set: async (input: { profileId: string | null; model: string | null }) => { noted('inference.assistant.set', input); return change({ assistant: input }); } },
+      assistant: { set: async (input: { profileId: string | null; model: string | null }) => { noted('inference.assistant.set', input); return change({ assistant: { ...input, then: [] } }); } },
     },
     providers: { ...accountCalls((input) => input.profileId ?? '', 'providers'), models: async () => ok({ models: [], imageModels: [], decisionModels: [] }), serviceUsage: async () => ok({ rows: start.spent ?? [], payers: [] }), credits: { enable: async () => refused('GitSpace credits are not offered here') } },
     personal: {
@@ -125,5 +125,5 @@ export function readOnlyInference(state: TeamInference | null, more: Partial<Inf
 }
 /** A team with one profile, the default, that every project named follows. It allows nothing unless `settings` do. */
 export function oneProfile(settings: ProfileForm['settings'], projectIds: readonly string[] = [], id = 'main'): TeamInference {
-  return { revision: 1, defaultProfileId: id, profiles: [{ id, name: 'Default', revision: 1, updatedAt: STAMP, settings: { enabledModels: [], ...settings }, roleNotes: {}, ownModels: true }], assignments: projectIds.map((projectId) => ({ projectId, profileId: id, revision: 1, followsDefault: true })), assistant: { profileId: null, model: null } };
+  return { revision: 1, defaultProfileId: id, profiles: [{ id, name: 'Default', revision: 1, updatedAt: STAMP, settings: { enabledModels: [], ...settings }, roleNotes: {}, ownModels: true }], assignments: projectIds.map((projectId) => ({ projectId, profileId: id, revision: 1, followsDefault: true })), assistant: { profileId: null, model: null, then: [] } };
 }

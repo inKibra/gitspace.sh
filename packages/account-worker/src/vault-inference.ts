@@ -16,8 +16,9 @@ export type RunProfile = Pick<InferenceProfile, 'id' | 'name' | 'revision' | 'se
 export function vaultAccess(vault: () => Vault, meter?: CreditMeter): VaultAccess {
   return {
     async list(profileId, provider, people) {
-      const accounts = await vault().cloudCredentialAccounts(profileId, provider === undefined ? undefined : companyProvider(provider), people ?? []);
-      return accounts.map(account => ({ ...account, provider: connectionProvider(account.provider, account.type) })).filter(account => provider === undefined || account.provider === provider);
+      const named = provider === undefined ? null : [provider].flat(), [company, ...others] = new Set(named?.map(companyProvider));
+      const accounts = await vault().cloudCredentialAccounts(profileId, others.length ? undefined : company, people ?? []);
+      return accounts.map(account => ({ ...account, provider: connectionProvider(account.provider, account.type) })).filter(account => named === null || named.includes(account.provider));
     },
     async resolve({ profileId, credentialId, forceRefresh, people, signal }) {
       signal?.throwIfAborted();
@@ -54,13 +55,14 @@ export async function projectInference(vault: Vault, projectId: string, options:
   const resolved = await vault.resolveCloudInference(projectId, options.profileId, options.principalId ?? null);
   return { profile: await heldProfile(resolved, () => connectedProviders(vault, resolved.profile.id)), former: resolved.profile, assignmentRevision: resolved.assignmentRevision };
 }
-/** The profile the team falls back on, and what the GitSpace assistant answers with. */
-export async function teamDefaults(vault: () => Vault): Promise<{ profile: RunProfile; assistant: { profile: RunProfile; model: string | null } }> {
+/** The profile the team falls back on, and what the GitSpace assistant answers with: `models`, the one it has of its own
+ * at each provider it may use, in order; none for its profile's Main. */
+export async function teamDefaults(vault: () => Vault): Promise<{ profile: RunProfile; assistant: { profile: RunProfile; models: readonly string[] } }> {
   const team = await acrossRelease(() => vault().teamInference());
   const named = (id: string) => {
     const profile = team.profiles.find(entry => entry.id === id);
     if (!profile) throw new Error('This team has no default inference profile');
     return profile;
   };
-  return { profile: named(team.defaultProfileId), assistant: { profile: named(team.assistant.profileId ?? team.defaultProfileId), model: team.assistant.model } };
+  return { profile: named(team.defaultProfileId), assistant: { profile: named(team.assistant.profileId ?? team.defaultProfileId), models: team.assistant.model === null ? [] : [team.assistant.model, ...team.assistant.then] } };
 }

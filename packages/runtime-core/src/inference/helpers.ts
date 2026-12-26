@@ -1,11 +1,11 @@
 import type { ClassifierContext, ClassifierQuestion, ClassifierResult, ImageApi, ImageModel, Models, ModelTypeMap, JsonObject } from '@earendil-works/pi-ai';
-import { BUILT_IN_MODEL_ROLES, DEFAULT_DECISIONS_SELECTOR, SERVICE_OFF, applyInferenceSettings, parseModelRoleSelector, parseServiceSelector, type ModelRoleSelector, type InferenceProfile } from '@gitspace/protocol/inference';
-import { patternAllows } from '@gitspace/protocol/inference-profiles';
+import { BUILT_IN_MODEL_ROLES, DEFAULT_DECISIONS_SELECTOR, SERVICE_OFF, parseServiceSelector, serviceSelectorsOf, type InferenceProfile } from '@gitspace/protocol/inference';
 import { companyProvider } from '@gitspace/protocol-runtime/model-providers';
 import { RuntimeDecideArgumentsSchema, RuntimeGenerateImageArgumentsSchema, RuntimeJsonSchema, type RuntimeToolResult } from '@gitspace/protocol-runtime';
 import { Check } from 'typebox/schema';
 import { z } from 'zod';
-import { profileModelRoles, resolveAvailableProfileModel, resolveModelSelection, type ResolvedProfileModel } from './admission.js';
+import { profileModelRoles, resolveAvailableProfileModel, resolveModelSelection, runningAt, type RunModels } from './admission.js';
+import { namedModels, selectorsNamed, type RunnableModel } from './named-models.js';
 
 export type RuntimeJson = z.infer<typeof RuntimeJsonSchema>;
 const jsonObject = z.record(z.string(), RuntimeJsonSchema);
@@ -20,49 +20,26 @@ export type DecisionUsage = { input: number; output: number; costUsd: number };
 /** A decision's answers by question id. `model` answered them: the profile's `decisions` selector, or the `fast` role's
  * `provider/model` when `fallback` says why the Decisions service did not. `usage` is null when the service reported none. */
 export type ProfileDecision = { answers: RuntimeJson; model: string; usage: DecisionUsage | null; fallback: string | null };
-const selectionSettings = z.object({ modelRoles: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(), enabledModels: z.array(z.string()).optional() });
-function chooseModel<T extends ModelTypeMap[keyof ModelTypeMap]>(candidates: readonly T[], settings: InferenceProfile['settings'], selection: string | undefined, role: string | undefined): { model: T; thinking: ModelRoleSelector['thinking'] } | undefined {
-  const config = selectionSettings.parse(applyInferenceSettings({}, settings));
-  const admitted = candidates.filter(model => config.enabledModels?.some(pattern => patternAllows(pattern, model.provider, model.id)) ?? true);
-  const visited = new Set<string>();
-  const resolve = (value: string | string[]): { model: T; thinking: ModelRoleSelector['thinking'] } | undefined => {
-    for (const valueSelector of typeof value === 'string' ? [value] : value) {
-      const { selector: pattern, thinking } = parseModelRoleSelector(valueSelector);
-      const alias = pattern.startsWith('pi/') ? pattern.slice(3) : pattern.startsWith('@') ? pattern.slice(1) : config.modelRoles?.[pattern] !== undefined ? pattern : undefined;
-      if (alias !== undefined) {
-        if (visited.has(alias)) throw new Error(`Circular inference model role: ${alias}`);
-        visited.add(alias);
-        const configured = config.modelRoles?.[alias];
-        const selected = configured ? resolve(configured) : undefined;
-        visited.delete(alias);
-        if (selected) return thinking === null ? selected : { ...selected, thinking };
-      } else {
-        // Scripts name a model by its company, or a gateway's by its maker, as they did before each provider had a name.
-        const selected = admitted.find(model => patternAllows(pattern, model.provider, model.id)) ?? admitted.find(model => patternAllows(pattern, companyProvider(model.provider), model.id))
-          ?? admitted.find(model => patternAllows(`${model.provider}/${pattern}`, model.provider, model.id));
-        if (selected) return { model: selected, thinking };
-      }
-    }
-    return undefined;
-  };
-  const configured = selection ?? (role === undefined ? undefined : config.modelRoles?.[role]);
-  return configured === undefined ? admitted[0] ? { model: admitted[0], thinking: null } : undefined : resolve(configured);
-}
-
-async function chatModel(models: Models, settings: InferenceProfile['settings'], selection: string | undefined): Promise<ResolvedProfileModel> {
+/** The model a script or a call names, or the profile's for a role. */
+async function chatModel(models: RunModels, settings: InferenceProfile['settings'], selection: string | undefined): Promise<RunnableModel> {
   if (selection === undefined) return resolveAvailableProfileModel(settings, models);
   if (BUILT_IN_MODEL_ROLES.some(role => role === selection) || profileModelRoles(settings).includes(selection)) return resolveModelSelection(settings, models, { kind: 'role', role: selection });
-  const model = chooseModel(await models.getAvailable(), settings, selection, 'default');
+  const { roles, first } = namedModels(settings, await models.getAvailable());
+  const model = first(selectorsNamed(selection, role => roles[role] !== undefined), await models.ready?.());
   if (!model) throw new Error(`No authenticated admitted chat model matches ${selection}`);
   return model;
+}
+/** The chat model whose built-in search answers a web search, as the profile's `search` names it. */
+export async function chooseProfileSearchModel(models: RunModels, settings: InferenceProfile['settings']): Promise<RunnableModel | undefined> {
+  return namedModels(settings, await models.getAvailable()).first(serviceSelectorsOf(settings.search), await models.ready?.());
 }
 /** A helper's model request fails naming the model it asked, so its caller can tell which provider or account to fix. */
 async function asking<T>(model: { provider: string; id: string }, request: Promise<T>): Promise<T> {
   try { return await request; }
   catch (error) { throw new Error(`${model.provider}/${model.id}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
 }
-async function completeText(models: Models, selected: ResolvedProfileModel, prompt: string, system: string | undefined, signal: AbortSignal | undefined): Promise<{ text: string; usage: DecisionUsage }> {
-  const message = await models.completeSimple(selected.model, { systemPrompt: system, messages: [{ role: 'user', content: prompt, timestamp: Date.now() }] }, { signal, ...(selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking }) });
+async function completeText(models: Models, selected: RunnableModel, prompt: string, system: string | undefined, signal: AbortSignal | undefined): Promise<{ text: string; usage: DecisionUsage }> {
+  const message = await runningAt(models, selected.at).completeSimple(selected.model, { systemPrompt: system, messages: [{ role: 'user', content: prompt, timestamp: Date.now() }] }, { signal, ...(selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking }) });
   if (message.stopReason === 'error' || message.stopReason === 'aborted') throw new Error(message.errorMessage ?? `Model request ${message.stopReason}`);
   if (message.stopReason !== 'stop') throw new Error(`Model helper returned an incomplete response (${message.stopReason})`);
   return { text: message.content.filter(part => part.type === 'text').map(part => part.text).join(''), usage: { input: message.usage.input + message.usage.cacheRead + message.usage.cacheWrite, output: message.usage.output, costUsd: message.usage.cost.total } };
@@ -88,16 +65,19 @@ function validateJudgments(value: RuntimeJson, questions: DecisionQuestions): Ru
   return value;
 }
 
-/** The profile's image model `selection` names (a `provider/model` or a pattern), or its first admitted one when
- * `selection` is undefined; undefined when none matches. */
-export async function chooseProfileImageModel(models: Models, settings: InferenceProfile['settings'], selection: string | undefined, signal?: AbortSignal): Promise<ImageModel<ImageApi> | undefined> {
-  return chooseModel(await models.getAvailableOfType('image', undefined, { signal }), settings, selection, undefined)?.model;
+/** The profile's image model: the one a call names, else the one its `images` says, else its first admitted one;
+ * undefined when none matches. */
+export async function chooseProfileImageModel(models: RunModels, settings: InferenceProfile['settings'], named: string | undefined, signal?: AbortSignal): Promise<RunnableModel<ImageModel<ImageApi>> | undefined> {
+  const { allowed, roles, first } = namedModels(settings, await models.getAvailableOfType('image', undefined, { signal })), [any] = allowed;
+  const set = named === undefined ? serviceSelectorsOf(settings.images) : selectorsNamed(named, role => roles[role] !== undefined);
+  const ready = await models.ready?.();
+  return set.length ? first(set, ready) : any && first(selectorsNamed(`${companyProvider(any.provider)}/${any.id}`, () => false), ready);
 }
 
 /** Only the caller's admitted registry supplies authentication and transport. */
-export async function generateProfileImage(models: Models, model: ImageModel<ImageApi>, args: unknown, signal?: AbortSignal): Promise<RuntimeToolResult['content']> {
+export async function generateProfileImage(models: Models, { model, at }: RunnableModel<ImageModel<ImageApi>>, args: unknown, signal?: AbortSignal): Promise<RuntimeToolResult['content']> {
   const input = RuntimeGenerateImageArgumentsSchema.parse(args);
-  const result = await models.generateImages(model, { input: [{ type: 'text', text: input.prompt }, ...(input.images ?? [])] }, { signal });
+  const result = await runningAt(models, at).generateImages(model, { input: [{ type: 'text', text: input.prompt }, ...(input.images ?? [])] }, { signal });
   if (result.stopReason !== 'stop') throw new Error(result.errorMessage ?? `Image generation ${result.stopReason}`);
   if (!result.output.some(part => part.type === 'image')) throw new Error('Image provider returned no image');
   return result.output;
@@ -136,7 +116,7 @@ function classifierAnswers(result: ClassifierResult, questions: DecisionQuestion
  * credentials. Off, or a selected model that fails or answers out of shape, the profile's `fast` role answers with
  * structured output, and `fallback` says why.
  */
-export async function runProfileDecision(models: Models, args: unknown, options: { settings: InferenceProfile['settings']; cloudflare: CloudflareDecisions; signal?: AbortSignal }): Promise<ProfileDecision> {
+export async function runProfileDecision(models: RunModels, args: unknown, options: { settings: InferenceProfile['settings']; cloudflare: CloudflareDecisions; signal?: AbortSignal }): Promise<ProfileDecision> {
   const { signal } = options;
   const input = RuntimeDecideArgumentsSchema.parse(args);
   const questions: Record<string, ClassifierQuestion> = {};
@@ -156,24 +136,24 @@ export async function runProfileDecision(models: Models, args: unknown, options:
     }
   }
   const schema = { type: 'object', additionalProperties: false, required: Object.keys(questions), properties: answerProperties };
-  const configured = options.settings.decisions;
-  const selector = typeof configured === 'string' ? configured : DEFAULT_DECISIONS_SELECTOR;
+  const [selector = DEFAULT_DECISIONS_SELECTOR, ...then] = serviceSelectorsOf(options.settings.decisions);
   let fallback = `Decisions is ${SERVICE_OFF}`;
   if (selector !== SERVICE_OFF) {
     try {
       const target = parseServiceSelector(selector);
       if (!target) throw new Error('that is not a decisions selector');
       const context: ClassifierContext = { state: typeof input.state === 'object' && input.state !== null && !Array.isArray(input.state) ? input.state : { state: input.state }, questions };
-      let result: ClassifierResult;
+      let result: ClassifierResult, answered = selector;
       if (target.provider === 'cloudflare') result = await options.cloudflare(target.id, context, signal);
       else {
-        const model = (await models.getAvailableOfType('classifier', target.provider, { signal })).find(candidate => candidate.id === target.id);
-        if (!model) throw new Error('no credential of this profile can use that model');
-        result = await models.classify(model, context, { signal });
+        const chosen = namedModels(options.settings, await models.getAvailableOfType('classifier', undefined, { signal })).first([selector, ...then], await models.ready?.());
+        if (!chosen) throw new Error('no credential of this profile can use that model');
+        answered = `${chosen.model.provider}/${chosen.model.id}`;
+        result = await runningAt(models, chosen.at).classify(chosen.model, context, { signal });
       }
       if (result.stopReason !== 'stop') throw new Error(result.errorMessage ?? `Classification ${result.stopReason}`);
       const usage = result.usage ? { input: result.usage.input, output: result.usage.output, costUsd: result.usage.cost.total } : null;
-      return { answers: classifierAnswers(result, input.questions, schema), model: selector, usage, fallback: null };
+      return { answers: classifierAnswers(result, input.questions, schema), model: answered, usage, fallback: null };
     } catch (error) {
       if (signal?.aborted) throw error;
       fallback = `${selector}: ${error instanceof Error ? error.message : String(error)}`;

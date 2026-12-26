@@ -133,7 +133,7 @@ export async function runAssistantAgent(input: {
  * in memory. */
 export async function prepareAssistantModel(env: Env): Promise<AssistantModel | null> {
   const vault = () => accountObject(env.CREDENTIALS, env.ACCOUNT_ID);
-  const { assistant: { profile, model } } = await teamDefaults(vault);
+  const { assistant: { profile, models: own } } = await teamDefaults(vault);
   const held = new Map<string, CredentialPin>();
   const pins: CredentialPins = { read: async (provider) => held.get(provider) ?? null, write: async (provider, pin) => { held.set(provider, pin); } };
   const catalog = await createVaultModels({
@@ -145,16 +145,16 @@ export async function prepareAssistantModel(env: Env): Promise<AssistantModel | 
   const available = await catalog.getAvailable();
   if (available.length === 0) return null;
   const settings = rootSettings(profile.settings), roles = isRecord(settings.modelRoles) ? settings.modelRoles : {}, main = roles.default;
-  const chosen = model === null ? settings : { ...settings, modelRoles: { ...roles, default: [model, ...(typeof main === 'string' ? [main] : Array.isArray(main) ? main : [])] } };
+  const chosen = own.length === 0 ? settings : { ...settings, modelRoles: { ...roles, default: [...own, ...(typeof main === 'string' ? [main] : Array.isArray(main) ? main : [])] } };
   let selected;
   try {
     selected = await resolveModelSelection(chosen, catalog, { kind: 'role', role: 'default', fallback: ['fast'] });
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Inference profile has no admitted model for role ')) {
-      selected = { model: available[0]!, thinking: null };
+      selected = { model: available[0]!, at: [available[0]!], thinking: null };
     } else throw error;
   }
-  const models = await catalog.scope({ pins, pinnedModels: [selected.model] });
+  const models = await catalog.scope({ pins, pinnedModels: selected.at });
   const reasoning = selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking };
   return {
     name: `${selected.model.provider}/${selected.model.id}`, profileId: profile.id,

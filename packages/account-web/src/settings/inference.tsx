@@ -15,7 +15,7 @@ import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';
 import { InferenceDialogs, moveProject, profileChoices } from './inference-flows.js';
 import { Choose, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import { allowedModels, allows, connectionFault, defaultProfile, listedProviders, mainModel, places, plural, profileFault, profileOfProject, providerOf, roleIds, runsOn } from '@gitspace/protocol/inference-model';
-import { AllowedModels, ConnectionRows, PAYS_TEAM, RolesTable, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
+import { AllowedModels, ConnectionRows, RolesTable, WhoPays, ownServer, roleAnchor, useTeamConnections, type InferenceFlow } from './inference-parts.js';
 import { useNeedAction } from './needs.js';
 import { OtherModels, useServiceSpending } from './inference-services.js';
 import { ItemList, useOpenItem, type ListColumn, type ListItem } from './list.js';
@@ -46,7 +46,7 @@ export function ProjectProfile({ project }: { project: { id: string; name: strin
   const inference = useInference(), viewer = useViewer();
   const refusal = viewer === null ? null : whyAccount(viewer.accountRole, 'account.inference');
   if (!desk) return inference?.error ? <FlowError>{inference.error}</FlowError> : <Note>Loading the inference profiles…</Note>;
-  const profile = profileOfProject(desk.team, project.id), open = profile ? desk.open(profile.id) : null, main = open ? mainModel(open.profile) : null;
+  const profile = profileOfProject(desk.team, project.id), open = profile ? desk.open(profile.id) : null, main = open ? runsOn(open.profile, open.on) ?? mainModel(open.profile) : null;
   return <div className="flex flex-col gap-3">
     <Rows label="Inference profile"><Row title="Inference profile" description={open ? `Main: ${main ? open.profile.catalog.full(main) : 'not chosen'}` : 'A change counts from the next message.'}><ProfileMenu desk={desk} projectId={project.id} disabled={refusal !== null} onFlow={setFlow} /></Row></Rows>
     {refusal ? <Note>{refusal}.</Note> : null}
@@ -64,7 +64,7 @@ function ProfilesList({ desk, project, onOpen, onFlow }: { desk: Desk; project: 
     const fault = !open || !used.length ? null : profileFault(open.profile) ?? listed.map(({ provider }) => connectionFault(open.profile, open.read.accounts, provider.id, [])).find((entry) => entry !== null) ?? null;
     const on = listed.filter(({ provider }) => open?.read.accounts.some((account) => account.provider === provider.id)).length;
     return {
-      id: stored.id, name: stored.name, open, allowed: open ? allowedModels(open.profile).length : 0, main: open ? mainModel(open.profile) : null, badge: fault?.badge ?? null,
+      id: stored.id, name: stored.name, open, allowed: open ? allowedModels(open.profile).length : 0, main: open ? runsOn(open.profile, open.on) ?? mainModel(open.profile) : null, badge: fault?.badge ?? null,
       connected: listed.length ? `${on} of ${plural(listed.length, 'provider')}` : 'None',
       detail: <span className="flex min-w-0 flex-wrap items-center gap-1.5 whitespace-normal">{stored.id === team.defaultProfileId ? <Badge size="compact" color="gray">Team default</Badge> : null}<span className="min-w-0">{used.length ? `Used in ${places(used.map(desk.nameOf))}` : 'No project uses it'}</span></span>,
     };
@@ -88,14 +88,14 @@ function ProfilesList({ desk, project, onOpen, onFlow }: { desk: Desk; project: 
 
 /** What the GitSpace assistant answers with. It runs on the team's connections only. */
 function AssistantRow({ desk }: { desk: Desk }) {
-  const { team, inference } = desk, { profileId, model } = team.assistant, id = profileId ?? team.defaultProfileId, open = desk.open(id), spent = useServiceSpending(id)('assistant');
+  const { team, inference } = desk, { profileId, model, then } = team.assistant, id = profileId ?? team.defaultProfileId, open = desk.open(id), spent = useServiceSpending(id)('assistant');
   const [busy, setBusy] = useState(false);
   const set = async (nextProfile: string | null, nextModel: string | null, text: string) => {
     setBusy(true);
-    await desk.act(() => inference.setAssistant(nextProfile, nextModel), text, () => inference.setAssistant(profileId, model));
+    await desk.act(() => inference.setAssistant(nextProfile, nextModel), text, () => inference.setAssistant(profileId, model, then));
     setBusy(false);
   };
-  const main = open ? runsOn(open.profile, open.on) : null, own = open && model !== null && allows(open.profile, model) && open.on(providerOf(model)) ? model : null, now = own ?? main;
+  const main = open ? runsOn(open.profile, open.on) : null, own = open && model !== null ? [model, ...then].find((name) => allows(open.profile, name) && open.on(providerOf(name))) ?? null : null, now = own ?? main;
   const wanted = open ? model ?? mainModel(open.profile) : null;
   const warn = !open ? null : now === null ? wanted ? `It can’t answer: the team’s ${open.profile.catalog.provider(providerOf(wanted)).name} isn’t connected now.` : 'It can’t answer: that profile has nothing connected.'
     : model !== null && own === null ? `It uses ${open.profile.catalog.full(now)} until ${open.profile.catalog.full(model)} can be used.` : null;
@@ -136,7 +136,7 @@ function ProfilePage({ desk, open, heading, picker, line, onClose, onFlow }: { d
     <div className="flex flex-col gap-11">
       <Section part="models" title="Allowed models" actions={<Button variant="tertiary" leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'allow', profileId })}>Add a provider…</Button>}><AllowedModels desk={desk} open={open} ready={automations.ready} onFlow={onFlow} /></Section>
       <Section part="roles" title="Roles" actions={<Button variant="primary" leadingIcon={glyph(Plus)} onClick={() => onFlow({ kind: 'role', profileId, mode: 'new', role: null })}>New role…</Button>}><RolesTable desk={desk} open={open} automations={known} ready={automations.ready} onFlow={onFlow} /></Section>
-      <Section part="connections" title="Connections" description={PAYS_TEAM}><ConnectionRows desk={desk} open={open} connections={connections} automations={known} onFlow={onFlow} /></Section>
+      <Section part="connections" title="Connections"><ConnectionRows desk={desk} open={open} connections={connections} automations={known} onFlow={onFlow} /><WhoPays desk={desk} open={open} /></Section>
       <Section part="services" title="Other models"><OtherModels profileId={profileId} profile={profile} read={read} ai={desk.inference.ai ?? null} save={(text, change) => void desk.save(profileId, text, change)} onFast={() => jump(roleAnchor('fast'))} /></Section>
       <Section part="projects" title="Projects">
         {used.length ? <ul className="flex flex-col">{used.map((projectId) => <li key={projectId} className="flex items-center justify-between gap-4 border-t border-border py-2 text-body first:border-t-0"><span className="text-foreground">{desk.nameOf(projectId)}</span>

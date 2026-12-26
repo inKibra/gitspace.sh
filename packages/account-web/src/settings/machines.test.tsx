@@ -96,6 +96,14 @@ async function type(value: string) {
   await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 
+it('says that a computer whose setup waited for an answer was removed', async () => {
+  window.history.replaceState(null, '', '/settings?page=my-machines&item=old-laptop&do=approve%3Aovens');
+  await act(() => root.render(<Kept whose="yours" />));
+  await settle();
+  expect(container.textContent).toContain('That computer isn’t connected any more, so there is nothing to approve or decline.');
+  expect(window.location.search).not.toContain('do=');
+});
+
 it('lists every machine for Owners and Admins under Team, with whose it is, and only their own under You', async () => {
   for (const accountRole of ['owner', 'admin'] satisfies AccountRole[]) {
     await render({ machineViewer: { principalId: 'maya', accountRole } });

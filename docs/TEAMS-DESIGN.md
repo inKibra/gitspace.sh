@@ -394,8 +394,9 @@ resources a turn uses.
   agent attaches it; it only asks again for an attachment it has.
 - **Personal resources are used while their owner holds the handle**, not only in turns they start. Automations and the
   team's Slack bot use team resources only.
-- **Inference:** the project's inference profile decides whether holders' own credentials may pay and from which
-  providers. With several holders, a **sticky rotation** stays on one person's credential (per workspace and model
+- **Inference:** the project's inference profile decides whether holders' own credentials may pay: in a new profile,
+  from any provider it allows; in one from before the four providers, from the kinds it let pay then, until somebody
+  changes that. With several holders, a **sticky rotation** stays on one person's credential (per workspace and model
   role) until it is out (rate-limited, exhausted, expired, failing), then moves to the holder who has spent least today;
   when all are out, it falls back to the team's credentials. Per-person usage is shown for visibility only.
 - **Connections:** any MCP sign-in method works at either level: OAuth with automatic client registration, an OAuth

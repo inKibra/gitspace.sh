@@ -17,7 +17,7 @@ import { useConnections } from './inference-connect.js';
 import { usePersonModels } from './inference-desk.js';
 import { LostList, ModelSelect, ModelText, Warned } from './inference-kit.js';
 import {
-  accountState, accountsIn, allowedModels, allows, catalogOf, connectedBy, credentialName, held, listed, listedProviders, places, profileOfProject, providerOf, roleIds, tries, triesFor, untilText,
+  accountState, accountsIn, allowedModels, allows, catalogOf, connectedBy, credentialName, held, listed, listedProviders, ownPays, places, profileOfProject, providerOf, roleIds, tries, triesFor, untilText,
   type Account, type Connected, type Held, type Lost,
 } from '@gitspace/protocol/inference-model';
 import { useNeedAction } from './needs.js';
@@ -34,6 +34,11 @@ function myProjects(team: TeamInference, reads: ReadonlyMap<string, ProfileRead>
   });
 }
 
+/** Where people's own accounts of a provider pay nothing, among the projects `at` that list it. */
+function notYours(provider: string, at: readonly MyProject[], whose: 'your' | 'its'): string {
+  const without = at.filter(({ profile }) => !ownPays(profile, provider));
+  return !without.length ? '' : without.length === at.length ? ` · ${whose} own isn’t used` : ` · ${whose} own isn’t used in ${places(without.map(({ name }) => name))}`;
+}
 /** Who connected a provider for the projects `at`, among `of` shown: the team, in which, or nobody. */
 function teamSays(provider: string, credits: boolean, at: readonly MyProject[], of: number): string {
   const has = at.filter(({ team }) => team(provider)), broken = at.flatMap(({ accounts }) => accounts).find((account) => account.provider === provider && accountState(account).kind !== 'ok');
@@ -50,9 +55,10 @@ function teamSays(provider: string, credits: boolean, at: readonly MyProject[], 
 function afterOwn(projects: readonly MyProject[], choices: readonly PersonModel[], accounts: readonly Account[], account: Account): Lost[] {
   const now = connectedBy(accounts), left = connectedBy(accounts, account.id);
   return projects.flatMap(({ id, name, profile, team }) => roleIds(profile).filter((role) => role === 'default' || profile.roles[role] !== undefined).flatMap((role): Lost[] => {
-    const all = triesFor(profile, choices, id, role), first = all.find((model) => now(providerOf(model)) || team(providerOf(model)));
-    if (first === undefined || providerOf(first) !== account.provider) return [];
-    const next = all.find((model) => left(providerOf(model)) || team(providerOf(model)));
+    const uses = (own: Connected) => (model: string) => own(providerOf(model)) && ownPays(profile, providerOf(model)) || team(providerOf(model));
+    const all = triesFor(profile, choices, id, role), first = all.find(uses(now));
+    if (first === undefined || providerOf(first) !== account.provider || !ownPays(profile, account.provider, account.type)) return [];
+    const next = all.find(uses(left));
     return [{ who: `${roleLabel(role)} in ${name}`, then: next === undefined ? 'stops' : next === first ? 'uses the team’s' : `uses ${profile.catalog.full(next)}`, stops: next === undefined }];
   }));
 }
@@ -86,11 +92,11 @@ function OwnConnections({ client, bot, projects, picked, choices, accounts, refr
   const rows = providers.filter(({ id, connect }) => bot === null || connect.apiKey || accounts.some((account) => account.provider === id));
   const spare = accounts.filter((account) => !providers.some(({ id }) => id === account.provider));
   return <>
-    <Section title="Connections" description={bot === null ? 'Your own connection is used first for your work, then the team’s. Automations use only the team’s.' : `${bot}’s own key is used first for work it starts, then the team’s. A bot can’t sign in to a subscription.`}>
+    <Section title="Connections" description={shown.length > 0 && shown.every(({ profile }) => profile.own?.length === 0) ? `Only the team’s connections are used in ${places(shown.map(({ name }) => name))}. An Owner or Admin can change that in the inference profile.` : bot === null ? 'Your own connection is used first for your work, then the team’s. Automations use only the team’s.' : `${bot}’s own key is used first for work it starts, then the team’s. A bot can’t sign in to a subscription.`}>
       {rows.length ? <Rows label="Connections">{rows.flatMap((provider) => {
-        const own = accounts.filter((account) => account.provider === provider.id), credits = provider.connect.credits, note = teamSays(provider.id, credits, shown.filter(({ profile }) => listedProviders(profile).some((entry) => entry.provider.id === provider.id)), shown.length);
+        const own = accounts.filter((account) => account.provider === provider.id), credits = provider.connect.credits, at = shown.filter(({ profile }) => listedProviders(profile).some((entry) => entry.provider.id === provider.id)), note = `${teamSays(provider.id, credits, at, shown.length)}${credits ? '' : notYours(provider.id, at, bot === null ? 'your' : 'its')}`;
         if (own.length) return own.map((account, index) => connections.row(account, { note: index === 0 ? note : undefined, more: provider.connect.signIn && bot === null ? [{ label: 'Add another…', run: () => connections.connect(provider.id) }] : [] }));
-        return [<Row key={provider.id} title={provider.name} description={note}>{credits || !(provider.connect.apiKey || provider.connect.signIn && bot === null) ? null
+        return [<Row key={provider.id} title={provider.name} description={note}>{credits || !(provider.connect.apiKey || provider.connect.signIn && bot === null) || !at.some(({ profile }) => ownPays(profile, provider.id)) ? null
           : <Button variant="tertiary" size="compact" aria-label={`Connect ${bot === null ? 'your' : 'its'} own ${provider.name}…`} onClick={() => connections.connect(provider.id)}>Connect…</Button>}</Row>];
       })}</Rows> : <Note>{projects.length ? 'No model is allowed yet.' : bot === null ? 'You’re in no project yet. Your connections show here once you are.' : `${bot} is in no project yet.`}</Note>}
       {connections.usageLine}
@@ -109,7 +115,7 @@ function YourModels({ projects, picked, choices, mine, manager, onKeep, said, fa
   const open = shown.filter(({ profile }) => profile.ownModels), shut = shown.filter(({ profile }) => !profile.ownModels);
   const roles = [...new Set(shown.flatMap(({ profile }) => roleIds(profile)))], models = uniqueBy(open.flatMap(({ profile }) => allowedModels(profile)), ({ id }) => id);
   const catalog = catalogOf(uniqueBy(shown.flatMap(({ profile }) => profile.catalog.providers), ({ id }) => id));
-  const can = (provider: string) => mine(provider) || open.some(({ team }) => team(provider));
+  const can = (provider: string) => mine(provider) && open.some(({ profile }) => ownPays(profile, provider)) || open.some(({ team }) => team(provider));
   const at = (projectId: string | null, role: string) => choices.find((choice) => choice.projectId === projectId && choice.role === role)?.model ?? null;
   const inPlace = one && picked !== null ? ` in ${one.name}` : '';
   const put = async (entries: readonly { role: string; model: string | null }[]): Promise<void> => {
@@ -149,7 +155,7 @@ function YourModels({ projects, picked, choices, mine, manager, onKeep, said, fa
       <thead className="@max-[779px]:hidden"><tr><th scope="col" className={heading}>Role</th><th scope="col" className={heading}>{one ? 'The project’s' : 'Each project’s'}</th><th scope="col" className={heading}>Yours</th>{one ? <th scope="col" className={heading}>Runs now</th> : null}<th><span className="sr-only">Reset</span></th></tr></thead>
       <tbody className="@max-[779px]:block">{roles.map((role) => {
         const pick = at(picked, role), has = shown.filter(({ profile }) => roleIds(profile).includes(role)), wide = picked === null ? null : at(null, role), wideOk = wide !== null && wide !== SAME_AS_PROJECT && one !== undefined && allows(one.profile, wide);
-        const none = wideOk && wide ? `Everywhere: ${catalog.full(wide)}` : 'Same as the project', now = one ? triesFor(one.profile, choices, one.id, role).find((model) => mine(providerOf(model)) || one.team(providerOf(model))) : undefined;
+        const none = wideOk && wide ? `Everywhere: ${catalog.full(wide)}` : 'Same as the project', now = one ? triesFor(one.profile, choices, one.id, role).find((model) => mine(providerOf(model)) && ownPays(one.profile, providerOf(model)) || one.team(providerOf(model))) : undefined;
         const elsewhere = picked === null && pick !== null ? has.filter(({ id }) => at(id, role) !== null) : [], refused = picked === null && pick !== null ? open.filter(({ id, profile }) => has.some((entry) => entry.id === id) && !elsewhere.some((entry) => entry.id === id) && !allows(profile, pick)) : [];
         return <tr key={role} data-role={role} className="relative border-t border-border @max-[779px]:flex @max-[779px]:flex-col @max-[779px]:gap-2 @max-[779px]:py-3">
           <th scope="row" className="py-3 pr-4 text-left align-top @max-[779px]:p-0 @max-[779px]:pr-20"><span className="font-semibold text-foreground [overflow-wrap:anywhere]">{roleLabel(role)}</span>{has.length < shown.length ? <span className="block text-caption font-normal text-muted-foreground">Only in {places(has.map(({ name }) => name))}</span> : null}</th>

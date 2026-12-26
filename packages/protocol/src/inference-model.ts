@@ -3,10 +3,10 @@
 // changes. Nothing here asks the server. A change is a function from a profile's form to the next, so it can be made
 // again on whatever the form is by then.
 import type { ProviderView } from './index.js';
-import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, contextLimitsSchema, isRecord, parseModelRoleSelector, type ModelRoleSelector } from './inference.js';
-import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, patternAllows, roleLabel, rootSettings, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from './inference-profiles.js';
+import { BUILT_IN_MODEL_ROLES, MIN_CONTEXT_LIMIT, contextLimitsSchema, isRecord, parseModelRoleSelector, serviceSelectorsOf, standIn, type ModelRoleSelector } from './inference.js';
+import { BUILT_IN_ROLE_NOTES, SAME_AS_PROJECT, allowsModel, patternAllows, personalKinds, roleLabel, rootSettings, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference, type TeamProfile } from './inference-profiles.js';
 import { GITSPACE_PROVIDER } from './credits.js';
-import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider } from '@gitspace/protocol-runtime/model-providers';
+import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, isSubscriptionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
 
 type Settings = ProfileForm['settings'];
 export type Thinking = NonNullable<ModelRoleSelector['thinking']>;
@@ -49,8 +49,9 @@ export function credentialName(provider: ModelProvider, type: Account['type']): 
 }
 
 // ── A profile, read ──
-/** A profile's form read by the catalog it is shown with. `roles`: each set role's selectors, in the order tried. */
-export interface Held { name: string; settings: Settings; roles: Readonly<Record<string, readonly string[]>>; limits: Readonly<Record<string, number>>; notes: Readonly<Record<string, string>>; ownModels: boolean; catalog: Catalog }
+/** A profile's form read by the catalog it is shown with. `roles`: each set role's selectors, in the order tried. `own`:
+ * the kinds of people's own accounts that pay (`personalKinds`); null for any of an allowed provider. */
+export interface Held { name: string; settings: Settings; own: readonly string[] | null; roles: Readonly<Record<string, readonly string[]>>; limits: Readonly<Record<string, number>>; notes: Readonly<Record<string, string>>; ownModels: boolean; catalog: Catalog }
 
 const strings = (value: Settings[string] | undefined): string[] => typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
 const unique = (values: readonly string[]): string[] => [...new Set(values)];
@@ -59,7 +60,30 @@ const record = (value: Settings[string] | undefined): Record<string, Settings[st
 export function held(name: string, form: ProfileForm, catalog: Catalog): Held {
   const settings = rootSettings(form.settings);
   const roles = Object.fromEntries(Object.entries(record(settings.modelRoles)).map(([role, value]): [string, string[]] => [role, strings(value).filter(Boolean)]).filter(([, chain]) => chain.length));
-  return { name, settings, roles, limits: contextLimitsSchema.catch({}).parse(settings.contextLimits ?? {}), notes: form.roleNotes, ownModels: form.ownModels, catalog };
+  return { name, settings, own: personalKinds(settings), roles, limits: contextLimitsSchema.catch({}).parse(settings.contextLimits ?? {}), notes: form.roleNotes, ownModels: form.ownModels, catalog };
+}
+
+/** Whether people's own accounts of `provider` pay in a profile, before the team's; `type`: of one kind only. */
+export function ownPays({ own }: Pick<Held, 'own'>, provider: string, type?: Account['type']): boolean {
+  if (own === null) return true;
+  const company = companyProvider(provider), kinds = type ? [type] : isSubscriptionProvider(provider) ? ['oauth'] : providersNamed(company).length > 1 ? ['api_key'] : ['oauth', 'api_key'];
+  return kinds.some((kind) => own.includes(`${company}:${kind === 'oauth' ? 'subscription' : 'api_key'}`));
+}
+/** Lets people's own accounts pay first, of every allowed provider, or none of them. */
+export function withOwnFirst(first: boolean): ProfileChange {
+  return (form) => {
+    const settings = rootSettings(form.settings), { providers: _was, ...others } = settings, { personal: _kinds, ...rest } = record(settings.providers);
+    const providers = { ...rest, ...(first ? {} : { personal: [] }) };
+    return { ...form, settings: Object.keys(providers).length ? { ...others, providers } : others };
+  };
+}
+/** Who pays in a profile, in a sentence or two. */
+export function paysText(profile: Held): string {
+  const { own, catalog } = profile;
+  if (own === null) return 'A person’s own connection is used first for their work, then the team’s. Automations use only the team’s.';
+  if (own.length === 0) return 'Only the team’s connections are used here, not people’s own.';
+  const names = own.map((kind) => { const split = kind.lastIndexOf(':'), type = kind.slice(split + 1) === 'subscription' ? 'oauth' : 'api_key'; return credentialName(catalog.provider(connectionProvider(kind.slice(0, split), type)), type); });
+  return `A person’s own ${listed(names, 'or')} is used first for their work, then the team’s. Nothing else of their own is used here. Automations use only the team’s.`;
 }
 
 const slashAt = (model: string): [string, string] => [providerOf(model), baseOf(model)];
@@ -152,14 +176,15 @@ export function aliasOf(selector: string): string | null {
 export const roleSelector = (role: string): string => `pi/${role}`;
 
 /** A role as the table shows it. `model`: a model, another role's selector, or null while it uses Main's. `back`: what it
- * falls back to, likewise; null for nothing. `more`: how many further ones are tried after that. `limit`: tokens; null
+ * falls back to, likewise; null for nothing, and `backStandsIn` when it is used only while nothing before it is connected.
+ * `more`: how many further ones are tried after that. `limit`: tokens; null
  * for all its model reads. */
-export interface RoleView { model: string | null; thinking: Thinking | null; back: string | null; more: number; limit: number | null }
+export interface RoleView { model: string | null; thinking: Thinking | null; back: string | null; backStandsIn: boolean; more: number; limit: number | null }
 export function roleOf(profile: Held, role: string): RoleView {
   const chain = profile.roles[role] ?? [];
   const [first, second, ...rest] = chain.map(parseModelRoleSelector);
-  if (!first || role !== 'default' && first.selector === roleSelector('default') && !second) return { model: null, thinking: null, back: null, more: 0, limit: null };
-  return { model: first.selector, thinking: first.thinking, back: second?.selector ?? null, more: rest.length, limit: profile.limits[role] ?? null };
+  if (!first || role !== 'default' && first.selector === roleSelector('default') && !second) return { model: null, thinking: null, back: null, backStandsIn: false, more: 0, limit: null };
+  return { model: first.selector, thinking: first.thinking, back: second?.selector ?? null, backStandsIn: second?.standIn ?? false, more: rest.length, limit: profile.limits[role] ?? null };
 }
 /** What a role's selector says, as people read it: a model with its provider, or another role. */
 export function selectorName(profile: Held, selector: string): string {
@@ -177,14 +202,15 @@ function withChain(form: ProfileForm, role: string, chain: readonly string[]): P
   return withSettings(form, { modelRoles: { ...record(settings.modelRoles), [role]: rest.length ? [only, ...rest] : only } });
 }
 const chainIn = (form: ProfileForm, role: string): string[] => strings(record(rootSettings(form.settings).modelRoles)[role]).filter(Boolean);
-/** Gives a role another model, or Main's (null). Its thinking level, fallback and limit stay. */
+/** Gives a role another model, or Main's (null). Its thinking level, fallback and limit stay; what only stood in for the
+ * model it had goes with it. */
 export function withRoleModel(role: string, model: string | null): ProfileChange {
   return (form) => {
     if (model === null) return withChain(form, role, []);
     const [first, ...rest] = chainIn(form, role), thinking = first === undefined ? null : parseModelRoleSelector(first).thinking;
     // A role that used Main's model by name keeps Main behind its new one.
     const behind = first === roleSelector('default') && !rest.length ? [first] : first === undefined && role !== 'default' ? [roleSelector('default')] : rest;
-    return withChain(form, role, [leveled(model, thinking), ...behind.filter((selector) => parseModelRoleSelector(selector).selector !== model)]);
+    return withChain(form, role, [leveled(model, thinking), ...behind.filter((selector) => { const parsed = parseModelRoleSelector(selector); return parsed.selector !== model && !parsed.standIn; })]);
   };
 }
 /** Changes what a role falls back to, in place of everything it tried after its own model. */
@@ -196,7 +222,7 @@ export function withRoleBack(role: string, back: string | null): ProfileChange {
 }
 /** Sets the thinking level of a role's own model and of the models it falls back to. */
 export function withRoleThinking(role: string, thinking: Thinking | null): ProfileChange {
-  return (form) => withChain(form, role, chainIn(form, role).map((selector) => leveled(parseModelRoleSelector(selector).selector, thinking)));
+  return (form) => withChain(form, role, chainIn(form, role).map((value) => { const { selector, standIn: only } = parseModelRoleSelector(value), next = leveled(selector, thinking); return only ? standIn(next) : next; }));
 }
 /** Sets how many tokens a role reads at once, or all its model can (null). */
 export function withRoleLimit(role: string, limit: number | null): ProfileChange {
@@ -232,22 +258,24 @@ export function limitChoices(window: number | null, now: number | null): (number
 /** A role's limit where it counts: one its model doesn't reach is none. */
 export const limitOf = (window: number | null, limit: number | null): number | null => limit !== null && window !== null && limit >= window ? null : limit;
 
-/** The allowed models a role tries, in order: its own, then what it falls back to. Main without a model tries every
- * allowed one, as the server does. */
-export function tries(profile: Held, role = 'default'): string[] {
+/** The allowed models a role tries, in order: its own, then what it falls back to; `standsIn` for one tried only while
+ * nothing before it is connected. Main without a model tries every allowed one, as the server does. */
+function chainOf(profile: Held, role: string): { model: string; standsIn: boolean }[] {
   const seen = new Set([role]);
-  const follow = (chain: readonly string[]): string[] => chain.flatMap((value) => {
-    const { selector } = parseModelRoleSelector(value), alias = aliasOf(selector);
-    if (alias === null) return allows(profile, selector) ? [selector] : [];
+  const follow = (chain: readonly string[], within: boolean): { model: string; standsIn: boolean }[] => chain.flatMap((value) => {
+    const { selector, standIn: only } = parseModelRoleSelector(value), alias = aliasOf(selector), standsIn = within || only;
+    if (alias === null) return allows(profile, selector) ? [{ model: selector, standsIn }] : [];
     if (seen.has(alias)) return [];
     seen.add(alias);
-    const found = follow(profile.roles[alias] ?? []);
+    const found = follow(profile.roles[alias] ?? [], standsIn);
     seen.delete(alias);
     return found;
   });
   const chain = profile.roles[role] ?? profile.roles.default;
-  return chain === undefined ? allowedModels(profile).map(({ id }) => id) : unique(follow(chain));
+  const found = chain === undefined ? allowedModels(profile).map(({ id }) => ({ model: id, standsIn: false })) : follow(chain, false);
+  return [...new Map(found.map((entry) => [entry.model, entry])).values()];
 }
+export const tries = (profile: Held, role = 'default'): string[] => chainOf(profile, role).map(({ model }) => model);
 /** Main's model, when one was chosen that is allowed or has something allowed behind it. */
 export const mainModel = (profile: Held): string | null => profile.roles.default === undefined ? null : tries(profile)[0] ?? null;
 
@@ -259,6 +287,8 @@ export function withService(path: string, value: string | null): ProfileChange {
     return { ...form, settings: value === null ? others : { ...others, [path]: value } };
   };
 }
+/** Whether two names are one model at a company's two providers, or the same name. */
+export const sameModelName = (left: string, right: string): boolean => baseOf(left) === baseOf(right) && companyProvider(providerOf(left)) === companyProvider(providerOf(right));
 /** The same model at another provider the profile allows: what stands in for it best. */
 export function sameElsewhere(profile: Held, model: string): string | null {
   return allowedModels(profile).find(({ id }) => id !== model && baseOf(id) === baseOf(model))?.id ?? null;
@@ -323,14 +353,19 @@ export function outWhy(account: Account, now = Date.now()): string | null {
   if (!why || kind === 'ok' || kind === 'off') return null;
   return kind === 'refused' && /^(?:(?:the|its|this) )?(?:provider refused (?:the|its|this) )?(?:api )?(?:key|sign-in)(?: (?:was |is )?refused)?$/iu.test(why) ? null : why;
 }
-/** Whether a provider has an account that runs work now, other than `except`. */
-export type Connected = (provider: string) => boolean;
+/** Whether a provider has an account that runs work now, other than `except`. `there`: or one that is on and has only run
+ * out. */
+export interface Connected { (provider: string): boolean; there?(provider: string): boolean }
 export function connectedBy(accounts: readonly Account[], except: string | null = null): Connected {
-  const on = new Set(accounts.filter((account) => account.id !== except && accountState(account).kind === 'ok').map(({ provider }) => provider));
-  return (provider) => on.has(provider);
+  const kinds = (kind: (state: AccountState['kind']) => boolean) => new Set(accounts.filter((account) => account.id !== except && kind(accountState(account).kind)).map(({ provider }) => provider));
+  const on = kinds((state) => state === 'ok'), there = kinds((state) => state !== 'off');
+  return Object.assign((provider: string) => on.has(provider), { there: (provider: string) => there.has(provider) });
 }
 /** What a role runs on with the connections `on`; null for nothing. */
-export const runsOn = (profile: Held, on: Connected, role = 'default'): string | null => tries(profile, role).find((model) => on(providerOf(model))) ?? null;
+export function runsOn(profile: Held, on: Connected, role = 'default'): string | null {
+  const chain = chainOf(profile, role), there = on.there ?? on;
+  return chain.find(({ model, standsIn }, index) => on(providerOf(model)) && !(standsIn && chain.slice(0, index).some((before) => there(providerOf(before.model)) && !sameModelName(before.model, model))))?.model ?? null;
+}
 
 // ── What a change stops ──
 /** An automation that is on, and the role its work starts with. */
@@ -356,7 +391,8 @@ export function lostTo(before: Held, after: Held, { on, automations, assistant, 
     if (was !== null && now === null) lost.push({ who: automation.name, then: 'can’t run', stops: true });
     else if (now !== null && was !== null && now !== was) lost.push({ who: automation.name, then: `starts with ${catalog.full(now)}`, stops: false });
   }
-  const serviceModel = (path: string): string | null => { const value = before.settings[path]; return typeof value === 'string' && value !== '' ? parseModelRoleSelector(value).selector : null; };
+  // One that may be at two providers goes on while either is allowed.
+  const serviceModel = (path: string): string | null => { const models = serviceSelectorsOf(before.settings[path]).map((value) => parseModelRoleSelector(value).selector); return models.some((model) => allows(after, model)) ? null : models.find((model) => allows(before, model)) ?? null; };
   if (gone(serviceModel('images'))) lost.push({ who: 'Images', then: 'stops until you choose another model', stops: true });
   if (gone(serviceModel('search'))) lost.push({ who: 'Web search', then: 'stops until you choose another model', stops: true });
   if (gone(serviceModel('visionFallback'))) lost.push({ who: 'Reading images', then: 'stops until you choose another model', stops: true });
@@ -378,8 +414,8 @@ export function stopsIn(project: string, before: Running, after: Running, automa
   const stuck = automations.filter((automation) => !nameless.includes(automation) && runsOn(before.profile, before.on, automation.role) !== null && runsOn(profile, on, automation.role) === null);
   const lacks = runsOn(before.profile, before.on) !== null && runsOn(profile, on) === null;
   if (!stuck.length && !lacks) return said;
-  const needs = tries(profile, stuck[0]?.role ?? 'default')[0] ?? first;
-  return [`${stuck.length ? `${automationNames(stuck)} will stop` : ''}${stuck.length && lacks ? ', and ' : ''}${lacks ? `${stuck.length ? 'people' : 'People'} in ${project} need a connection of their own` : ''}: the team’s ${catalog.provider(providerOf(needs)).name} isn’t connected in ${profile.name}.`, ...said];
+  const needs = tries(profile, stuck[0]?.role ?? 'default')[0] ?? first, people = tries(profile).some((model) => ownPays(profile, providerOf(model))) ? `${stuck.length ? 'people' : 'People'} in ${project} need a connection of their own` : `${stuck.length ? 'agents' : 'Agents'} in ${project} will stop`;
+  return [`${stuck.length ? `${automationNames(stuck)} will stop` : ''}${stuck.length && lacks ? ', and ' : ''}${lacks ? people : ''}: the team’s ${catalog.provider(providerOf(needs)).name} isn’t connected in ${profile.name}.`, ...said];
 }
 
 /** What runs instead once one of the team's accounts is gone or off: each role that runs on it now, then the automations
@@ -391,7 +427,7 @@ export function afterLosing(profile: Held, accounts: readonly Account[], account
   const uses = (role: string) => { const model = runsOn(profile, now, role); return model !== null && providerOf(model) === account.provider; };
   const roles = roleIds(profile).filter((role) => (role === 'default' || profile.roles[role] !== undefined) && uses(role)).map((role): Lost => {
     const next = runsOn(profile, left, role);
-    return { who: roleLabel(role), then: next ? `uses ${profile.catalog.full(next)}` : 'only with a connection of one’s own', stops: next === null };
+    return { who: roleLabel(role), then: next ? `uses ${profile.catalog.full(next)}` : tries(profile, role).some((model) => ownPays(profile, providerOf(model))) ? 'only with a connection of one’s own' : 'can’t run', stops: next === null };
   });
   return { same: false, lost: [...roles, ...automations.filter(({ role }) => uses(role) && runsOn(profile, left, role) === null).map(({ name }): Lost => ({ who: name, then: 'can’t run', stops: true }))] };
 }
@@ -406,8 +442,10 @@ export function connectionFault(profile: Held, accounts: readonly Account[], pro
   const stuck = automations.filter(({ role }) => { const first = tries(profile, role)[0]; return first !== undefined && providerOf(first) === provider && runsOn(profile, on, role) === null; });
   const first = roleIds(profile).filter((role) => { const model = tries(profile, role)[0]; return model !== undefined && providerOf(model) === provider; });
   const refused = !on(provider) && first.length > 0 ? own.find((account) => accountState(account).kind === 'refused') : undefined;
-  if (!stuck.length && !refused) return null;
-  const now = runsOn(profile, on), main = !first.includes('default') || profile.roles.default === undefined ? '' : now ? `Main runs on ${profile.catalog.full(now)} until then.` : 'People need a connection of their own.';
+  // Where people's own pay nothing, a provider the team has no account of leaves its roles with nothing.
+  const alone = first.includes('default') && !own.length && runsOn(profile, on) === null && !tries(profile).some((model) => ownPays(profile, providerOf(model)));
+  if (!stuck.length && !refused && !alone) return null;
+  const now = runsOn(profile, on), main = !first.includes('default') || profile.roles.default === undefined ? '' : now ? `Main runs on ${profile.catalog.full(now)} until then.` : tries(profile).some((model) => ownPays(profile, providerOf(model))) ? 'People need a connection of their own.' : 'Agents can’t run.';
   const [account] = own, badge = account ? stateText(refused ?? account) : 'Not connected';
   return { badge, stuck: [stuck.length ? `${automationNames(stuck)} can’t run.` : '', main].filter(Boolean).join(' ') || `${listed(first.map(roleLabel))} can’t use it.` };
 }

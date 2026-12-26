@@ -373,7 +373,7 @@ async function prepareGhost(env: Env, opening: GhostOpening): Promise<GhostReady
   });
   await catalog.refresh({ allowNetwork: true });
   const selected = await resolveModelSelection(profile.settings, catalog, { kind: 'role', role: 'fast', fallback: ['default'] });
-  const models = await catalog.scope({ pins, pinnedModels: [selected.model] });
+  const models = await catalog.scope({ pins, pinnedModels: selected.at });
   const reasoning = selected.thinking === null || selected.thinking === 'off' ? {} : { reasoning: selected.thinking };
   return {
     asker: opening.asker, target, title: conversation.title, main: conversation === first, entries, archived: opening.archived, driveAsOf, profileId: profile.id,

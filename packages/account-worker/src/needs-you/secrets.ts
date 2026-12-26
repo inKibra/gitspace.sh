@@ -19,7 +19,7 @@ export const secretNeeds: NeedsSource = {
       const row = { id: `mine:${projectId}:${name}`, page: 'my-secrets', item: `mine:${projectId}:${name}`, projectIds: [projectId] } as const;
       if (asked.told !== null && asked.told.answer === null) return [{ ...row, since: asked.told.at, title: `Your ${name}`, text: `You told ${to} you have none.`, action: { label: 'Add it…', does: 'mine' }, waitsFor: to }];
       return [{
-        ...row, title: `Add your ${name}`, text: `${description} Asked by ${mine ? 'you' : asked.askedBy?.name ?? 'a Lead'}. Until you add it, your work there uses a shared ${name}, if there is one.`,
+        ...row, title: `Add your ${name}`, text: `${/[.!?…]$/u.test(description.trim()) ? description.trim() : `${description.trim()}.`} Asked by ${mine ? 'you' : asked.askedBy?.name ?? 'a Lead'}. Until you add it, your work there uses a shared ${name}, if there is one.`,
         note: asked.told?.answer ? `${asked.told.answer.by} answered: “${asked.told.answer.text}”` : null,
         action: { label: 'Save', does: 'mine' }, more: mine ? null : { label: `I don’t have one: ask ${to}…`, does: 'none' }, ask: { projectId, name },
       }];

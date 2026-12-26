@@ -69,16 +69,16 @@ describe('published catalog admission data', () => {
   it('resolves effort suffixes without losing literal model colons', async () => {
     const literal = { ...floor, id: 'floor:0' };
     const models = createModels(); models.setProvider({ ...provider, getModels: () => [floor, literal] });
-    for (const thinking of ['low', 'medium', 'high'] as const) expect(await resolveAvailableProfileModel({ modelRoles: { default: `test/floor:0:${thinking}` } }, models)).toEqual({ model: literal, thinking });
-    expect(resolveProfileModel({ modelRoles: { default: 'test/floor:0' } }, models)).toEqual({ model: literal, thinking: null });
+    for (const thinking of ['low', 'medium', 'high'] as const) expect(await resolveAvailableProfileModel({ modelRoles: { default: `test/floor:0:${thinking}` } }, models)).toEqual({ model: literal, at: [literal], thinking });
+    expect(resolveProfileModel({ modelRoles: { default: 'test/floor:0' } }, models)).toEqual({ model: literal, at: [literal], thinking: null });
     expect(() => resolveProfileModel({ modelRoles: { default: 'test/floor:unknown' } }, models)).toThrow('no admitted model');
   });
 
   it('takes effort from the selected alternative through aliases and honors the outer alias effort', async () => {
     const models = createModels(); models.setProvider(provider);
     const settings = { modelRoles: { default: ['other/floor:high', 'pi/review'], review: ['test/missing:low', '@available'], available: 'test/floor:medium', override: 'pi/review:low' } };
-    expect(resolveProfileModel(settings, models)).toEqual({ model: floor, thinking: 'medium' });
-    expect(await resolveModelSelection(settings, models, { kind: 'role', role: 'override' })).toEqual({ model: floor, thinking: 'low', role: 'override' });
+    expect(resolveProfileModel(settings, models)).toEqual({ model: floor, at: [floor], thinking: 'medium' });
+    expect(await resolveModelSelection(settings, models, { kind: 'role', role: 'override' })).toEqual({ model: floor, at: [floor], thinking: 'low', role: 'override' });
     expect(() => resolveProfileModel({ modelRoles: { default: 'pi/review:high', review: '@default:low' } }, models)).toThrow('no admitted model for role default');
   });
 });

@@ -3,7 +3,7 @@
 // (`protocol/inference-model`), over a catalog of what each profile's list names: the models themselves aren't read.
 import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import {
-  accountState, catalogOf, connectedBy, connectionFault, credentialName, held, listed, listedProviders, places, profileFault, profileOfProject, providerOf, triesFor,
+  accountState, catalogOf, connectedBy, connectionFault, credentialName, held, listed, listedProviders, ownPays, places, profileFault, profileOfProject, providerOf, triesFor,
   type Account, type Catalog, type Held,
 } from '@gitspace/protocol/inference-model';
 import { patternAllows, rootSettings, type ModelProvider, type PersonModel, type TeamInference, type TeamProfile } from '@gitspace/protocol/inference-profiles';
@@ -49,7 +49,7 @@ export const inferenceNeeds: NeedsSource = {
 
     const mine = connectedBy(own), faults: NeedRow[] = [];
     // The projects where nothing the person's Main tries is connected, by what would connect it.
-    const lacking = new Map<string, { profile: TeamProfile; providers: ReadonlyMap<string, string>; projectIds: string[] }>();
+    const lacking = new Map<string, { profile: TeamProfile; providers: ReadonlyMap<string, string>; people: boolean; projectIds: string[] }>();
     for (const profile of team.profiles) {
       const used = [...projects.values()].filter(({ id }) => profileOfProject(team, id)?.id === profile.id);
       if (used.length === 0) continue;
@@ -65,20 +65,23 @@ export const inferenceNeeds: NeedsSource = {
       }
       for (const project of used) {
         const all = triesFor(read, choices, project.id, 'default');
-        if (all.length === 0 || all.some((model) => mine(providerOf(model)) || on(providerOf(model)))) continue;
+        if (all.length === 0 || all.some((model) => mine(providerOf(model)) && ownPays(read, providerOf(model)) || on(providerOf(model)))) continue;
+        // Only the team's connections help where people's own pay nothing, and only an Owner or Admin makes one.
+        const people = all.some((model) => ownPays(read, providerOf(model)));
+        if (!people && !reader.staff) continue;
         const providers = new Map([...new Set(all.map(providerOf))].filter((id) => id !== GITSPACE_PROVIDER).map((id) => [id, read.catalog.provider(id).name]));
         // One that is refused, off or out for a while has a row of its own, or comes back by itself.
         if (providers.size === 0 || [...own, ...there].some((account) => providers.has(account.provider))) continue;
-        const key = [...providers.keys()].join(), found = lacking.get(key);
+        const key = `${[...providers.keys()].join()}${people ? '' : ':team'}`, found = lacking.get(key);
         if (found) found.projectIds.push(project.id);
-        else lacking.set(key, { profile, providers, projectIds: [project.id] });
+        else lacking.set(key, { profile, providers, people, projectIds: [project.id] });
       }
     }
-    const connect = [...lacking].map(([key, { profile, providers, projectIds }]): NeedRow => {
+    const connect = [...lacking].map(([key, { profile, providers, people, projectIds }]): NeedRow => {
       const said = providers.size > 4 ? 'a model provider' : listed([...providers.values()], 'or'), [only, ...others] = providers.keys(), where = places(projectIds.map((id) => projects.get(id)?.name ?? id));
       return {
         id: `connect:${key}`, projectIds, title: `Connect ${said}`,
-        ...(reader.staff ? { page: 'inference', item: profile.id, text: `Agents in ${where} can’t run until it is connected, for the team or by each person.`, action: { label: 'Connect…', does: 'connections' } }
+        ...(reader.staff ? { page: 'inference', item: profile.id, text: `Agents in ${where} can’t run until it is connected${people ? ', for the team or by each person' : ' for the team'}.`, action: { label: 'Connect…', does: 'connections' } }
           : { page: 'my-inference', text: `Your agents in ${where} can’t run until you do.`, action: { label: 'Connect…', does: only !== undefined && others.length === 0 ? `connect:${only}` : 'read' } }),
       };
     });

@@ -10,8 +10,8 @@ import { MoreMenu, useConnections, type Connections } from './inference-connect.
 import { changed, type Desk, type OpenProfile } from './inference-desk.js';
 import { AllowList, AutomationsNote, Choose, FindModel, LostList, ModelSelect, Warned } from './inference-kit.js';
 import {
-  afterLosing, aliasOf, allowedModels, allowing, allows, automationNames, connectionFault, credentialName, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, lostTo, providerOf, roleIds, roleNote, roleOf, roleSelector,
-  runsOn, selectorName, stopsIn, tokensText, tries, withRoleBack, withRoleLimit, withRoleModel, withRoleThinking, type Account, type Held, type Lost, type ProfileChange, type RoleAutomation, type Thinking,
+  afterLosing, aliasOf, allowedModels, allowing, allows, automationNames, connectionFault, credentialName, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, lostTo, ownPays, paysText, providerOf, sameModelName, roleIds, roleNote, roleOf, roleSelector,
+  runsOn, selectorName, stopsIn, tokensText, tries, withOwnFirst, withRoleBack, withRoleLimit, withRoleModel, withRoleThinking, type Account, type Held, type Lost, type ProfileChange, type RoleAutomation, type Thinking,
 } from '@gitspace/protocol/inference-model';
 import { serverOf, withServer } from './inference-server.js';
 import { Hint, Note, Row, Rows } from './team-kit.js';
@@ -106,18 +106,18 @@ export const roleAnchor = (role: string): string => `role-${role}`;
 export function RolesTable({ desk, open, automations, ready, onFlow }: { desk: Desk; open: OpenProfile; automations: readonly RoleAutomation[]; ready(): Promise<{ automations: readonly RoleAutomation[] }>; onFlow(flow: InferenceFlow): void }) {
   const { profile, on, read, stored } = open, { catalog } = profile, models = allowedModels(profile), ids = roleIds(profile);
   const save = (text: string, change: ProfileChange) => void desk.save(stored.id, `${text} in ${stored.name}.`, change);
-  const under = (selector: string | null) => selector === null || aliasOf(selector) !== null || !selector ? null : <span className="truncate pl-3 text-caption text-muted-foreground">{catalog.provider(providerOf(selector)).name}</span>;
+  const under = (selector: string | null, only = false) => selector === null || aliasOf(selector) !== null || !selector ? null : <span className="pl-3 text-caption text-muted-foreground">{catalog.provider(providerOf(selector)).name}{only ? ', only while nothing before it is connected' : ''}</span>;
   const heading = 'py-1.5 pr-3 text-left text-caption font-semibold text-foreground whitespace-nowrap';
   // Every conversation on a model shares its window, so the lowest limit of its roles counts for all of them.
   const byModel = new Map<string, { role: string; limit: number | null }[]>();
-  for (const role of ids) { const { model, limit } = roleOf(profile, role); if (model !== null && aliasOf(model) === null) byModel.set(model, [...(byModel.get(model) ?? []), { role, limit }]); }
+  for (const role of ids) { const { model, limit } = roleOf(profile, role), key = model === null || aliasOf(model) !== null ? null : [...byModel.keys()].find((other) => sameModelName(other, model)) ?? model; if (key !== null) byModel.set(key, [...(byModel.get(key) ?? []), { role, limit }]); }
   const shared = [...byModel].find(([, roles]) => new Set(roles.map(({ limit }) => limit)).size > 1);
   return <>
     <div className="@container"><table className="w-full table-fixed text-body @max-[779px]:block">
       <colgroup className="@max-[779px]:hidden"><col className="w-[92px]" /><col /><col className="w-[172px]" /><col className="w-[172px]" /><col className="w-[122px]" /><col className="w-[122px]" /><col className="w-10" /></colgroup>
       <thead className="@max-[779px]:hidden"><tr>{['Role', 'When agents use it', 'Model', 'Falls back to', 'Thinking', 'Context limit'].map((label) => <th key={label} scope="col" className={heading}>{label}</th>)}<th><span className="sr-only">More</span></th></tr></thead>
       <tbody className="@max-[779px]:block">{ids.map((role) => {
-        const name = roleLabel(role), { model, thinking, back, more, limit } = roleOf(profile, role), all = tries(profile, role), now = runsOn(profile, on, role), used = usesOf(profile, role, automations), custom = !isBuiltInRole(role);
+        const name = roleLabel(role), { model, thinking, back, backStandsIn, more, limit } = roleOf(profile, role), all = tries(profile, role), now = runsOn(profile, on, role), used = usesOf(profile, role, automations), custom = !isBuiltInRole(role);
         const lost = model !== null && aliasOf(model) === null && !allows(profile, model), stuck = now === null && all.length ? automations.filter((automation) => automation.role === role) : [], window = model === null ? null : catalog.model(aliasOf(model) === null ? model : all[0] ?? model).window;
         const note = lost ? `${selectorName(profile, model)} isn’t allowed any more. ${all[0] ? `It uses ${catalog.full(all[0])}.` : 'Choose another.'}`
           : role === 'default' && model === null && all[0] ? 'Not chosen, so agents take the first allowed model that is connected.'
@@ -134,7 +134,7 @@ export function RolesTable({ desk, open, automations, ready, onFlow }: { desk: D
           <Setting label="Model"><ModelSelect label={`Model for ${name}`} value={model ?? ''} models={models} catalog={catalog} none={role === 'default' ? 'Choose a model…' : 'Same as Main'} first={first} short
             onChange={(next) => void proposeModel(desk, open, { text: next ? `${name} uses ${catalog.full(next)}` : `${name} uses Main’s model`, change: withRoleModel(role, next || null) }, ready, onFlow)} />{under(model)}</Setting>
           <Setting label="Falls back to">{model === null ? same : <><ModelSelect label={`What ${name} falls back to`} value={back ?? ''} models={models.filter(({ id }) => id !== model)} catalog={catalog} none="Nothing" first={backChoices(profile, role)} short
-            onChange={(next) => save(`${name} falls back to ${next ? aliasOf(next) === null ? catalog.full(next) : selectorName(profile, next) : 'nothing'}`, withRoleBack(role, next || null))} />{under(back)}{more ? <span className="pl-3 text-caption text-muted-foreground">then {more} more</span> : null}</>}</Setting>
+            onChange={(next) => save(`${name} falls back to ${next ? aliasOf(next) === null ? catalog.full(next) : selectorName(profile, next) : 'nothing'}`, withRoleBack(role, next || null))} />{under(back, backStandsIn)}{more ? <span className="pl-3 text-caption text-muted-foreground">then {more} more</span> : null}</>}</Setting>
           <Setting label="Thinking">{model === null ? same : <Choose size="compact" label={`Thinking for ${name}`} value={thinking ?? 'auto'} choices={THINKING} onChange={(next) => save(`Thinking for ${name} is ${THINKING.find(({ id }) => id === next)?.label.toLowerCase() ?? next}`, withRoleThinking(role, thinkingOf(next)))} />}</Setting>
           <Setting label="Context limit">{model === null ? same : <Choose size="compact" label={`Context limit for ${name}`} value={String(choice ?? '')} choices={limits.map((tokens) => ({ id: String(tokens ?? ''), label: limitLabel(window, tokens) }))}
             onChange={(next) => save(next ? `${name} reads up to ${Number(next).toLocaleString('en-US')} tokens at once` : `${name} reads all its model can`, withRoleLimit(role, next ? Number(next) : null))} />}</Setting>
@@ -150,7 +150,6 @@ export function RolesTable({ desk, open, automations, ready, onFlow }: { desk: D
 }
 
 // ── Connections ──
-export const PAYS_TEAM = 'A person’s own connection is used first for their work, then the team’s. Automations use only the team’s.';
 
 /** What runs instead once an account of the team's is off or gone. */
 function LosingAccount({ desk, open, account }: { desk: Desk; open: OpenProfile; account: Account }) {
@@ -180,6 +179,16 @@ export function ownServer(open: OpenProfile, id: string): boolean {
   return config !== null && open.profile.catalog.provider(id).models.every((model) => defined.some((entry: unknown) => entry !== null && typeof entry === 'object' && 'id' in entry && entry.id === model.id));
 }
 
+/** Whose connections pay in a profile, and the choice between people's own first and the team's only. A profile from
+ * before there was one may let only some kinds of people's own pay; it keeps them until somebody chooses. */
+export function WhoPays({ desk, open }: { desk: Desk; open: OpenProfile }) {
+  const { profile, stored } = open, now = profile.own === null ? 'own' : profile.own.length ? 'some' : 'team';
+  return <Rows label="Who pays"><Row title="People’s own connections" description={paysText(profile)}>
+    <Choose className="w-64 max-md:w-full" label="People’s own connections" value={now} choices={[{ id: 'own', label: 'Used first' }, ...(now === 'some' ? [{ id: 'some', label: 'Only some are used' }] : []), { id: 'team', label: 'Not used' }]}
+      onChange={(next) => { if (next !== now && next !== 'some') void desk.save(stored.id, next === 'own' ? `People’s own connections are used first in ${stored.name}.` : `Only the team’s connections are used in ${stored.name}.`, withOwnFirst(next === 'own')); }} />
+  </Row></Rows>;
+}
+
 /** `onFlow` absent: only connecting, without the addresses of servers. */
 export function ConnectionRows({ desk, open, connections, automations, onFlow }: { desk: Desk; open: OpenProfile; connections: Connections; automations: readonly RoleAutomation[]; onFlow?(flow: InferenceFlow): void }) {
   const { profile, read, stored } = open, { catalog } = profile;
@@ -195,7 +204,7 @@ export function ConnectionRows({ desk, open, connections, automations, onFlow }:
         if (team.length) return team.map((account, index) => connections.row(account, { note, warn: index === 0 ? fault?.stuck ?? null : null, more: [...(provider.connect.signIn && account.type === 'oauth' ? [{ label: 'Add another…', run: () => connections.connect(id) }] : []), ...addresses] }));
         const can = provider.connect.signIn || provider.connect.apiKey || provider.connect.credits;
         return [<Row key={id} title={provider.name} description={<span className="flex flex-col gap-0.5">
-          {fault ? <Warned>{fault.stuck}</Warned> : <span>{provider.connect.credits ? 'Not turned on' : 'People connect their own'}</span>}{note}
+          {fault ? <Warned>{fault.stuck}</Warned> : <span>{provider.connect.credits ? 'Not turned on' : ownPays(profile, id) ? 'People connect their own' : 'Not connected'}</span>}{note}
         </span>}>
           {can ? <Button variant={fault ? 'primary' : 'tertiary'} size="compact" aria-label={`${provider.connect.credits ? 'Turn on' : 'Connect'} ${provider.name} for the team…`} onClick={() => connections.connect(id)}>{provider.connect.credits ? 'Turn on…' : 'Connect for the team…'}</Button> : null}
           {addresses.length ? <MoreMenu label={`More for ${provider.name}`} actions={addresses} /> : null}

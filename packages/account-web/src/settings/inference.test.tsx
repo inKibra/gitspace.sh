@@ -112,6 +112,24 @@ it('lists the profiles with what each allows, its main model with its provider, 
   expect(text()).not.toContain('Select…');
 });
 
+it('shows whose connections pay in a profile from before, and lets somebody change it', async () => {
+  const settings = { enabledModels: ['claude-subscription/*', 'anthropic/*'], modelRoles: { default: ['claude-subscription/claude-opus-5-5', 'anthropic/claude-opus-5-5'] }, search: ['claude-subscription/claude-haiku-5-5', 'anthropic/claude-haiku-5-5'], providers: { personal: [] } };
+  const now = team();
+  await open('/settings?page=inference&item=main', { accounts: { main: { anthropic: [account('studio', 'oauth', 'studio@crumbco.example'), account('key', 'api_key', 'API key')] } }, team: { ...now, profiles: now.profiles.map((profile) => profile.id === 'main' ? { ...profile, settings } : profile) } });
+  expect(text()).toContain('Only the team’s connections are used here, not people’s own.');
+  expect(text()).toContain('Goes on with the Anthropic API when that has run out.');
+  await pick('People’s own connections', 'Used first');
+  expect(server.world.team.profiles[0]?.settings.providers).toBeUndefined();
+  expect(line()).toContain('People’s own connections are used first in Default.');
+  expect(text()).toContain('A person’s own connection is used first for their work, then the team’s.');
+  await pick('People’s own connections', 'Not used');
+  expect(server.world.team.profiles[0]?.settings.providers).toEqual({ personal: [] });
+  await open('/settings?page=my-inference&for=riverbend', {}, 'yours');
+  expect(text()).toContain('Only the team’s connections are used in Riverbend Bakery.');
+  expect(text()).toContain('The team connected it · your own isn’t used');
+  expect(named('Connect your own Claude subscription…')).toBeUndefined();
+});
+
 it('ticks a model at once, keeps what the other providers have, and takes it back over what somebody saved since', async () => {
   await open('/settings?page=inference&item=main');
   const before = patterns();

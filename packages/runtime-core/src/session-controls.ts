@@ -18,7 +18,7 @@ import { answerFromMessage, closeConversationQuestions, closeRepliedQuestions, t
 import { answerMcpElicitation, mcpElicitationResult, type McpElicitationAnswerer } from './mcp-elicitation.js';
 import { AgentDefinitionContextDoc } from './subagent-state.js';
 import { modelRoleThinkingSchema, parseModelRoleSelector } from '@gitspace/protocol/inference';
-import { companyProvider, providersNamed, storedModel, storedModelProviders } from '@gitspace/protocol-runtime/model-providers';
+import { companyProvider, namedModel, providersNamed, storedModel, storedModelProviders } from '@gitspace/protocol-runtime/model-providers';
 import { answersMessage, commentsMessage } from '@gitspace/protocol-runtime/comments';
 import { commentLookup, editStagedComment, stageAnswer, stageComment, stagedComments, unstageAnswer, unstageComments } from './comments.js';
 import type { PlanDecision } from './plan.js';
@@ -103,12 +103,12 @@ export interface SessionHistoryService {
 }
 /** A passive snapshot; an unavailable profile has no displayed default to adopt. */
 export type SessionCatalog = { models: SessionControlView['models']; roles: SessionControlView['roles']; inference?: SessionControlView['inference'] };
-/** The model a file, a tab or a person names `<provider>/<id>`, or by its id alone. A company's name alone means its API,
- * and its subscription where only that is connected: names were written so before the two were told apart. */
+/** The model a file, a tab or a person names `<provider>/<id>`, or by its id alone. A company's name means its subscription
+ * or its API, whichever is connected: names were written so before the two were told apart. */
 function catalogModel(catalog: SessionCatalog, name: string): SessionCatalog['models'][number] | undefined {
-  const slash = name.indexOf('/'), provider = name.slice(0, Math.max(slash, 0));
-  return catalog.models.find(model => `${model.provider}/${model.id}` === name || model.id === name)
-    ?? catalog.models.find(model => providersNamed(provider).includes(model.provider) && model.id === name.slice(slash + 1));
+  const slash = name.indexOf('/'), at = providersNamed(name.slice(0, Math.max(slash, 0)));
+  return at.map(provider => catalog.models.find(model => model.provider === provider && model.id === name.slice(slash + 1))).find(model => model !== undefined)
+    ?? catalog.models.find(model => model.id === name);
 }
 /** The decisions a person (`deviceId`) sent with a prompt whose text is `text`. */
 export type HeldDecisions = { deviceId: string; text: string; decisions: RuntimeMessageDecision[] };
@@ -176,11 +176,12 @@ export function createSessionControls(services: SessionControlServices) {
       const alias = selector.startsWith('pi/') ? selector.slice(3) : selector.startsWith('@') ? selector.slice(1) : undefined;
       const role = alias === undefined ? undefined : catalog.roles.find(value => value.id === alias);
       const model = role ? catalog.models.find(value => value.provider === role.provider && value.id === role.model) : alias === undefined ? catalogModel(catalog, selector) : undefined;
-      return { role, model, thinking };
+      // A company's name, or none, leaves open which of its providers runs it.
+      return { role, model, thinking, provider: role || !model ? model?.provider : selector.startsWith(`${model.provider}/`) ? model.provider : companyProvider(model.provider) };
     });
     const selected = selections.find(value => value.model !== undefined);
     if (parsed.modelSelectors.length && !selected) throw new Error(`Agent model selector for ${path} is not admitted by the inference profile`);
-    return { name: parsed.name, description: parsed.description, source, path, editable: source !== 'builtin', content, revision, modelSelectors: parsed.modelSelectors, role: selected?.role?.id ?? null, provider: selected?.model?.provider ?? null, model: selected?.model?.id ?? null, thinking: parsed.thinking ?? selected?.thinking ?? selected?.role?.thinking ?? null, selection: parsed.modelSelectors.length ? 'definition' : 'settings', tools: parsed.tools, spawns: parsed.spawns };
+    return { name: parsed.name, description: parsed.description, source, path, editable: source !== 'builtin', content, revision, modelSelectors: parsed.modelSelectors, role: selected?.role?.id ?? null, provider: selected?.provider ?? null, model: selected?.model?.id ?? null, thinking: parsed.thinking ?? selected?.thinking ?? selected?.role?.thinking ?? null, selection: parsed.modelSelectors.length ? 'definition' : 'settings', tools: parsed.tools, spawns: parsed.spawns };
   }
   async function loadDefinitions(target: Conversation, viewer?: string) {
     if ((await harness.snapshot(AgentDefinitionContextDoc, target.id, ctx))?.child) return;
@@ -393,7 +394,7 @@ export function createSessionControls(services: SessionControlServices) {
       case 'unstageComment': await unstageComments(harness, [command.id]); break;
       case 'stageAnswer': await stageAnswer(harness, target, command.questionId, command.answer, canApprove, deviceId ?? null); break;
       case 'unstageAnswer': await unstageAnswer(harness, command.questionId); break;
-      case 'setModel': { const chosen = catalogModel(await services.catalog(by), `${command.provider}/${command.model}`); if (!chosen) throw new Error('Model is not admitted by the inference profile'); const model = storedModel(chosen.provider, chosen.id); await services.configureModel(target.id, { provider: model.provider, modelId: model.modelId }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', ...model }; }); break; }
+      case 'setModel': { const { models } = await services.catalog(by), { connection } = command, chosen = connection === undefined ? catalogModel({ models, roles: [] }, `${command.provider}/${command.model}`) : models.find(model => model.provider === connection && model.id === command.model); if (!chosen) throw new Error('Model is not admitted by the inference profile'); const model = connection === undefined ? namedModel(command.provider, chosen.id) : storedModel(connection, chosen.id); await services.configureModel(target.id, { provider: model.provider, modelId: model.modelId }); await mutate(draft => { draft.role = null; draft.selection = { kind: 'explicit', ...model }; }); break; }
       case 'setThinking': { const thinking = modelRoleThinkingSchema.parse(command.thinking); await target.configure({ thinkingLevel: thinking }, ctx); await mutate(draft => { draft.thinkingSelection = { source: 'conversation', thinking }; }); break; }
       case 'cycleRole': { const catalog = await services.catalog(by); if (!catalog.roles.length) throw new Error('No configured inference roles'); const state = await harness.snapshot(SessionControlsDoc, target.id, ctx); const index = catalog.roles.findIndex(role => role.id === state?.role); const next = index < 0 ? command.direction === 'forward' ? 0 : catalog.roles.length - 1 : (index + (command.direction === 'forward' ? 1 : catalog.roles.length - 1)) % catalog.roles.length; const role = catalog.roles[next]!; await services.configureModel(target.id, { provider: companyProvider(role.provider), modelId: role.model }); await target.configure({ thinkingLevel: modelRoleThinkingSchema.parse(role.thinking) }, ctx); await mutate(draft => selectRole(draft, role.id)); break; }
       case 'setFast': await mutate(draft => { draft.fastMode = command.enabled; }); break;

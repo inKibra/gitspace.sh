@@ -93,7 +93,7 @@ import {
   inferenceDeleteInputSchema, inferenceAssignInputSchema, inferenceProfileSchema,
   type InferenceProfile, type InferenceState,
 } from '@gitspace/protocol/inference';
-import { assistantInferenceInputSchema, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference } from '@gitspace/protocol/inference-profiles';
+import { assistantInferenceInputSchema, personalKinds, type ModelProvider, type PersonModel, type ProfileForm, type TeamInference } from '@gitspace/protocol/inference-profiles';
 import { accountsIn } from '@gitspace/protocol/inference-model';
 import type { InferenceAccounts } from './needs-you/inference.js';
 import { MODEL_PROVIDER_NAMES, companyProvider, connectionProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
@@ -1327,7 +1327,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     await settings.finishInferenceMigration(prepared.generation);
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec('UPDATE inference_migration SET version = 1 WHERE id = 1');
-      this.profiles.reconcile();
+      this.profiles.reconcile(Object.keys(prepared.settings).length === 0);
       this.inferenceChanged();
     });
     return this.inferenceState();
@@ -1436,8 +1436,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   /** What the GitSpace assistant answers with: a profile (null: the default) and a model in it (null: its Main). */
   async setAssistantInference(input: unknown): Promise<TeamInference> {
     await this.ensureInference();
-    const { profileId, model } = assistantInferenceInputSchema.parse(input);
-    this.profiles.setAssistant(profileId, model);
+    const { profileId, model, then } = assistantInferenceInputSchema.parse(input);
+    this.profiles.setAssistant(profileId, model, model === null ? [] : then);
     this.syncSlackAssistantModel();
     return this.profiles.team();
   }
@@ -1454,7 +1454,9 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   private takeSlackAssistantModel(): void {
     if (!this.slack.state().app) return;
     const model = this.slack.assistantModel();
-    if (model !== this.formerAssistantModel()) this.profiles.setAssistant(this.profiles.team().assistant.profileId, model === null ? null : this.profiles.namedModel(model));
+    if (model === this.formerAssistantModel()) return;
+    const [own, ...then] = model === null ? [] : this.profiles.namedModel(model);
+    this.profiles.setAssistant(this.profiles.team().assistant.profileId, own ?? null, then);
   }
 
   private async requireInferenceProject(projectId: string): Promise<void> {
@@ -4169,14 +4171,6 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return openVaultText(ciphertext, credentialProtocolBase64.decode(config.vault_key), JSON.stringify(['runtime-grant/v1', config.user_id, scope.projectId, scope.workspaceId, scope.attachmentId, scope.generation]));
   }
 
-  /** Personal provider kinds (`<provider>:subscription` or `<provider>:api_key`) admitted by a profile's settings,
-   * whether stored flat (`'providers.personal'`) or nested (`providers: { personal }`, as `extractInferenceSettings` writes). */
-  private personalProviderKinds(settings: InferenceProfile['settings']): string[] {
-    const providers = applyInferenceSettings({}, settings).providers;
-    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return [];
-    return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
-  }
-
   /** What says for whom inference doesn't run, in one call and without the models the providers have: the team's
    * profiles with the accounts in each, `principalId`'s own accounts and the models they chose. `names`: each company's
    * provider as `providers.*` names it. */
@@ -4219,7 +4213,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       });
     };
     const accounts = readStoreAccounts(assignment.profile_id);
-    const kinds = people.length && recorded.has('principals') ? this.personalProviderKinds(profile.settings) : [];
+    const kinds = people.length && recorded.has('principals') ? personalKinds(profile.settings) ?? [] : [];
     if (kinds.length) {
       for (const owner of new Set(people)) {
         const activeMember = this.ctx.storage.sql.exec<{ principal_id: string }>("SELECT principal_id FROM principals WHERE principal_id = ? AND COALESCE(status, 'active') = 'active'", owner).toArray()[0];
@@ -4253,8 +4247,8 @@ export class CredentialVaultDO extends BudgetedDurableObject {
   }
 
   /** The profile's active accounts, `provider`'s only when named, each under its company's name; then the own accounts
-   * of `people` (TEAMS-DESIGN §7) of every provider the profile allows (the profile store writes `providers.personal`
-   * so), each with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who
+   * of `people` (TEAMS-DESIGN §7) of the kinds that pay in the profile (`providers.personal`, which the profile store
+   * writes for one that says none), each with its owner, what the owner's accounts spent today, and the owner's name for its label. A person who
    * is not an active member of the team brings none. */
   async cloudCredentialAccounts(profileId: string, provider?: string, people: readonly string[] = []): Promise<CredentialAccount[]> {
     await this.ensureInference();
@@ -4275,7 +4269,7 @@ export class CredentialVaultDO extends BudgetedDurableObject {
       }));
     };
     const result: CredentialAccount[] = await accounts(profileId);
-    const kinds = personalCredentialsOwner(profileId) === null ? this.personalProviderKinds(this.requireInferenceProfile(profileId).settings) : [];
+    const kinds = personalCredentialsOwner(profileId) === null ? personalKinds(this.requireInferenceProfile(profileId).settings) ?? [] : [];
     if (kinds.length) {
       this.#credentialSpendTable();
       const today = new Date(now).toISOString().slice(0, 10);

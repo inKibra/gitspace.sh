@@ -1,5 +1,6 @@
 import type { AnyModel } from '@earendil-works/pi-ai';
 import type { CreditSettleRequest } from '@gitspace/protocol/credits';
+import { MODEL_PROVIDER_NAMES, companyProvider, providersNamed } from '@gitspace/protocol-runtime/model-providers';
 import { z } from 'zod';
 
 const usageWindowSchema = z.object({ usedFraction: z.number().min(0).max(1), resetsAt: z.number().optional() });
@@ -40,8 +41,9 @@ export type SpendAttribution = { principalId: string; projectId: string; workspa
  * outside a workspace turn. */
 export type CredentialSpend = { profileId: string; credentialId: string; model: string; input: number; output: number; costUsd: number; attribution?: SpendAttribution };
 export type VaultAccess = {
-  /** The profile's accounts, then the own accounts of `people` that the profile lets pay (`providers.personal`). */
-  list(profileId: string, provider?: string, people?: readonly string[]): Promise<readonly CredentialAccount[]>;
+  /** The profile's accounts, `provider`'s only when named (a company's two may be named together), then the own accounts
+   * of `people` that the profile lets pay (`providers.personal`). */
+  list(profileId: string, provider?: string | readonly string[], people?: readonly string[]): Promise<readonly CredentialAccount[]>;
   /** A refused token refresh takes the account out until it is signed in again (`CredentialAccount.signIn`) and throws.
    * An owned account (`profileId` `personal:<owner>`) resolves only while its owner is one of `people`. */
   resolve(input: { profileId: string; credentialId: string; forceRefresh?: boolean; signal?: AbortSignal; people?: readonly string[] }): Promise<ResolvedCredential>;
@@ -145,12 +147,13 @@ export function modelAvailability(accounts: readonly CredentialAccount[], provid
  * every conversation of a workspace starts on the same one (its prompt cache stays warm) and workspaces spread across
  * them; cooldowns and fresh usage still decide first. With `model`, only accounts that serve it now count
  * (`accountOut`). An account whose sign-in the provider refused never counts; `providerName` names the provider when
- * only those are left. */
-export async function orderedAccounts(options: { profileId: string; provider: string; providerName?: string; workspaceId: string; vault: VaultAccess; model?: string; now?: number; payers?: Payers }): Promise<readonly CredentialAccount[]> {
+ * only those are left. `at`: the providers of `provider`'s company the request may use, in the order to use them, as one
+ * pool: people's own accounts of any of them come first, then the profile's by provider. */
+export async function orderedAccounts(options: { profileId: string; provider: string; at?: readonly string[]; providerName?: string; workspaceId: string; vault: VaultAccess; model?: string; now?: number; payers?: Payers }): Promise<readonly CredentialAccount[]> {
   const now = options.now ?? Date.now();
-  const people = options.payers?.people ?? [];
-  const listed = (await options.vault.list(options.profileId, options.provider, options.payers?.people))
-    .filter(account => account.provider === options.provider && (account.owner === undefined || people.includes(account.owner)));
+  const people = options.payers?.people ?? [], at = options.at ?? [options.provider], company = companyProvider(options.provider);
+  const listed = (await options.vault.list(options.profileId, at.length === 1 ? at[0] : at, options.payers?.people))
+    .filter(account => at.includes(account.provider) && (account.owner === undefined || people.includes(account.owner)));
   if (!listed.length) throw new Error(`Inference profile has no usable account for ${options.provider}`);
   const model = options.model;
   const all = model === undefined ? listed : listed.filter(account => accountOut(account, model, now)?.until !== Number.POSITIVE_INFINITY);
@@ -159,16 +162,21 @@ export async function orderedAccounts(options: { profileId: string; provider: st
   if (!signedIn.length) throw new Error(noAccountLeft(options.providerName ?? options.provider, all));
   const out = (account: CredentialAccount) => model !== undefined ? accountOut(account, model, now)?.until ?? null : (account.cooldownUntil ?? 0) > now ? account.cooldownUntil ?? 0 : null;
   const actor = options.payers?.actor ?? null, sticky = options.payers?.sticky ?? null;
+  const place = (account: CredentialAccount) => at.indexOf(account.provider);
   const owned = all.filter(account => account.owner !== undefined && !account.signIn && out(account) === null).sort((left, right) =>
-    Number(left.owner !== actor) - Number(right.owner !== actor) || Number(left.id !== sticky) - Number(right.id !== sticky)
+    Number(left.owner !== actor) - Number(right.owner !== actor) || Number(left.id !== sticky) - Number(right.id !== sticky) || (left.owner === right.owner ? place(left) - place(right) : 0)
     || (left.spentToday ?? 0) - (right.spentToday ?? 0) || (left.tokensToday ?? 0) - (right.tokensToday ?? 0));
-  // The workspace's place is taken among all the profile's accounts, so another account's cooldown does not move it.
+  // The workspace's place is taken among all the profile's accounts, so another account's cooldown does not move it, and
+  // by the company's name, as before its two providers were told apart, so a workspace stays on the account it was on.
   const team = all.filter(account => account.owner === undefined);
   let hash = 2166136261;
-  for (const char of `${options.workspaceId}\0${options.provider}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  for (const char of `${options.workspaceId}\0${company}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   const offset = team.length ? (hash >>> 0) % team.length : 0;
   const rotated = [...team.slice(offset), ...team.slice(0, offset)].filter(account => !account.signIn && out(account) === null);
-  if (!rotated.length && !owned.length) throw new Error(`Every ${options.provider} account in this inference profile${model === undefined ? '' : ` that offers ${model}`} is out until ${new Date(Math.min(...signedIn.map(account => out(account) ?? 0))).toUTCString()}`);
+  if (!rotated.length && !owned.length) {
+    const note = model === undefined ? '' : await notUsedNote({ ...options, at, model, now });
+    throw new Error(`Every ${note === '' ? company : options.provider} account in this inference profile${model === undefined ? '' : ` that offers ${model}`} is out until ${new Date(Math.min(...signedIn.map(account => out(account) ?? 0))).toUTCString()}${note && `.${note}`}`);
+  }
   const window = (value: z.infer<typeof usageWindowSchema> | undefined) => value && (value.resetsAt === undefined || value.resetsAt > now) ? value : undefined;
   const drain = (value: z.infer<typeof usageWindowSchema> | undefined, duration: number) =>
     (1 - (value?.usedFraction ?? 0)) / (Math.max(60_000, Math.min(duration, value?.resetsAt === undefined ? duration : value.resetsAt - now)) / 3_600_000);
@@ -187,6 +195,7 @@ export async function orderedAccounts(options: { profileId: string; provider: st
       primaryDrain: drain(primary, 5 * 3_600_000), secondaryDrain: drain(secondary, 7 * 24 * 3_600_000) };
   });
   ranked.sort((left, right) => {
+    if (left.account.provider !== right.account.provider) return place(left.account) - place(right.account);
     const leftHot = left.primaryUsed >= 0.85, rightHot = right.primaryUsed >= 0.85;
     if (leftHot !== rightHot) return leftHot ? 1 : -1;
     // Missing usage never invalidates an account; measured cool accounts rank first.
@@ -197,4 +206,15 @@ export async function orderedAccounts(options: { profileId: string; provider: st
       || metric(left.primaryUsed, right.primaryUsed);
   });
   return [...owned, ...ranked.map(candidate => candidate.account)];
+}
+/** Why a request stopped although its company's other provider has an account that would serve it: nothing lets the
+ * request use that one. Empty when there is none. */
+export async function notUsedNote(options: { profileId: string; vault: VaultAccess; at: readonly string[]; model: string; now?: number; payers?: Payers }): Promise<string> {
+  const now = options.now ?? Date.now(), [used] = options.at, other = used === undefined ? undefined : providersNamed(companyProvider(used)).find(provider => !options.at.includes(provider));
+  if (used === undefined || other === undefined) return '';
+  const people = options.payers?.people ?? [];
+  const accounts = await options.vault.list(options.profileId, other, options.payers?.people).catch((): readonly CredentialAccount[] => []);
+  if (!accounts.some(account => account.provider === other && (account.owner === undefined || people.includes(account.owner)) && !account.signIn && accountOut(account, options.model, now) === null)) return '';
+  const name = (provider: string) => MODEL_PROVIDER_NAMES[provider] ?? provider;
+  return ` The ${name(other)} is connected too, but only the ${name(used)} was chosen for this. To go on with both, choose the model on the ${name(other)} as what the role falls back to, in Settings › Inference.`;
 }

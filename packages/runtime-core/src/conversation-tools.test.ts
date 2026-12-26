@@ -34,7 +34,7 @@ async function fixture(ownerLabel = 'spawns', files?: Array<{ path: string; cont
   const seen: string[] = [];
   const requests: Array<{ model: string; reasoning: NonNullable<Parameters<Models['streamSimple']>[2]>['reasoning'] }> = [];
   const backgroundReceived = Promise.withResolvers<void>();
-  const available = ['file-model', 'role-model', 'default-model', 'parent-only-model'].map(id => ({ ...model, id }));
+  const available = ['file-model', 'role-model', 'default-model', 'parent-only-model'].map(id => ({ ...model, id })).concat(['claude-subscription', 'anthropic'].map(provider => ({ ...model, provider, id: 'opus' })));
   const settings = { modelRoles: { default: 'test/default-model:high', review: ['other/role-model:low', 'pi/reviewer'], reviewer: 'test/role-model:medium' } };
   const models: Models = Object.assign(createModels(), { getModels: provider => available.filter(model => provider === undefined || model.provider === provider), getAvailable: async () => available, getModel: (_provider, id) => ({ ...model, id }), streamSimple(selected, input, options) {
     seen.push(JSON.stringify({ model: selected.id, system: input.systemPrompt, messages: input.messages }));
@@ -411,6 +411,27 @@ test('file alternatives retain only the selected suffix and explicit frontmatter
     expect(f.requests.filter(value => value.model !== 'parent-only-model')).toEqual([
       { model: 'file-model', reasoning: 'high' }, { model: 'role-model', reasoning: 'low' }, { model: 'default-model', reasoning: 'high' },
     ]);
+  } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
+});
+
+test('a company’s name in an agent’s file or an old tab leaves open which of its providers runs it; a pick in this release’s picker does not', async () => {
+  const files = [
+    { path: '.agents/agents/taster.md', content: '---\nmodel: anthropic/opus\n---\nTaste.' },
+    { path: '.agents/agents/reader.md', content: '---\nmodel: claude-subscription/opus\n---\nRead.' },
+  ];
+  const f = await fixture('spawns', files);
+  try {
+    const selections: unknown[] = [];
+    for (const agent of ['taster', 'reader']) {
+      const { child } = await f.spawned({ op: 'spawn', agent, task: 'Look' });
+      selections.push((await f.harness.snapshot(AgentDefinitionContextDoc, child.id, context))?.child?.selection);
+    }
+    const either = { kind: 'explicit', provider: 'anthropic', modelId: 'opus' }, subscription = { ...either, connection: 'claude-subscription' };
+    expect(selections).toEqual([either, subscription]);
+    const picked = async (command: { provider: string; connection?: string }) => { await f.controls.execute(String(f.root.id), { type: 'setModel', model: 'opus', ...command }); return (await f.harness.snapshot(SessionControlsDoc, f.root.id, context))?.selection; };
+    expect(await picked({ provider: 'anthropic' })).toEqual(either);
+    expect(await picked({ provider: 'anthropic', connection: 'anthropic' })).toEqual({ ...either, connection: 'anthropic' });
+    expect(await picked({ provider: 'claude-subscription', connection: 'claude-subscription' })).toEqual(subscription);
   } finally { await f.lifecycle.stop(String(f.root.id)); await f.harness.close(context); }
 });
 

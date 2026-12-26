@@ -77,8 +77,11 @@ it('keeps each admission so a former release goes on with it, and tells the two 
   const kept = FormerAdmission.parse(await ctx.storage.get(key('active', 'c')));
   expect(kept).toMatchObject({ model: { provider: 'anthropic', id: 'claude-opus-5-5' }, profile: { revision: 7, settings: { modelRoles: { default: 'anthropic/claude-opus-5-5' } } } });
   expect(JSON.stringify(kept)).not.toContain('claude-subscription');
-  // A model picked before the two were told apart runs on the subscription, as its requests did.
-  expect(await runtime.admitInference({ conversationId: 'c', requestId: 'r3', selection: { kind: 'explicit', provider: 'anthropic', modelId: 'claude-opus-5-5' } })).toMatchObject({ connection: 'claude-subscription' });
+  // A model picked before the two were told apart runs on the subscription first, as its requests did, and is held to neither.
+  const before = await runtime.admitInference({ conversationId: 'c', requestId: 'r3', selection: { kind: 'explicit', provider: 'anthropic', modelId: 'claude-opus-5-5' } });
+  expect(before.connection).toBeUndefined();
+  await send(runtime, 'c', ['r3'], before);
+  expect(attempts.at(-1)).toMatchObject({ credential: { id: 'anthropic-oauth' } });
 }));
 
 it('uses what a role falls back to while its first model’s account is out or refused, and never what the list leaves out', () => inWorkspace(async (ctx) => {
@@ -86,11 +89,13 @@ it('uses what a role falls back to while its first model’s account is out or r
   const signedIn = (more: Partial<CredentialAccount>) => vaultAnswers({ accounts: [account('anthropic', 'oauth', more), account('anthropic', 'api_key')], settings });
   signedIn({});
   const runtime = await open(ctx);
-  expect(await runtime.admitInference({ conversationId: 'c', requestId: 'usable' })).toMatchObject({ connection: 'claude-subscription', thinking: 'high' });
+  /** The thinking a turn is admitted with, and the account it asks. */
+  const turn = async (requestId: string) => { const admitted = await runtime.admitInference({ conversationId: 'c', requestId }); await send(runtime, 'c', [requestId], admitted); return [admitted.thinking, attempts.at(-1)?.credential.id]; };
+  expect(await turn('usable')).toEqual(['high', 'anthropic-oauth']);
   signedIn({ cooldownUntil: Date.now() + 60_000 });
-  expect(await runtime.admitInference({ conversationId: 'c', requestId: 'at its limit' })).toMatchObject({ connection: 'anthropic', thinking: null });
+  expect(await turn('at its limit')).toEqual([null, 'anthropic-api_key']);
   signedIn({ signIn: 'HTTP 401' });
-  expect(await runtime.admitInference({ conversationId: 'c', requestId: 'signed out' })).toMatchObject({ connection: 'anthropic' });
+  expect(await turn('signed out')).toEqual([null, 'anthropic-api_key']);
   await expect(runtime.admitInference({ conversationId: 'c', requestId: 'fast', selection: { kind: 'role', role: 'fast' } })).rejects.toThrow('no admitted model for role fast');
   await expect(runtime.admitInference({ conversationId: 'c', requestId: 'picked', selection: { kind: 'explicit', provider: 'anthropic', modelId: 'claude-haiku-4-5' } })).rejects.toThrow('is not available in this inference profile');
 }));

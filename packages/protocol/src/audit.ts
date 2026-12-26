@@ -766,6 +766,25 @@ function secretLabel(detail: AuditDetail): string {
   return `${scope === 'personal' ? 'their own' : scope} secret ${text(detail, 'name')}`;
 }
 
+/** What a change recorded by its procedure did, in words: the procedure's verb as something done, then to what. */
+const DONE: Readonly<Record<string, string>> = {
+  put: 'Changed', set: 'Changed', save: 'Changed', edit: 'Changed', configure: 'Changed', upsert: 'Changed', update: 'Changed', append: 'Added to', attach: 'Added to', disable: 'Turned off', enable: 'Turned on', seed: 'Set up',
+  retry: 'Tried again:', sleep: 'Put to sleep', resume: 'Woke up', resend: 'Sent again', leave: 'Left', undo: 'Undid', run: 'Ran', end: 'Ended', submit: 'Submitted', cancel: 'Canceled', give: 'Gave', take: 'Took',
+};
+const CHANGES: Readonly<Record<string, string>> = {
+  'deployment.launch': 'Launched a release', 'deployment.launchPublished': 'Launched a published release', 'deployment.launchRelease': 'Launched a release', 'deployment.discardLaunch': 'Discarded a launch', 'deployment.backToDefault': 'Went back to the default release',
+  'workspace.retryCreate': 'Tried again to create a workspace', 'slack.install': 'Installed the Slack app', 'slack.disconnect': 'Disconnected the Slack app', 'slack.model.set': 'Changed the Slack assistant’s model',
+};
+const THINGS: Readonly<Record<string, string>> = { 'secrets account': 'team secret', 'github person': 'GitHub sign-in', 'space api': 'space API', 'team name': 'team’s name' };
+function settingSaid(action: string): string {
+  if (Object.hasOwn(CHANGES, action)) return CHANGES[action] ?? action;
+  const words = (name: string) => name.replace(/([a-z])([A-Z])/gu, '$1 $2').toLowerCase().replace('mcp', 'MCP').replace('codemode', 'Codemode').replace('oidc', 'OIDC').replace('slack', 'Slack').replace('github', 'GitHub');
+  const parts = action.split('.').filter((part) => part !== 'inspector'), [verb = '', ...rest] = (parts.pop() ?? '').replace(/([a-z])([A-Z])/gu, '$1 $2').toLowerCase().split(' ');
+  const plain = parts.map((part, index) => words(index === parts.length - 1 ? part.replace(/s$/u, '') : part)).join(' '), thing = Object.hasOwn(THINGS, plain) ? THINGS[plain] ?? plain : plain;
+  const done = Object.hasOwn(DONE, verb) ? DONE[verb] : `${verb.slice(0, 1).toUpperCase()}${/e$/u.test(verb) ? `${verb.slice(1)}d` : /[^aeiou]y$/u.test(verb) ? `${verb.slice(1, -1)}ied` : `${verb.slice(1)}ed`}`;
+  if (!thing) return done ?? action;
+  return rest.length ? `${done} the ${thing}’s ${words(rest.join(' '))}` : `${done} ${thing === 'team’s name' ? 'the' : /^[aeiouM]/u.test(thing) ? 'an' : 'a'} ${thing}`;
+}
 /** The sentence for one row, in the words of the teams mock's audit page. */
 export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSentence {
   const actorName = entry.actor === SYSTEM_ACTOR ? 'GitSpace' : botActorLabel(names.person(entry.actor), entry.sponsor === null ? null : names.person(entry.sponsor));
@@ -932,7 +951,7 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       said = `Moved ${text(detail, 'workspace') || 'a workspace'} into ${phase.success ? PHASE_LABEL[phase.data] : text(detail, 'to')}`;
       break;
     }
-    default: said = `${entry.action}${text(detail, 'workspace') ? ` on ${text(detail, 'workspace')}` : ''}`;
+    default: said = `${settingSaid(entry.action)}${text(detail, 'workspace') ? ` on ${text(detail, 'workspace')}` : ''}`;
   }
   const confirmed = entry.confirmedWith === null || entry.confirmedWith === 'bootstrap' ? ''
     : entry.confirmedWith === 'root' ? ' · confirmed with the recovery key' : ` · confirmed with ${possessive(actorName)} passkey`;
