@@ -38,6 +38,8 @@ export function useChatter(projectId: string) {
     const signal = controller.signal;
     const refresh = async () => {
       const topics = rpcClient.chatter.topics({ projectId }, { signal });
+      // Awaited below. When the events' read fails first (the pane hid), nobody waits for this one's failure.
+      topics.catch(() => undefined);
       if (latest.current.cursor === 0) {
         const page = await rpcClient.chatter.watch({ projectId }, { signal });
         if (page.status === 'error') throw page.error;
