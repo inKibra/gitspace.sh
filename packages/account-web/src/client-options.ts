@@ -31,13 +31,13 @@ export function sliceCapabilityRefusals(ceiling: SliceCeiling, projectIds: reado
 
 /** Every capability a client can be granted, as Settings and the OAuth consent page name it. */
 export const CLIENT_CAPABILITIES: ReadonlyArray<{ id: DeviceCapability; label: string; description: string }> = [
-  { id: 'rpc.read', label: 'Read', description: 'Queries and event streams' },
-  { id: 'rpc.write', label: 'Write', description: 'Create and change workspaces, settings, automations' },
-  { id: 'session.prompt', label: 'Talk to agents', description: 'Prompt and steer (answering their questions needs Decide as you)' },
-  { id: 'fleet.control', label: 'Fleet', description: 'Create, stop, start, destroy machines' },
-  { id: 'deployment.control', label: 'Deployment', description: 'Select cloud images and control GitSpace runtime releases (whole team required)' },
-  { id: 'devices.manage', label: 'Device management', description: 'Revoke enrolled browsers and clients (whole team required)' },
-  { id: 'account.admin', label: 'Team administration', description: 'Manage provider keys, inference, session approval policy and review decisions (whole team and Write required)' },
-  { id: 'lifecycle.control', label: 'Lifecycle control', description: 'Approve execution content and browser origins through API/MCP, cancel and recover runs, retire resources (whole team and Write required)' },
-  { id: 'operator.decide', label: 'Decide as you', description: 'Answer agents\' questions and approvals, accept requirements, act on your Chrome and its share links, comment as you, file and share QA reports, decide which GitHub accounts the App serves, pause and resume storage. Off unless you need a client to stand in for you' },
+  { id: 'rpc.read', label: 'Read', description: 'See workspaces, conversations and settings.' },
+  { id: 'rpc.write', label: 'Write', description: 'Create and change workspaces, settings and automations.' },
+  { id: 'session.prompt', label: 'Talk to agents', description: 'Send agents messages. Answering their questions needs “Decide as you”.' },
+  { id: 'fleet.control', label: 'Fleet', description: 'Create, stop, start and destroy machines.' },
+  { id: 'deployment.control', label: 'Deployment', description: 'Choose cloud images and launch GitSpace releases. Works only for the whole team.' },
+  { id: 'devices.manage', label: 'Device management', description: 'Revoke browsers and clients. Works only for the whole team.' },
+  { id: 'account.admin', label: 'Team administration', description: 'Manage provider keys, inference and approval rules. Works only for the whole team, with Write.' },
+  { id: 'lifecycle.control', label: 'Lifecycle control', description: 'Approve workspace scripts and browser sites, cancel and recover runs, and retire resources. Works only for the whole team, with Write.' },
+  { id: 'operator.decide', label: 'Decide as you', description: 'Answer agents’ questions and approvals, accept requirements, use your Chrome and share links to it, comment and file reports as you, choose which GitHub installs the team keeps, and pause storage.' },
 ];

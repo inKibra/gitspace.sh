@@ -12,7 +12,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import { MCP_GRANT_TTLS, sliceCapabilityRefusals } from '../client-options.js';
 import { glyph } from '../glyph.js';
 import { requestMcpAccess, type McpAccessValue } from '../mcp-access.js';
-import { ClientPermissions, McpEditFlow } from '../SettingsPage.js';
+import { ClientPermissions, McpEditFlow } from './mcp-client-flows.js';
 import { personName, useConfirmedChange, type InviteProject } from './team-flows.js';
 import { Act, Facts, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section } from './team-kit.js';
 

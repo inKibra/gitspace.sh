@@ -50,7 +50,8 @@ export function useConfirmedChange(action: StepUpAction | null, send: (proof: st
   const challenge = stepUp.value;
   return {
     busy, error: error ?? stepUp.error, setError,
-    ready: action === null || challenge !== null,
+    // Someone with no passkey confirms with their recovery key, in the prompt.
+    ready: action === null || (challenge !== null && (challenge.passkeyAvailable || !challenge.required)),
     confirm: () => { if (action === null) void run(async () => null); else if (challenge) void run(() => challenge.withPasskey()); },
     prompt: action && challenge?.required ? <StepUpPrompt stepUp={challenge} recoveryOnly onProof={(proof) => run(async () => proof)} /> : null,
   };
