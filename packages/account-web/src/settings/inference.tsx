@@ -8,7 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { useInference } from '../InferenceContext.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { PartIndex, SettingsCanvas, partId, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { useAutomations } from './inference-accounts.js';
 import { useDesk, type Desk, type OpenProfile } from './inference-desk.js';

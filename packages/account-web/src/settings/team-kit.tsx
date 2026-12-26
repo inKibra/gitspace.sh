@@ -148,11 +148,11 @@ export function Facts({ title, items }: { title: string; items: readonly ReactNo
     <ul className="flex flex-col gap-0.5 pl-4 text-caption text-muted-foreground [text-wrap:pretty] [&>li]:list-disc">{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
   </div>;
 }
-/** One labelled text field, its label written like a `TextArea`'s and its edge always showing: `InputField` greys the one
- * and draws the other (`label+div`) only under the pointer or with the focus. */
+/** One labelled text field, its label written like a `TextArea`'s and its edge always showing: `InputField` greys the one,
+ * at a weight it sets itself, and draws the other (`label+div`) only under the pointer or with the focus. */
 export function Field({ label, value, onChange, error, hint, onEnter, ...input }: { label: string; value: string; onChange(value: string): void; error?: string | null; hint?: ReactNode; onEnter?(): void } & Pick<ComponentProps<typeof InputField>, 'type' | 'placeholder' | 'autoComplete' | 'autoFocus' | 'inputMode'>) {
   return <div className="flex flex-col gap-1.5">
-    <InputGroup className="w-full [&_label]:pl-0 [&_label_span:not(.text-destructive)]:text-foreground [&_label+div]:shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} value={value} onChange={onChange} error={error ?? undefined} {...input}
+    <InputGroup className="w-full [&_label]:pl-0 [&_label_span]:[font-variation-settings:'wght'_500]! [&_label_span:not(.text-destructive)]:text-foreground [&_label+div]:shadow-[inset_0_0_0_1px_var(--border)]"><InputField index={0} label={label} value={value} onChange={onChange} error={error ?? undefined} {...input}
       onKeyDown={onEnter ? (event) => { if (event.key === 'Enter') { event.preventDefault(); onEnter(); } } : undefined} /></InputGroup>
     {hint ? <Hint>{hint}</Hint> : null}
   </div>;

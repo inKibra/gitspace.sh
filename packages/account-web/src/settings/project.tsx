@@ -6,7 +6,7 @@ import { GitBranch01, Mail01, Stars01, Terminal, Zap } from '@untitledui/icons';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
 import type { CloudProjectOperation } from '@gitspace/protocol';
 import type { ReactNode } from 'react';
-import { ProjectRepositories, SettingRow, type AccountWorkPagesProps } from '../AccountWorkPages.js';
+import { ProjectRepositories, type AccountWorkPagesProps } from '../AccountWorkPages.js';
 import type { CopyMachine } from '../GitHubAccess.js';
 import { EmptyState, PageCanvas, PageHeader, type ProjectLifecycleView } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';

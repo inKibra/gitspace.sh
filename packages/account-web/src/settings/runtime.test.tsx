@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeSettingValue } from '@gitspace/protocol';
-import type { RuntimeSettingView } from '../SettingsPage.js';
+import type { RuntimeSettingView } from './props.js';
 import { button, line, press, settle, type, usePageTests } from './page-test-kit.js';
 import { RuntimePage } from './runtime.js';
 

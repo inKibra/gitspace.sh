@@ -9,7 +9,7 @@ import { EmptyState } from '../GitSpaceShell.js';
 import { useRefreshProviderConnected } from '../inbox/data.js';
 import { useInference } from '../InferenceContext.js';
 import { rpcClient } from '../rpc-client.js';
-import type { SettingsPageProps } from '../SettingsPage.js';
+import type { SettingsPageProps } from './props.js';
 import { useViewer } from '../SynchronizationProvider.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ownAccounts, useProfileReads, type ProfileRead } from './inference-accounts.js';

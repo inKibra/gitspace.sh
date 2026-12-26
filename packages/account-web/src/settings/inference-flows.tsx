@@ -5,7 +5,8 @@ import { Button, InputField, InputGroup } from '@gitspace/ui';
 import { useState, type ReactNode } from 'react';
 import { teamAccounts, useAutomations } from './inference-accounts.js';
 import { changed, type Desk, type OpenProfile } from './inference-desk.js';
-import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, ModelSelect, StopsNote, TextArea } from './inference-kit.js';
+import { TextArea } from './fields.js';
+import { AllowList, AutomationsNote, Choose, FindModel, Labelled, LostList, ModelSelect, StopsNote } from './inference-kit.js';
 import {
   all, aliasOf, allowedModels, allowing, defaultProfile, held, isBuiltInRole, limitChoices, limitOf, listed, listedProvider, listedProviders, mainModel, places, plural, profileOfProject, roleIdOf, roleIds, roleNote, roleOf, roleSelector, runsOn, sameElsewhere, stopsIn,
   withRoleBack, withRoleLimit, withRoleModel, withRoleNote, withRoleThinking, type ProfileChange, type RoleAutomation, type Running, type Thinking,

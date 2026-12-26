@@ -6,7 +6,7 @@ import { inferenceSettingSection } from '@gitspace/protocol/inference';
 import { useEffect, useRef, useState } from 'react';
 import { StatusDot } from '../GitSpaceShell.js';
 import { navigateProductUrl } from '../routes.js';
-import type { RuntimeSettingView } from '../SettingsPage.js';
+import type { RuntimeSettingView } from './props.js';
 import { SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
 import { makeChange, type ChangeLine } from './page-parts.js';
 import type { SettingsPageProps } from './props.js';

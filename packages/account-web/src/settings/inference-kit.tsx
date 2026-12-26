@@ -1,6 +1,6 @@
 // What the inference pages and their dialogs draw with: choosing a model with its provider, the list of allowed models,
-// what a change stops, and a text area with its label.
-import { Button, Select, SelectContent, SelectItem, SelectTrigger, useShape } from '@gitspace/ui';
+// and what a change stops.
+import { Button, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { useState, type ReactNode } from 'react';
 import { StatusDot } from '../GitSpaceShell.js';
 import { ModelCombobox } from '../ModelCombobox.js';
@@ -112,13 +112,6 @@ export function AutomationsNote({ read, nameOf }: { read: AutomationsRead | null
   return read.missing.length ? <Hint>GitSpace couldn’t read the automations of {places(read.missing.map(nameOf))}, so they aren’t counted here.</Hint> : null;
 }
 
-export function TextArea({ label, value, onChange, hint, error, placeholder, rows = 2, mono = false }: { label: string; value: string; onChange(value: string): void; hint?: ReactNode; error?: string | null; placeholder?: string; rows?: number; mono?: boolean }) {
-  const shape = useShape();
-  return <label className="flex flex-col gap-1.5 text-body font-medium text-foreground">{label}
-    <textarea rows={rows} value={value} placeholder={placeholder} aria-invalid={error ? true : undefined} onChange={(event) => onChange(event.currentTarget.value)} className={`${shape.input} w-full border border-border bg-surface-2 p-2 font-normal text-foreground ${mono ? 'font-mono text-caption' : 'text-body'}`} />
-    {error ? <FlowError>{error}</FlowError> : hint ? <span className="text-caption font-normal text-muted-foreground">{hint}</span> : null}
-  </label>;
-}
 /** A choice with its label over it, in a dialog. */
 export function Labelled({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string | null; children: ReactNode }) {
   return <div className="flex min-w-0 flex-col gap-1.5"><span className="text-body font-medium text-foreground">{label}</span>{children}{error ? <FlowError>{error}</FlowError> : hint ? <Hint>{hint}</Hint> : null}</div>;

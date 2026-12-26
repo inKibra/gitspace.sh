@@ -70,7 +70,7 @@ export function WriteSkillDialog({ write, projects, picked, taken, onWritten, ch
     label={mode === 'edit' ? 'Save skill' : !every && on.size === 0 ? 'Create skill, off for now' : 'Create skill'} act={save} onClose={onClose}>
     {mode === 'edit' ? null : <Field label="Name" value={name} placeholder="Commit style" onChange={fresh(setName)} error={at('id')} hint={id ? `Saved as ${id}. The name can’t change later.` : 'Type it as you like. It is saved with small letters and hyphens.'} />}
     <Field label="When should an agent use it?" value={description} placeholder="When writing a commit message." onChange={fresh(setDescription)} error={at('description')} />
-    <TextArea label="Instructions, in Markdown" value={text} rows={8} onChange={fresh(setText)} error={at('text')} hint="Never put a password here." />
+    <TextArea mono label="Instructions, in Markdown" value={text} rows={8} onChange={fresh(setText)} error={at('text')} hint="Never put a password here." />
     {mode === 'edit' ? null : <>
       <div className="flex flex-col gap-2"><span className="text-body font-medium text-foreground">Where is it on?</span>
         <ChoiceCards label="Where is it on?" value={where} onChange={setWhere} choices={[

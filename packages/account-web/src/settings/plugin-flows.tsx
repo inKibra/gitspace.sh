@@ -183,7 +183,7 @@ export function ConnectServer({ whose, projects, picked, taken, machines, onConn
     </>}
     <div><Button variant="ghost" size="compact" aria-expanded={more} onClick={() => setMore((now) => !now)}>{more ? 'Less' : 'More: secrets, where it runs, timeout'}</Button></div>
     {more ? <>
-      <TextArea label={runs ? 'Secrets it gets, one VARIABLE=SECRET_NAME a line' : 'Secrets it sends, one Header=SECRET_NAME a line'} value={secrets} rows={2} placeholder={runs ? 'API_KEY=TRACKER_API_KEY' : 'Authorization=TRACKER_API_KEY'} onChange={fresh(setSecrets)} />
+      <TextArea mono label={runs ? 'Secrets it gets, one VARIABLE=SECRET_NAME a line' : 'Secrets it sends, one Header=SECRET_NAME a line'} value={secrets} placeholder={runs ? 'API_KEY=TRACKER_API_KEY' : 'Authorization=TRACKER_API_KEY'} onChange={fresh(setSecrets)} />
       <PickOne label={runs ? 'Runs in' : 'Reached from'} value={where} options={[{ id: EACH_WORKSPACE, label: runs ? 'Each workspace' : 'The cloud' }, ...machines.map((machine) => ({ id: machine.id, label: `${machine.label}${isOnline(machine) ? '' : ', offline'}` }))]} onPick={fresh(setWhere)} />
       {at('where') ? <FlowError>{at('where')}</FlowError> : null}
       <Field label="Connection ID" value={id} placeholder={idOf(name) || 'error-tracker'} hint="Small letters, digits and hyphens. It can’t change later." onChange={fresh(setId)} />
@@ -271,8 +271,8 @@ export function ConnectComputerServer({ whose, projects, picked, taken, machines
       <ChoiceCards label="How it starts" value={starts} onChange={fresh(setStarts)} choices={[{ id: 'command', title: 'Run a command', detail: 'GitSpace starts it for each call.' }, { id: 'url', title: 'It runs already, at a local address', detail: 'GitSpace connects from inside the machine.' }]} />
       {runs ? <>
         <Field label="Command" value={command} placeholder="bunx postgres-mcp@1.4.2 --stdio" hint={`With its arguments. ${COMMAND_RULE}`} onChange={fresh(setCommand)} />
-        <TextArea label="GitSpace secrets it gets, one VARIABLE=SECRET_NAME a line" value={secrets} rows={2} placeholder="DATABASE_URL=DATABASE_URL" onChange={fresh(setSecrets)} />
-        {keepsValues ? <TextArea label={`Values kept on ${machine.label}, one VARIABLE a line`} value={kept} rows={2} placeholder="LICENSE_KEY" hint="GitSpace never sees them. You set them on that computer." onChange={fresh(setKept)} />
+        <TextArea mono label="GitSpace secrets it gets, one VARIABLE=SECRET_NAME a line" value={secrets} placeholder="DATABASE_URL=DATABASE_URL" onChange={fresh(setSecrets)} />
+        {keepsValues ? <TextArea mono label={`Values kept on ${machine.label}, one VARIABLE a line`} value={kept} placeholder="LICENSE_KEY" hint="GitSpace never sees them. You set them on that computer." onChange={fresh(setKept)} /> : null}
           : <Hint>To keep values on {machine.label} itself, update it to the latest GitSpace release.</Hint>}
       </> : <Field label="Local address" value={url} onChange={fresh(setUrl)} />}
       <Hint>{whose === 'team' ? 'A team server gets no secret that is only for someone who is driving, because nobody drives it.' : 'It gets each secret under that secret’s own rule.'}</Hint>

@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { SLACK_ASSISTANT_SCOPES, SLACK_ASSISTANT_VIEW_SCOPES, SLACK_POST_LABEL, type SlackState } from '@gitspace/protocol/slack';
 import { EmptyState } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
-import { navigateProductUrl, settingsForUrl } from '../routes.js';
+import { navigateProductUrl, SETTINGS_PART_PARAM, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { SettingsCanvas, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { dateText, Fold, makeChange, valueOf } from './page-parts.js';
@@ -111,7 +111,7 @@ export function SlackPage({ heading, projects }: Pick<SettingsPageProps, 'projec
             <Switch label={app.assistantView ? 'On' : 'Off'} aria-label="Slack’s Agents & AI Apps" checked={app.assistantView} disabled={switching} onToggle={() => void togglePanel()} />
           </Row>
           <Row title="Assistant model" description="Answers mentions and direct messages. It is chosen on the team’s Inference page.">
-            <Button variant="tertiary" size="compact" onClick={() => navigateProductUrl(settingsForUrl('inference', null))}>Choose it under Inference</Button>
+            <Button variant="tertiary" size="compact" onClick={() => { const url = settingsForUrl('inference', null); url.searchParams.set(SETTINGS_PART_PARAM, 'assistant'); navigateProductUrl(url); }}>Choose it under Inference</Button>
           </Row>
         </Rows>
         <Fold label="The app’s manifest">

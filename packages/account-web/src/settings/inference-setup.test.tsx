@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { UserSettings } from '@gitspace/protocol';
 import { InferenceProvider } from '../InferenceContext.js';
-import { OnboardingPage } from '../SettingsPage.js';
+import { OnboardingPage } from './onboarding.js';
 import type * as Synchronization from '../SynchronizationProvider.js';
 import { Toasts } from '../toasts.js';
 import { account, inferenceServer, oneProfile } from './inference-fixture.js';
@@ -59,11 +59,9 @@ async function openStep(start: Parameters<typeof inferenceServer>[0]) {
     settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1} teamGitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
     cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop}
     onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} machineViewer={null} machinePeople={[]} viewerEmail={null} onSetMachineOwner={noop} devices={[]} onRevokeDevice={noop} onSignOut={noop}
-    composioSetup={null} onPutComposioSetup={noop} onDeleteComposioSetup={noop}
     canManageMcp={false} canCreateMcp={false} onMcpStatus={unused} onMcpCreate={unused} onMcpRotate={unused} onMcpDisable={unused} onMcpRegrant={unused}
     canConnectBrowser={false} onPrepareBrowserInvitation={unused} onCreateBrowserInvitation={unused} onBrowserInvitationStatus={unused} onCancelBrowserInvitation={unused} onBrowserConnected={noop}
-    projects={[]} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onBackToDefault={noop} onCheckCanonical={noop} saving={false} error={null}
-    github={null} onStartGitHubApp={unused} onStartGitHubInstall={unused} onRotateGitHubKey={unused} onGitHubAction={unused}
+    projects={[]} onComplete={noop} runtimeSync={{ status: 'synced', message: null }} deployment={null} onRefreshDeployment={noop} saving={false} error={null}
   /></InferenceProvider></Toasts>));
   await press('Continue');
   await press('Continue');
