@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { PartBoundary, partMissing } from './on-demand.js';
-import { inspectionLink } from './routes.js';
+import { productLink } from './routes.js';
 
 const gone = vi.hoisted(() => () => { throw new TypeError('Failed to fetch dynamically imported module: https://crumb.test/assets/part-1.js'); });
 // The block parts load, then fail as a part whose file is gone does.
@@ -51,7 +51,7 @@ it('knows each browser’s words for a part it could not load, and leaves any ot
   await expect(show(<PartBoundary what="This block"><Broken /></PartBoundary>)).rejects.toThrow('The tray is not a list');
 });
 
-it('opens a link to a message of this account in place, and asks before a link out', async () => {
+it('opens a link to a message or a page of this account in place, and asks before a link out', async () => {
   const address = `${window.location.origin}/?project=crumb&workspace=till&entry=2048`;
   await show(<GitSpaceMarkdown>{`See [the till](${address}) or [the web](https://example.com/bread).`}</GitSpaceMarkdown>);
   const link = container.querySelector<HTMLAnchorElement>(`a[href="${address}"]`);
@@ -59,6 +59,10 @@ it('opens a link to a message of this account in place, and asks before a link o
   await act(async () => link?.click());
   expect(window.location.href).toBe(address);
   expect(container.querySelector('a[href^="https://example.com"]')).toBeNull();
-  expect(inspectionLink('https://elsewhere.test/?project=crumb&workspace=till')).toBeNull();
-  expect(inspectionLink(`${window.location.origin}/confirm/abc?project=crumb`)).toBeNull();
+  for (const page of ['/settings?page=people', '/board', '/automations?for=crumb']) {
+    await show(<GitSpaceMarkdown>{`Open [it](${window.location.origin}${page}).`}</GitSpaceMarkdown>);
+    await act(async () => [...container.querySelectorAll('a')].find((anchor) => anchor.textContent === 'it')?.click());
+    expect(window.location.pathname + window.location.search).toBe(page);
+  }
+  for (const other of ['https://elsewhere.test/board', `${window.location.origin}/confirm/abc?project=crumb`, `${window.location.origin}/`]) expect(productLink(other)).toBeNull();
 });
