@@ -683,7 +683,7 @@ describe('release follower', () => {
     expect(host.launches[0]).toMatchObject({ target: 'machine', sha });
   });
 
-  it('clears an update whose updater ended before it stopped anything and reports it failed, instead of waiting on it forever', async () => {
+  it('clears an update whose updater ended before it stopped anything and tries the release again, instead of waiting on it forever', async () => {
     const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
     roots.push(root);
     const sha = 'def459';
@@ -715,9 +715,10 @@ describe('release follower', () => {
     });
     await follower.nudge();
     follower.stop();
-    expect(authority.reports).toEqual([{ sha, target: 'machine', generation: 'sha256:' + 'a'.repeat(64), status: 'failed', error: 'The updater ended before it stopped the running machine, which kept running unchanged' }]);
+    expect(authority.reports).toEqual([]);
     expect(existsSync(join(root, 'machine-update.json'))).toBe(false);
-    expect(host.launches).toHaveLength(0);
+    expect(JSON.parse(await readFile(join(root, 'machine-update-failure.json'), 'utf8'))).toMatchObject({ sha, unanswered: 1, error: 'The updater ended before it stopped the running machine, which kept running unchanged' });
+    expect(host.launches).toHaveLength(1);
   });
 
   it('tries a failed release again once a launch clears the failure, without reporting the earlier failure again', async () => {
@@ -780,6 +781,39 @@ describe('release follower', () => {
     expect(authority.reports).toEqual([]);
     expect(await restarted(3)).toBe(0);
     expect(authority.reports).toMatchObject([{ sha, status: 'failed', error: 'GitSpace did not answer' }]);
+  });
+
+  it('repeats a pass in which the account did not send the release, without calling that the release\'s failure', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gitspace-follower-'));
+    roots.push(root);
+    const sha = 'def461';
+    const { artifact, objects } = await executable(sha, 'machine', { 'machine.js': 'machine' });
+    const authority = fakeAuthority({
+      launch: null, canonical: null, defaultRelease: null, desired: { worker: null, machine: sha, frontend: null, updatedAt: new Date().toISOString() },
+      current: { worker: { sha: null, version: null }, machines: {} },
+      releases: [release(sha, artifact, null)],
+    });
+    const host = fakeHost('applied');
+    const clock = manualClock();
+    let answers = false;
+    const follower = new ReleaseFollower({
+      authority, blobs: { get: async (key) => {
+        if (!answers) throw new CloudSpaceAuthorityError('DATA_UNAVAILABLE', 'Storage did not answer', { status: 503 });
+        return objects[key] ?? null;
+      } },
+      machineId: 'machine-a', environmentRoot: root, hostUrl: host.url, controlToken: host.token,
+      runningMachineSha: null, generation: 'sha256:' + 'a'.repeat(64), clock, onError: () => {},
+    });
+    for (let tries = 1; tries <= 4; tries++) {
+      await follower.nudge();
+      expect(clock.scheduled).toHaveLength(tries);
+    }
+    expect(authority.reports).toEqual([]);
+    answers = true;
+    clock.scheduled.at(-1)?.action();
+    await host.launched;
+    follower.stop();
+    expect(host.launches).toMatchObject([{ target: 'machine', sha }]);
   });
 
   it('repeats a pass the account did not answer, and none it refused', async () => {

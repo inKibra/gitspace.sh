@@ -421,7 +421,7 @@ async function untouched(root: string, ready: Ready, selection: MachineSelection
   await eventually(async () => (await readFile(join(root, 'lifecycle'), 'utf8')).includes('notice {"notices":[{"topics":["release"]}]}'), 'the notice to report the update');
   expect(await (await fetch(`${ready.url}/fixture/state`)).json()).toMatchObject({ label: 'initial', value: 'user-work' });
   expect(await readJson(join(root, 'machine-update.json'))).toBeNull();
-  expect(await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: selection.releaseSha });
+  expect(await readJson<{ sha: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: selection.releaseSha, unanswered: 1 });
   expect(alive(ready.pid)).toBe(true);
   return answer;
 }
@@ -464,6 +464,24 @@ it('serves on when the updater cannot be started', async () => {
   // No updater can open this log.
   const { root, next, ready } = await fixture(undefined, undefined, { GITSPACE_MACHINE_LOG_PATH: '/nowhere/machine.log' });
   expect(await untouched(root, ready, next.selection)).toMatchObject({ status: 'failed' });
+}, 60_000);
+
+it('counts an update the running machine did not acknowledge, which leaves it running, as no fault of the release', async () => {
+  const { root, next } = await fixture();
+  const machine = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ stopMode: 'stop' }) });
+  const updater = async () => {
+    await atomicJson(join(root, 'machine-update.json'), {
+      version: 1, pid: 0, hostPid: process.pid, machinePid: process.pid, predecessor: next.selection, candidate: next.selection, phase: 'prepared', checkpoint: join(root, 'checkpoints', 'refused'),
+    });
+    const run = Bun.spawn([process.execPath, join(next.selection.path, 'machine-update.js')], { env: { ...process.env, GITSPACE_ENVIRONMENT_ROOT: root, GITSPACE_UPDATE_MACHINE_URL: machine.url.origin }, stdout: 'ignore', stderr: 'inherit' });
+    expect(await run.exited).toBe(0);
+    return readJson<object>(join(root, 'machine-update-failure.json'));
+  };
+  try {
+    expect(await updater()).toMatchObject({ sha: next.selection.releaseSha, unanswered: 1, error: 'Error: Machine did not acknowledge retained ownership' });
+    expect(await updater()).toMatchObject({ unanswered: 2 });
+    expect(await readJson(join(root, 'machine-update.json'))).toBeNull();
+  } finally { await machine.stop(true); }
 }, 60_000);
 
 it('recovers an updater crash after the candidate starts without admitting two writers', async () => {
@@ -532,7 +550,7 @@ it('goes back by itself from a release whose files a power cut damaged, and remo
   const { root, candidate, start } = await powerCut((root) => join(root, 'candidates', 'machine-cut'));
   await writeFile(join(candidate.path, 'machine-worker.js'), '');
   await start();
-  expect(await readJson<{ sha: string; error: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: 'cut', error: `The update was interrupted: Error: The machine files at ${candidate.path} are damaged` });
+  expect(await readJson<{ sha: string; error: string }>(join(root, 'machine-update-failure.json'))).toMatchObject({ sha: 'cut', unanswered: 1, error: `The update was interrupted: Error: The machine files at ${candidate.path} are damaged` });
   // The release is fetched anew when it is tried again.
   expect(await readdir(join(root, 'candidates'))).toEqual([]);
 }, 60_000);

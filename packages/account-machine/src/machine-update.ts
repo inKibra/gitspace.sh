@@ -10,10 +10,11 @@ import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspa
 import { z } from 'zod';
 import { alive, isMachineProcess, startedWith } from './machine-process.js';
 
+const UPDATE_FAILURE = 'machine-update-failure.json';
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
  * follower reports to the account. Updaters older than `at` wrote it without one. `unanswered`: how many times in a row
- * the release's start ended while it waited for the account, which says nothing about the release: the follower tries it
- * again before it reports it (`UNANSWERED_UPDATES`). */
+ * the release's update ended for a reason that says nothing about the release: the account did not answer while it
+ * started, or it was cut short before that. The follower tries it again before it reports it (`UNANSWERED_UPDATES`). */
 export const machineUpdateFailureSchema = z.object({
   sha: z.string().nullable(),
   hash: z.string(),
@@ -22,6 +23,17 @@ export const machineUpdateFailureSchema = z.object({
   unanswered: z.number().int().positive().optional(),
 });
 type MachineUpdateFailure = z.infer<typeof machineUpdateFailureSchema>;
+
+async function updateFailure(root: string): Promise<MachineUpdateFailure | null> {
+  return machineUpdateFailureSchema.nullable().catch(null).parse(await readJson(join(root, UPDATE_FAILURE)));
+}
+
+/** `candidate`'s failure for a reason that says nothing about its release, counted on from the last one. */
+async function countedFailure(root: string, candidate: MachineSelection, error: string): Promise<MachineUpdateFailure> {
+  const before = await updateFailure(root);
+  return { sha: candidate.releaseSha, hash: candidate.hash, error, at: new Date().toISOString(), unanswered: (before?.hash === candidate.hash ? before.unanswered ?? 0 : 0) + 1 };
+}
+
 /** `host-waiting.json`: the host whose machine waits for the account to answer before it is ready, since when it last
  * asked and why it asks again. */
 const hostWaitingSchema = z.object({ pid: z.number().int(), at: z.string(), why: z.string() });
@@ -192,12 +204,7 @@ export async function machineUpdatePending(root: string, byHost = false): Promis
     if (!transaction) return false;
     const updaterRuns = transaction.pid === process.pid ? !byHost : await isMachineProcess(root, transaction.pid);
     if (updaterRuns || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
-    await atomicJson(join(root, 'machine-update-failure.json'), {
-      sha: transaction.candidate.releaseSha,
-      hash: transaction.candidate.hash,
-      error: 'The updater ended before it stopped the running machine, which kept running unchanged',
-      at: new Date().toISOString(),
-    } satisfies MachineUpdateFailure);
+    await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, 'The updater ended before it stopped the running machine, which kept running unchanged'));
     await rm(path, { force: true });
     return false;
   } finally {
@@ -271,9 +278,7 @@ export async function settleInterruptedUpdate(root: string): Promise<'running' |
     if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
     if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);
     await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
-    await atomicJson(join(root, 'machine-update-failure.json'), {
-      sha: transaction.candidate.releaseSha, hash: transaction.candidate.hash, error: `The update was interrupted: ${String(damage)}`, at: new Date().toISOString(),
-    } satisfies MachineUpdateFailure);
+    await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, `The update was interrupted: ${String(damage)}`));
     await removeCandidate(root, transaction);
     await rm(path, { force: true });
     await rm(transaction.checkpoint, { recursive: true, force: true });
@@ -616,6 +621,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
           initialMachineManifestHash: process.env.GITSPACE_INITIAL_MACHINE_MANIFEST_HASH!,
         })
       : null;
+    let startingCandidate = false;
     try {
       // The updater before this one ended after the host it started came to serve.
       const started = transaction.phase === 'starting' && transaction.successorPid !== undefined && await serves(root, transaction.candidate, transaction.successorPid);
@@ -649,13 +655,14 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
         updateEvent('checkpointed');
       }
       if ((transaction.phase === 'starting' && !started) || transaction.phase === 'rollback')
-        throw new Error(transaction.error ?? 'Recovering interrupted complete machine activation');
+        throw new Error(transaction.error ?? 'The update was cut short while the release started');
       if (transaction.phase !== 'committed') {
         if (!started) {
           transaction.phase = 'starting';
           await atomicJson(path, transaction);
           await atomicJson(join(root, 'machine-selection.json'), transaction.candidate);
           updateEvent('starting');
+          startingCandidate = true;
           await startHost(root, transaction.candidate, transaction, limits);
         }
         await atomicJson(join(root, 'host-selection.json'), transaction.candidate);
@@ -668,20 +675,19 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
       // commit writes it too. Before the commit is durable it names the predecessor's, which a rollback keeps.
       if (transaction.phase === 'committed' && transaction.runtimeSelection) await atomicJson(join(dirname(root), 'runtime-selection.json'), transaction.runtimeSelection);
       if (transaction.phase === 'committed' && (!transaction.successorPid || !alive(transaction.successorPid))) {
+        startingCandidate = true;
         await startHost(root, transaction.candidate, transaction, limits);
       }
+      // What an earlier update counted is over.
+      await rm(join(root, UPDATE_FAILURE), { force: true });
     } catch (error) {
       transaction.error = String(error);
       updateEvent('failed', { phase: transaction.phase, error: transaction.error });
       // Retirement failure must never turn a still-running predecessor into a second writer.
       if (transaction.phase === 'prepared' && !transaction.stopRequested) {
         await migration?.rollback();
-        await atomicJson(join(root, 'machine-update-failure.json'), {
-          sha: transaction.candidate.releaseSha,
-          hash: transaction.candidate.hash,
-          error: String(error),
-          at: new Date().toISOString(),
-        } satisfies MachineUpdateFailure);
+        // The machine runs on as it was: nothing of the release was tried.
+        await atomicJson(join(root, UPDATE_FAILURE), await countedFailure(root, transaction.candidate, String(error)));
         await rm(path, { force: true });
         return;
       }
@@ -690,17 +696,14 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
       const goingBack = transaction.phase === 'rollback';
       const waiting = hostWaitingSchema.nullable().catch(null).parse(await readJson(join(root, 'host-waiting.json')));
       const waitedFor = waiting !== null && waiting.pid === transaction.successorPid ? waiting.why : null;
-      const failurePath = join(root, 'machine-update-failure.json');
-      const recorded = machineUpdateFailureSchema.nullable().catch(null).parse(await readJson(failurePath));
-      const before = recorded?.hash === transaction.candidate.hash ? recorded : null;
-      // An interrupted way back recorded the failure already.
-      const failure: MachineUpdateFailure = goingBack && before !== null ? before : {
-        sha: transaction.candidate.releaseSha,
-        hash: transaction.candidate.hash,
-        error: waitedFor === null ? String(error) : `GitSpace did not answer while the release started: ${waitedFor}`,
-        at: new Date().toISOString(),
-        ...(waitedFor === null ? {} : { unanswered: (before?.unanswered ?? 0) + 1 }),
-      };
+      const { candidate } = transaction;
+      const recorded = await updateFailure(root);
+      // An interrupted way back recorded the failure already. Only a release that was started and did not come up failed
+      // by itself.
+      const failure: MachineUpdateFailure = goingBack && recorded?.hash === candidate.hash ? recorded
+        : waitedFor !== null ? await countedFailure(root, candidate, `GitSpace did not answer while the release started: ${waitedFor}`)
+          : startingCandidate ? { sha: candidate.releaseSha, hash: candidate.hash, error: String(error), at: new Date().toISOString() }
+            : await countedFailure(root, candidate, String(error));
       transaction.phase = 'rollback';
       updateEvent('rollback');
       // Nothing else brings this machine back, so the way back is repeated until the predecessor runs.
@@ -714,7 +717,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
           await migration?.rollback();
           if (transaction.legacyHostEntry) await rm(join(root, 'host-selection.json'), { force: true });
           else await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
-          await atomicJson(failurePath, failure);
+          await atomicJson(join(root, UPDATE_FAILURE), failure);
           await startHost(root, transaction.predecessor, transaction, { readyMs: limits.readyMs, waitMs: Infinity }, Boolean(transaction.legacyHostEntry));
           break;
         } catch (again) {
