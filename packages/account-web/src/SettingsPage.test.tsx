@@ -32,11 +32,10 @@ describe('Settings as a full page', () => {
     canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
     projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onRefreshDeployment: noop, saving: false, error: null,
   };
-  const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, browsers: <p>Browsers surface</p> };
   const yourPages = ['Profile', 'Agent preferences', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Passkeys and devices', 'MCP clients'];
   const teamPages = ['People & roles', 'Inference', 'Plugins', 'Browsers', 'Skills', 'Secrets & values', 'Approved scripts', 'Machines', 'Machine profiles', 'Slack', 'GitHub', 'Domains', 'Releases', 'Runtime', 'Audit log', 'Mail & Contacts'];
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} surfaces={surfaces} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
+  const frame = (page: SettingsFrameProps['page'], overrides: Partial<SettingsFrameProps> = {}) => <HandleContext.Provider value={handle}><SettingsPage {...props} page={page} atMenu={false} onOpenPage={() => undefined} onBack={() => undefined} {...overrides} bot={null} /></HandleContext.Provider>;
   const labels = (html: HTMLElement, group: string) => [...html.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 
   it('lists your own pages, then the team’s under its name, beside the page the address names', () => {
@@ -100,13 +99,13 @@ describe('Settings as a full page', () => {
       expect(root.querySelector('main')?.textContent, page).toContain('Team · Robin');
       expect(root.querySelector('main h1')?.textContent, page).toBe(SETTINGS_PAGE_LABELS[page]);
       expect(root.querySelector('[data-settings-page] button'), page).toBeNull();
-      expect(root.querySelector('main')?.textContent, page).not.toContain('surface');
     }
     // A resource they have a page of too leads there.
     root.innerHTML = renderToStaticMarkup(frame('machines'));
     expect(root.querySelector('[data-settings-page] a')?.getAttribute('href')).toBe('/settings?page=my-machines');
     root.innerHTML = renderToStaticMarkup(frame('my-browsers'));
-    expect(root.querySelector('main')?.textContent).toContain('My browsers surface');
+    expect(root.querySelector('main h1')?.textContent).toBe('Browsers');
+    expect(root.querySelector('main')?.textContent).not.toContain('Owners and Admins manage this');
     session.role = 'admin';
     root.innerHTML = renderToStaticMarkup(frame('domains'));
     expect(root.querySelector('main')?.textContent).not.toContain('Owners and Admins manage this');
@@ -114,9 +113,9 @@ describe('Settings as a full page', () => {
   });
 
   it('shows a moved page as its own surface, and Save changes only where typed text has to be saved', () => {
-    const browsers = renderToStaticMarkup(frame('browsers'));
-    expect(browsers).toContain('Browsers surface');
-    expect(browsers).not.toContain('Save changes');
+    const inference = renderToStaticMarkup(frame('inference'));
+    expect(inference).toContain('Inference surface');
+    expect(inference).not.toContain('Save changes');
     expect(renderToStaticMarkup(frame('profile'))).toContain('Save changes');
     expect(renderToStaticMarkup(frame('source'))).not.toContain('Save changes');
   });

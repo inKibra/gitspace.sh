@@ -1,6 +1,5 @@
 import { RuntimeIdentitySchema, type RuntimeAccountBrowserRelayStatus } from '@gitspace/protocol-runtime';
 import { runtimeLfsHeldBack, useLfsTransition, type ConfirmLfsTransition } from './LfsTransition.js';
-import { BrowsersSettings, useBrowserPlugins } from './BrowserPlugins.js';
 import type { InspectorView, RuntimeSettingValue, RepositoryDiffView, RepositoryFileView, RepositoryMode, UserSettings } from '@gitspace/protocol';
 import type { FleetMachineDefinition } from '@gitspace/protocol/account-directory';
 import type { ProjectMcpGrantRpcView } from '@gitspace/protocol/mcp-contract';
@@ -21,7 +20,7 @@ import { applyAppearance } from './appearance.js';
 import { OnboardingPage } from './settings/onboarding.js';
 import type { SettingsPageProps } from './settings/props.js';
 import { SettingsPage } from './settings/pages.js';
-import { useTeamTitle, useYouTitle } from './settings/scope.js';
+import { useTeamTitle } from './settings/scope.js';
 import { ProjectScriptsSection } from './settings/approved-scripts.js';
 import { InferenceProvider, useInference } from './InferenceContext.js';
 import { LiveEnvironment } from './environment/LiveEnvironment.js';
@@ -1074,11 +1073,7 @@ function GitSpaceProduct() {
     error: settingsError,
   };
   if (!draft.onboardingComplete || forceOnboarding) return <OnboardingPage {...props} />;
-  const surfaces = {
-    'my-browsers': <SettingsBrowsers whose="yours" />,
-    browsers: <SettingsBrowsers whose="team" />,
-  };
-  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} surfaces={surfaces} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
+  return <SettingsPage {...props} page={settingsPage ?? 'profile'} bot={location.searchParams.get(SETTINGS_BOT_PARAM)} atMenu={settingsAtMenu(location)} onOpenPage={(page, bot) => navigateProductUrl(settingsForUrl(page, bot))} onBack={leaveSettings} />;
 }
 
 type DeviceGateState =
@@ -1414,23 +1409,6 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
     machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} surfaces={surfaces}
     joinable={viewer?.accountRole === 'admin' ? joinable : []}
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
-}
-
-/** Settings › Browsers: the Chromes the viewer sees, their own (`yours`, under You) or the team's (`team`, under Team),
- * with each project's approvals of them. */
-function SettingsBrowsers({ whose }: { whose: 'team' | 'yours' }) {
-  const projects = useAccountProjects();
-  const read = useRetainedRead(projects, 'projects');
-  const values = read.value ?? [];
-  const readError = read.error ? rpcErrorMessage(read.error, 'project.list') : null;
-  const teamTitle = useTeamTitle();
-  const youTitle = useYouTitle();
-  const kicker = whose === 'yours' ? youTitle : teamTitle;
-  useToasts([
-    read.initialLoading ? { key: 'configuration-projects-loading', tone: 'info', persistent: true, message: 'Loading projects for assignments…' } : null,
-    readError ? { key: `configuration-projects:${readError}`, tone: 'error', persistent: true, message: `Project assignments: ${readError}`, action: { label: 'Retry projects', onClick: () => void projects.refetch() } } : null,
-  ]);
-  return <BrowsersSettings whose={whose} kicker={kicker} projects={values} browsers={useBrowserPlugins(values)} />;
 }
 
 function AccountAutomations() {

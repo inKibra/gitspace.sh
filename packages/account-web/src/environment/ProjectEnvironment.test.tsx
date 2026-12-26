@@ -430,10 +430,10 @@ it('lets a Lead who is a Member propose a machine profile and a version of a lis
   expect(buttons('Propose a profile')).toHaveLength(1);
   await click('Propose a version');
   await type('Setup script', 'mise use -g python@3.12');
-  await type('What changed', 'Python too');
+  await type('What changed?', 'Python too');
   await click('Propose');
   expect(rpc.proposeProfile).toHaveBeenLastCalledWith(expect.objectContaining({ profileId: 'web', base: 2, name: 'Web', note: 'Python too', setup: 'mise use -g python@3.12' }));
-  expect(document.body.textContent).toContain('It’s listed under Proposals until an Owner or Admin approves or declines it.');
+  expect(document.body.textContent).toContain('It waits for an Owner or Admin.');
 });
 
 it('offers a member who doesn’t lead the project no profile proposal to the library', async () => {

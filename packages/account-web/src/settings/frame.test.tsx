@@ -37,7 +37,6 @@ const props: SettingsPageProps = {
   canConnectBrowser: false, onPrepareBrowserInvitation: unused, onCreateBrowserInvitation: unused, onBrowserInvitationStatus: unused, onCancelBrowserInvitation: unused, onBrowserConnected: noop,
   projects: [], onComplete: noop, runtimeSync: { status: 'synced', message: null }, deployment: null, onRefreshDeployment: noop, saving: false, error: null,
 };
-const surfaces: SettingsFrameProps['surfaces'] = { 'my-browsers': <p>My browsers surface</p>, browsers: <p>Browsers surface</p> };
 const person = (principalId: string, displayName: string, accountRole: AccountRole): PersonView => ({
   principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null,
 });
@@ -78,7 +77,7 @@ async function click(element: Element | null | undefined) {
 }
 async function render(page: SettingsFrameProps['page'], bot: string | null) {
   const handle: HandleApi = { principalId: 'robin', viewerName: 'Robin Meadowlark', nameOf: () => 'Someone', sponsors: new Map(), mayAssign: () => true, claim: async () => [], release: async () => [] };
-  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} atMenu={false} surfaces={surfaces} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
+  await act(() => root.render(<HandleContext.Provider value={handle}><SettingsPage {...props} page={page} bot={bot} atMenu={false} onOpenPage={onOpenPage} onBack={() => undefined} /></HandleContext.Provider>));
   await settle();
 }
 const labels = (group: string) => [...document.body.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);

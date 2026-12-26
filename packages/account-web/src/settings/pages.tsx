@@ -16,6 +16,7 @@ import { useViewer } from '../SynchronizationProvider.js';
 import { useHandle } from '../handle.js';
 import { AuditLogPage } from './audit.js';
 import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
+import { BrowsersPage } from './browsers.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { MachinesSettings } from './machines.js';
 import { McpClientsPage } from './mcp-clients.js';
@@ -39,16 +40,12 @@ import { SkillsSettings } from './skills.js';
 import { PeopleSettings } from './people.js';
 import { personName } from './team-flows.js';
 
-/** The pages the app renders with their own data, canvas and header (their group's title as its kicker). */
-export type SettingsSurfaceId = 'my-browsers' | 'browsers';
-
 export interface SettingsFrameProps extends SettingsPageProps {
   page: SettingsPageId;
   /** The bot whose own pages show ("Settings for"); null for the viewer's. */
   bot: string | null;
   /** The address names no page: a phone shows the menu alone. */
   atMenu: boolean;
-  surfaces: Readonly<Record<SettingsSurfaceId, ReactNode>>;
   /** Opens `page`, or (null) the menu, for `bot` or (null) for the viewer. */
   onOpenPage(page: SettingsPageId | null, bot: string | null): void;
   /** Back to work. */
@@ -67,7 +64,7 @@ interface HeadedPage extends PageBase { noun?: string; description: ReactNode; l
 interface SectionsPage extends HeadedPage { Page: ComponentType<SettingsPageProps>; Actions: ComponentType<SettingsPageProps> }
 /** A page that draws its own canvas, for a project dropdown, a side panel or a change line. */
 interface CanvasPage extends HeadedPage { Canvas: ComponentType<SettingsPageProps & { heading: SettingsHeading }> }
-type SettingsPageEntry = SectionsPage | CanvasPage | (PageBase & { surface: SettingsSurfaceId });
+type SettingsPageEntry = SectionsPage | CanvasPage;
 
 function NoActions() {
   return null;
@@ -79,13 +76,14 @@ function AccountMailSettings() {
 }
 
 const DRIVING = <Term of="driving">driving</Term>;
+const BROWSERS = { noun: 'browsers', description: 'Browsers agents can use. A Chrome works only in projects where it is on.', learnMore: '/remote-access' };
 const SCRIPTS = { noun: 'approved scripts', description: 'Commands agents may run once a person approves them. They can use secrets without seeing them.', learnMore: '/approvals' };
 export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>> = {
   profile: { group: 'you', icon: glyph(User01), description: 'Who you are here, on your commits, on GitHub and on Slack.', Canvas: ProfilePage },
   agent: { group: 'you', icon: glyph(MessageTextSquare01), description: 'How you want agents to work for you: tone, habits, what to ask first. They get it as a message on turns you start, not on automations’ turns. Never put a password here.', Canvas: MyAgentPreferences },
   'my-inference': { group: 'you', noun: 'inference', icon: glyph(Stars01), description: 'Your own connections, and the models your agents use.', learnMore: '/teams#team-and-personal-resources', Canvas: MyInferencePage },
   'my-plugins': { group: 'you', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps your agents can use. If you and the team connect the same one, yours is used.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="yours" /> },
-  'my-browsers': { group: 'you', icon: glyph(Monitor01), surface: 'my-browsers' },
+  'my-browsers': { group: 'you', icon: glyph(Monitor01), ...BROWSERS, Canvas: (props) => <BrowsersPage {...props} whose="yours" /> },
   'my-skills': { group: 'you', noun: 'skills', icon: glyph(BookOpen01), description: <>Instructions your agents follow. Your own apply only to work you start or are {DRIVING}.</>, learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="yours" /> },
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="yours" /> },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
@@ -96,7 +94,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="team" /> },
   inference: { group: 'team', noun: 'inference', icon: glyph(Stars01), description: 'The models each project’s agents may use.', learnMore: '/teams#team-and-personal-resources', Canvas: InferencePage },
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
-  browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
+  browsers: { group: 'team', icon: glyph(Monitor01), ...BROWSERS, Canvas: (props) => <BrowsersPage {...props} whose="team" /> },
   skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },
   secrets: { group: 'team', noun: 'secrets & values', icon: glyph(Lock01), description: 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="team" /> },
   'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
@@ -112,7 +110,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
 };
 
 /** Settings: its nav beside the page the URL names, for the viewer or a bot they manage. */
-export function SettingsPage({ page, bot: botId, atMenu, surfaces, onOpenPage, onBack, ...props }: SettingsFrameProps) {
+export function SettingsPage({ page, bot: botId, atMenu, onOpenPage, onBack, ...props }: SettingsFrameProps) {
   // The viewer's own name, as the team's people name them.
   const viewerName = useHandle()?.viewerName?.trim() || null;
   const you = useYouTitle();
@@ -171,7 +169,6 @@ export function SettingsPage({ page, bot: botId, atMenu, surfaces, onOpenPage, o
       action={viewer !== null && yours ? <Button variant="tertiary" size="compact" asChild><a href={href(yours, null)} onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); onOpenPage(yours, null); }}>Open {SETTINGS_PAGE_LABELS[yours]}</a></Button> : undefined} />
   </SettingsCanvas>;
   const own = () => {
-    if ('surface' in entry) return surfaces[entry.surface];
     const seesBoth = viewer !== null && viewer.accountRole !== 'member';
     const heading: SettingsHeading = {
       kicker: entry.group === 'you' ? you : team, description: entry.description, learnMore: entry.learnMore,
