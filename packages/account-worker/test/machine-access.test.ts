@@ -246,6 +246,81 @@ describe('workspaces', () => {
     for (const principalId of ['p-mina', 'p-sam']) await vault().removePrincipal({ principalId, actor: { principalId: env.ACCOUNT_ID, deviceId: 'maya-browser', stepUp: null } });
     invalidateDeviceAuthority();
     expect(await control('maya-laptop', 'runtime.attachment.cache.request', { projectId: OVEN, workspaceId: TIMERS, machineId: 'maya-laptop' })).toMatchObject({ http: 200 });
+    // Asked for by her from the web app, or by an automation, just the same.
+    for (const asker of [env.ACCOUNT_ID, 'system']) expect(await asked('maya-laptop', asker, LABELS), asker).toBeNull();
+  });
+
+  /** Why a request to attach `machine` is refused, or null, as the web app, an MCP client, an approved question or an
+   * agent makes it for `asker`. */
+  const asked = (machine: Machine, asker: string, workspaceId: string = TIMERS) => runInDurableObject(space(workspaceId), async instance => {
+    try { await instance.runtimeCacheAttachmentRequest({ projectId: OVEN, workspaceId, machineId: machine }, { principalId: asker, via: null, deviceId: null }); return null; }
+    catch (error) { return error instanceof Error ? error.message : String(error); }
+  });
+  const MINAS = 'mina-laptop is Mina’s own computer: it joins only workspaces Mina holds, and starts nothing in any other.';
+
+  it('someone’s own computer joins only where its owner holds, whoever asks; a team machine joins wherever it is asked to', async () => {
+    await role('p-ana', 'lead');
+    await actAs('ana-browser', 'p-ana', 'member');
+    // Ana holds the workspace. Mina's laptop is not hers to bring in, whether she names it or Maya, the Owner, does.
+    await index().claimHandle({ workspaceId: TIMERS, principalId: 'p-ana', via: 'claim' });
+    for (const asker of ['p-ana', env.ACCOUNT_ID, 'p-mina', 'system']) expect(await asked('mina-laptop', asker), asker).toContain(MINAS);
+    expect(await space(TIMERS).runtimeAttachmentRecords({ projectId: OVEN, workspaceId: TIMERS })).toEqual([]);
+    expect(await asked('team-mac', 'p-ana')).toBeNull();
+    // Mina holds it as well: it joins, for either.
+    await index().assignHandle({ workspaceId: TIMERS, principalId: 'p-mina', by: 'p-ana' });
+    expect(await asked('mina-laptop', 'p-ana')).toBeNull();
+    // Attached, it answers its attachment after she lets go.
+    await index().releaseHandle({ workspaceId: TIMERS, principalId: 'p-mina' });
+    expect(await asked('mina-laptop', 'p-ana')).toBeNull();
+  });
+
+  it('a person who left, or who is not in the project, has no computer that joins it', async () => {
+    expect(await asked('theo-laptop', env.ACCOUNT_ID)).toContain('Theo, who is not on this team');
+    await index().removeProjectMember(OVEN, 'p-sam');
+    expect(await asked('sam-laptop', env.ACCOUNT_ID)).toContain('Sam is not in this project');
+  });
+
+  it('starting a service on someone’s own computer takes its owner’s handle; listing, reading logs and stopping do not', async () => {
+    const checkouts = { 'mina-laptop': await attach('mina-laptop', OVEN, TIMERS), 'team-mac': await attach('team-mac', OVEN, TIMERS) };
+    vi.spyOn(AttachmentStore.prototype, 'execute').mockRejectedValue(new Error('The machine was asked'));
+    /** What asking for `op` on the machine's services comes to. */
+    const service = (machine: 'mina-laptop' | 'team-mac', op: string) => runInDurableObject(space(TIMERS), async instance => {
+      const { attachmentId, generation } = checkouts[machine];
+      const command = op === 'list' ? { op } : { op, machineId: machine, attachmentId, generation, ...(op.endsWith('All') ? {} : { name: 'web', source: 'declared' }) };
+      try { await instance.runtimeServices({ projectId: OVEN, workspaceId: TIMERS, command }, { principalId: env.ACCOUNT_ID, via: null, deviceId: null }); return 'answered'; }
+      catch (error) { return error instanceof Error ? error.message : String(error); }
+    });
+    for (const op of ['start', 'startAll', 'restart']) {
+      expect(await service('mina-laptop', op), op).toContain(MINAS);
+      expect(await service('team-mac', op), op).not.toContain('own computer');
+    }
+    for (const op of ['stop', 'stopAll', 'logs', 'list']) expect(await service('mina-laptop', op), op).not.toContain('own computer');
+    await index().claimHandle({ workspaceId: TIMERS, principalId: 'p-mina', via: 'claim' });
+    expect(await service('mina-laptop', 'start')).not.toContain('own computer');
+  });
+
+  it('the project’s own space, which nobody holds, takes an own computer only from its owner, who edits the project’s settings', async () => {
+    // A first import: Mina, a Lead here, brings her own laptop in; Maya can't bring it, nor Sam his as a Viewer.
+    expect(await asked('mina-laptop', 'p-mina', OVEN)).toContain(MINAS);
+    await role('p-mina', 'lead');
+    expect(await asked('mina-laptop', env.ACCOUNT_ID, OVEN)).toContain(MINAS);
+    expect(await asked('sam-laptop', 'p-sam', OVEN)).toContain('sam-laptop is Sam’s own computer');
+    expect(await asked('mina-laptop', 'p-mina', OVEN)).toBeNull();
+    expect(await asked('team-mac', 'system', OVEN)).toBeNull();
+  });
+
+  it('records who brought a machine in, by whatever path, and a second request for it writes nothing', async () => {
+    const from = new Date(Date.now() - 1_000).toISOString();
+    const rows = async () => (await env.AUDIT_LOG.getByName(env.ACCOUNT_ID).list({ filter: { from }, scope: { kind: 'all' }, cursor: null, limit: 1_000 })).rows
+      .filter(row => row.workspaceId === LABELS && row.action.startsWith('runtime.attachment.')).map(row => [row.action, row.actor, row.via, row.detail.machine]).sort();
+    await index().claimHandle({ workspaceId: LABELS, principalId: 'p-mina', via: 'claim' });
+    expect(await control('mina-laptop', 'runtime.attachment.cache.request', { projectId: OVEN, workspaceId: LABELS, machineId: 'mina-laptop' })).toMatchObject({ http: 200 });
+    for (let times = 0; times < 2; times += 1) expect(await asked('team-mac', 'p-mina', LABELS)).toBeNull();
+    const attached = [['runtime.attachment.cache.request', 'p-mina', 'mina-laptop', 'mina-laptop'], ['runtime.attachment.cache.request', 'p-mina', null, 'team-mac']].sort();
+    await vi.waitFor(async () => expect(await rows()).toEqual(attached));
+    const own = (await space(LABELS).runtimeAttachmentRecords({ projectId: OVEN, workspaceId: LABELS })).find(item => item.machineId === 'mina-laptop');
+    expect(await control('mina-laptop', 'runtime.detach', { projectId: OVEN, workspaceId: LABELS, attachmentId: own?.attachmentId, generation: own?.generation })).toMatchObject({ http: 200 });
+    await vi.waitFor(async () => expect(await rows()).toEqual([...attached, ['runtime.attachment.detach', 'p-mina', 'mina-laptop', 'mina-laptop']].sort()));
   });
 
   it('reading takes the project and writing the role, never the handle, so work on a laptop reaches the cloud after its person lets go', async () => {

@@ -12,6 +12,7 @@ import { useRetainedQueryValue, useRetainedRead } from '../useRetainedRead.js';
 import { useWorkspaceRunMachine } from '../useWorkspaceRunMachine.js';
 import { workspaceMachines, workspaceStatus } from '../workspace-status.js';
 import { runtimeLfsHeldBack, useLfsTransition } from '../LfsTransition.js';
+import { useMachineRefusals } from '../machine-refusals.js';
 import type { RuntimeInspectorContext } from '../RuntimeWorkspace.js';
 import { EnvironmentView } from './EnvironmentView.js';
 import { LifecycleLogDialog } from './LifecycleLogDialog.js';
@@ -34,6 +35,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
   const query = useResultQuery(rpcClient.environment.get, { spaceId });
   const viewer = useViewer();
   const machinesQuery = useAccountMachines();
+  const refusals = useMachineRefusals()(spaceId);
   // Keyed by the request: generation or machine changes do not change what environment.get returns.
   const retained = useRetainedRead(query, spaceId);
   const synchronized = useEnvironmentSynchronization(spaceId);
@@ -126,7 +128,7 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
       id: machine.id, name: fleet?.label ?? machine.id,
       status: !machine.status.online ? fleet?.state === 'sleeping' ? 'Paused' : 'Offline' : [where, !machine.ready ? 'starting' : machine.status.sync.outOfStep ? 'out of step' : 'online'].filter(Boolean).join(' · '),
       color: !machine.status.online ? 'dim' : machine.color,
-      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept, waiting: machine.status.waiting,
+      online: machine.status.online, ready: machine.ready, setup: machine.status.setup, sync: machine.status.sync, kept: machine.status.kept, waiting: machine.status.waiting, detachRefusal: refusals.letGo(machine.id),
       runs: remote.lifecycle.runs.filter(run => run.machineId === machine.id).toSorted((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 5)
         .map(run => ({ id: run.id, phase: run.phase, status: run.status, startedAt: run.startedAt, active: isLifecycleRunActive(run), terminalName: isLifecycleRunActive(run) && run.interactive ? run.terminalName : null })),
     };
@@ -137,8 +139,8 @@ export function LiveEnvironment({ projectId, projectName, workspaceName, spaceId
     configured: remote.lifecycle.bundleJson !== null || remote.executions.length > 0,
     notes: remote.effective.notes.join(' '),
     bindings: remote.lifecycle.bindings,
-    machines,
-    attachable: snapshot ? (directory ?? []).filter(entry => !snapshot.attachments.some(attachment => attachment.state !== 'detached' && attachment.machineId === entry.id)).map(entry => ({ id: entry.id, label: `${entry.label} · ${entry.state}` })) : [],
+    machines, changeRefusal: refusals.change,
+    attachable: snapshot ? (directory ?? []).filter(entry => !snapshot.attachments.some(attachment => attachment.state !== 'detached' && attachment.machineId === entry.id)).map(entry => ({ id: entry.id, label: `${entry.label} · ${entry.state}`, refusal: refusals.start(entry.id) })) : [],
     setupMachineId: machineId ?? null,
     // A retired workspace shows only the steps its project's machine profiles supply.
     steps: [...SETUP_STEPS, ...OPTIONAL_STEPS.filter(phase => remote.executions.some(item => item.phase === phase))].filter(phase => !lifecyclePhaseRetired(phase, remote.lifecycleRetired))

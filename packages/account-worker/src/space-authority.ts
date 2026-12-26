@@ -50,6 +50,7 @@ import { adoptWorkspaceMetadata, authorizeWorkspaceRuntime, createWorkspaceMetad
 import { projectProgress, startFromProject, type ProjectProgress } from './project-watch.js';
 import { ASSISTANT_REQUEST_PREFIX, cancelAutomationTurn, submitAutomationTurn, submitWatchedTurn } from './automation-turns.js';
 import { appendAuditBestEffort, formatHandleChangeNotice, formatPrompterHeader, lastHumanPrompter, recordPrompt, SYSTEM_TURN_ACTOR, turnStartersSince, type TurnActor } from './turn-starters.js';
+import { machineWorkRefusal } from './machine-access.js';
 import {
   addNote, closeOpenNotes, deleteNote, dismissNote, editNote, hasLegacyNotes, includeNote, listNotes, markNotesSent, messageNotes, migrateLegacyNotes, newestNoteTurn, readNote,
   replyToNote, takeBackNote,
@@ -601,9 +602,9 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return 'when-idle';
   }
 
-  /** Agents request attachments through the same path a person's cache request takes. */
+  /** Agents request attachments through the same path a person's cache request takes, as the person whose turn asks. */
   private openRuntime(identity: RuntimeIdentity): Promise<WorkspaceRuntime> {
-    return createAccountWorkspaceRuntime(this.ctx, this.env, identity, timestamp => this.scheduleAlarm('runtime', timestamp), machineId => this.runtimeCacheAttachmentRequest({ ...identity, machineId }), this, this.creditSettles);
+    return createAccountWorkspaceRuntime(this.ctx, this.env, identity, timestamp => this.scheduleAlarm('runtime', timestamp), (machineId, by) => this.runtimeCacheAttachmentRequest({ ...identity, machineId }, by), this, this.creditSettles);
   }
 
   /** A machine whose heartbeat lapsed is reported offline before its attachments are read. */
@@ -1578,7 +1579,7 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     const question = (await runtime.snapshot()).questions.find(item => item.id === input.questionId);
     if (question?.tool?.name !== 'machines') return result;
     const machineId = z.object({ machine: RuntimeMachineIdSchema }).parse(question.tool.args).machine;
-    const { attachment } = await this.runtimeCacheAttachmentRequest({ projectId: input.projectId, workspaceId: input.workspaceId, machineId });
+    const { attachment } = await this.runtimeCacheAttachmentRequest({ projectId: input.projectId, workspaceId: input.workspaceId, machineId }, { principalId: actor.principalId, via: null, deviceId: actor.deviceId });
     if (!isAttachmentReady(attachment)) {
       const label = (await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).getMachine(machineId))?.label ?? machineId;
       runtime.noticeWhenReady({ attachmentId: attachment.attachmentId, generation: attachment.generation, conversationId: question.conversationId, label });
@@ -1617,8 +1618,14 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     this.auditPrompt(audit, input);
     return Response.json(result);
   }
-  async runtimeServices(raw: unknown) {
-    const input = RuntimeServiceInputSchema.parse(raw);
+  /** `by`: who asks. Starting a service on someone's own computer takes its owner's handle (`machineWorkRefusal`), which
+   * listing, reading logs and stopping do not. */
+  async runtimeServices(raw: unknown, by: TurnActor) {
+    const input = RuntimeServiceInputSchema.parse(raw), { command } = input;
+    if (command.op === 'start' || command.op === 'restart' || command.op === 'startAll') {
+      const refused = await machineWorkRefusal(this.env, command.machineId, input, by.principalId);
+      if (refused !== null) throw new Error(refused);
+    }
     return runtimeServiceControl(await this.getRuntime(input), input);
   }
   /** Base workspace only: one origin ref imported through a machine holding the base checkout; returns its commit. */
@@ -1869,9 +1876,16 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     await this.clearAssignmentsAlarm();
   }
 
-  async runtimeCacheAttachmentRequest(raw: unknown) {
+  /** Attaches a machine for `by`, the only way one joins a workspace; an attached one answers its attachment. The RPC
+   * layer writes the audit row of a person's own call (`recorded`), this the others'. */
+  async runtimeCacheAttachmentRequest(raw: unknown, by: TurnActor, recorded = false) {
     const input = RuntimeCacheAttachmentRequestInputSchema.parse(raw);
     const workspace = await this.runtimeAccess(input, true);
+    const joined = (await this.runtimeAttachmentRecords(input)).some(item => item.machineId === input.machineId && item.state !== 'detached');
+    if (!joined) {
+      const refused = await machineWorkRefusal(this.env, input.machineId, input, by.principalId === SYSTEM_TURN_ACTOR.principalId ? null : by.principalId);
+      if (refused !== null) throw new Error(refused);
+    }
     const capabilities = machineCapabilities((await accountObject(this.env.TENANT_RELEASES, this.env.ACCOUNT_ID).machineReports())[input.machineId]);
     const missing = layoutNeeds(workspaceRepositories(readWorkspaceMetadata(this.ctx.storage) ?? {})).filter(need => !capabilities.includes(need));
     if (missing.length) throw new Error(`Machine ${input.machineId} does not offer ${missing.join(', ')}, which this workspace's repository layout needs; update GitSpace on it`);
@@ -1884,7 +1898,12 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     // Written before the machine is told, so its machine-wide read finds the new attachment.
     await this.publishMachineAssignments();
     await notifyMachines(this.env, [input.machineId], ['assignments'], input);
+    if (!joined && !recorded) await this.auditMachine('runtime.attachment.cache.request', input, by);
     return result;
+  }
+  /** An audit row for a machine an agent, an approved question or the machine itself attached or detached. */
+  private async auditMachine(action: 'runtime.attachment.cache.request' | 'runtime.attachment.detach', { projectId, workspaceId, machineId }: RuntimeIdentity & { machineId: string }, by: TurnActor): Promise<void> {
+    this.auditPrompt({ actor: by.principalId, action, subject: null, via: by.via, viaDevice: by.deviceId, projectId, workspaceId, detail: { machine: await this.machineLabel(machineId) } }, { projectId, workspaceId });
   }
 
   /** A person detaches a machine; the machine learns it from its next assignment read. */
@@ -1993,13 +2012,15 @@ export class SpaceAuthorityDO extends BudgetedDurableObject {
     return due ? problem : null;
   }
 
-  async runtimeDetach(raw: unknown) {
+  /** `by`: who detaches it, when no RPC row says so: the machine itself. */
+  async runtimeDetach(raw: unknown, by?: TurnActor) {
     const input = RuntimeDetachInputSchema.parse(raw);
     const runtime = await this.getRuntime(input);
     const attachment = runtime.attachments.detach(input);
     runtime.publish();
     await this.publishMachineAssignments();
     await accountObject(this.env.FLEET_CATALOG, this.env.ACCOUNT_ID).detachMachineWorkspace(input.machineId, input.workspaceId);
+    if (by) await this.auditMachine('runtime.attachment.detach', input, by);
     return { attachment };
   }
 

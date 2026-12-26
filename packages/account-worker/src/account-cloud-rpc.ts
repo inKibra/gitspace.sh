@@ -55,7 +55,7 @@ import { readCloudStackStatus } from './cloud-stack-status.js';
 import { refreshProjectRemote } from './project-remote.js';
 import { workspaceLifecycleCloudProcedures } from './account-workspace-rpc.js';
 import type { ProjectViewer } from './project-authority.js';
-import { BOT_ACT_PARAM, PROCEDURE_POLICY, accountChangeNeedsStepUp, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
+import { BOT_ACT_PARAM, accountChangeNeedsStepUp, isBotManagedProcedure, isGitSpaceProcedurePath, lastOwnerRefusal, letsGoOf, ownedMachineOf, procedurePolicyFor, procedureStepUp, projectActionsFor, seesMachine, teamReaches, whyAccount, whyChangeAccountRole, whyRevokeCredential, type AccountRole, type ProcedurePolicy, type ProcedureStepUp } from '@gitspace/protocol/teams';
 import { botAccountRoleRefusal, whyManageBot } from '@gitspace/protocol/bots';
 import { handleRefusal, projectRefusal } from './runtime-access.js';
 import { aiOffers } from './ai-offer.js';
@@ -746,8 +746,6 @@ function actingCaller(view: Pick<DeviceVerifier, 'registry'>, admitted: { device
 }
 interface Refusal { code: string; message: string }
 
-const policyByPath: Readonly<Record<string, ProcedurePolicy | undefined>> = PROCEDURE_POLICY;
-
 /** The procedure policy for one batch, before any item is answered or forwarded to a machine: the account action each
  * procedure needs from the caller's account role (TEAMS-DESIGN §3), the administrative capability it needs from the
  * device, then its project actions. A call the role refuses on a machine the caller owns (`ownedMachineOf`) is read
@@ -776,18 +774,27 @@ export async function procedurePolicyRefusal(env: Env, userId: string, items: re
  * project's. The batch reads each distinct workspace's project and each distinct project's role once. An Owner leads
  * every project and is not role-checked, nor is a call whose policy the caller's account role passes in every project
  * (`teamReaches`: an Admin with a project's Instructions). A project the caller is not in passes here: each handler
- * refuses a project its caller does not see, in its own words. Then a call that drives a workspace's agent (`drive`)
- * needs its handle, an Owner's included (`handleRefusal`). */
-async function projectPolicyRefusal(env: Env, userId: string, items: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
+ * refuses a project its caller does not see, in its own words. Then a call that drives a workspace's agent or changes
+ * what machines do in it (`drive`) needs its handle, an Owner's included (`handleRefusal`). None of it holds back the
+ * owner of a computer who lets go of a workspace on it (`letsGoOf`). */
+async function projectPolicyRefusal(env: Env, userId: string, calls: readonly { path: string; input: unknown }[], caller: Caller): Promise<Refusal | null> {
   const viewer: ProjectViewer = { principalId: caller.principalId, accountRole: caller.accountRole };
+  const items: typeof calls[number][] = [];
+  for (const call of calls) {
+    const machineId = letsGoOf(call.path, call.input);
+    if (machineId === null || (await accountObject(env.FLEET_CATALOG, userId).getMachine(machineId))?.owner !== caller.principalId) items.push(call);
+  }
   if (caller.accountRole !== 'owner') {
     const refused = await projectRoleRefusal(env, userId, items, caller);
     if (refused !== null) return refused;
   }
-  const driven = new Set(items.flatMap((item) => policyByPath[item.path]?.drive === true ? namedTargets(item.input).workspaces : []));
-  for (const workspaceId of driven) {
-    const why = await handleRefusal(env, userId, viewer, workspaceId);
-    if (why !== null) return { code: 'HANDLE_NOT_HELD', message: why };
+  const kinds: readonly NonNullable<ProcedurePolicy['drive']>[] = ['agent', 'machines'];
+  for (const drives of kinds) {
+    const driven = new Set(items.flatMap((item) => isGitSpaceProcedurePath(item.path) && procedurePolicyFor(item.path, item.input).drive === drives ? namedTargets(item.input).workspaces : []));
+    for (const workspaceId of driven) {
+      const why = await handleRefusal(env, userId, viewer, workspaceId, drives);
+      if (why !== null) return { code: 'HANDLE_NOT_HELD', message: why };
+    }
   }
   return null;
 }
@@ -1084,6 +1091,17 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
     const machine = await accountObject(env.FLEET_CATALOG, userId).getMachine(target.machineId);
     if (!machine || machine.desiredState === 'removed') return reject(409, 'LAUNCH_MACHINE_NOT_ENROLLED', `Machine ${target.machineId} is not enrolled in this team`);
     if (machine.state !== 'online' || machine.desiredState !== 'online' || !machine.rpcEndpoint) return reject(503, 'LAUNCH_MACHINE_OFFLINE', `Machine ${machine.label || target.machineId} is not online; start it or choose another machine`);
+    // A project's origin is read with that machine's own Git access. On someone's own computer that is its owner's to ask,
+    // or anyone's the project's policy allows once the computer is attached to the project's own space.
+    if (machine.owner !== undefined && machine.owner !== caller.principalId) {
+      const copied = new Set(items.flatMap((item) => item.path.startsWith('project.') ? namedTargets(item.input).projects : []));
+      for (const projectId of copied) {
+        const attached = await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeAttachmentRecords({ projectId, workspaceId: projectId });
+        if (!attached.some((item) => item.machineId === machine.id && item.state !== 'detached')) {
+          return reject(403, 'MACHINE_ACCESS_DENIED', `${machine.label} is someone’s own computer, which copies a project in only when its owner asks. Use a team machine or one of your own.`);
+        }
+      }
+    }
     return answer(machine);
   }
   // A browser decides as the person; any other device only when granted `operator.decide`.

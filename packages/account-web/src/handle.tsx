@@ -5,10 +5,11 @@
 // account-worker), and only while the account has two or more active people.
 import { Button, DropdownContent, DropdownLabel, DropdownMenu, DropdownSeparator, DropdownTrigger, MenuItem, Tooltip } from '@gitspace/ui';
 import { ChevronDown, Hand } from '@untitledui/icons';
-import { DEFAULT_PROJECT_ROLES, whyHandle, type ProjectRole } from '@gitspace/protocol/teams';
+import { DEFAULT_PROJECT_ROLES, HANDLE_ENFORCED_PEOPLE, whyHandle, type ProjectRole } from '@gitspace/protocol/teams';
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAccountDirectorySnapshot } from './SynchronizationProvider.js';
 import { Refusal } from './AppSidebar.js';
+import { MachineRefusalsContext, machineRefusals, viewerProjectRole } from './machine-refusals.js';
 import { rpcClient } from './rpc-client.js';
 import { useStackToast } from './sidebar/stack-toast.js';
 import { useViewer } from './SynchronizationProvider.js';
@@ -39,12 +40,13 @@ async function holdersAfter(request: Promise<{ status: 'ok'; value: { holders: r
   return answer.value.holders.map((holder) => holder.principalId);
 }
 
-/** Gives the account's views the handle: the viewer from settings, names and bots' sponsors from the account's people
- * (read once). */
+/** Gives the account's views the handle: the viewer from settings, names, bots' sponsors and whether the handle is
+ * enforced from the account's people (read once), and what it refuses of a workspace's machines. */
 export function HandleProvider({ children }: { children: ReactNode }) {
   const viewer = useViewer();
-  const projects = useAccountDirectorySnapshot().value?.projects;
-  const [people, setPeople] = useState<{ names: ReadonlyMap<string, string>; sponsors: ReadonlyMap<string, string | null> }>({ names: new Map(), sponsors: new Map() });
+  const directory = useAccountDirectorySnapshot().value;
+  const projects = directory?.projects;
+  const [people, setPeople] = useState<{ names: ReadonlyMap<string, string>; sponsors: ReadonlyMap<string, string | null>; enforced: boolean }>({ names: new Map(), sponsors: new Map(), enforced: false });
   useEffect(() => {
     if (!viewer) return;
     let current = true;
@@ -53,6 +55,7 @@ export function HandleProvider({ children }: { children: ReactNode }) {
         setPeople({
           names: new Map(answer.value.map((person) => [person.principalId, person.displayName ?? person.email ?? 'Someone'])),
           sponsors: new Map(answer.value.flatMap((person): [string, string | null][] => person.bot === null ? [] : [[person.principalId, person.bot.sponsor?.principalId ?? null]])),
+          enforced: answer.value.filter((person) => person.kind === 'person' && person.status === 'active').length >= HANDLE_ENFORCED_PEOPLE,
         });
       }
     });
@@ -67,7 +70,8 @@ export function HandleProvider({ children }: { children: ReactNode }) {
     claim: (workspaceId) => holdersAfter(rpcClient.workspace.handle.claim({ workspaceId })),
     release: (workspaceId) => holdersAfter(rpcClient.workspace.handle.release({ workspaceId })),
   } : null, [viewer?.principalId, viewer?.owner.name, people, projects]);
-  return <HandleContext.Provider value={api}>{children}</HandleContext.Provider>;
+  const refusals = useMemo(() => directory && api && people.enforced ? (workspaceId: string, holders: readonly string[]) => machineRefusals(directory, api, workspaceId, holders) : null, [directory, api, people.enforced]);
+  return <HandleContext.Provider value={api}><MachineRefusalsContext.Provider value={refusals}>{children}</MachineRefusalsContext.Provider></HandleContext.Provider>;
 }
 
 /** A workspace's handle holders from its status row; none when it is free or its row is not here. `statuses`: the rows
@@ -143,12 +147,10 @@ export function HandleMenu({ projectName, workspaceId, workspaceName, holders, r
   </span>;
 }
 
-/** The viewer's role in a project as the directory sends it; undefined from a worker before roles on the directory, and
- * the server alone decides. */
+/** The viewer's role in a project (`viewerProjectRole`). */
 export function useViewerProjectRole(projectId: string): ProjectRole | undefined {
   const directory = useAccountDirectorySnapshot();
-  const sent = directory.value?.projects.find((candidate) => candidate.id === projectId)?.viewerRole;
-  return sent ? { id: sent.id, name: sent.name, description: '', fixed: false, custom: false, allowed: new Set(sent.allowed) } : undefined;
+  return viewerProjectRole(directory.value?.projects.find((candidate) => candidate.id === projectId));
 }
 
 /** `HandleMenu` with the workspace's holders from its status row and the viewer's role from the directory. */

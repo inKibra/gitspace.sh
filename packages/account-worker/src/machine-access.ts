@@ -3,7 +3,7 @@
 // team machine is no one's own: Owners and Admins pair it, and it acts for whoever works on it.
 import { deviceGrantDependency, type ControlOperation, type DeviceGrantRecord, type SignedControlRequest } from '@gitspace/protocol';
 import { WORKSPACE_PAUSED_CODE } from '@gitspace/protocol/storage-breaker';
-import { HANDLE_ENFORCED_PEOPLE, PROCEDURE_POLICY, whyAccount, type AccountAction, type ProcedurePolicy, type ProjectAction } from '@gitspace/protocol/teams';
+import { HANDLE_ENFORCED_PEOPLE, PROCEDURE_POLICY, ownComputerText, whyAccount, type AccountAction, type ProcedurePolicy, type ProjectAction } from '@gitspace/protocol/teams';
 import { LifecycleMutationSchema } from '@gitspace/protocol-environment';
 import { accountObject } from './account-objects.js';
 import type { CredentialVaultResult } from './application.js';
@@ -30,7 +30,7 @@ type Payload = Readonly<Record<string, unknown>>;
  * - `project`: the owner is in the project (`visible`), and their project role allows `action`. `attached`: the machine
  *   also has an attachment to this workspace.
  * - `account`: the owner's team role allows `action`.
- * - `join`: the owner holds the workspace, or the machine is attached to it already.
+ * - `join`: the machine is attached to this workspace already, or its owner may bring it in (`ownComputerRefusal`).
  * - `team`: team machines only; `why` tells the person what to do instead.
  */
 type MachineRule =
@@ -221,14 +221,42 @@ async function attachedTo(env: Env, machineId: string, projectId: string, worksp
   return attachments.some((item) => item.machineId === machineId && item.state !== 'detached');
 }
 
-/** Whether `owner` holds the workspace. The handle binds only while the team has `HANDLE_ENFORCED_PEOPLE` active people,
- * so a solo team's person counts as holding (TEAMS-DESIGN §6). */
-async function holds(env: Env, owner: MachineOwner, projectId: string, workspaceId: string): Promise<boolean> {
+/** Whether `owner` holds the workspace for their computer. The handle binds only while the team has
+ * `HANDLE_ENFORCED_PEOPLE` active people, so a solo team's person counts as holding (TEAMS-DESIGN §6). A project's own
+ * space is where a machine keeps the project's copy of its repository, a project setting: while nobody holds it, an owner
+ * who edits the project's settings counts as holding it for a computer they bring in themselves (`asker`). */
+async function holds(env: Env, owner: MachineOwner, projectId: string, workspaceId: string, asker: string | null): Promise<boolean> {
   const handle = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).drivingHandle(workspaceId, owner);
   if (handle?.projectId !== projectId) return false;
   if (handle.holders.includes(owner.principalId)) return true;
   const principals = (await deviceAuthority(env).current())?.registry?.principals ?? [];
-  return principals.filter((principal) => principal.kind === 'person' && (principal.status ?? 'active') === 'active').length < HANDLE_ENFORCED_PEOPLE;
+  if (principals.filter((principal) => principal.kind === 'person' && (principal.status ?? 'active') === 'active').length < HANDLE_ENFORCED_PEOPLE) return true;
+  return workspaceId === projectId && handle.holders.length === 0 && asker === owner.principalId
+    && await ownerProjectRefusal(env, owner, projectId, 'project.settings') === null;
+}
+
+/**
+ * Why a machine may not join a workspace or start work in it, or null. A team machine always may. Someone's own computer
+ * (`owner`: their principal) may only where its owner holds the workspace, whoever asks and however: the web app, an MCP
+ * client, an agent, an automation, a service start or the computer itself. `asker`: the person asking, null for none. The
+ * workspace asks this before it attaches a machine or starts anything on one; syncing, reading, stopping and detaching
+ * never need it, so work already on a computer reaches the cloud after its owner lets go.
+ */
+export async function ownComputerRefusal(env: Env, machine: { label: string; owner?: string | null }, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
+  const { label, owner = null } = machine;
+  if (owner === null) return null;
+  const known = await withDeviceAuthority(env, (view) => machineOwner(view, owner, label));
+  if (known.status === 'error') return known.error.message;
+  const why = await ownerProjectRefusal(env, known.value, place.projectId, 'visible');
+  if (why !== null || await holds(env, known.value, place.projectId, place.workspaceId, asker)) return why;
+  return ownComputerText(label, known.value.name);
+}
+
+/** `ownComputerRefusal` for a machine known by its id. One the catalog lacks is no one's computer: it has no attachment
+ * and gets none (`attachMachineWorkspace`). */
+export async function machineWorkRefusal(env: Env, machineId: string, place: { projectId: string; workspaceId: string }, asker: string | null): Promise<string | null> {
+  const entry = await acrossRelease(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).machineEntry(machineId));
+  return entry === null ? null : ownComputerRefusal(env, entry, place, asker);
 }
 
 async function ruleRefusal(env: Env, machine: AdmittedMachine, owner: MachineOwner, rule: MachineRule): Promise<string | null> {
@@ -247,9 +275,9 @@ async function ruleRefusal(env: Env, machine: AdmittedMachine, owner: MachineOwn
       const { projectId, workspaceId } = rule;
       const why = await ownerProjectRefusal(env, owner, projectId, 'visible');
       if (why !== null) return why;
-      if (typeof projectId === 'string' && typeof workspaceId === 'string'
-        && (await holds(env, owner, projectId, workspaceId) || await attachedTo(env, machine.id, projectId, workspaceId))) return null;
-      return `${machine.label} is ${owner.name}’s own computer: it joins only workspaces ${owner.name} holds. Claim this workspace first, or attach a team machine.`;
+      if (typeof projectId !== 'string' || typeof workspaceId !== 'string') return `${machine.label} named no workspace to join.`;
+      if (await attachedTo(env, machine.id, projectId, workspaceId)) return null;
+      return ownComputerRefusal(env, { label: machine.label, owner: owner.principalId }, { projectId, workspaceId }, owner.principalId);
     }
   }
 }

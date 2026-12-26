@@ -8,6 +8,8 @@ import { browserOriginHash, emptyLifecycleState, executionHash, projectEnvironme
 import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 import type { WorkspaceEnvironmentView } from '@gitspace/protocol/rpc-contract';
 import { Toasts } from '../toasts.js';
+import { MachineRefusalsContext, type MachineRefusals } from '../machine-refusals.js';
+import { workspaceStatuses } from '../workspace-statuses.js';
 import { LiveEnvironment } from './LiveEnvironment.js';
 
 const rpc = vi.hoisted(() => ({
@@ -393,4 +395,27 @@ it('requires explicit LFS consent before detaching a machine', async () => {
   await chooseMenuItem('Lab actions', 'Detach');
   await click('Continue without them');
   expect(rpc.detach).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', machineId: 'lab', attachmentId: 'attachment-lab', generation: 2 });
+});
+
+it('offers attaching, detaching and settling a conflict only to whoever may, saying why not, and syncing to everyone', async () => {
+  workspaceStatuses.receive({ type: 'status', projectId: 'project', workspaceId: 'workspace', status: emptyWorkspaceStatus });
+  const held = 'Theo holds Work: ask for the handle', minas = 'MacBook Pro is Mina’s own computer: it joins only workspaces Mina holds';
+  const shown = (refusals: MachineRefusals) => act(() => root.render(<MachineRefusalsContext.Provider value={() => refusals}><Toasts><LiveEnvironment projectId="project" projectName="Bakery" workspaceName="Work" spaceId="workspace" workspace onOpenAgent={() => {}} runtimeContext={{ snapshot: snapshot([{ id: 'lab' }], ['src/a.ts']), onOpenTerminal: openTerminal }} /></Toasts></MachineRefusalsContext.Provider>));
+  const disabled = (text: string) => buttons(text).map(button => button.disabled);
+  await shown({ change: held, start: () => held, letGo: () => held });
+  expect([disabled('Attach machine'), disabled('Keep cloud'), disabled('Keep machine'), disabled('Sync now')]).toEqual([[true], [true], [true], [false]]);
+  expect(document.querySelector('[aria-label="Machines"]')?.textContent).toContain(held);
+  await chooseMenuItem('Lab actions', 'Detach');
+  expect(document.body.textContent?.split(held)).toHaveLength(3);
+  expect(rpc.detach).not.toHaveBeenCalled();
+
+  await shown({ change: null, start: id => id === 'mbp' ? minas : null, letGo: () => null });
+  expect([disabled('Attach machine'), disabled('Keep cloud')]).toEqual([[false], [false]]);
+  await click('Attach machine');
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  await act(async () => { items.find(item => item.textContent?.includes('MacBook Pro'))?.click(); });
+  expect(document.body.textContent).toContain(minas);
+  expect(rpc.cache).not.toHaveBeenCalled();
+  await act(async () => { items.find(item => item.textContent?.includes('Sandbox'))?.click(); });
+  expect(rpc.cache).toHaveBeenCalledWith({ projectId: 'project', workspaceId: 'workspace', machineId: 'sandbox' });
 });

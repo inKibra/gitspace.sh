@@ -4,8 +4,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { verticalSliceFixture } from './App.js';
-import type { StackRestack } from '@gitspace/protocol-workspace';
+import { emptyWorkspaceStatus, type StackRestack } from '@gitspace/protocol-workspace';
 import { AppSidebar, type AppSidebarProps, type SidebarArchive, type SidebarProject, type SidebarWorkspace } from './AppSidebar.js';
+import { MachineRefusalsContext } from './machine-refusals.js';
+import { workspaceStatuses } from './workspace-statuses.js';
 import type { GraphRelations } from './sidebar/project-graph.js';
 
 let root: Root;
@@ -56,6 +58,21 @@ it('offers only Restore for an archived workspace', async () => {
     ...saved,
     closedAt: new Date('2026-09-01T00:00:00Z'),
   })).toEqual(['Restore workspace']);
+});
+
+it('releases a workspace’s machines only for who holds it, and says why not', async () => {
+  const held = 'Theo holds Saved workspace: ask for the handle';
+  workspaceStatuses.receive({ type: 'status', projectId: 'project', workspaceId: 'saved', status: emptyWorkspaceStatus });
+  const onReleaseMachines = vi.fn();
+  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: held, start: () => held, letGo: () => held })}><SidebarProvider persist={false}><AppSidebar
+    view="projects" onView={() => undefined} selected={{ projectId: 'project', workspaceId: 'saved' }}
+    projects={[{ id: 'project', name: 'Project', workspaces: [saved] }]} machines={[]}
+    onSelectWorkspace={() => undefined} onReleaseMachines={onReleaseMachines}
+  /></SidebarProvider></MachineRefusalsContext.Provider>));
+  await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Space actions for Saved workspace"]')?.click());
+  await act(() => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Release machine caches"]')?.click());
+  expect(document.body.textContent).toContain(held);
+  expect(onReleaseMachines).not.toHaveBeenCalled();
 });
 
 it('renames a workspace in place from its menu or by double-clicking its name; Escape keeps the old name', async () => {

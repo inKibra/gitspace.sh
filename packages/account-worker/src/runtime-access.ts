@@ -1,6 +1,6 @@
 import { accountObject } from './account-objects.js';
 import type { RuntimeSnapshot } from '@gitspace/protocol-runtime';
-import { driveRefusal, HANDLE_ENFORCED_PEOPLE, HANDLE_SEED_WINDOW_MS, handleSeed, whyProject, type ProjectAction } from '@gitspace/protocol/teams';
+import { driveRefusal, HANDLE_ENFORCED_PEOPLE, HANDLE_SEED_WINDOW_MS, handleSeed, machinesRefusal, whyProject, type ProcedurePolicy, type ProjectAction } from '@gitspace/protocol/teams';
 import { DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority } from './device-authority.js';
 import type { ProjectAccess, ProjectViewer } from './project-authority.js';
 
@@ -37,15 +37,16 @@ export async function requireVisibleWorkspace(
 }
 
 /**
- * Why `viewer` may not drive workspace `workspaceId`'s agent (TEAMS-DESIGN §6): "Rina holds slot-holds: ask for the
- * handle", "slot-holds is free: claim it to prompt", or their role's refusal; null when they hold it. An Owner holds
- * it to drive like anyone; an MCP client drives as its person (Q-H17). The handle is enforced only while the account
- * has `HANDLE_ENFORCED_PEOPLE` active people, so a solo account drives as before; the first enforced read of a free
- * workspace seeds its holder from its recent turn starters (Q-H1). A workspace the index does not place, or one in a
- * project the viewer is not in, is left to the role check and the handler. Machines, automations and the project
- * agent reach the workspace object directly and never meet this check.
+ * Why `viewer` may not drive workspace `workspaceId`'s agent (TEAMS-DESIGN §6), or with `drives` `machines` may not
+ * change what machines do in it (`machinesRefusal`): "Rina holds slot-holds: ask for the handle", "slot-holds is free:
+ * claim it to prompt", or their role's refusal; null when they hold it. An Owner holds it to drive like anyone; an MCP
+ * client drives as its person (Q-H17). The handle is enforced only while the account has `HANDLE_ENFORCED_PEOPLE` active
+ * people, so a solo account drives as before; the first enforced read of a free workspace seeds its holder from its
+ * recent turn starters (Q-H1). A workspace the index does not place, or one in a project the viewer is not in, is left
+ * to the role check and the handler. Machines, automations and the project agent reach the workspace object directly and
+ * never meet this check; someone's own computer meets `ownComputerRefusal` there.
  */
-export async function handleRefusal(env: Env, userId: string, viewer: ProjectViewer, workspaceId: string): Promise<string | null> {
+export async function handleRefusal(env: Env, userId: string, viewer: ProjectViewer, workspaceId: string, drives: NonNullable<ProcedurePolicy['drive']> = 'agent'): Promise<string | null> {
   const view = await deviceAuthority(env).current();
   if (!view) throw new Error(DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE);
   const people = (view.registry?.principals ?? []).filter((principal) => principal.kind === 'person' && (principal.status ?? 'active') === 'active');
@@ -67,8 +68,9 @@ export async function handleRefusal(env: Env, userId: string, viewer: ProjectVie
     accountObject(env.PROJECT_AUTHORITY, `${userId}:${handle.projectId}`).getWorkspace(workspaceId),
   ]);
   const names = new Map(team.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
-  return driveRefusal({
+  const attempt = {
     actor: { principalId: viewer.principalId, role }, project, workspace: workspace?.name ?? workspaceId,
     holders: holders.map((principalId) => ({ principalId, name: names.get(principalId) ?? principalId })),
-  });
+  };
+  return drives === 'agent' ? driveRefusal(attempt) : machinesRefusal({ ...attempt, base: workspaceId === handle.projectId });
 }

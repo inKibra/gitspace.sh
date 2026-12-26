@@ -1014,7 +1014,7 @@ test('machines attach takes a person\'s own machine only into a workspace they h
     const laptop = machineId(ids, 'Eli laptop'), box = machineId(ids, 'Team box');
     // Eli holds no handle here: the account's default, his laptop, is passed over for the team's machine.
     expect(await attach({})).toMatchObject({ status: 'completed', requested: [box] });
-    expect(await attach({ machine: 'Eli laptop' })).toEqual({ status: 'failed', text: 'Eli laptop is someone\'s own machine: it joins only workspaces its owner holds. Attach a team machine, or ask its owner to hold this workspace.', requested: [] });
+    expect(await attach({ machine: 'Eli laptop' })).toEqual({ status: 'failed', text: expect.stringContaining(`Eli laptop is ${people.engineer}’s own computer: it joins only workspaces ${people.engineer} holds`), requested: [] });
     await index.claimHandle({ workspaceId, principalId: people.engineer, via: 'claim' });
     expect(await attach({ machine: 'Eli laptop' })).toMatchObject({ status: 'completed', requested: [laptop] });
     expect(await attach({})).toMatchObject({ status: 'completed', requested: [laptop] });

@@ -3,7 +3,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, signDeviceInvite, type DeviceCapability } from '@gitspace/protocol';
 import { gitspaceContract } from '@gitspace/protocol/rpc-contract';
 import { createRoutedTransport } from '@gitspace/protocol/routed-transport';
-import { RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
+import { RuntimeAttachmentSchema, RuntimeIdentitySchema, RuntimeMachineIdSchema, RuntimeSnapshotSchema, type RuntimeSnapshot } from '@gitspace/protocol-runtime';
 import { ArtifactsCodeStore, GitDiscoveryError, type WorkspaceRuntime } from '@gitspace/runtime-workspace-do';
 import { createBrowserClient } from 'result-rpc/client';
 import { HttpResponse, http } from 'msw';
@@ -25,6 +25,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { PlanDoc, QuestionsDoc, WorkspaceDoc } from '@gitspace/runtime-core';
 import { applyImmutable } from '@earendil-works/chord/delta';
 import { network } from './network.js';
+import { listComputers } from './machines.js';
+import { actAs } from './principals.js';
 import { confirmingStepUps } from './fixtures/passkeys.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -1727,4 +1729,23 @@ describe('cloud workspace lifecycle with no machines', () => {
     const ws = await authority.getWorkspace(queued.value.workspace.id);
     expect(ws?.lifecycle).toBe('failed');
   });
+});
+
+it('in a team, whoever makes, clones or restores a workspace attaches a machine to it, their own computer or the team’s', async () => {
+  const { client, project, index, run, ready } = await cloudProject('Attach in a team');
+  await actAs('theo-browser', 'p-theo', 'member');
+  await listComputers(['team-mac']);
+  await listComputers(['maya-laptop'], env.ACCOUNT_ID);
+  const attached = async (workspaceId: string) => {
+    const answers = await Promise.all(['team-mac', 'maya-laptop'].map(machineId => client.runtime.attachment.cache.request({ ...RuntimeIdentitySchema.parse({ projectId: project.id, workspaceId }), machineId: RuntimeMachineIdSchema.parse(machineId) })));
+    return answers.map(answer => answer.status === 'ok' ? answer.value.attachment.machineId : String(answer.error));
+  };
+  const made = (await ready(client.workspace.create({ projectId: project.id, name: 'Rye menu', branch: 'rye-menu', phase: 'plan', sourceKind: 'base', sourceRef: '' }))).workspace.id;
+  expect(await attached(made)).toEqual(['team-mac', 'maya-laptop']);
+  const clone = (await ready(client.workspace.create({ projectId: project.id, name: 'Rye menu 2', branch: 'rye-menu-2', phase: 'plan', sourceKind: 'workspace', sourceRef: made }))).workspace.id;
+  expect(await attached(clone)).toEqual(['team-mac', 'maya-laptop']);
+  expect(await run(client.workspace.archive({ projectId: project.id, spaceId: made, expectedGeneration: 0 }))).toMatchObject({ state: 'succeeded' });
+  expect(await run(client.workspace.restore({ spaceId: made, expectedGeneration: 0 }))).toMatchObject({ state: 'succeeded' });
+  expect((await index.workspaceHandle(made, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }))?.holders.map(holder => holder.principalId)).toEqual([env.ACCOUNT_ID]);
+  expect(await attached(made)).toEqual(['team-mac', 'maya-laptop']);
 });

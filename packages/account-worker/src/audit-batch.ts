@@ -9,7 +9,7 @@
 // before anything runs; a batch with only other rows runs and appends the rows of its succeeded calls after it.
 // `confirmedWith`: the step-up a `PROCEDURE_STEP_UP` call spent (`handleAccountCloudRpc`, or its pending confirmation's
 // passkey), which is then the batch's only call.
-import { PROCEDURE_AUDIT, auditEntry, isAuditAction, type AuditChange, type AuditGroup, type AuditSpec } from '@gitspace/protocol/audit';
+import { PROCEDURE_AUDIT, auditEntry, isAuditAction, recordedCall, type AuditChange, type AuditDetail, type AuditGroup, type AuditSpec } from '@gitspace/protocol/audit';
 import type { VerifiedDevice } from '@gitspace/protocol/device-grant';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import { parse } from 'devalue';
@@ -77,7 +77,8 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
   const recorded = calls.flatMap((call, position) => {
     const spec = specs[call.path];
     if (!spec || !('writer' in spec) || spec.writer !== 'rpc' || !isAuditAction(call.path)) return [];
-    return [{ position, action: call.path, group: spec.group, ...namedTargets(call.input) }];
+    const said = recordedCall(call.path, call.input);
+    return said === null ? [] : [{ position, action: call.path, group: spec.group, ...said, ...namedTargets(call.input) }];
   });
   if (recorded.length === 0) return UNRECORDED;
   // A call naming only a workspace is placed in that workspace's project; a base workspace's id is its project's.
@@ -85,15 +86,25 @@ export async function openBatchAudit(env: Env, userId: string, calls: readonly {
   const index = accountObject(env.USER_PROJECTS, userId);
   const unplaced = [...new Set(recorded.flatMap((call) => call.projects.length === 0 ? call.workspaces.slice(0, 1) : []))];
   const located = new Map(await Promise.all(unplaced.map(async (id) => [id, await index.locateWorkspace(id, viewer) ?? id] as const)));
+  /** A row about a machine names it and the workspace, as they are called now. */
+  const details = await Promise.all(recorded.map(async ({ machineId, detail, workspaces, projects }): Promise<AuditDetail> => {
+    if (machineId === null) return detail;
+    const workspaceId = workspaces[0], projectId = projects[0];
+    const [machine, workspace] = await Promise.all([
+      accountObject(env.FLEET_CATALOG, userId).getMachine(machineId).then((found) => found?.label ?? machineId, () => machineId),
+      workspaceId === undefined || projectId === undefined ? null : accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).getWorkspace(workspaceId).then((found) => found?.name ?? null, () => null),
+    ]);
+    return { ...detail, machine, workspace };
+  }));
   const at = Date.now();
   const batch = crypto.randomUUID();
   const via = caller.via ? { via: caller.via, viaDevice: caller.device.deviceId } : caller.device.kind === 'client' ? { via: caller.device.label, viaDevice: caller.device.deviceId } : {};
-  const rows = recorded.map((call) => {
+  const rows = recorded.map((call, order) => {
     const workspaceId = call.workspaces[0] ?? null;
     const projectId = call.projects[0] ?? (workspaceId === null ? null : located.get(workspaceId) ?? workspaceId);
     return {
       position: call.position,
-      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: call.subject, detail: {}, ...via, projectId, workspaceId, confirmedWith }),
+      entry: auditEntry(`rpc:${batch}:${call.position}`, at, { actor: caller.principalId, action: call.action, subject: call.subject, detail: details[order] ?? {}, ...via, projectId, workspaceId, confirmedWith }),
       failClosed: FAIL_CLOSED[call.group],
     };
   });

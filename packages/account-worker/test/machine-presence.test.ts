@@ -308,7 +308,7 @@ describe('machine-wide assignments', () => {
   /** A worktree the machine is attached to through the cloud's cache request, as a person's attach makes it. */
   async function cachedWorkspace(workspaceId: string) {
     await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${projectId}`).putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: workspaceId, branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
-    return (await space(workspaceId).runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId })).attachment;
+    return (await space(workspaceId).runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId }, { principalId: env.ACCOUNT_ID, via: null, deviceId: null })).attachment;
   }
 
   async function machineWideRead() {

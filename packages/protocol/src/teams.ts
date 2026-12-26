@@ -263,6 +263,24 @@ export function driveRefusal(attempt: Omit<HandleAttempt, 'change' | 'target'>):
   return holders.length === 0 ? `${workspace} is free: claim it to prompt` : `${holdersHold(holders)} ${workspace}: ask for the handle`;
 }
 
+/**
+ * Null when the actor may change what machines do in a workspace (attach or detach one, start or stop its services,
+ * discard or restore its files), else why not: whoever holds the workspace may. A project's own space (`base`) is where a
+ * machine keeps the project's copy of its repository, a project setting: while nobody holds it, a role that edits project
+ * settings may too.
+ */
+export function machinesRefusal(attempt: Omit<HandleAttempt, 'change' | 'target'> & { readonly base: boolean }): string | null {
+  const { actor, project, workspace, holders, base } = attempt;
+  if (base && holders.length === 0 && whyProject(actor.role, project, 'project.settings') === null) return null;
+  const refusal = driveRefusal(attempt);
+  return refusal !== null && holders.length === 0 && whyProject(actor.role, project, 'workspace.claim') === null ? `${workspace} is free: claim it first` : refusal;
+}
+
+/** Why someone's own computer joins or starts nothing in a workspace `name`, its owner, does not hold. */
+export function ownComputerText(label: string, name: string): string {
+  return `${label} is ${name}’s own computer: it joins only workspaces ${name} holds, and starts nothing in any other. ${name} can claim this one, or use a team machine.`;
+}
+
 /** The handle is enforced only while the account has this many active people; a solo account drives as before (Q-H1). */
 export const HANDLE_ENFORCED_PEOPLE = 2;
 /** A handle request no holder answered reads as expired this long after it was made: about a day (Q-H8). */
@@ -387,15 +405,16 @@ export function inviteEmailRefusal(email: string, allowed: readonly string[]): s
 
 /** What one procedure needs beyond its device capability. `account`: an account action. `project`: a project action
  * in the procedure's project, or `'visible'` (membership only). `team`: an account action whose holders pass `project`
- * in every project of the team, members of it or not (`teamReaches`). `drive`: the call drives a workspace's agent, so
- * the caller also holds the workspace's handle while the handle is enforced (`driveRefusal`; an Owner too). An empty
- * policy is personal or self-scoped: any principal, with the handler scoping data to the caller (devices, settings,
- * personal connections). */
+ * in every project of the team, members of it or not (`teamReaches`). `drive`: the caller also holds the workspace's
+ * handle while the handle is enforced, an Owner too: `agent`, the call drives the workspace's agent (`driveRefusal`);
+ * `machines`, it changes what machines do in the workspace (`machinesRefusal`), except to let go of the caller's own
+ * computer (`letsGoOf`). An empty policy is personal or self-scoped: any principal, with the handler scoping data to the
+ * caller (devices, settings, personal connections). */
 export interface ProcedurePolicy {
   readonly account?: AccountAction;
   readonly project?: ProjectAction | 'visible';
   readonly team?: AccountAction;
-  readonly drive?: true;
+  readonly drive?: 'agent' | 'machines';
 }
 
 const personal = {} as const satisfies ProcedurePolicy;
@@ -403,7 +422,10 @@ const view = { account: 'account.view' } as const satisfies ProcedurePolicy;
 const visible = { project: 'visible' } as const satisfies ProcedurePolicy;
 /** Prompting, steering, answering and stopping the agent, and the Inspector, drive and environment writes it works
  * with: a holder whose role may hold workspaces (Q-H11, Q-H12). */
-const drive = { project: 'workspace.claim', drive: true } as const satisfies ProcedurePolicy;
+const drive = { project: 'workspace.claim', drive: 'agent' } as const satisfies ProcedurePolicy;
+/** Attaching or detaching a machine, starting, stopping or restarting its services, and discarding, restoring or settling
+ * its changes: whoever holds the workspace. */
+const machines = { project: 'workspace.claim', drive: 'machines' } as const satisfies ProcedurePolicy;
 /** Organizing writes (renames, relations, share links): the role alone, with no handle (Q-H12). */
 const workspaceWrite = { project: 'workspace.claim' } as const satisfies ProcedurePolicy;
 const resources = { account: 'account.resources' } as const satisfies ProcedurePolicy;
@@ -411,7 +433,7 @@ const inference = { account: 'account.inference' } as const satisfies ProcedureP
 /** Opening, typing into or stopping a terminal: a holder of the workspace, and on a team machine, or someone else's,
  * an Owner or Admin. A shell runs unsandboxed as the machine's user, which reads the machine's key, the team SSH key and
  * every checkout on it; on their own machine (`ownedMachineOf`) the holder alone (`drive`). */
-const terminalDrive = { account: 'account.resources', project: 'workspace.claim', drive: true } as const satisfies ProcedurePolicy;
+const terminalDrive = { account: 'account.resources', project: 'workspace.claim', drive: 'agent' } as const satisfies ProcedurePolicy;
 const source = { account: 'account.source' } as const satisfies ProcedurePolicy;
 const settings = { project: 'project.settings' } as const satisfies ProcedurePolicy;
 const environment = { project: 'environment.approve' } as const satisfies ProcedurePolicy;
@@ -464,10 +486,12 @@ export const PROCEDURE_POLICY = {
   'runtime.browserTrust': resources,
   'runtime.watch': visible,
   'runtime.session': visible,
-  'runtime.services': visible,
-  'runtime.sync': visible,
-  'runtime.attachment.cache.request': visible,
-  'runtime.attachment.detach': drive,
+  // Reading either is any member's, and so is `sync now`, which only hurries what the machine does by itself
+  // (`procedurePolicyFor`).
+  'runtime.services': machines,
+  'runtime.sync': machines,
+  'runtime.attachment.cache.request': machines,
+  'runtime.attachment.detach': machines,
   'machines': view,
   'machine.updateNotes': resources,
   'machine.updateAgentAttach': resources,
@@ -978,6 +1002,8 @@ const CreateWorkspaceInput = z.object({ phase: WorkspacePhaseSchema.optional() }
 const AutomationSaveInput = z.object({ draft: z.object({ enabled: z.boolean() }) });
 const SecretRuleInput = z.object({ scope: z.enum(['team', 'project']), change: z.object({ kind: z.enum(['rule', 'shellForbidden']) }).optional() });
 const MachineInput = z.object({ machineId: z.string() });
+const ServiceInput = z.object({ command: z.object({ op: z.string(), machineId: z.string().optional() }) });
+const SyncInput = z.object({ args: z.object({ method: z.string() }) });
 const TeamConnectionInput = z.object({ scope: z.literal('team') });
 const ScriptScopeInput = z.object({ scope: z.enum(['team', 'project', 'personal']) });
 const SkillScopeInput = z.object({ scope: skillListScopeSchema });
@@ -1016,6 +1042,14 @@ export function ownedMachineOf(path: string, input: unknown): string | null {
   return parsed.success ? parsed.data.machineId : null;
 }
 
+/** The machine a call to `path` lets go of a workspace on, by detaching it or stopping its services, or null. The owner of
+ * that computer may, whoever holds the workspace and whatever their project role. */
+export function letsGoOf(path: string, input: unknown): string | null {
+  if (path === 'runtime.attachment.detach') return MachineInput.safeParse(input).data?.machineId ?? null;
+  const command = path === 'runtime.services' ? ServiceInput.safeParse(input).data?.command : undefined;
+  return command?.op === 'stop' || command?.op === 'stopAll' ? command.machineId ?? null : null;
+}
+
 /** Whether `viewer` sees a machine whose owner is `owner` (undefined: the team's): Owners and Admins see every machine,
  * anyone else the team's and their own. */
 export function seesMachine(viewer: { principalId: string; accountRole: AccountRole }, owner: string | undefined): boolean {
@@ -1025,8 +1059,9 @@ export function seesMachine(viewer: { principalId: string; accountRole: AccountR
 /** The policy one call needs: the table's, refined by input where it depends on it. A secret's rule is read and set
  * by its scope's policy (`SECRET_RULE_POLICY`); forbidding or allowing its cleared shell is Owners' and Admins'. A
  * change to a team connection is Owners' and Admins' (`TEAM_CONNECTION_PROCEDURES`), and a skill list is read and changed
- * by its scope's policy (`SKILL_SCOPE_POLICY`). A call on the caller's own machine (`ownMachine`: the machine
- * `ownedMachineOf` names is theirs) needs no account action. */
+ * by its scope's policy (`SKILL_SCOPE_POLICY`). Listing services and reading their logs, and a sync that only reads or
+ * hurries what the machine does by itself, are any member's. A call on the caller's own machine (`ownMachine`: the
+ * machine `ownedMachineOf` names is theirs) needs no account action. */
 export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, ownMachine = false): ProcedurePolicy {
   if (path === 'secrets.rule.get' || path === 'secrets.rule.set') {
     const parsed = SecretRuleInput.safeParse(input);
@@ -1043,6 +1078,14 @@ export function procedurePolicyFor(path: GitSpaceProcedurePath, input: unknown, 
   if (Object.hasOwn(SCRIPT_SCOPE_PROCEDURES, path)) {
     const parsed = ScriptScopeInput.safeParse(input);
     if (parsed.success) return SCRIPT_SCOPE_POLICY[parsed.data.scope];
+  }
+  if (path === 'runtime.services') {
+    const op = ServiceInput.safeParse(input).data?.command.op;
+    if (op === 'list' || op === 'logs') return visible;
+  }
+  if (path === 'runtime.sync') {
+    const method = SyncInput.safeParse(input).data?.args.method;
+    if (method === 'status' || method === 'diff' || method === 'backups' || method === 'now') return visible;
   }
   if (ownMachine && ownedMachineOf(path, input) !== null) return personal;
   return PROCEDURE_POLICY[path];

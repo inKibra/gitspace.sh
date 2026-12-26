@@ -135,8 +135,8 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const services = server.implement(runtimeServicesContract).handler(observed('runtime.services', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, input.command.op === 'list' || input.command.op === 'logs' ? 'rpc.read' : 'rpc.write', currentDevice);
-      return ok(await authority.runtimeServices(input));
+      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, input.command.op === 'list' || input.command.op === 'logs' ? 'rpc.read' : 'rpc.write', currentDevice);
+      return ok(await authority.runtimeServices(input, { principalId, via: clientLabel(device), deviceId }));
     } catch (error) { return err(errors.OperationFailed({ operation: 'control workspace services', message: message(error) })); }
   }));
   const sync = server.implement(runtimeSyncContract).handler(observed('runtime.sync', async ({ input, errors }) => {
@@ -147,8 +147,8 @@ export function runtimeCloudProcedures(env: Env, userId: string, deviceId: strin
   }));
   const requestCacheAttachment = server.implement(runtimeCacheAttachmentRequestContract).handler(observed('runtime.attachment.cache.request', async ({ input, errors }) => {
     try {
-      const { authority } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.write', currentDevice);
-      return ok(await authority.runtimeCacheAttachmentRequest(input));
+      const { authority, device } = await requireRuntimeAccess(env, userId, deviceId, viewer, input, 'rpc.write', currentDevice);
+      return ok(await authority.runtimeCacheAttachmentRequest(input, { principalId, via: clientLabel(device), deviceId }, true));
     } catch (error) { return err(errors.OperationFailed({ operation: 'request cache attachment', message: message(error) })); }
   }));
   const detachAttachment = server.implement(runtimeAttachmentDetachRequestContract).handler(observed('runtime.attachment.detach', async ({ input, errors }) => {

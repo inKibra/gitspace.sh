@@ -12,6 +12,9 @@ import type { SidebarWorkspace } from './AppSidebar.js';
 import { CreateWorkspaceDialog, type ProjectLifecycleView } from './GitSpaceShell.js';
 import type { Directory } from './useAccountDirectory.js';
 import { Toasts } from './toasts.js';
+import { MachineRefusalsContext } from './machine-refusals.js';
+import { workspaceStatuses } from './workspace-statuses.js';
+import { emptyWorkspaceStatus } from '@gitspace/protocol-workspace';
 const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })), setAutoUpdateBase: vi.fn(async ({ enabled }: { enabled: boolean }) => ({ status: 'ok', value: { enabled } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
@@ -120,6 +123,16 @@ it('keeps the cloud workspace navigable after a cache-release failure and fences
   expect(container.querySelector<HTMLButtonElement>('[aria-label="Archive beta-release"]')?.disabled).toBe(false);
   await click('Open beta-release');
   expect(onOpenWorkspace).toHaveBeenCalledExactlyOnceWith('beta', 'beta-release');
+});
+
+it('releases a workspace’s machines only for who holds it', async () => {
+  workspaceStatuses.receive({ type: 'status', projectId: 'beta', workspaceId: 'beta-release', status: emptyWorkspaceStatus });
+  await act(() => root.render(<MachineRefusalsContext.Provider value={() => ({ change: 'Theo holds beta-release: ask for the handle', start: () => null, letGo: () => null })}><Toasts>
+    <AccountWorkPages projects={projects} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{ onReleaseMachines: vi.fn() }} />
+  </Toasts></MachineRefusalsContext.Provider>));
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Release machine caches for beta-release"]')?.disabled).toBe(true);
+  // No status row yet: the server decides.
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Release machine caches for alpha-work"]')?.disabled).toBe(false);
 });
 
 it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-only cards of projects they aren’t in to an Admin only: %s sees %i', async (accountRole, cards) => {

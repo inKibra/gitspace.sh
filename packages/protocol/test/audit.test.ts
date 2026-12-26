@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { ACCOUNT_RPC_AUTHORITY } from '../src/account-rpc.js';
 import { gitspaceContract } from '../src/rpc-contract.js';
-import { PROCEDURE_AUDIT, auditEntry, auditGroup, auditSentence, isAuditAction, type AuditAction, type AuditChange, type AuditNames } from '@gitspace/protocol/audit';
+import { PROCEDURE_AUDIT, auditEntry, auditGroup, auditSentence, isAuditAction, recordedCall, type AuditAction, type AuditChange, type AuditNames } from '@gitspace/protocol/audit';
 
 const names: AuditNames = {
   person: (id) => ({ maya: 'Maya Chen', theo: 'Theo Park', rina: 'Rina Ortiz' })[id] ?? id,
@@ -115,9 +115,25 @@ describe('auditSentence', () => {
       { actor: 'Theo Park', text: 'Answered OTP for script deploy-preview v1 · answer not shown · confirmed with Theo Park’s passkey' }],
     ['a script prompt declined', { actor: 'theo', action: 'script.prompt.decline', subject: null, detail: { script: 'deploy-preview', n: '1', runId: 'r-3', prompt: 'TARGET', kind: 'choice' } },
       { actor: 'Theo Park', text: 'Declined TARGET for script deploy-preview v1' }],
+    ['a machine attached', { actor: 'maya', action: 'runtime.attachment.cache.request', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: { machine: 'studio', workspace: 'slot-holds' } },
+      { actor: 'Maya Chen', text: 'Attached studio to slot-holds in Crumb' }],
+    ['a machine detached by an agent', { actor: 'maya', action: 'runtime.attachment.detach', subject: null, via: 'the agent', projectId: 'crumb', workspaceId: 'w-1', detail: { machine: 'studio', workspace: 'slot-holds' } },
+      { actor: 'Maya Chen via the agent', text: 'Detached studio from slot-holds in Crumb' }],
+    ['a service started', { actor: 'theo', action: 'runtime.services', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: { op: 'start', service: 'web', machine: 'studio', workspace: 'slot-holds' } },
+      { actor: 'Theo Park', text: 'Started service web on studio for slot-holds in Crumb' }],
+    ['every service stopped', { actor: 'theo', action: 'runtime.services', subject: null, projectId: 'crumb', workspaceId: 'w-1', detail: { op: 'stopAll', machine: 'studio', workspace: 'slot-holds' } },
+      { actor: 'Theo Park', text: 'Stopped services on studio for slot-holds in Crumb' }],
   ];
   it.each(cases)('%s', (_name, change, expected) => {
     expect(auditSentence(auditEntry('test:1', 0, change), names)).toEqual(expected);
+  });
+
+  it('a row about a machine names it, and listing services or reading their logs writes none', () => {
+    const service = (command: object) => recordedCall('runtime.services', { command });
+    expect([service({ op: 'list' }), service({ op: 'logs', machineId: 'studio', name: 'web' })]).toEqual([null, null]);
+    expect(service({ op: 'restart', machineId: 'studio', name: 'web' })).toEqual({ machineId: 'studio', detail: { op: 'restart', service: 'web' } });
+    for (const path of ['runtime.attachment.cache.request', 'runtime.attachment.detach'] as const) expect(recordedCall(path, { machineId: 'studio' }), path).toEqual({ machineId: 'studio', detail: {} });
+    expect(recordedCall('machine.sleep', { machineId: 'studio' })).toEqual({ machineId: null, detail: {} });
   });
 
   it('files bots’ changes and sponsor approvals under the bot kind', () => {

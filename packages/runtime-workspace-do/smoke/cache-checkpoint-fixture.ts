@@ -73,7 +73,7 @@ export class CacheCheckpointProof extends SpaceAuthorityDO {
       readTree: async () => [],
     };
     this.env.ARTIFACTS = { get: async () => repository, create: unsupported, import: unsupported, list: unsupported, delete: unsupported };
-    const result = await this.runtimeCacheAttachmentRequest({ ...identity, machineId: 'machine', requestId: 'first-cache' });
+    const result = await this.runtimeCacheAttachmentRequest({ ...identity, machineId: 'machine', requestId: 'first-cache' }, { principalId: this.env.ACCOUNT_ID, via: null, deviceId: null });
     const assignment = (await this.runtimeAssignments({ ...identity, machineId: 'machine' })).assignments[0];
     assert(assignment);
     if (empty) {
@@ -134,6 +134,7 @@ export class CheckpointMetadata extends DurableObject {
   attachMachineWorkspace() { return { connected: true }; }
   detachMachineWorkspace() {}
   getMachine() { return { id: 'machine', desiredState: 'online' }; }
+  machineEntry() { return { label: 'machine', owner: null }; }
   machineReports() { return {}; }
   async fetch(request: Request) {
     const attachment = RuntimeAttachmentSchema.parse(await request.json());

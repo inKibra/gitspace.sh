@@ -18,7 +18,7 @@ import { recordMachineDivergence, updateCloudProjectBase } from './cloud-workspa
 import { acrossRelease } from './release-worker.js';
 import { deliverScriptRunSecrets, deliverShellSecrets } from './secret-delivery.js';
 import { workspaceHolders } from './acting-person.js';
-import { personGitIdentity } from './turn-starters.js';
+import { personGitIdentity, SYSTEM_TURN_ACTOR } from './turn-starters.js';
 import { deviceAuthority } from './device-authority.js';
 import type { AdmittedMachine } from './machine-access.js';
 
@@ -184,7 +184,7 @@ export function runtimeMachineControl(env: Env, request: SignedControlRequest, a
   return observeRuntimeRequest('machine', request.operation, workspace, () => dispatchMachineControl(env, request, admitted));
 }
 
-async function dispatchMachineControl(env: Env, request: SignedControlRequest, { owner }: AdmittedMachine): Promise<unknown> {
+async function dispatchMachineControl(env: Env, request: SignedControlRequest, { owner, label }: AdmittedMachine): Promise<unknown> {
   const { operation, payload, userId, machineId } = request;
   const machine = RuntimeMachineIdSchema.parse(machineId);
   if ('machineId' in payload && payload.machineId !== machineId) throw new Error('Machine control identity mismatch');
@@ -303,10 +303,12 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
   }
   const identity = RuntimeIdentitySchema.parse(payload);
   const access = await requireWorkspaceAccess(env, userId, identity, operation !== 'runtime.snapshot');
+  // Someone's own computer asks as its owner, a team machine as no person.
+  const by = { principalId: owner?.principalId ?? SYSTEM_TURN_ACTOR.principalId, via: label, deviceId: null };
   if (operation === 'runtime.attachment.cache.request') {
     const input = RuntimeCacheAttachmentRequestInputSchema.parse(payload);
     if (input.machineId !== machine) throw new Error('Cache request target mismatch');
-    return access.authority.runtimeCacheAttachmentRequest(input);
+    return access.authority.runtimeCacheAttachmentRequest(input, by);
   }
   const attachments = await access.authority.runtimeAttachmentRecords(identity);
   if (!attachments.some(item => item.machineId === machine && item.state !== 'detached')) throw new Error('Machine has no active assignment in this workspace');
@@ -343,7 +345,7 @@ async function dispatchMachineControl(env: Env, request: SignedControlRequest, {
       return access.authority.runtimeSnapshotCommit(input);
     }
     case 'runtime.heartbeat': return access.authority.runtimeHeartbeat({ ...payload, machineId: machine });
-    case 'runtime.detach': return access.authority.runtimeDetach({ ...payload, machineId: machine });
+    case 'runtime.detach': return access.authority.runtimeDetach({ ...payload, machineId: machine }, by);
     default: throw new Error(`Unsupported machine runtime operation: ${z.string().parse(operation)}`);
   }
 }

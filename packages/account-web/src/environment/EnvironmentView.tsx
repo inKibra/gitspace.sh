@@ -1,8 +1,9 @@
 import { Badge, Button, Card, CardContent, CardDescription, CardGroup, CardHeader, CardTitle, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownContent, DropdownMenu, DropdownTrigger, InputField, InputGroup, MenuItem, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger } from '@gitspace/ui';
 import { DotsHorizontal, FileCode02, Key01, Play, Plus, RefreshCw01, Terminal, XClose } from '@untitledui/icons';
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { BROWSER_SITE_LEVELS, BrowserSiteLevelSchema } from '@gitspace/protocol-environment';
 import type { WorkspaceStatusColor } from '@gitspace/protocol-workspace';
+import { Refusal } from '../AppSidebar.js';
 import { StatusDot } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { OutOfStepNotice } from '../OutOfStep.js';
@@ -84,7 +85,8 @@ function MachineCard({ machine, index, busy, props }: { machine: EnvironmentMach
           <DropdownContent align="end" sideOffset={6} className="min-w-[220px]">
             {props.onOpenTerminal && machine.ready ? <MenuItem index={0} icon={TerminalIcon} label="Open terminal" onSelect={() => props.onOpenTerminal?.(machine.id)} /> : null}
             {machine.online ? <MenuItem index={1} icon={RefreshIcon} label="Run checks" onSelect={() => props.onRunPhase(machine.id, 'checks')} /> : null}
-            <MenuItem index={2} icon={DetachIcon} label="Detach" onSelect={() => props.onDetach(machine.id)} />
+            <MenuItem index={2} icon={DetachIcon} label="Detach" disabled={machine.detachRefusal !== null} onSelect={() => props.onDetach(machine.id)} />
+            {machine.detachRefusal === null ? null : <Refusal why={machine.detachRefusal} />}
           </DropdownContent>
         </DropdownMenu>
       </span></CardTitle>
@@ -184,11 +186,15 @@ export function EnvironmentView(props: EnvironmentViewProps) {
       </Section>
 
       <Section label="Machines" title={`Machines · ${model.machines.length}`} action={<DropdownMenu size="compact">
-        <DropdownTrigger render={<Button variant="secondary" size="compact" leadingIcon={PlusIcon} disabled={busy || !model.attachable.length}>Attach machine</Button>} />
+        <DropdownTrigger render={<Button variant="secondary" size="compact" leadingIcon={PlusIcon} disabled={busy || model.changeRefusal !== null || !model.attachable.length}>Attach machine</Button>} />
         <DropdownContent align="end" sideOffset={6} className="min-w-[240px]">
-          {model.attachable.map((machine, index) => <MenuItem index={index} key={machine.id} label={machine.label} onSelect={() => props.onAttach(machine.id)} />)}
+          {model.attachable.map((machine, index) => <Fragment key={machine.id}>
+            <MenuItem index={index} label={machine.label} disabled={machine.refusal !== null} onSelect={() => props.onAttach(machine.id)} />
+            {machine.refusal === null ? null : <Refusal why={machine.refusal} />}
+          </Fragment>)}
         </DropdownContent>
       </DropdownMenu>}>
+        {model.changeRefusal === null ? null : <Refusal why={model.changeRefusal} />}
         {model.machines.length
           ? <div className="flex flex-col gap-3">{model.machines.map((machine, index) => <MachineCard key={machine.id} machine={machine} index={index} busy={busy} props={props} />)}</div>
           : <p role="status" className="flex items-center gap-2 text-caption text-muted-foreground"><StatusDot color="dim" />No machine. Attach one so setup and commands can run.</p>}
@@ -197,8 +203,8 @@ export function EnvironmentView(props: EnvironmentViewProps) {
           <p className="font-medium text-destructive">Conflicts · choose which version to keep. The other is backed up first.</p>
           <ul className="flex flex-col">{model.conflicts.map(path => <li key={path} className="flex min-h-10 flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 break-all font-mono">{path}</code>
-            <Button variant="ghost" size="compact" disabled={busy} onClick={() => props.onResolveConflict(path, 'cloud')}>Keep cloud</Button>
-            <Button variant="ghost" size="compact" disabled={busy} onClick={() => props.onResolveConflict(path, 'machine')}>Keep machine</Button>
+            <Button variant="ghost" size="compact" disabled={busy || model.changeRefusal !== null} onClick={() => props.onResolveConflict(path, 'cloud')}>Keep cloud</Button>
+            <Button variant="ghost" size="compact" disabled={busy || model.changeRefusal !== null} onClick={() => props.onResolveConflict(path, 'machine')}>Keep machine</Button>
           </li>)}</ul>
         </div> : null}
       </Section>

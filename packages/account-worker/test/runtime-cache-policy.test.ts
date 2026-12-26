@@ -37,7 +37,7 @@ async function cacheFixture(initial: RuntimeGitCheckpoint | null = null, reposit
   await project.putWorkspace({ id: workspaceId, projectId, kind: 'worktree', name: 'Cached', branch: 'main', phase: null, sourceKind: 'branch', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0, ...(repositories ? { repositories } : {}) });
   if (features) await env.TENANT_RELEASES.getByName(userId).machineProtocol(machineId, { version: null, platform: 'linux-x64', features });
   const authority = env.SPACE_AUTHORITY.getByName(`${userId}:${workspaceId}`);
-  const { attachment } = await authority.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId, requestId: 'attach-cache' });
+  const { attachment } = await authority.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId, requestId: 'attach-cache' }, { principalId: userId, via: null, deviceId: null });
   return { userId, projectId, workspaceId, machineId, authority, attachment };
 }
 
@@ -116,6 +116,6 @@ it('assigns a workspace of subfolder repositories only to a machine reporting re
   await env.TENANT_RELEASES.getByName(userId).machineProtocol(machineId, { version: null, platform: 'linux-x64' });
   expect(await assigned()).toEqual({ workspace: [], machine: [] });
   await runInDurableObject(authority, async instance => {
-    await expect(instance.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId, requestId: 'attach-again' })).rejects.toThrow(`Machine ${machineId} does not offer repositories, which this workspace's repository layout needs; update GitSpace on it`);
+    await expect(instance.runtimeCacheAttachmentRequest({ projectId, workspaceId, machineId, requestId: 'attach-again' }, { principalId: userId, via: null, deviceId: null })).rejects.toThrow(`Machine ${machineId} does not offer repositories, which this workspace's repository layout needs; update GitSpace on it`);
   });
 });

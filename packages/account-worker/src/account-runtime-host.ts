@@ -38,6 +38,7 @@ import { createRuntimeImages } from './runtime-images.js';
 import { inferenceWorkerRunner } from './inference-runner.js';
 import { journalMessageDecisions } from './message-decisions.js';
 import { WORKER_VERSION } from './storage-quarantine.js';
+import type { TurnActor } from './turn-starters.js';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 
 /** A project-level repository every workspace's copy of that repository forks (`projectCode`): a scratch repository
@@ -96,7 +97,7 @@ export async function createAccountWorkspaceRuntime(
   env: Env,
   identity: RuntimeIdentity,
   schedule: (timestamp: number) => Promise<void>,
-  requestAttachment: (machineId: string) => Promise<{ attachment: RuntimeAttachment }>,
+  requestAttachment: (machineId: string, by: TurnActor) => Promise<{ attachment: RuntimeAttachment }>,
   environment: WorkspaceEnvironment,
   creditSettles: Pick<CreditSettleOutbox, 'hold' | 'flush'>,
 ): Promise<WorkspaceRuntime> {

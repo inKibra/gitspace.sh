@@ -9,6 +9,7 @@ import { CreateProjectDialog, CreateWorkspaceDialog, EmptyState, PageCanvas, Pag
 import { WorkspaceGraph, type WorkspaceGraphItem } from './WorkspaceGraph.js';
 import type { Directory } from './useAccountDirectory.js';
 import { glyph } from './glyph.js';
+import { useMachineRefusals } from './machine-refusals.js';
 import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
@@ -191,6 +192,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
   onDeleteProject?: GitSpaceShellProps['onDeleteProject'];
   onDeleteWorkspace?: GitSpaceShellProps['onDeleteWorkspace'];
 }) {
+  const machineRefusals = useMachineRefusals();
   const [filter, setFilter] = useState<'active' | 'archived' | 'all'>('active');
   const [projectDialog, setProjectDialog] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<string | null>(null);
@@ -247,7 +249,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
           <ProjectOrigin project={project} operations={projectOperations} />
           <CardGroup orientation="inline" border="outlined" separated>
             {open.map((workspace, index) => {
-              const operation = workspaceOperation(workspace);
+              const operation = workspaceOperation(workspace), releaseRefusal = machineRefusals(workspace.id).change;
               return <Card key={workspace.id} index={index} size="compact" onClick={() => onOpen(workspace)} label={`Open ${workspace.name}`}>
                 <CardHeader>
                   <CardTitle>{workspace.name}</CardTitle>
@@ -257,7 +259,7 @@ function ProjectsView({ projects, workspaces, directory, operations, joinable, o
                 <CardContent><Badge variant="dot" size="compact" color="gray">{workspacePhaseLabel(workspace.phase)}</Badge></CardContent>
                 <CardFooter>
                   {operation?.state === 'failed' ? <OperationCardActions operation={operation} /> : operation ? null : <>
-                    {onReleaseMachines && !workspace.creation ? <Tooltip content="Release machine caches; keep the cloud workspace and conversations" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Release machine caches for ${workspace.name}`} disabled={pending} onClick={() => void run(() => onReleaseMachines(workspace.id))}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
+                    {onReleaseMachines && !workspace.creation ? <Tooltip content={releaseRefusal ?? 'Release machine caches; keep the cloud workspace and conversations'} side="top"><Button variant="ghost" size="icon-compact" aria-label={`Release machine caches for ${workspace.name}`} disabled={pending || releaseRefusal !== null} onClick={() => void run(() => onReleaseMachines(workspace.id))}><XClose width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                     {onArchiveWorkspace && !workspace.creation ? <Tooltip content="Archive workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Archive ${workspace.name}`} disabled={pending} onClick={() => void run(() => onArchiveWorkspace(workspace.id))}><Archive width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                     {onDeleteWorkspace ? <Tooltip content="Delete workspace" side="top"><Button variant="ghost" size="icon-compact" aria-label={`Delete ${workspace.name}`} disabled={pending} onClick={() => void run(() => onDeleteWorkspace(workspace.id))}><Trash01 width={16} height={16} strokeWidth={1.5} /></Button></Tooltip> : null}
                   </>}
