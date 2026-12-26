@@ -224,7 +224,7 @@ function History({ script, nameOf, actions }: { script: ApprovedScriptView; name
   const use = inUse(script);
   return <>
       <h4 className="text-caption font-medium text-muted-foreground">Versions</h4>
-      <ul className="flex flex-col gap-2">{script.versions.map((entry) => <li key={entry.n} data-script-version={entry.n} className="flex flex-col gap-1">
+      <ul className="flex flex-col gap-2 text-body">{script.versions.map((entry) => <li key={entry.n} data-script-version={entry.n} className="flex flex-col gap-1">
         <span className="flex flex-wrap items-baseline justify-between gap-x-3">
           <button type="button" className="rounded-sm text-left underline underline-offset-2" aria-expanded={version === entry.n} onClick={() => setVersion(version === entry.n ? null : entry.n)}>v{entry.n} · {entry === use ? 'In use' : STATE[entry.state]}</button>
           <span className="text-caption text-muted-foreground">{DECIDED[entry.state]} by {nameOf(entry.decidedBy ?? entry.submittedBy)}, {formatRelativeTime(new Date(entry.decidedAt ?? entry.submittedAt))}</span></span>
@@ -234,7 +234,7 @@ function History({ script, nameOf, actions }: { script: ApprovedScriptView; name
       </li>)}</ul>
       <h4 className="text-caption font-medium text-muted-foreground">Runs</h4>
       {runs === null ? <Hint>Reading its runs…</Hint> : typeof runs === 'string' ? <FlowError>{runs}</FlowError> : runs.length === 0 ? <Hint>No runs yet in the projects you can see.</Hint> : <>
-        <ul data-script-runs="" className="flex flex-col gap-2">{runs.map((run) => <li key={run.runId} data-script-run={run.runId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
+        <ul data-script-runs="" className="flex flex-col gap-2 text-body">{runs.map((run) => <li key={run.runId} data-script-run={run.runId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3">
           <span className="truncate">{run.by.name}, v{run.n}</span><span>{run.state === 'failed' || run.state === 'refused' || (run.exitCode ?? 0) !== 0 ? <span className="inline-flex items-center gap-1.5"><StatusDot color="red" />{run.state === 'ended' ? 'Failed' : RUN_STATE[run.state]}</span> : RUN_STATE[run.state]}{run.exitCode === null ? '' : `, exit code ${run.exitCode}`}</span>
           <span className="truncate text-caption text-muted-foreground">{run.workspace.name}</span><span className="text-right text-caption text-muted-foreground" title={new Date(run.startedAt).toLocaleString()}>{formatRelativeTime(new Date(run.startedAt))} · {duration(run)}</span>
         </li>)}</ul>
