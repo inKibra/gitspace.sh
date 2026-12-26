@@ -64,7 +64,7 @@ type RepositoriesVisibility = 'private' | 'public' | 'unknown';
 
 /** `private` when a visitor needs access to at least one private repository; `unknown` when GitHub names none private
  * and one could not be read. */
-async function repositoriesVisibility(env: Env, repositories: readonly string[]): Promise<RepositoriesVisibility> {
+export async function repositoriesVisibility(env: Env, repositories: readonly string[]): Promise<RepositoriesVisibility> {
   const github = accountObject(env.GITHUB_APP, env.ACCOUNT_ID);
   const each = await Promise.all(repositories.map(repository => github.repositoryIsPublic(repository).then((open): RepositoriesVisibility => open ? 'public' : 'private', (): RepositoriesVisibility => 'unknown')));
   return each.includes('private') ? 'private' : each.includes('unknown') ? 'unknown' : 'public';
@@ -96,6 +96,15 @@ function shareRefusal(mode: ServiceShareMode, repositories: RepositoriesVisibili
   if (refused === null || !sharesOutsideTeam(mode, repositories)) return null;
   return mode === 'github' && repositories !== 'private' ? `${GITHUB_OPENS[repositories]}${refused}` : refused;
 }
+
+/** Why GitHub access can't be given to a service, or null: visitors sign in through the team's GitHub App. */
+async function gitHubAccessRefusal(env: Env): Promise<string | null> {
+  return await accountObject(env.GITHUB_APP, env.ACCOUNT_ID).readerClientId() === null
+    ? 'Visitors sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.' : null;
+}
+/** What a visitor of a GitHub share reads when signing in can't work. */
+export const NO_GITHUB_SIGN_IN = 'Signing in with GitHub does not work here now: the team that shared this has no GitHub App. Ask whoever sent it for another link.';
+export const GITHUB_UNREACHABLE = 'GitHub did not answer, so GitSpace could not check that you may open this. Try again in a minute.';
 
 /** Why GitHub access can't be given to a service, or null: visitors sign in through the team's GitHub App. */
 async function gitHubAccessRefusal(env: Env): Promise<string | null> {
@@ -215,6 +224,14 @@ export async function createServiceShare(env: Env, viewer: ProjectViewer, input:
     expiresAt,
     outside: refused === null,
   }));
+  // A role changed while the share was made: it ends as one made before the change does.
+  if (refused === null && (input.mode !== 'github' || await repositoriesVisibility(env, repositories) !== 'private')) {
+    const lost = await outsideRefusal(env, viewer, input.projectId);
+    if (lost !== null) {
+      await acrossRelease(() => registry.revokeShare(env.ACCOUNT_ID, input.spaceId, record.id));
+      throw new Error(lost);
+    }
+  }
   const view = await serviceSharesView(env, viewer, input.projectId, input.spaceId, hostname);
   const made = view.shares.find(share => share.id === record.id);
   return { share: toView(hostname, record, { name: made?.createdByName ?? viewer.principalId, revocable: true }, oneTimeToken), view };

@@ -2835,6 +2835,25 @@ describe('team management', () => {
     expect(await audit()).toEqual([['person.remove', admin.principalId, member.principalId]]);
   });
 
+  it('a change of team role, project role or what a role allows ends the shares it no longer allows, with the team’s roles as they are after it', async () => {
+    const owner = await account(capabilities);
+    const { projectId } = await inspectorWorkspace(owner.userId);
+    const admin = await person('admin'), member = await person('member');
+    await value(owner, 'projects.members.add', { projectId, principalId: member.principalId, roleId: 'lead' });
+    const ended: string[][] = [];
+    vi.spyOn(UserProjectIndexDO.prototype, 'endLostShares').mockImplementation(async (people) => { ended.push(people.filter(({ principalId }) => [admin.principalId, member.principalId].includes(principalId)).map(({ accountRole }) => accountRole).sort()); });
+    const doubted = vi.spyOn(UserProjectIndexDO.prototype, 'doubtShares');
+    await value(owner, 'people.setAccountRole', { principalId: admin.principalId, accountRole: 'member' });
+    expect(doubted).toHaveBeenLastCalledWith(admin.principalId);
+    await value(owner, 'projects.members.setRole', { projectId, principalId: member.principalId, roleId: 'viewer' });
+    expect(doubted).toHaveBeenLastCalledWith(member.principalId);
+    await value(owner, 'projectRoles.update', { roleId: 'engineer', name: 'Engineer', description: 'Builds', allowed: ['phase.code'] });
+    expect(doubted).toHaveBeenLastCalledWith(null);
+    expect(ended).toEqual([['member', 'member'], ['member', 'member'], ['member', 'member']]);
+    await value(member, 'people.list');
+    expect(ended).toHaveLength(4);
+  });
+
   it('lets a Lead manage members below Admin, an Admin only once joined, and lists Owners as the project\'s Leads', async () => {
     const owner = await account(capabilities);
     const { projectId } = await inspectorWorkspace(owner.userId);

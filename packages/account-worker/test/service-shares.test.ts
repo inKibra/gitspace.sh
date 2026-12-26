@@ -366,11 +366,97 @@ describe('who may share a service outside the team', () => {
     const engineers = await share(ENGINEER, 'github');
     expect((await serviceSharesView(env, ENGINEER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => [entry.createdBy, entry.revocable]).sort())
       .toEqual([[ENGINEER.principalId, true], [LEAD.principalId, false]]);
-    // Losing the role keeps the share, and its maker may still end it.
-    await env.USER_PROJECTS.getByName(env.ACCOUNT_ID).putProjectMember({ projectId: PROJECT, principalId: LEAD.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
-    expect((await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => entry.createdBy).sort()).toEqual([ENGINEER.principalId, LEAD.principalId]);
-    expect((await revokeServiceShare(env, LEAD, PROJECT, WORKSPACE, URL_HOST, leads.share.id)).shares.map(entry => entry.id)).toEqual([engineers.share.id]);
-    expect((await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, engineers.share.id)).shares).toEqual([]);
+    expect((await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, engineers.share.id)).shares.map(entry => entry.id)).toEqual([leads.share.id]);
+    expect((await revokeServiceShare(env, LEAD, PROJECT, WORKSPACE, URL_HOST, leads.share.id)).shares).toEqual([]);
+  });
+
+  /** Whose shares of which kind are left, `[mode, maker]`. */
+  const left = async () => (await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST)).shares.map(entry => [entry.mode, entry.createdBy]).sort();
+  const PEOPLE = [OWNER, LEAD, ENGINEER, ADMIN];
+
+  it.each(['their project role', 'what their role allows', 'their team role'] as const)('someone who loses the permission by %s loses the links that need it, and nobody else’s end', async (by) => {
+    repositoryIs('private');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    const maker: ProjectViewer = by === 'their team role' ? { principalId: 'p-theo', accountRole: 'owner' } : LEAD;
+    const other = by === 'their team role' ? LEAD : OWNER;
+    const engineer = { projectId: PROJECT, principalId: maker.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID } as const;
+    if (by === 'what their role allows') await index.updateProjectRole({ roleId: 'engineer', name: 'Engineer', description: 'Builds', allowed: ['services.share'] });
+    if (by !== 'their project role') await index.putProjectMember(engineer);
+    await share(maker, 'link');
+    await share(maker, 'github', null);
+    await share(other, 'link');
+    await share(maker, 'public');
+    if (by === 'their project role') await index.putProjectMember(engineer);
+    else if (by === 'what their role allows') await index.updateProjectRole({ roleId: 'engineer', name: 'Engineer', description: 'Builds', allowed: ['phase.code'] });
+    else await index.doubtShares(maker.principalId);
+    const people: ProjectViewer[] = [...PEOPLE.filter(({ principalId }) => principalId !== maker.principalId), { ...maker, accountRole: 'member' }];
+    // The URL's object can't be reached now: the next change or read of the team's people ends them.
+    const ending = vi.spyOn(HostedRouteRegistryDO.prototype, 'endOutsideSharesOf').mockRejectedValueOnce(new Error('unreachable'));
+    await index.endLostShares(people);
+    expect(ending).toHaveBeenCalledOnce();
+    expect(await left()).toHaveLength(4);
+    await index.endLostShares(people);
+    // GitHub access to a private repository takes no permission.
+    expect(await left()).toEqual([['github', maker.principalId], ['link', other.principalId]].sort());
+  });
+
+  it('someone who loses the permission loses GitHub access too where the repositories are public', async () => {
+    repositoryIs('public');
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await share(LEAD, 'github', null);
+    await index.putProjectMember({ projectId: PROJECT, principalId: LEAD.principalId, roleId: 'viewer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await index.endLostShares(PEOPLE);
+    expect(await left()).toEqual([]);
+  });
+
+  it('a change of role that keeps the permission keeps the links', async () => {
+    const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+    await share(LEAD, 'link');
+    await index.putProjectMember({ projectId: PROJECT, principalId: LEAD.principalId, roleId: 'lead', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+    await index.endLostShares(PEOPLE);
+    expect(await left()).toEqual([['link', LEAD.principalId]]);
+  });
+
+  it('a role changed while a link is made ends the link', async () => {
+    const recorded = UserProjectIndexDO.prototype.recordSharer;
+    vi.spyOn(UserProjectIndexDO.prototype, 'recordSharer').mockImplementationOnce(function (this: UserProjectIndexDO, sharer) {
+      this.putProjectMember({ projectId: PROJECT, principalId: LEAD.principalId, roleId: 'engineer', joinedVia: 'direct', addedBy: env.ACCOUNT_ID });
+      recorded.call(this, sharer);
+    });
+    await expect(share(LEAD, 'link')).rejects.toThrow(PERMISSION);
+    expect(await left()).toEqual([]);
+  });
+
+  it('without a GitHub App, GitHub access is refused with what to do, and the view says so before anyone asks', async () => {
+    repositoryIs('private');
+    hasGitHubApp(null);
+    const reason = 'Visitors sign in through the team’s GitHub App, and this team has none. An Owner sets it up in Settings › GitHub.';
+    for (const viewer of [OWNER, ENGINEER]) await expect(share(viewer, 'github')).rejects.toThrow(reason);
+    const view = await serviceSharesView(env, OWNER, PROJECT, WORKSPACE, URL_HOST);
+    expect(view.refusals).toEqual({ public: null, link: null, github: reason });
+    expect(view.shares).toEqual([]);
+  });
+
+  it('a visitor whose GitHub sign-in can’t work is told so on the share’s page', async () => {
+    repositoryIs('private');
+    await share(ENGINEER, 'github', null);
+    const state = crypto.randomUUID();
+    const api = (path: string) => exports.default.fetch(new Request(`${env.ACCOUNT_URL}/v1/service-share/${path}`, { redirect: 'manual', headers: { cookie: '__Host-gitspace-guide-reader=sealed' } }));
+    const signIn = (more = '') => api(`sign-in?hostname=${URL_HOST}&state=${state}&returnTo=%2Fmenu${more}`);
+    const page = `${env.ACCOUNT_URL}/service-share?hostname=${encodeURIComponent(URL_HOST)}&state=${state}&returnTo=%2Fmenu`;
+    const answered = async (response: Response) => ({ status: response.status, body: await response.json() });
+    // GitHub does not answer.
+    vi.spyOn(CredentialVaultDO.prototype, 'openGitHubReader').mockResolvedValue({ token: 'reader-token', login: 'octocat' });
+    network.use(http.get('https://api.github.com/repos/acme/crumb', () => HttpResponse.json({ message: 'Bad gateway' }, { status: 502 })));
+    expect(await answered(await api(`info?hostname=${URL_HOST}`))).toEqual({ status: 503, body: { error: 'GitHub did not answer, so GitSpace could not check that you may open this. Try again in a minute.' } });
+    const unanswered = await signIn();
+    expect([unanswered.status, unanswered.headers.get('location')]).toEqual([303, page]);
+    // The team's App is gone since the share was made.
+    hasGitHubApp(null);
+    expect(await answered(await api(`info?hostname=${URL_HOST}`))).toEqual({ status: 503, body: { error: expect.stringContaining('the team that shared this has no GitHub App') } });
+    // `force`: signing in anew, whatever the browser's earlier sign-in still opens.
+    const appless = await signIn('&force=1');
+    expect([appless.status, appless.headers.get('location')]).toEqual([303, page]);
   });
 
   it.each(['project', 'team'] as const)('the shares of someone who leaves the %s end, and nobody else’s', async (left) => {
@@ -445,23 +531,47 @@ describe('a share as an attacker meets it', () => {
   beforeEach(async () => { await seedProjectAndRoute(); await endAll(); });
   const redeem = async (url: string | null) => extractCookie(await exports.default.fetch(new Request(url ?? '', { redirect: 'manual' })), SERVICE_SHARE_COOKIE) ?? '';
 
-  it.each(['revoked', 'expired'] as const)('closes a visitor’s open WebSocket once the share is %s, not only the next request', async (ending) => {
-    await connectMachine();
-    const created = await share(OWNER, 'link');
-    const cookie = await redeem(created.share.shareUrl);
-    const response = await exports.default.fetch(new Request(`https://${URL_HOST}/socket`, { headers: { origin: `https://${URL_HOST}`, upgrade: 'websocket', cookie: `${SERVICE_SHARE_COOKIE}=${cookie}` } }));
+  /** A visitor's open WebSocket to the service: `closed` settles with the code it closes with. */
+  const visit = async (cookie: string | null) => {
+    const response = await exports.default.fetch(new Request(`https://${URL_HOST}/socket`, {
+      headers: { origin: `https://${URL_HOST}`, upgrade: 'websocket', ...cookie === null ? {} : { cookie: `${SERVICE_SHARE_COOKIE}=${cookie}` } },
+    }));
     expect(response.status).toBe(101);
     const client = response.webSocket;
     if (!client) throw new Error('Missing service WebSocket');
     client.accept();
-    const { promise: closed, resolve } = Promise.withResolvers<CloseEvent>();
-    client.addEventListener('close', resolve, { once: true });
+    const { promise: closed, resolve } = Promise.withResolvers<number>();
+    client.addEventListener('close', event => { resolve(event.code); }, { once: true });
+    return { closed };
+  };
+
+  it.each(['revoked', 'expired'] as const)('closes a visitor’s open WebSocket once the share is %s, not only the next request', async (ending) => {
+    await connectMachine();
+    const created = await share(OWNER, 'link');
+    const { closed } = await visit(await redeem(created.share.shareUrl));
     if (ending === 'revoked') await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, created.share.id);
     else {
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_001);
       await runDurableObjectAlarm(env.RELAY.getByName(env.RELAY_NAME));
     }
-    expect((await closed).code).toBe(1008);
+    expect(await closed).toBe(1008);
+  });
+
+  it('ending a public link leaves the visitors of a private one connected', async () => {
+    await connectMachine();
+    const link = await share(OWNER, 'link');
+    const cookie = await redeem(link.share.shareUrl);
+    const open = await share(OWNER, 'public');
+    // The invited visitor connects first, so a close of both would reach it first.
+    const invited = await visit(cookie), passing = await visit(null);
+    const closed: string[] = [];
+    const both = Promise.all([invited.closed.then(() => closed.push('invited')), passing.closed.then(() => closed.push('passing'))]);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, open.share.id);
+    expect(await passing.closed).toBe(1008);
+    expect(closed).toEqual(['passing']);
+    await revokeServiceShare(env, OWNER, PROJECT, WORKSPACE, URL_HOST, link.share.id);
+    await both;
+    expect(closed).toEqual(['passing', 'invited']);
   });
 
   it('a cookie works on its own URL only, not altered, and not on another service of the workspace', async () => {

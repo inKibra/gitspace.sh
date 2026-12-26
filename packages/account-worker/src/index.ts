@@ -1498,9 +1498,16 @@ export default {
       // A declared route of a workspace URL admits signed callers by credential alone: no origin check, cookie or sign-in.
       const resolved = hostedServiceUrlKind(url.hostname) === 'workspace' ? await env.HOSTED_ROUTES.getByName(url.hostname).resolve(request.method, url.pathname) : undefined;
       if (resolved?.ingress && resolved.ingress.tenant === env.ACCOUNT_ID) return serveIngress(env, request, resolved.ingress, resolved);
-      // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile).
+      /** The visit of a private link or a GitHub sign-in, by its cookie, checked live against revocation and expiry. */
+      const linkVisit = async () => {
+        const cookie = resolved ? serviceCookie(request, SERVICE_SHARE_COOKIE) : null;
+        const share = cookie ? await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, cookie)) : null;
+        return share && { workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}) };
+      };
+      // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile). A
+      // visitor of another share stays its visitor, so the end of the public link leaves what they have open.
       if (resolved?.publicShare && resolved.publicShare.tenant === env.ACCOUNT_ID && !url.pathname.startsWith('/__gitspace/')) {
-        return forwardSharedServiceRequest(env, request, resolved, {
+        return forwardSharedServiceRequest(env, request, resolved, await linkVisit() ?? {
           workspaceId: resolved.publicShare.workspaceId, mode: 'public', shareId: resolved.publicShare.id, endsAt: Date.parse(resolved.publicShare.expiresAt),
         });
       }
@@ -1533,16 +1540,9 @@ export default {
       }
       const session = await relay.serviceValidate(serviceCookie(request, SERVICE_COOKIE), url.hostname);
       if (session) return fetchInternalService(env, session.caller, request, session, resolved);
-      // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in), checked live against revocation/expiry.
-      const shareCookieValue = hostedServiceUrlKind(url.hostname) === 'workspace' ? serviceCookie(request, SERVICE_SHARE_COOKIE) : null;
-      if (shareCookieValue && resolved) {
-        const share = await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, shareCookieValue));
-        if (share) {
-          return forwardSharedServiceRequest(env, request, resolved, {
-            workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}),
-          });
-        }
-      }
+      // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in).
+      const visit = await linkVisit();
+      if (visit && resolved) return forwardSharedServiceRequest(env, request, resolved, visit);
       if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return jsonError(401, 'SERVICE_LOGIN_REQUIRED', 'Open this service in the browser to approve access');
       const state = crypto.randomUUID();
       const gatePath = resolved?.githubShare && resolved.githubShare.tenant === env.ACCOUNT_ID ? '/service-share' : '/service-access';

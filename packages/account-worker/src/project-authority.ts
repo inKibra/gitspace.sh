@@ -40,6 +40,7 @@ import { StackRestackSchema, WAITING_TITLE_MAX, WorkspaceDomainError, WorkspaceG
 import { GitLfsRetention, type RetainedLfsSnapshot } from './git-lfs-retention.js';
 import { closeShellsOnLetGo } from './secret-shell.js';
 import { notifyMachines } from './machine-notices.js';
+import { repositoriesVisibility } from './service-shares.js';
 import { confirmCloudOrigin } from './git-lfs-origin.js';
 import { gitLfsObjectKey } from './git-lfs-store.js';
 import { tenantStore } from './tenant-store.js';
@@ -735,8 +736,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     if (!this.ctx.storage.sql.exec('SELECT 1 FROM user_projects WHERE project_id=?', input.projectId).toArray().length) throw new Error(PROJECT_NOT_IN_ACCOUNT);
     if (!DEFAULT_ROLES.has(input.roleId) && !this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', input.roleId).toArray().length) throw new Error(`Project role ${input.roleId} does not exist`);
     const before = new Set(this.memberships(input.principalId).keys());
-    this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString()));
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(`INSERT INTO project_members(project_id,principal_id,role_id,joined_via,added_by,added_at) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(project_id,principal_id) DO UPDATE SET role_id=excluded.role_id`, input.projectId, input.principalId, input.roleId, input.joinedVia, input.addedBy, new Date().toISOString());
+      this.doubtShares(input.principalId);
+    });
     this.resendMemberships(input.principalId, before);
     // Admins' member counts changed.
     this.broadcastDirectory();
@@ -788,7 +792,8 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     return released;
   }
 
-  /** Records that a person shares a workspace's service URL, so their shares end when they leave (`dropHandles`). */
+  /** Records that a person shares a workspace's service URL, so their shares end when they leave (`dropHandles`) or may no
+   * longer make them (`endLostShares`). */
   recordSharer(sharer: { hostname: string; workspaceId: string; projectId: string; principalId: string }): void {
     this.ctx.storage.sql.exec(
       'INSERT INTO service_sharers(hostname,workspace_id,project_id,principal_id,ending) VALUES(?,?,?,?,0) ON CONFLICT(hostname,workspace_id,principal_id) DO UPDATE SET project_id=excluded.project_id,ending=0',
@@ -796,8 +801,37 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     );
   }
 
-  /** Ends the shares of people who left their project or the team. One that fails is tried again by the next removal or
-   * read of the team's people. */
+  /** Marks what a person shares, or everyone does, to be checked against their permission (`endLostShares`): their role
+   * changes. */
+  doubtShares(principalId: string | null): void {
+    this.ctx.storage.sql.exec('UPDATE service_sharers SET ending=2 WHERE ending=0 AND (? IS NULL OR principal_id=?)', principalId, principalId);
+  }
+
+  /** Ends the shares of people who left, and of those whose role changed (`doubtShares`) what they may no longer share:
+   * `people` is the team's active people with their team roles. One that fails is tried again by the next removal, role
+   * change or read of the team's people. */
+  async endLostShares(people: readonly ProjectViewer[]): Promise<void> {
+    const { sql } = this.ctx.storage;
+    const doubted = sql.exec<{ hostname: string; workspace_id: string; project_id: string; principal_id: string }>('SELECT hostname,workspace_id,project_id,principal_id FROM service_sharers WHERE ending=2').toArray();
+    await Promise.all(doubted.map(async ({ hostname, workspace_id: workspaceId, project_id: projectId, principal_id: principalId }) => {
+      const settle = (ending: 0 | 1) => sql.exec('UPDATE service_sharers SET ending=? WHERE hostname=? AND workspace_id=? AND principal_id=? AND ending=2', ending, hostname, workspaceId, principalId);
+      const person = people.find((candidate) => candidate.principalId === principalId);
+      const access = person === undefined ? null : this.projectAccess(person, projectId);
+      // No longer in the project: every share of theirs there ends below, as if they had been removed from it.
+      if (access?.status !== 'member') { settle(1); return; }
+      if (access.role.allowed.includes('services.share')) { settle(0); return; }
+      try {
+        const registry = () => this.env.HOSTED_ROUTES.getByName(hostname);
+        const kept = await acrossRelease(() => registry().endOutsideSharesOf(this.env.ACCOUNT_ID, workspaceId, principalId));
+        // Open to anyone with a GitHub account, it takes the permission as well.
+        if (kept && await repositoriesVisibility(this.env, kept.repositories) === 'public') await acrossRelease(() => registry().revokeShare(this.env.ACCOUNT_ID, workspaceId, kept.id));
+        settle(0);
+      } catch (error) { console.error(JSON.stringify({ event: 'share_end_failed', hostname, workspaceId, message: error instanceof Error ? error.message : String(error) })); }
+    }));
+    await this.endLeftShares();
+  }
+
+  /** Ends the shares of people who left their project or the team. One that fails is tried again as `endLostShares` says. */
   private async endLeftShares(): Promise<void> {
     const rows = this.ctx.storage.sql.exec<{ hostname: string; workspace_id: string; principal_id: string }>('SELECT hostname,workspace_id,principal_id FROM service_sharers WHERE ending=1').toArray();
     await Promise.all(rows.map(async ({ hostname, workspace_id: workspaceId, principal_id: principalId }) => {
@@ -867,8 +901,11 @@ export class UserProjectIndexDO extends BudgetedDurableObject {
     const custom = !DEFAULT_ROLES.has(input.roleId);
     if (custom && !this.ctx.storage.sql.exec('SELECT 1 FROM project_roles WHERE role_id=?', input.roleId).toArray().length) throw new Error(`Project role ${input.roleId} does not exist`);
     const role = this.projectRoleFields(input.roleId, input);
-    this.ctx.storage.sql.exec(`INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES(?,?,?,?,?)
-      ON CONFLICT(role_id) DO UPDATE SET name=excluded.name,description=excluded.description,allowed_json=excluded.allowed_json`, input.roleId, role.name, role.description, custom ? 1 : 0, JSON.stringify(role.allowed));
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(`INSERT INTO project_roles(role_id,name,description,custom,allowed_json) VALUES(?,?,?,?,?)
+        ON CONFLICT(role_id) DO UPDATE SET name=excluded.name,description=excluded.description,allowed_json=excluded.allowed_json`, input.roleId, role.name, role.description, custom ? 1 : 0, JSON.stringify(role.allowed));
+      this.doubtShares(null);
+    });
     // Its members' directory projects carry it as their `viewerRole`.
     this.broadcastDirectory();
     return this.roleView(input.roleId);

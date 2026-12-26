@@ -124,11 +124,20 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     try { await auditReleased(await index.releaseHandles(principalIds), by, 'account'); }
     catch (error) { console.error(JSON.stringify({ event: 'handle_release_failed', principalIds, message: message(error) })); }
   };
+  /** Ends what people share outside the team and may no longer (`UserProjectIndexDO.endLostShares`), after a change of
+   * role. The next read of the account's people, `known`, tries again what failed. */
+  const endLostShares = async (known?: readonly PersonView[]): Promise<void> => {
+    try {
+      const people = known ?? await vault.teamPeople();
+      await index.endLostShares(people.filter((entry) => entry.status === 'active').map(({ principalId, accountRole }) => ({ principalId, accountRole })));
+    } catch (error) { console.error(JSON.stringify({ event: 'share_end_failed', message: message(error) })); }
+  };
 
   const list = server.implement(listPeopleContract).handler(async ({ errors }) => {
     try {
       const people = await vault.teamPeople();
       await releaseRemoved(people.filter((entry) => entry.status === 'removed').map((entry) => entry.principalId), 'system');
+      await endLostShares(people);
       return ok(people);
     } catch (error) { return err(errors.OperationFailed({ operation: 'list people', message: message(error) })); }
   });
@@ -145,8 +154,15 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
     } catch (error) { return err(errors.OperationFailed({ operation: 'read person', message: message(error) })); }
   });
   const setAccountRole = server.implement(setPersonAccountRoleContract).handler(async ({ input, errors }) => {
-    try { return ok(unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }))); }
-    catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
+    try {
+      // Marked first: a Worker that stops after the vault commits leaves their shares to the next read of the people. And
+      // again after, since a read of the people in between checked them against the role they had.
+      await index.doubtShares(input.principalId);
+      const changed = unwrap(await vault.setPrincipalAccountRole({ principalId: input.principalId, accountRole: input.accountRole, actor: vaultActor, handBotsTo: input.handBotsTo ?? {} }));
+      await index.doubtShares(input.principalId);
+      await endLostShares();
+      return ok(changed);
+    } catch (error) { return err(errors.OperationFailed({ operation: 'change team role', message: message(error) })); }
   });
   /** Removes a person (the vault commits it), then they let go of every handle they hold. */
   const remove = server.implement(removePersonContract).handler(async ({ input, errors }) => {
@@ -291,6 +307,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
       const held = (await index.projectMembers(input.projectId)).find((row) => row.principalId === input.principalId);
       if (!held) throw new Error(`${nameOf(target)} isn’t a member of ${project}`);
       await index.putProjectMember({ projectId: input.projectId, principalId: input.principalId, roleId: input.roleId, joinedVia: held.joinedVia, addedBy: held.addedBy });
+      await endLostShares();
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project.member.role', subject: input.principalId, detail: { projectId: input.projectId, from: held.roleId, to: input.roleId } });
       return ok(await memberRow(input.projectId, input.principalId));
     } catch (error) { return err(errors.OperationFailed({ operation: 'change project role', message: message(error) })); }
@@ -332,6 +349,7 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
   const updateRole = server.implement(updateProjectRoleContract).handler(async ({ input, errors }) => {
     try {
       const role = await index.updateProjectRole(input);
+      await endLostShares();
       await vault.appendAccountAudit({ actor: actor.principalId, action: 'project-role.update', subject: null, detail: { roleId: role.roleId, name: role.name, allowed: role.allowed } });
       return ok(role);
     } catch (error) { return err(errors.OperationFailed({ operation: 'update project role', message: message(error) })); }

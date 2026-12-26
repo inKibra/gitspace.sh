@@ -222,7 +222,9 @@ Voice, the Advanced runtime settings and Defaults leave the wizard; they stay se
   - **Environment:** edit the project's Instructions and approve environment proposals (Leads; any member may propose,
     see `ENVIRONMENT-DESIGN.md`).
   - **Services:** share a running service outside the team (Leads by default): a public link, a private link, or GitHub
-    access while every repository of the project is public. Whoever made a share may also end it.
+    access while every repository of the project is public. Whoever made a share may also end it. Someone who loses the
+    permission, by a change of project role, team role or what the role allows, loses the shares that take it.
+    GitHub access needs the team's GitHub App, through which visitors sign in.
   - **Secrets and connections:** see; edit project secrets; edit project connections. Each is its own permission.
   - **Automations:** propose; enable and pause.
   - **Chatter:** post; pin and rename topics; close topics.
