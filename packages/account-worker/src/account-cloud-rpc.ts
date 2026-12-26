@@ -74,7 +74,8 @@ import { STEP_UP_HEADER } from '@gitspace/protocol/device-grant';
 import { STEP_UP_CONFIRM, type ConfirmationRequired } from '@gitspace/protocol/confirmations';
 import { stepUpConfirmation } from './passkeys.js';
 import type { ConfirmedCall } from './pending-confirmations.js';
-import { acrossRelease, ReleaseUpdatingError } from './release-worker.js';
+import { acrossRelease, onEitherRelease, ReleaseUpdatingError } from './release-worker.js';
+import { LAUNCH_RUNNING } from './tenant-releases.js';
 import { slackDeviceUser } from './slack-app.js';
 import { sha256Hex } from './service-tokens.js';
 
@@ -850,6 +851,14 @@ function installLaunchRefusal(env: Env, items: readonly { path: string; input: u
   return null;
 }
 
+/** One launch runs at a time: of two at once the platform swaps one Worker, and the computers would follow the other.
+ * Asked here, before a computer builds for minutes; `TenantReleasesDO.launch` holds to it. */
+async function launchRunningRefusal(env: Env, userId: string, items: readonly { path: string }[]): Promise<Refusal | null> {
+  if (!items.some(({ path }) => path === 'deployment.launch' || path === 'deployment.backToDefault' || path === 'deployment.launchPublished')) return null;
+  const running = await onEitherRelease<boolean>(() => accountObject(env.TENANT_RELEASES, userId).launchRunning(), () => false);
+  return running ? { code: 'LAUNCH_RUNNING', message: LAUNCH_RUNNING } : null;
+}
+
 /** A signed batch is answered by cloud authority or forwarded untouched to the
  * one machine explicitly named by every call. There is no default machine. A forwarded batch's audit rows are written
  * ahead; `settle` confirms them from the machine's answer. */
@@ -1034,6 +1043,8 @@ export async function handleAccountCloudRpc(request: Request, env: Env, userId: 
   if (refused) return reject(403, refused.code, refused.message);
   const managed = installLaunchRefusal(env, items);
   if (managed) return reject(409, managed.code, managed.message);
+  const second = await launchRunningRefusal(env, userId, items);
+  if (second) return reject(409, second.code, second.message);
   // A `PROCEDURE_STEP_UP` call (TEAMS-DESIGN §8) runs for a browser whose proof it spends here, alone in its batch: one
   // proof names one change. Any other device's call waits for its person as a pending confirmation.
   const stepped = await resolveStepUp(env, userId, items, caller);

@@ -1,4 +1,5 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
+import { TenantReleasesDO } from '../src/tenant-releases.js';
 import { creditRefusalSentence } from '@gitspace/protocol/credits';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { createDeviceBinding, createSignedRpcFetch, credentialProtocolBase64, decodeDeviceInviteToken, DEVICE_SOCKET_PROTOCOL, encodeApiKey, encodeDeviceInviteToken, encodeStepUpProof, passkeyChallengePayload, RPC_DEVICE_HEADER, signDeviceInvite, signRpcRequest, STEP_UP_HEADER, type DeviceCapability, type DeviceScope } from '@gitspace/protocol';
@@ -1165,6 +1166,21 @@ describe('account routing of machine work', () => {
       expect(await refused.json()).toMatchObject({ error: { code } });
     }
     expect(reached.map((entry) => entry.machine)).toEqual(['machine-c']);
+  });
+
+  it('refuses a launch while another runs, before any machine builds it', async () => {
+    const { fixture, held, reached } = await fleet();
+    const controls = await account(['rpc.read', 'rpc.write', 'deployment.control']);
+    const running = vi.spyOn(TenantReleasesDO.prototype, 'launchRunning').mockReturnValue(true);
+    const launch = single('deployment.launch', { source: { kind: 'workspace', workspaceId: held.spaceId }, machineId: 'machine-c', targets: ['machine'] });
+    for (const request of [fixture.request(launch), controls.request(single('deployment.backToDefault', {})), controls.request(single('deployment.launchPublished', { tag: 'v1.0.0' }))]) {
+      const refused = await SELF.fetch(request);
+      expect([refused.status, await refused.json()]).toMatchObject([409, { error: { code: 'LAUNCH_RUNNING', message: expect.stringContaining('Another launch is running') } }]);
+    }
+    expect(reached).toEqual([]);
+    // A releases object still on the code of a release before that question lets it go.
+    running.mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "launchRunning".'); });
+    expect(await (await SELF.fetch(fixture.request(launch))).json()).toEqual({ machine: 'machine-c' });
   });
 
   /** The account's environment as a direct install's: no platform bound, so the account runs under the direct host. */

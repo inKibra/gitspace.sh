@@ -5190,11 +5190,11 @@ async function launchRefusal(env: Env, machine: AdmittedMachine, request: Signed
 
 /** A Worker target must reach its account-owned platform script; an unavailable platform is a failed release. A direct
  * install refuses a Worker or frontend target (`InstallManagedReleases`) and launches to machines only. */
-async function launchRelease(env: Env, userId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
+async function launchRelease(env: Env, userId: string, machineId: string, payload: Record<string, unknown>): Promise<LaunchResult> {
   const input = launchReleaseInputSchema.parse(payload);
   requireLaunchable(accountHost(env), input.targets);
   const releases = tenantReleases(env, userId);
-  const launched = await releases.launch(input);
+  const launched = await releases.launch(input, machineId);
   if (!launched) throw new ReleaseNotFoundError(input.sha);
   if (!input.targets.includes('worker')) { await releases.finishLaunch(launched.record, input.targets); return launched; }
   const outcome = await deployReleaseWorker(env, userId, launched.record);
@@ -6757,7 +6757,7 @@ const worker = {
             case 'deploy.launch': {
               const refused = await launchRefusal(env, machine, body, launchReleaseInputSchema.parse(body.payload).sha);
               if (refused) return refused;
-              value = await launchRelease(env, body.userId, body.payload);
+              value = await launchRelease(env, body.userId, body.machineId, body.payload);
               break;
             }
             case 'deploy.status':
