@@ -24,7 +24,7 @@ import { LeftPanel } from './people-left.js';
 import { BotPanel, InvitePanel, PersonPanel, lastSeen } from './people-panel.js';
 import { RolesTab } from './people-roles.js';
 import { askLead, askTeam, callOf, managesMembers, memberIn, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
-import { LEAD, inviteEnds, joined } from './people-words.js';
+import { LEAD, inviteEnds } from './people-words.js';
 import { JoinProjectDialog, personName, type InviteProject } from './team-flows.js';
 import { FlowError, Note, refusalOf } from './team-kit.js';
 import { TeamName } from './team-name.js';

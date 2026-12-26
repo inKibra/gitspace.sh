@@ -3,7 +3,7 @@
 // (`protocol/inference-model`), over a catalog of what each profile's list names: the models themselves aren't read.
 import { GITSPACE_PROVIDER } from '@gitspace/protocol/credits';
 import {
-  accountState, catalogOf, connectedBy, connectionFault, credentialName, held, listed, listedProviders, places, profileFault, profileOfProject, providerOf, runsOn, stateText, triesFor,
+  accountState, catalogOf, connectedBy, connectionFault, credentialName, held, listed, listedProviders, places, profileFault, profileOfProject, providerOf, triesFor,
   type Account, type Catalog, type Held,
 } from '@gitspace/protocol/inference-model';
 import { patternAllows, rootSettings, type ModelProvider, type PersonModel, type TeamInference, type TeamProfile } from '@gitspace/protocol/inference-profiles';
