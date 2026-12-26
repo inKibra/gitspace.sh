@@ -410,6 +410,13 @@ END`);
     } finally { configureCommandSandbox(sandbox); }
   });
 
+  test.if(namespaces)('programs that take the home from the account’s record find the workspace’s', async () => {
+    const record = `python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir == os.environ["HOME"], len(pwd.getpwall()))'`;
+    const accounts = (await readFile('/etc/passwd', 'utf8')).trimEnd().split('\n').length;
+    expect(await bash(record)).toBe(`Exit code: 0\nTrue ${accounts}\n`);
+    expect(await bash('echo planted >> /etc/passwd')).toContain('Read-only file system');
+  });
+
   test('GitSpace publishes its commits and fetches into it, and tells it nothing of a file it names as Git’s own', async () => {
     const stand = await expiringTokenRemote(10);
     const ran = join(root, 't/storefront/told'), heard: string[] = [];

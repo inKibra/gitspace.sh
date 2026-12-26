@@ -115,9 +115,10 @@ export interface SandboxWorkspace {
 }
 
 /** One path a program inside may use. `lend`: as `read`, and programs may connect to the socket files in it. `pin`: it
- * stays where it is, where the boundary can express it. `own`: `source`, a folder of the workspace's, stands there. */
+ * stays where it is, where the boundary can express it. `own`: `source`, a folder of the workspace's, stands there.
+ * `show`: `source`, a file it may read, stands there. */
 export type SandboxGrant = { readonly kind: 'read' | 'lend' | 'write' | 'temp' | 'pin'; readonly path: string; readonly optional?: boolean }
-  | { readonly kind: 'own'; readonly path: string; readonly source: string; readonly optional?: undefined };
+  | { readonly kind: 'own' | 'show'; readonly path: string; readonly source: string; readonly optional?: undefined };
 
 export interface CommandSandboxOptions {
   /** GitSpace's state on this machine. The boundary's own files and each workspace's private folders live under it. */
@@ -184,7 +185,7 @@ interface Boundary { readonly file: string; readonly digest: string; readonly pl
 const identity = (places: readonly string[]) => Promise.all(places.map(path => lstat(path).then(entry => `${entry.dev}:${entry.ino}`, () => null)));
 
 function policyLine(grant: SandboxGrant): string {
-  const value = grant.kind === 'own' ? [grant.path, grant.source] : [grant.path];
+  const value = grant.kind === 'own' || grant.kind === 'show' ? [grant.path, grant.source] : [grant.path];
   if (value.some(path => /[\n\t\0]/u.test(path))) throw new CommandSandboxRefusal(`${JSON.stringify(grant.path)} can’t be part of a sandbox, so the command did not run.`);
   return `${grant.kind}${grant.optional ? '?' : ''}\t${value.join('\t')}`;
 }
@@ -324,6 +325,8 @@ export class CommandSandbox {
       TMPDIR: temporary, TMP: temporary, TEMP: temporary,
       HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'), XDG_DATA_HOME: join(home, '.local/share'),
       GITSPACE_WORKSPACE_TOOLS: tools, GITSPACE_COMMAND_SANDBOX: this.level,
+      // Pulumi takes the home from the account's record, which only a private file view can change (`passwd`).
+      ...this.options.measured.namespaces ? {} : { PULUMI_HOME: join(home, '.pulumi') },
       ...containers === undefined ? {} : { PATH: [containers === 'setup' ? join(handoff, 'no-docker') : containers.client, process.env.PATH ?? '/usr/bin:/bin'].join(':') },
       ...typeof containers === 'object' ? { DOCKER_HOST: `unix://${join(containers.socket, 'docker.sock')}` } : {},
     };
@@ -363,6 +366,15 @@ export class CommandSandbox {
       await rename(`${shared}.next`, shared);
     }
     await writeFile(join(folders.home, '.gitconfig'), `[include]\n\tpath = ${JSON.stringify(shared)}\n`, { flag: 'wx', mode: 0o600 }).catch(() => undefined);
+    // SSH, Java, Pulumi and others take the home from the account's record and not from HOME.
+    if (this.options.measured.namespaces) {
+      const accounts = await readFile('/etc/passwd', 'utf8').catch(() => ''), uid = String(process.getuid?.());
+      await writeFile(join(folders.handoff, 'passwd.next'), accounts.split('\n').map(line => {
+        const fields = line.split(':');
+        return fields.length === 7 && fields[2] === uid ? [...fields.slice(0, 5), folders.home, fields[6]].join(':') : line;
+      }).join('\n'), { mode: 0o644 });
+      await rename(join(folders.handoff, 'passwd.next'), join(folders.handoff, 'passwd'));
+    }
     if (typeof containers === 'object') {
       // Docker finds its parts there. A link of GitSpace's to an earlier version is made anew; the workspace's own stay.
       for (const name of ['docker-compose', 'docker-buildx']) {
@@ -497,6 +509,7 @@ export class CommandSandbox {
     }
     // The machine's own answers to this workspace (`WorkspaceGateway`) come through a socket file there.
     grants.push({ kind: 'lend', path: await realpath(handoff) });
+    if (this.options.measured.namespaces) grants.push({ kind: 'show', path: '/etc/passwd', source: join(await realpath(handoff), 'passwd') });
     if (typeof workspace.containers === 'object') {
       grants.push({ kind: 'lend', path: workspace.containers.socket, optional: true });
       for (const path of [workspace.containers.client, workspace.containers.plugins]) grants.push({ kind: 'read', path, optional: true });
