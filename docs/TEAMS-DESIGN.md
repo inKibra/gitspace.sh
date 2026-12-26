@@ -336,6 +336,9 @@ resources a turn uses.
   whoever asks: a person, an agent, an automation or the computer itself. In the project's own space, while nobody holds
   it, its owner brings it in when they may edit the project's settings. Once its owner lets go it stays attached: syncing,
   reading and stopping go on, and nothing new starts on it.
+- **A team machine** works in the projects of the workspaces it is attached to, and where someone asked it to launch a
+  release, copy a project in, read a project's origin or run a plugin server (`TEAM_MACHINE_RULES`). A person or an
+  agent attaches it; it only asks again for an attachment it has.
 - **Personal resources are used while their owner holds the handle**, not only in turns they start. Automations and the
   team's Slack bot use team resources only.
 - **Inference:** the project's inference profile decides whether holders' own credentials may pay and from which
