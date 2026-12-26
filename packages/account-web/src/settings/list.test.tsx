@@ -74,6 +74,15 @@ it('sorts across the groups by a column up, then down, then as it was', async ()
   expect(names()).toEqual(['notes', 'pricing', 'ui']);
 });
 
+it('gives a group’s row the columns of the rows under it, on a wide list and on a narrow one', async () => {
+  const state: ListColumn<Skill> = { id: 'state', label: 'State', width: 104, stays: true, cell: () => 'On' };
+  for (const shown of [columns, [...columns, state], [state, ...columns]]) {
+    await act(() => root.render(<ItemList label="Skills" columns={shown} groups={[{ title: 'Built in', items: builtIn }]} openId={null} onOpen={() => {}} />));
+    const across = (row: string, narrow: boolean) => [...container.querySelectorAll<HTMLTableCellElement>(`${row} > *`)].filter((cell) => !narrow || !cell.className.includes('@max-[620px]:hidden')).reduce((sum, cell) => sum + cell.colSpan, 0);
+    for (const narrow of [false, true]) expect(across('[data-list-group]', narrow), `${shown.map(({ id }) => id).join()} ${narrow ? 'narrow' : 'wide'}`).toBe(across('[data-item]', narrow));
+  }
+});
+
 it('offers a filter once a list is long, and keeps it while one is typed', async () => {
   const filtered: boolean[] = [];
   for (const [rows, value] of [[10, ''], [11, ''], [3, 'menu']] as const) {

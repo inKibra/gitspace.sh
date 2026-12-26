@@ -37,6 +37,9 @@ export function ItemList<Item extends ListItem>({ label, nameLabel = 'Name', col
     return { 'aria-sort': direction, children: sorts ? <button type="button" className="rounded font-semibold hover:underline" onClick={() => turn(column)}>{text}{direction === 'ascending' ? ' ↑' : direction === 'descending' ? ' ↓' : ''}</button> : text };
   };
   const narrow = (column: ListColumn<Item>) => column.stays ? '' : '@max-[620px]:hidden';
+  // A group's row has a cell of its own for each column a narrow list hides. Spanning them would bring them back, and
+  // the names would share their room with them.
+  const hidden = columns.filter((column) => !column.stays);
   let index = 0;
   return <div className="@container"><Table size="compact" aria-label={label} className="table-fixed">
     <TableHeader><TableRow>
@@ -44,7 +47,10 @@ export function ItemList<Item extends ListItem>({ label, nameLabel = 'Name', col
       {columns.map((column) => <TableHead key={column.id} scope="col" className={narrow(column)} style={{ width: column.width }} {...header(column.id, column.label, column.by !== undefined)} />)}
     </TableRow></TableHeader>
     <TableBody>{shown.map((group) => [
-      group.title === null ? null : <TableRow key={`group:${group.title}`} data-list-group={group.title}><TableHead scope="colgroup" colSpan={columns.length + 1} className="pt-4 font-semibold">{group.title}</TableHead></TableRow>,
+      group.title === null ? null : <TableRow key={`group:${group.title}`} data-list-group={group.title}>
+        <TableHead scope="colgroup" colSpan={columns.length + 1 - hidden.length} className="pt-4 font-semibold">{group.title}</TableHead>
+        {hidden.map((column) => <TableCell key={column.id} className={narrow(column)} />)}
+      </TableRow>,
       ...group.items.map((item) => {
         const open = item.id === openId;
         return <TableRow key={item.id} index={index++} data-item={item.id} data-open={open || undefined} onClick={() => onOpen(item.id)} className={`cursor-pointer ${open ? 'bg-hover shadow-[inset_2px_0_0_var(--foreground)]' : ''}`}>
