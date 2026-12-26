@@ -226,6 +226,12 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `inference.update`<br>`inference.delete` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Replaces or deletes a profile. Account-scoped API clients need explicit administration authority. Existing browser administration remains supported. |
 | `inference.assign` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Reversible selection of a project's profile. Account-scoped API clients need explicit administration authority. |
 | `inference.create` | `rpc.write` + `account.admin` for clients | F | F | F | F | Tool | Creates a profile copied from another; credentials are not copied. Account-scoped API clients need explicit administration authority. |
+| `inference.team` | `rpc.read` | T | - | - | F | Tool | The profiles as they are, each project's, the default for new projects and the assistant's profile and model; no credential values. |
+| `inference.models` | `rpc.read` | T | - | - | F | Tool | Every model a profile could name, by provider, allowed or not; loaded catalogs only. |
+| `inference.profile.create` | `rpc.write` + `account.admin` for clients | F | F | F | F | Tool | Makes a profile and gives it to the named projects; it has no connections yet. |
+| `inference.profile.save` | `rpc.write` + `account.admin` for clients | F | T | T | F | Tool | Replaces a profile's name and form at the revision that was read. |
+| `inference.profile.default`<br>`inference.profile.project`<br>`inference.assistant.set` | `rpc.write` + `account.admin` for clients | F | F | T | F | Tool | Which profile new projects, one project, or the assistant uses; reversible. |
+| `inference.role.change` | `rpc.write` + `account.admin` for clients | F | T | F | F | Tool | Renames or deletes a role, in the profile, people's own choices and the automations of the projects that use the profile; returns the projects it could not reach. |
 
 ### providers
 
@@ -244,13 +250,20 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 
 | Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
 |---|---|---|---|---|---|---|---|
-| `personal.providers.list` | `rpc.read` | T | - | - | F | Tool | The caller's own provider accounts only, under `personal:<principalId>`; no one else's, Owners included. No secret values are returned. A profile pays with them, of the kinds its `providers.personal` allows, while the caller holds the workspace or starts its turn. |
+| `personal.providers.list` | `rpc.read` | T | - | - | F | Tool | The caller's own provider accounts only, under `personal:<principalId>`; no one else's, Owners included. No secret values are returned. A profile pays with them, of any provider on its list of allowed models, while the caller holds the workspace or starts its turn. |
 | `personal.providers.login.start`<br>`personal.providers.login.respond`<br>`personal.providers.login.cancel` | `rpc.write` | F | T | F | T | Excluded | Interactive provider authorization stays in the browser, as for `providers.login.*`. |
 | `personal.providers.login.events` | `rpc.read` | T | - | - | F | Excluded | Part of the excluded provider authorization workflow. |
 | `personal.providers.account.disable`<br>`personal.providers.account.enable` | `rpc.write` | F | F | T | F | Tool | The caller's own account only; reversible, keeps the credential and id. |
 | `personal.providers.account.remove` | `rpc.write` | F | T | T | F | Tool | The caller's own account only; permanently deletes its credential. |
 | `personal.providers.apiKey.set` | `rpc.write` | F | T | F | F | Tool | Stores a key as the caller's own account; the key never enters responses or logs. |
 | `personal.providers.usage` | `rpc.read` | T | - | - | T | Tool | The caller's own accounts; reads may contact provider APIs. |
+
+### personal.models
+
+| Existing RPC path(s) | Current base permission | R | D | I | O | Adapter | Behavior and constraints |
+|---|---|---|---|---|---|---|---|
+| `personal.models.list` | `rpc.read` | T | - | - | F | Tool | The caller's own model per role, everywhere or in one project; no one else's. |
+| `personal.models.set` | `rpc.write` | F | F | T | F | Tool | The caller's own choice; null returns to the profile's. It widens nothing: a model the project's profile doesn't allow counts for nothing. |
 
 ### github.person
 

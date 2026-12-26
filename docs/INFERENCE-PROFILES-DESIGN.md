@@ -1,6 +1,24 @@
 # Inference Profiles
 
-> **Status: Draft for review.** Product direction is agreed; implementation details below are proposed. This document does not authorize implementation or deployment.
+> **Status: Shipped, and changed since.** The next section is what a profile holds now; where the sections after it differ, it is right.
+
+## What a profile holds now
+
+**A profile holds everything a project needs to run models:** the models it allows, the roles that pick among them, the team's connections, and the models for voice, dictation, images, web search, reading images and decisions. A project uses one profile, the team's default unless it was given another. Any profile can be the default.
+
+**A company's subscription and its API are two providers:** `claude-subscription` and `anthropic`, `chatgpt-subscription` and `openai` (`packages/protocol-runtime/src/model-providers.ts`). Settings, allowed lists and roles use these names. The credential store, pi and transcripts keep the company's name; `runtime-core/src/inference/connections.ts` and `account-worker/src/vault-inference.ts` go between the two.
+
+**The allowed list decides.** `<provider>/<id>` names a model at that provider, `<provider>/*` all of them; an empty list allows nothing. A person may connect their own account of any provider on it.
+
+**A role is a chain:** its model, then what it falls back to while that model's accounts are out. `default` is shown as Main. A person's own model for a role goes in front of the chain for the turns they start, when the profile lets people choose and allows the model.
+
+**Both forms are stored.** `profile_json` is the profile as the releases before this one read it, `four_provider_json` the profile itself. `InferenceProfileStore.reconcile` takes an edit a former release made. Going back to one keeps every profile, project and connection, and loses there:
+
+- which of a company's two providers a role or the list names, so an API key may pay for what only the subscription was allowed;
+- what a role falls back to, and when agents use it;
+- people's own models, the assistant's profile, and which profile is the default for new projects.
+
+A first profile that was deleted shows there again, its connections off. Coming forward again finds all of it but what was edited there.
 
 ## 1. Summary
 
