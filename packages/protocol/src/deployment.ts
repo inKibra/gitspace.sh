@@ -418,7 +418,7 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null, share
     case 'full': return 'Commands in one workspace can’t reach other projects, logins or GitSpace’s keys on this machine.';
     case 'partial': return `${PARTIAL_DETAIL}${short}`;
     case 'restricted': return `${PARTIAL_DETAIL}${short} An administrator of the computer makes it Full once, by running this there: ${ALLOW_FULL_SANDBOX}`;
-    case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating its system may allow it.';
+    case 'none': return 'This computer can’t keep projects apart: commands in any workspace can read and change every project, login and key here. Updating GitSpace there, or its system, may allow it.';
     case 'off': return 'An Owner or Admin turned the sandbox off: commands in any workspace can read and change every project, login and key here.';
     case 'refused': return `This computer can’t apply the whole sandbox, and an Owner or Admin set it to run no commands without it. On Ubuntu this may allow it, run there once by an administrator of the computer: ${ALLOW_FULL_SANDBOX}`;
     case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
