@@ -63,7 +63,7 @@ export function machineStatus(machine: SettingsMachineView, image: CloudImageSta
   }
 }
 function StatusText({ status }: { status: readonly Status[] }) {
-  return <span className="inline-flex flex-wrap items-center gap-x-2.5">{status.map(({ text, tone }) => <span key={text} className="inline-flex items-center gap-1.5">{tone === null ? null : <StatusDot color={tone} />}{text}</span>)}</span>;
+  return <span className="inline-flex flex-wrap items-center gap-x-2.5 whitespace-normal">{status.map(({ text, tone }) => <span key={text} className="inline-flex items-center gap-1.5">{tone === null ? null : <StatusDot color={tone} />}{text}</span>)}</span>;
 }
 
 /** The people and bots in `projectId`, by principal id; null while no project is picked or they load. */
