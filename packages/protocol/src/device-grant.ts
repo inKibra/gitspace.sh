@@ -675,6 +675,8 @@ const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   'chatter.fileIssue': true,
   // Approved scripts: a decision is the person's, never the assistant's Do it, which shows a title and not the script.
   'scripts.approve': true, 'scripts.decline': true, 'scripts.requestChanges': true, 'scripts.forward': true, 'scripts.revoke': true,
+  // Opening a file a script runs says the person read it, and a request or an answer about one is in their name.
+  'scripts.openFile': true, 'scripts.ask': true, 'scripts.answer': true,
   // Machine profiles: approving one for team machines or on a machine lets its setup run there; declining a Lead's
   // proposal is told to them, and declining on a machine keeps its setup off it.
   'machine.profiles.approve': true, 'machine.profiles.decline': true, 'machine.profiles.approveForTeam': true, 'machine.profiles.machineDecision': true,

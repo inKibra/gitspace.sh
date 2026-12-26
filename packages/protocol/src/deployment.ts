@@ -336,9 +336,13 @@ export const APPROVED_SCRIPTS_FEATURE = 'approved-scripts';
  * and the account's answer comes back through the relay (`/runtime/script-input`) to that one process. The cloud runs a
  * version that declares prompts only on a machine that reports it. */
 export const SCRIPT_PROMPTS_FEATURE = 'script-prompts';
+/** The feature of a machine that checks the files of the working copy an approved version runs: a `script` dispatch names
+ * each with its hash, and one that no longer holds what was approved refuses the run before its secrets are pulled. The
+ * cloud runs a version that names files only on a machine that reports it. */
+export const SCRIPT_FILES_FEATURE = 'approved-script-files';
 /** What this build of the machine reports in `features`. `repositories`: its acquisition checks out each of a
  * workspace's repositories in its folder, so it takes workspaces whose layout needs it (`layoutNeeds`). */
-export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE];
+export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SECRET_SHELL_FEATURE, MCP_HOST_FEATURE, MCP_TEST_FEATURE, PROJECT_ENVIRONMENT_FEATURE, MCP_MACHINE_ENV_FEATURE, APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE, SCRIPT_FILES_FEATURE];
 /** Whether a machine could confine the commands it runs for a workspace (#173): `landlock-abi-N` on Linux, N the
  * kernel's Landlock ABI version; `seatbelt` on macOS with `sandbox-exec`; `unavailable` otherwise. The machine measures
  * it when it starts and reports it in `features` as `command-sandbox:<value>` (`commandSandboxFeature`), after its

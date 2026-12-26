@@ -131,9 +131,10 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The hash of the body and every declared field: changing any of them is a new version (Q-V1). */
-export function scriptVersionHash(declaration: ScriptDeclaration): Promise<string> {
-  return sha256(canonical({ body: declaration.body, manifest: declaration.manifest }));
+/** The hash of the body, every declared field and, when it runs any, each file it runs (`captureScriptFiles`): changing
+ * any of them is a new version (Q-V1). */
+export function scriptVersionHash(declaration: ScriptDeclaration, files: readonly { readonly path: string; readonly hash: string }[] = []): Promise<string> {
+  return sha256(canonical({ body: declaration.body, manifest: declaration.manifest, ...(files.length > 0 ? { files: files.map(({ path, hash }) => ({ path, hash })) } : {}) }));
 }
 
 /** Variables the body reads (`$NAME`, `${NAME}`) that it neither declares nor assigns. */
@@ -477,6 +478,54 @@ export const ScriptReviewSchema = z.object({
   canForward: z.boolean(),
 }).strict();
 export type ScriptReview = z.infer<typeof ScriptReviewSchema>;
+
+// ── What people ask each other about a version ──
+
+/** The most people one request goes to. */
+export const SCRIPT_ASK_MAX = 8;
+/** `check`: read it and say whether it looks right, before the asker decides. `help`: the asker's agent waits for a
+ * version they can't approve. `value`: the asker doesn't have a value the script asks for (`about`: a secret or prompt
+ * it names). */
+export const SCRIPT_ASK_KINDS = ['check', 'help', 'value'] as const;
+/** `yes`: it looks right, or here is where to get the value (`answer`); `no`: a problem, or no, with why (`answer`). A
+ * request for a version nobody waits for any more is closed: it is listed no longer. */
+export const SCRIPT_ASK_STATES = ['open', 'yes', 'no'] as const;
+export const ScriptAskSchema = z.object({
+  id: z.string(), kind: z.enum(SCRIPT_ASK_KINDS), scriptId: z.string(), n: z.number().int().positive(), script: z.string(), about: z.string().nullable(),
+  projectId: z.string(), projectName: z.string(), workspaceName: z.string().nullable(),
+  from: ScriptApproverSchema, to: z.array(ScriptApproverSchema), note: z.string().nullable(), at: z.string(),
+  state: z.enum(SCRIPT_ASK_STATES), by: ScriptApproverSchema.nullable(), answer: z.string().nullable(),
+}).strict();
+export type ScriptAsk = z.infer<typeof ScriptAskSchema>;
+/** The viewer's own agent waits for a version they can't approve for any scope: `why`, and who could (`helpers`). */
+const stuck = { why: z.string(), helpers: z.array(ScriptApproverSchema) };
+export const ScriptStuckSchema = z.object({ scriptId: z.string(), n: z.number().int().positive(), ...stuck }).strict();
+/** Every open or answered request about a waiting version the viewer sent or got, the versions their agents are stuck
+ * on, and the approved scripts a secret keeps them from running in the script's project (`blocked`, script ids). */
+export const ScriptAsksSchema = z.object({ asks: z.array(ScriptAskSchema), stuck: z.array(ScriptStuckSchema), blocked: z.array(z.string()) }).strict();
+export type ScriptAsks = z.infer<typeof ScriptAsksSchema>;
+/** A file version `n` runs: its path from the directory it was submitted in, and whether the viewer has opened what it
+ * holds, which approving needs. `change`: against the version in use before it; null when there is none, or its files
+ * weren't kept. */
+export const ScriptFileViewSchema = z.object({ path: z.string(), hash: z.string(), bytes: z.number().int().nonnegative(), opened: z.boolean(), change: z.enum(['same', 'changed', 'new']).nullable() }).strict();
+export type ScriptFileView = z.infer<typeof ScriptFileViewSchema>;
+/** What surrounds version `n` for the viewer. `files`: the files it runs, null for a version submitted before GitSpace
+ * kept them, whose `unkept` names those its body does. `colleagues`: whom the viewer may ask to check it. */
+export const ScriptStandingSchema = z.object({
+  files: z.array(ScriptFileViewSchema).nullable(), unkept: z.array(z.string()), asks: z.array(ScriptAskSchema),
+  colleagues: z.array(ScriptApproverSchema), stuck: z.object(stuck).strict().nullable(),
+}).strict();
+export type ScriptStanding = z.infer<typeof ScriptStandingSchema>;
+/** Opens file `path` of version `n`: what it holds, and what the version in use before it holds (null: it has none). */
+export const OpenScriptFileInputSchema = z.object({ scriptId: z.string().min(1).max(64), n: z.number().int().positive(), path: z.string().min(1).max(4096) }).strict();
+export const OpenedScriptFileSchema = z.object({ path: z.string(), hash: z.string(), text: z.string(), before: z.string().nullable() }).strict();
+export type OpenedScriptFile = z.infer<typeof OpenedScriptFileSchema>;
+export const AskAboutScriptInputSchema = z.object({
+  scriptId: z.string().min(1).max(64), n: z.number().int().positive(), kind: z.enum(SCRIPT_ASK_KINDS), about: z.string().min(1).max(128).optional(),
+  to: z.array(z.string().min(1)).min(1).max(SCRIPT_ASK_MAX), note: note.optional(),
+}).strict();
+/** An answer to request `askId`: `no` says why, and so does `yes` to a request for a value. */
+export const AnswerScriptAskInputSchema = z.object({ askId: z.string().min(1).max(64), answer: z.enum(['yes', 'no']), note: note.optional() }).strict();
 
 // ── Runs ──
 

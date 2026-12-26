@@ -177,6 +177,22 @@ export class CloudFileStore {
     const list = this.repositories();
     return list.flatMap(repo => repositories[repo.repoId] ? [{ repo, ...cloudCheckoutOf(list, this.workspaceId)(repo, repositories) }] : []);
   }
+  /** The files of the cloud working copy as saved last: every path of every repository, and a file's bytes as Git keeps
+   * them (an LFS file's pointer), null when it has none there. For reading what an approved script runs. */
+  async savedFiles(): Promise<{ paths: ReadonlySet<string>; read(path: string): Promise<Uint8Array<ArrayBuffer> | null> }> {
+    if (!await this.initializeSnapshot()) return { paths: new Set(), read: async () => null };
+    const list = this.repositories();
+    const { repositories } = readWorkspaceState(this.storage, this.firstRepository()).state;
+    const paths = new Set<string>();
+    for (const checkout of await this.checkouts()) {
+      for (const path of await this.paths(repositoryKey(list, checkout.repo), checkout)) paths.add(listedPathOf(checkout.repo, path));
+    }
+    return { paths, read: async (path) => {
+      const at = this.located(repositories, path);
+      const blob = await this.code.readFile(at.repository, at.checkpoint.worktreeCommit, at.repoPath);
+      return blob === null ? null : new Uint8Array(await blob.arrayBuffer());
+    } };
+  }
   /** The cloud checkout holding a workspace path and its repository's key (`repositoryKey`), initializing the first
    * snapshot when there is none. */
   async checkoutAt(path: string): Promise<Located & { key: string }> {

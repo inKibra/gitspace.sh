@@ -119,7 +119,7 @@ async function fixture(environment: WorkspaceEnvironment, ctx: DurableObjectStat
 /** How many times `text` is in a request (JSON-escaped, as sent). */
 const count = (request: string, text: string) => request.split(JSON.stringify(text).slice(1, -1)).length - 1;
 const Submitted = z.object({ scriptId: z.string(), n: z.number(), state: z.string(), approvers: z.array(z.string()) });
-const submission = { method: 'submit', name: 'seed-staging-db', description: 'Seeds the staging database', body: 'psql "$DATABASE_URL" -f seed.sql', secrets: ['DATABASE_URL'], scope: 'project' };
+const submission = { method: 'submit', name: 'seed-staging-db', description: 'Seeds the staging database', body: 'psql "$DATABASE_URL" -c "call seed_menu()"', secrets: ['DATABASE_URL'], scope: 'project' };
 
 describe('the script tool', () => {
   it('submits as the person the turn acts as, answering at once with who can approve; a resubmit replaces the pending version', async () => {
@@ -137,9 +137,9 @@ describe('the script tool', () => {
         expect((await secrets().script(first.scriptId))?.versions[0]).toMatchObject({
           n: 1, state: 'pending', submittedBy: engineer.principalId, submittedVia: 'agent in Menu', projectId: place.projectId, workspaceId: place.workspaceId, conversationId,
         });
-        const again = Submitted.parse(JSON.parse(await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -f seed-v2.sql' })));
+        const again = Submitted.parse(JSON.parse(await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -c "call seed_menu_twice()"' })));
         expect(again).toMatchObject({ scriptId: first.scriptId, n: 1, state: 'pending' });
-        expect((await secrets().script(first.scriptId))?.versions.map(version => version.body)).toEqual(['psql "$DATABASE_URL" -f seed-v2.sql']);
+        expect((await secrets().script(first.scriptId))?.versions.map(version => version.body)).toEqual(['psql "$DATABASE_URL" -c "call seed_menu_twice()"']);
       } finally { await runtime.harness.close(BACKGROUND_CONTEXT); }
     });
   }, 30_000);
@@ -160,7 +160,7 @@ describe('the script tool', () => {
         // The project agent reads it as a person's to decide.
         expect(await runtime.projectQuestions()).toMatchObject([{ id: questionId, kind: 'script-approval', answerable: false, why: expect.stringContaining('A person approves this') }]);
         // The pending version is replaced in place: it still waits under the one question.
-        await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -f seed-v2.sql' });
+        await script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -c "call seed_menu_twice()"' });
         expect(await open()).toEqual(waiting);
         // An answer through the questions is refused: the version is decided on its card.
         await expect(runtime.answer({ ...RuntimeIdentitySchema.parse(place), questionId, answer: { approved: true, note: '' } }, { deviceId: 'device', canApprove: true, person: true }))
@@ -301,7 +301,7 @@ describe('the script tool', () => {
       try {
         expect(bystander.conversationId).toBe(submitted.conversationId);
         // The other workspace's agent submits the next version of the same script, from its own conversation `1`.
-        expect(Submitted.parse(JSON.parse(await bystander.script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -f seed-oven.sql' })))).toMatchObject({ scriptId: submitted.scriptId, n: 2 });
+        expect(Submitted.parse(JSON.parse(await bystander.script(engineer.principalId, { ...submission, body: 'psql "$DATABASE_URL" -c "call seed_ovens()"' })))).toMatchObject({ scriptId: submitted.scriptId, n: 2 });
         expect(count(await bystander.turn(engineer.principalId), 'seed-staging-db v1 was approved')).toBe(0);
       } finally { await bystander.runtime.harness.close(BACKGROUND_CONTEXT); }
     });
@@ -339,7 +339,7 @@ async function rowsOf(person: Caller, scriptId: string) {
 async function requested(place: { projectId: string; workspaceId: string }, scope: 'personal' | 'project', submittedBy: string): Promise<string> {
   const { scriptId } = await secrets().submitScript({
     name: `seed-${crypto.randomUUID().slice(0, 8)}`, description: 'Seeds the staging database', scope, submittedBy, submittedVia: 'agent in Menu',
-    declaration: { body: 'psql "$DATABASE_URL" -f seed.sql', manifest: { secrets: ['DATABASE_URL'], inputs: [], prompts: [], network: [], profile: null } },
+    declaration: { body: 'psql "$DATABASE_URL" -c "call seed_menu()"', manifest: { secrets: ['DATABASE_URL'], inputs: [], prompts: [], network: [], profile: null } },
     projectId: place.projectId, projectName: 'Crumb', workspaceId: place.workspaceId, conversationId: null,
   });
   const script = await secrets().script(scriptId);
@@ -371,8 +371,8 @@ describe('Needs you for a script', () => {
     await secret(place.projectId, 'DATABASE_URL', ['engineer']);
     await index().claimHandle({ workspaceId: place.workspaceId, principalId: designer.principalId, via: 'claim' });
     const scriptId = await requested(place, 'personal', designer.principalId);
-    // The Designer holds the workspace but is missing the secret.
-    expect(await rowsOf(designer, scriptId)).toEqual([]);
+    // The Designer holds the workspace but is missing the secret: their row says so, and offers whom to ask.
+    expect(await rowsOf(designer, scriptId)).toEqual([{ scriptId, forwarded: false, refusal: expect.stringContaining('can’t approve a script that uses it') }]);
     expect(await rowsOf(engineer, scriptId)).toEqual([]);
     // A new holder whom the secret allows sees it, without the row being raised again.
     await index().releaseHandle({ workspaceId: place.workspaceId, principalId: designer.principalId });

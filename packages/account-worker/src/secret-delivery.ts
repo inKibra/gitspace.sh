@@ -11,6 +11,8 @@ import { SPONSOR_REQUEST_TTL_MS } from '@gitspace/protocol/bots';
 import { HANDLE_ENFORCED_PEOPLE } from '@gitspace/protocol/teams';
 import { accountObject } from './account-objects.js';
 import type { DeliveredSecret, DeliveryUse, SecretUser, SponsoredUse } from './project-secrets.js';
+import { onEitherRelease } from './release-worker.js';
+import { oneOf, whoMay } from './whom-to-ask.js';
 
 /** Who `principalId` is to the secrets of the account `accountId` in `projectId`'s `workspaceId` (null: its project
  * space): an active person's or bot's account role (a bot's is Member), their project role there and whether they hold
@@ -134,8 +136,16 @@ export async function deliverScriptRunSecrets(env: Env, accountId: string, input
     input.principalId === null ? null : secretUserAmong(env, accountId, people, { principalId: input.principalId, projectId: input.projectId, workspaceId: place }),
     keeperAmong(env, accountId, people, { ...input, workspaceId: place }),
   ]);
-  const run = await accountObject(env.PROJECT_SECRETS, accountId).scriptRunValues({
-    runId: input.runId, attemptId: input.attemptId, projectId: input.projectId, workspaceId: input.workspaceId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
+  const library = accountObject(env.PROJECT_SECRETS, accountId);
+  const at = { runId: input.runId, projectId: input.projectId, workspaceId: input.workspaceId };
+  const run = await library.scriptRunValues({
+    ...at, attemptId: input.attemptId, user, ...(keeper === null ? {} : { keeper }), sponsor: input.principalId === null ? null : sponsorOf(people, input.principalId),
+  }).catch(async (error: unknown) => {
+    // The agent reads the refusal: it says whom its person can ask to let them use the secret.
+    const refused = user === null ? null : await onEitherRelease(async () => library.scriptRunRefusal({ ...at, user }), () => null);
+    if (refused === null || !(error instanceof Error)) throw error;
+    const names = await whoMay(env, accountId, people, { projectId: input.projectId, may: refused.scope === 'team' ? { account: 'account.credentials' } : { project: 'secrets.rules' }, except: input.principalId });
+    throw new Error(`${error.message}. Tell them to ask ${oneOf(names)} to change who can use ${refused.name}`);
   });
   if (input.principalId !== null) {
     await recordUses(env, accountId, { actor: { principalId: input.principalId, via: null, deviceId: input.machineId }, projectId: input.projectId, workspaceId: place, channel: 'script', purpose: run.name }, run.delivered);

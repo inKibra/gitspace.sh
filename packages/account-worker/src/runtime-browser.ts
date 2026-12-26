@@ -134,9 +134,12 @@ export async function retireWorkspaceBrowsers(storage: { list(options: { prefix:
   for (const key of (await storage.list({ prefix: BROWSER_GROUP_ROWS })).keys()) await storage.delete(key);
   await relay.browserRelayRetireWorkspace(identity.projectId, identity.workspaceId);
 }
-/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared. */
+/** `approvedSites`: the approved sites at their levels, and where the workspace's browser origins are declared.
+ * `siteApprover`: who approves a site declared there, as an agent names them: "the user" when the person the
+ * conversation acts as may, else the people who may, by name, and that this person can't. */
 export type RuntimeBrowserAuthorityOptions = {
   storage: BrowserStorage; env: BrowserEnvironment; identity: { projectId: string; workspaceId: string }; runtime(): BrowserRuntime; selectExecution(args: RuntimeBrowserArguments, candidates: RuntimeAttachment[]): Promise<RuntimeAttachment>; approvedSites(): Promise<{ sites: { pattern: string; level: BrowserSiteLevel }[]; source: BrowserSitesSource }>; groupName(): Promise<string>;
+  siteApprover(conversationId: string, source: BrowserSitesSource): Promise<string>;
   /** The workspace's running http services at their workspace URLs. */
   services(): Promise<WorkspaceServiceUrl[]>;
   /** The workspace's drive, where captures are kept. */
@@ -236,9 +239,12 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
     if (args.source === 'relay' && !conversation.root) throw new Error('Logged-in Chrome relay is main-agent-only. Subagents must use source:"headless".');
     const declared = args.source === 'relay' ? await options.approvedSites() : null;
     const approved = declared?.sites ?? [];
-    const declare = declared?.source.kind === 'environment'
-      ? 'Ask the user to add the site to the project’s browser origins in Project settings › Environment'
-      : 'Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition';
+    /** What the agent does about a site that isn't approved, naming who can. */
+    const declare = async () => {
+      const who = declared === null ? 'the user' : await options.siteApprover(input.conversationId, declared.source);
+      return declared?.source.kind === 'environment' ? `Ask ${who} to add the site to the project’s browser origins in Project settings › Environment, then to approve it in Environment`
+        : `Propose the site in browser.origins in .gitspace/bundle.json and commit the environment definition, then ask ${who} to approve it in Environment`;
+    };
     // Browser powers: on your Chrome, what the project's approval of it gives agents and Everything while it lasts.
     // An extension that cannot enforce them gets neither in its grant.
     let chrome: ChromePowers | undefined;
@@ -255,11 +261,11 @@ export function createRuntimeBrowserAuthority(options: RuntimeBrowserAuthorityOp
       const url = args.action === 'navigate' || args.action === 'open' ? args.url : undefined;
       // Before any site is approved the workspace still gets its group: an empty agent tab, and tabs to list it, so the
       // user can drag tabs in.
-      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
-      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${declare}, then ask the user to approve it in Environment. Yolo never approves environment changes.`);
+      if (!sites.origins.length && !(args.action === 'open' && !args.url || args.action === 'tabs')) throw new Error(`No site is approved for this workspace yet, so on the user’s Chrome only open without url (an empty tab in the workspace group) and tabs work. ${await declare()}. Yolo never approves environment changes.`);
+      if (url && !sites.origins.some(pattern => browserOriginMatches(pattern, new URL(url).hostname))) throw new Error(`Browser origin is not approved. ${await declare()}. Yolo never approves environment changes.`);
       // A script's sites are checked before anything is signed; your Chrome checks them again.
       for (const site of args.action === 'run' ? args.sites ?? [] : []) {
-        if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}.`);
+        if (!sites.origins.includes(site)) throw new Error(`${site} is not an approved site of this workspace. Name sites exactly as approved: ${sites.origins.join(', ')}. To add one: ${await declare()}.`);
         if (sites.read.includes(site)) throw new Error(readSiteRefusal(site));
         if (sites.stepsOnly.includes(site)) throw new Error(`${site} allows single steps only, not scripts. Use single browser steps on it.`);
       }

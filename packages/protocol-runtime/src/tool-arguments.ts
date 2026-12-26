@@ -393,6 +393,8 @@ export const RuntimeScriptArgumentsSchema = z.discriminatedUnion('method', [
     prompts: z.array(z.record(z.string(), RuntimeJsonSchema)).default([]).describe('What it asks a person while running, each name UPPER_SNAKE_CASE like CONFIRM_CODE: {name, label, kind: "code"|"password"|"choice"|"link", answeredBy: "holder"|"scope"}, with choices for a choice and an optional pattern for code or password.'),
     network: z.array(z.string()).default([]).describe('Hosts it reaches, like api.example.com or *.example.com:443; declared, not enforced.'),
     profile: z.string().nullable().default(null).describe('The machine profile id it runs on; null for any.'),
+    files: z.array(z.string().min(1).max(4096)).max(64).optional().describe('Files the script runs that GitSpace can\'t find by reading it, such as one whose path it builds. The files its commands name, and those they import or source, are found without this. Whoever approves it reads every one, and an approved version runs only while each still holds the same.'),
+    cwd: path.optional().describe('The directory the script\'s paths are written from, as run\'s cwd; the session\'s working directory when omitted.'),
     scope: z.enum(['personal', 'project', 'team']).describe('Whose library to ask for: personal (the person this turn acts as), project or team. The approver may choose another scope their role allows.'),
   }).strict(),
   z.object({ method: z.literal('list').describe('The scripts this workspace may use: the person\'s own, the project\'s and the team\'s, with each version\'s state.') }).strict(),
@@ -412,7 +414,9 @@ export type RuntimeScriptArguments = z.infer<typeof RuntimeScriptArgumentsSchema
  * content hash and body, which the machine hashes again before running, and its typed input values; `on` names the
  * machine it was sent to. Secrets are never in it: the machine pulls them by the dispatch's attempt
  * (`runtime.script.secrets`). `prompts`: the names and kinds of the prompts the version declares, sent only to a
- * machine that relays them (`SCRIPT_PROMPTS_FEATURE`); its `gitspace prompt` asks only these. */
+ * machine that relays them (`SCRIPT_PROMPTS_FEATURE`); its `gitspace prompt` asks only these. `files`: each file of the
+ * working copy the version runs, by its path from `cwd`, with the hash it was approved with, sent only to a machine
+ * that checks them (`SCRIPT_FILES_FEATURE`). */
 export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSchema.extend({
   runId: z.string().min(1).max(64),
   scriptId: z.string().min(1).max(64),
@@ -423,6 +427,7 @@ export const RuntimeScriptDispatchArgumentsSchema = RuntimeDispatchSelectionSche
   inputs: z.record(z.string().regex(/^[A-Z][A-Z0-9_]*$/u), z.string()),
   cwd: path.optional(),
   prompts: z.array(z.strictObject({ name: z.string().regex(/^[A-Z][A-Z0-9_]*$/u), kind: z.enum(['code', 'password', 'choice', 'link']) })).min(1).max(16).optional(),
+  files: z.array(z.strictObject({ path: z.string().min(1).max(4096), hash: z.string().regex(/^sha256:[0-9a-f]{64}$/u) })).min(1).max(64).optional(),
 }).strict();
 export type RuntimeScriptDispatchArguments = z.infer<typeof RuntimeScriptDispatchArgumentsSchema>;
 /** `import_ref` runs on a machine holding the project's base checkout: it fetches one origin ref with the machine's own git

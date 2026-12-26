@@ -529,6 +529,13 @@ export const PROCEDURE_POLICY = {
   'scripts.approvers': personal,
   'scripts.review': personal,
   'scripts.forward': personal,
+  // What people ask each other about a waiting version, and the files it runs, which each opens for themselves: the
+  // handler checks who may see it, ask and answer.
+  'scripts.standing': personal,
+  'scripts.openFile': personal,
+  'scripts.asks': personal,
+  'scripts.ask': personal,
+  'scripts.answer': personal,
   'scripts.approve': SCRIPT_SCOPE_POLICY.team,
   'scripts.decline': SCRIPT_SCOPE_POLICY.team,
   'scripts.requestChanges': SCRIPT_SCOPE_POLICY.team,

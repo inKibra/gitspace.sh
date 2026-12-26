@@ -33,7 +33,7 @@ async function fixture(chrome: Partial<RuntimeProjectBrowserSettings['browsers']
       async overview() { return { tabs: [{ targetId: 'checkout', url: 'https://shop.example/pay', title: 'Pay' }, { targetId: 'captcha', url: 'https://example.com/', title: 'Check' }], running: 0, held: [held('captcha')] }; } }) },
   };
   const conversation = { root: true };
-  const authority = createRuntimeBrowserAuthority({ storage, env, identity, selectExecution: unused, approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
+  const authority = createRuntimeBrowserAuthority({ storage, env, identity, selectExecution: unused, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: [], source: { kind: 'repository', commit: null } }), groupName: async () => 'Workspace', drive: () => { throw new Error('No drive'); }, fromMachine: unused, services: async () => [], comments: { personName: unused, announce: unused }, skillCommit: unused, secret: unused,
     runtime: () => ({ harness: { snapshot: unused }, browserConversation: async () => ({ root: conversation.root }), browserEvent: unused, attachments: { list: () => attachments, execute: unused } }), use: async () => ({ actor: 'account', holders: [] }) });
   const ask = (args: object) => authority.takeoverTab({ conversationId: 'main', args: RuntimeAskTakeoverArgumentsSchema.parse({ reason: 'Sign in', ...args }) });
   return { ask, conversation };

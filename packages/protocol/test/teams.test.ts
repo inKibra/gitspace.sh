@@ -148,7 +148,7 @@ describe('project roles', () => {
     // An Engineer approves environment requests, never project scripts; an Admin outside the project reaches it.
     expect(whyProject(DEFAULT_PROJECT_ROLES.engineer, 'Crumb', 'project.settings')).not.toBeNull();
     expect([teamReaches('scripts.approve', project, 'admin'), teamReaches('scripts.approve', project, 'member')]).toEqual([true, false]);
-    for (const path of ['scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.forward'] as const) expect(PROCEDURE_POLICY[path]).toEqual({});
+    for (const path of ['scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.forward', 'scripts.standing', 'scripts.openFile', 'scripts.asks', 'scripts.ask', 'scripts.answer'] as const) expect(PROCEDURE_POLICY[path]).toEqual({});
   });
 
   it('a change to a team plugin is Owners’ and Admins’, to one’s own plugin anyone’s, and turning one on is the project’s', () => {

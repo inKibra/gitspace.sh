@@ -34,8 +34,9 @@ import {
   MailContactRuleCodec, MailMessageDetailCodec, MailMessageSummaryCodec, mailRpcErrors,
 } from './mail-contract.js';
 import {
-  ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema, ForwardScriptInputSchema,
-  RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema, ScriptReviewInputSchema, ScriptReviewSchema,
+  AnswerScriptAskInputSchema, ApprovedScriptDetailSchema, ApprovedScriptViewSchema, ApproveScriptInputSchema, AskAboutScriptInputSchema, DeclineScriptInputSchema, EditScriptInputSchema,
+  ForwardScriptInputSchema, OpenedScriptFileSchema, OpenScriptFileInputSchema, RequestScriptChangesInputSchema, RevokeScriptInputSchema, ScriptApproverSchema, ScriptApproversInputSchema,
+  ScriptAsksSchema, ScriptReviewInputSchema, ScriptReviewSchema, ScriptStandingSchema,
 } from './approved-scripts.js';
 import {
   AUTOMATION_AUTHOR_EVENTS,
@@ -1371,6 +1372,20 @@ export const scriptApproversContract = gitspaceRpc.procedure().input(runtimeWire
 /** Version `n` of a script the caller may see, as the approval card shows it to them (`ScriptReviewSchema`). */
 export const scriptReviewContract = gitspaceRpc.procedure().input(runtimeWire(ScriptReviewInputSchema, 'gitspace/script-review-input/v1'))
   .output(runtimeWire(ScriptReviewSchema, 'gitspace/script-review/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** What surrounds version `n` for the caller (`ScriptStandingSchema`): the files it runs, and what people asked. */
+export const scriptStandingContract = gitspaceRpc.procedure().input(runtimeWire(ScriptReviewInputSchema, 'gitspace/script-review-input/v1'))
+  .output(runtimeWire(ScriptStandingSchema, 'gitspace/script-standing/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** What a file version `n` runs holds. The caller has then opened it, which approving the version needs of each. */
+export const openScriptFileContract = gitspaceRpc.procedure().input(runtimeWire(OpenScriptFileInputSchema, 'gitspace/script-file-open/v1'))
+  .output(runtimeWire(OpenedScriptFileSchema, 'gitspace/script-file/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+/** The requests about waiting versions the caller sent or got, and the versions their agents are stuck on. */
+export const scriptAsksContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Asks people about a waiting version, or answers such a request; each answers as `scripts.asks` then does. */
+export const askAboutScriptContract = gitspaceRpc.procedure().input(runtimeWire(AskAboutScriptInputSchema, 'gitspace/script-ask/v1'))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
+export const answerScriptAskContract = gitspaceRpc.procedure().input(runtimeWire(AnswerScriptAskInputSchema, 'gitspace/script-answer/v1'))
+  .output(runtimeWire(ScriptAsksSchema, 'gitspace/script-asks/v1')).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const approveScriptContract = gitspaceRpc.procedure().input(runtimeWire(ApproveScriptInputSchema, 'gitspace/script-approve/v1'))
   .output(ApprovedScriptCodec).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 export const declineScriptContract = gitspaceRpc.procedure().input(runtimeWire(DeclineScriptInputSchema, 'gitspace/script-decline/v1'))
@@ -4872,6 +4887,11 @@ export const gitspaceContract = gitspaceRpc.contract({
     forward: forwardScriptContract,
     revoke: revokeScriptContract,
     edit: editScriptContract,
+    standing: scriptStandingContract,
+    openFile: openScriptFileContract,
+    asks: scriptAsksContract,
+    ask: askAboutScriptContract,
+    answer: answerScriptAskContract,
   },
   settings: {
     get: getUserSettingsContract,

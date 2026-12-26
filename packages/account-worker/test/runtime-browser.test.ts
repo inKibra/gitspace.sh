@@ -148,7 +148,7 @@ async function fixture(kind: FleetMachineDefinition['kind'] = 'physical', realRe
     const selected = candidates.find(item => machineId === null || item.machineId === machineId);
     if (!selected) throw new Error('No selected browser cache is ready');
     return selected;
-  }, approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
+  }, siteApprover: async () => 'the user', approvedSites: async () => ({ sites: state.origins.map(pattern => ({ pattern, level: state.levels[pattern] ?? 'full' })), source: state.source }), groupName: async () => 'Workspace', drive: () => drive, services: async () => services,
   async fromMachine(move) { moved.push(move); await drive.write(move.path, move.mediaType, machineFiles.get(move.machinePath) ?? new Uint8Array()); },
   skillCommit: async file => skills.get(file) ?? null,
   async secret(): Promise<never> { throw new Error('This fixture keeps no secrets'); },

@@ -2,11 +2,12 @@
 // directory, from a run directory outside the working copy, with its typed inputs and its run's secrets in that one
 // process; it asks a person only the prompts its version declares, and an answer reaches only the asking command.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
+import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { RuntimeAttachmentSchema, RuntimeToolDispatchSchema, type RuntimeScriptInput } from '@gitspace/protocol-runtime';
 import { daemonClientForProject } from '@gitspace/supervisor';
 import { ScriptInputInbox, scriptPromptInput, serveScriptInput, SCRIPT_SHIM_REFUSAL, type ScriptPromptEvent } from '../src/approved-scripts.js';
@@ -122,6 +123,22 @@ test('a body that differs from the approved version’s hash is refused before i
     await expect(m.send('script', 'attempt-tampered', tampered)).rejects.toThrow('seed-staging-db v2 did not run: its body is not the approved version\'s');
     expect(m.pulled).toEqual([]);
     expect(existsSync(join(m.repo, 'sub', 'ran-anyway'))).toBe(false);
+  } finally { await m.close(); }
+}, 30_000);
+
+test('a file the script runs that changed or went since a person approved it is refused by name before the secrets are pulled; the approved ones run', async () => {
+  const m = await machine({ DATABASE_URL: `value-${randomUUID()}` });
+  try {
+    const file = join(m.repo, 'sub', 'load.sh');
+    const approved = 'echo loaded the menu';
+    const args = { ...await run('bash load.sh'), files: [{ path: 'load.sh', hash: await scriptFileHash(new TextEncoder().encode(approved)) }] };
+    await expect(m.send('script', 'attempt-gone', args)).rejects.toThrow('seed-staging-db v2 did not run: load.sh isn’t in sub');
+    writeFileSync(file, 'touch ran-anyway');
+    await expect(m.send('script', 'attempt-changed', args)).rejects.toThrow('load.sh changed since a person approved the script');
+    expect(m.pulled).toEqual([]);
+    expect(existsSync(join(m.repo, 'sub', 'ran-anyway'))).toBe(false);
+    writeFileSync(file, approved);
+    expect(await m.send('script', 'attempt-same', args)).toContain('loaded the menu');
   } finally { await m.close(); }
 }, 30_000);
 

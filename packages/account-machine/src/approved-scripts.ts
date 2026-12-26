@@ -6,15 +6,16 @@
 // first on the run's `PATH` that talks only to this run's private socket, which asks the account only the prompts the
 // version declares and hands the account's answer (`/runtime/script-input`) back to that command alone.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { scriptContentHash } from '@gitspace/protocol/approved-scripts';
+import { scriptFileHash } from '@gitspace/protocol/script-files';
 import { redactKnown } from '@gitspace/protocol/redact';
 import { RuntimeScriptDispatchArgumentsSchema, RuntimeScriptInputSchema, RuntimeScriptPromptInputSchema, SECURE_INPUT_TTL_MS, type RuntimeScriptInput, type RuntimeScriptPromptInput, type RuntimeScriptPromptLink, type RuntimeToolDispatch } from '@gitspace/protocol-runtime';
-import { runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
+import { machineFilePath, runCheckoutBash, type BashCommandOptions, type ExecutorContent, type LocalAttachment } from '@gitspace/runtime-machine';
 import { gitPersonEnvironment, type CheckoutLease } from './github-credential-helper.js';
 
 /** An approved script run's secrets, by name, which the account answers by the dispatch's attempt
@@ -233,7 +234,19 @@ async function servePrompts(input: { socketPath: string; dispatch: RuntimeToolDi
   };
 }
 
-/** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, then runs it with
+/** Refuses to run `args` when a file of the working copy it runs no longer holds what was approved, naming it: whoever
+ * approved the version read what each file held. */
+async function checkScriptFiles(args: z.output<typeof RuntimeScriptDispatchArgumentsSchema>, rootPath: string): Promise<void> {
+  for (const { path, hash } of args.files ?? []) {
+    const from = args.cwd ?? '.';
+    const bytes = await readFile(await machineFilePath(rootPath, join(from, path))).catch(() => null);
+    if (bytes !== null && await scriptFileHash(Uint8Array.from(bytes)) === hash) continue;
+    throw new Error(`${args.name} v${args.n} did not run: ${path} ${bytes === null ? `isn’t in ${from === '.' ? 'the working copy' : from}` : 'changed since a person approved the script'}. Put it back as it was, or submit the script again, so a person can read what it holds now`);
+  }
+}
+
+/** Runs a `script` dispatch: refuses a body whose hash isn't the approved version's, and a file it runs that changed
+ * since (`checkScriptFiles`, before the secrets are pulled and again as it starts), then runs it with
  * `bash --noprofile --norc` from a private directory removed afterwards, in the dispatch's `cwd`, its environment the
  * checkout's plus the typed inputs, the run's secrets, the run's `gitspace` command first on `PATH` and its socket
  * (`GITSPACE_SCRIPT_PROMPT_SOCKET`). A prompt declined, not answered in time or refused by the account stops the run,
@@ -245,6 +258,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
   if (await scriptContentHash(args.body) !== args.contentHash) {
     throw new Error(`${args.name} v${args.n} did not run: its body is not the approved version's (#${short})`);
   }
+  await checkScriptFiles(args, local.rootPath);
   const secrets = await options.secrets(local.attachment, dispatch.attemptId);
   for (const value of Object.values(secrets)) options.delivered.add(value);
   const directory = await mkdtemp(join(tmpdir(), 'gitspace-script-'));
@@ -266,6 +280,7 @@ export async function runApprovedScript(dispatch: RuntimeToolDispatch, local: Lo
     });
     let content: ExecutorContent;
     try {
+      await checkScriptFiles(args, local.rootPath);
       content = await runCheckoutBash(dispatch, local, AbortSignal.any([signal, stopped.signal]), { args: ['--noprofile', '--norc', file], cwd: args.cwd, timeoutMs: undefined }, {
         runCommand: options.runCommand, environmentRevision: options.environmentRevision,
         // Git in the script pushes as the person it runs as, on a team machine, while they hold the workspace.

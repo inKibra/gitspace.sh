@@ -62,7 +62,10 @@ import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { redactKnown } from '@gitspace/protocol/redact';
-import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { APPROVED_SCRIPTS_FEATURE, COMMIT_ATTRIBUTION_FEATURE, PERSON_GITHUB_FEATURE, SCRIPT_FILES_FEATURE, SCRIPT_PROMPTS_FEATURE, SECRET_SHELL_FEATURE } from '@gitspace/protocol/deployment';
+import { captureScriptFiles } from '@gitspace/protocol/script-files';
+import { ScriptInputSchema } from '@gitspace/protocol/approved-scripts';
+import { oneOf, whoMay } from './whom-to-ask.js';
 import { closeScriptPrompts } from './script-prompts.js';
 import { readProjectWorkspaces } from './workspace-board.js';
 import { executeSpaceMailTool } from './account-mail-rpc.js';
@@ -285,6 +288,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     approvedSites: async () => {
       const { state, source } = await options.environment.refreshBrowserOrigins(identity);
       return { sites: approvedBrowserSites(state), source };
+    },
+    siteApprover: async (conversationId, source) => {
+      const actor = await actingFor(ctx.storage, conversationId);
+      const action = source.kind === 'environment' ? 'project.settings' : 'environment.approve';
+      if (!actor.system && await principalRefusal(env, actor.principalId, identity.projectId, action) === null) return 'the user';
+      const people = await accountObject(env.CREDENTIALS, env.ACCOUNT_ID).teamPeople();
+      const names = oneOf(await whoMay(env, env.ACCOUNT_ID, people, { projectId: identity.projectId, may: { project: action }, except: actor.system ? null : actor.principalId }));
+      return actor.system ? names : `${names} (${await personName(actor.principalId) || 'the person you work for'} can’t approve sites here, so tell them whom to ask)`;
     },
     groupName: async () => {
       const project = await authority().getProject();
@@ -1063,9 +1074,16 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const earlier = (await acrossRelease(() => library.scriptList({ projects: [identity.projectId], principals: [actor.principalId] })))
       .find(listed => listed.name === args.name && listed.scope === args.scope && listed.scopeId === scopeId);
     const replaced = earlier?.versions[0]?.state === 'pending' ? earlier.versions[0] : null;
+    // The files it runs, as the working copy was saved last: whoever approves it reads each one, and it runs only while
+    // each still holds the same.
+    const inputs = z.array(ScriptInputSchema).safeParse(args.inputs);
+    const files = await captureScriptFiles({
+      body: args.body, inputs: inputs.success ? inputs.data : [], cwd: args.cwd === undefined ? '.' : args.cwd.startsWith('/') ? null : args.cwd, files: args.files ?? [],
+      source: await options.runtime().cloudFiles.savedFiles(),
+    });
     const submitted = await acrossRelease(() => library.submitScript({
       name: args.name, description: args.description, scope: args.scope, submittedBy: actor.principalId, submittedVia: via, projectId: identity.projectId, projectName, workspaceId,
-      conversationId: input.conversationId,
+      conversationId: input.conversationId, files,
       declaration: { body: args.body, manifest: { secrets: args.secrets, inputs: args.inputs, prompts: args.prompts, network: args.network, profile: args.profile } },
     }));
     if (submitted.state === 'approved') return { ...submitted, message: `${args.name} is already approved as v${submitted.n}` };
@@ -1087,7 +1105,15 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const place = { projectId: identity.projectId, workspaceId };
     const candidates = await Promise.all(people.filter(person => person.kind === 'person' && person.status === 'active').map(person => scriptDeciderIn(env, env.ACCOUNT_ID, people, person.principalId, place)));
     const approvers = await acrossRelease(() => library.scriptApprovers({ scriptId: script.id, n: submitted.n, scope: args.scope, projectName, candidates, people: names }));
-    return { scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId), approvalUrl: scriptApprovalPage(env.ACCOUNT_URL, script.id, submitted.n) };
+    // Whom the agent tells its person to ask, when they can't approve it themselves.
+    const by = candidates.find(candidate => candidate.decider.principalId === actor.principalId);
+    const stuck = by === undefined ? null : await acrossRelease(() => library.scriptStuck({ scriptId: script.id, n: submitted.n, by, candidates, people: names }));
+    const helpers = stuck === null ? [] : stuck.helpers.map(principalId => names[principalId] ?? principalId);
+    return {
+      scriptId: script.id, n: submitted.n, state: 'pending', approvers: approvers.map(principalId => names[principalId] ?? principalId), approvalUrl: scriptApprovalPage(env.ACCOUNT_URL, script.id, submitted.n),
+      ...(files.length === 0 ? {} : { files: files.map(file => file.path) }),
+      ...(stuck === null ? {} : { stuck: `${names[actor.principalId] ?? 'The person you work for'} can’t approve this: it ${stuck.why}. Tell them to ask ${oneOf(helpers)}; the approval page has a button for it.` }),
+    };
   }
   /** Whose secrets a turn no person started runs approved scripts with: the enabler of the automation whose watched turn
    * is running here (Q-V16); null when none is, or nobody enabled it. */
@@ -1127,10 +1153,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const manifest = script?.versions.find(version => version.n === resolved.version.n)?.manifest;
     const profile = manifest?.profile ?? null;
     const asks = (manifest?.prompts.length ?? 0) > 0;
+    // Each file it runs, which the machine checks first; none for a version approved before GitSpace kept them.
+    const files = (await acrossRelease(() => library.scriptFiles(resolved.script.id, resolved.version.n)) ?? []).map(({ path, hash }) => ({ path, hash }));
     // With no machine named, a ready one that runs approved scripts (relays prompts, when the version asks any, and is
     // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
-    const needs = asks ? [APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE] : [APPROVED_SCRIPTS_FEATURE];
+    const needs = [APPROVED_SCRIPTS_FEATURE, ...(asks ? [SCRIPT_PROMPTS_FEATURE] : []), ...(files.length > 0 ? [SCRIPT_FILES_FEATURE] : [])];
     const asker = await askerIn(input.conversationId);
     const preferred = args.on === undefined ? (await workMachine({ on: { needs, ...(profile === null ? {} : { profile }) } }, asker)).machine : null;
     if (preferred === null) await requireMachine(input, selection);
@@ -1139,6 +1167,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const label = (await fleet.listMachines()).find(machine => machine.id === selected.machineId)?.label ?? selected.machineId;
     if (!selected.capabilities.includes(APPROVED_SCRIPTS_FEATURE)) throw new Error(`${label} needs a machine release to run approved scripts: update GitSpace on it, then run ${args.name} again`);
     if (asks && !selected.capabilities.includes(SCRIPT_PROMPTS_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that ask a person while they run: update GitSpace on it, then run ${args.name} again`);
+    if (files.length > 0 && !selected.capabilities.includes(SCRIPT_FILES_FEATURE)) throw new Error(`${label} needs a machine release to run scripts that run other files, which it checks first: update GitSpace on it, then run ${args.name} again`);
     if (profile !== null && !((await fleet.readyMachines([profile]))[profile] ?? []).includes(selected.machineId)) {
       throw new Error(`${args.name} v${resolved.version.n} runs on a machine ready for the ${profile} profile, and ${label} isn’t`);
     }
@@ -1172,7 +1201,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     const prompts = started.prompts.map(prompt => ({ name: prompt.name, kind: prompt.kind }));
     const result = await executeMachine({
       ...input, tool: 'script', replay: 'unsafe',
-      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }) }),
+      args: RuntimeJsonSchema.parse({ on: selected.machineId, runId: run.runId, scriptId: run.scriptId, name: started.name, n: run.n, contentHash: run.contentHash, body: started.body, inputs: run.inputs, ...(args.cwd === undefined ? {} : { cwd: args.cwd }), ...(prompts.length === 0 ? {} : { prompts }), ...(files.length === 0 ? {} : { files }) }),
     }, undefined, person);
     const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
     const exit = result.status === 'completed' ? /^Exit code: (-?\d+)$/mu.exec(text)?.[1] ?? null : null;

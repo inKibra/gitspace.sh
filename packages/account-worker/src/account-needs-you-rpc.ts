@@ -33,7 +33,9 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
   const [rows, notices, people] = await Promise.all([vault.openAttention(), vault.principalNotices(viewer.principalId, 'uncleared'), vault.teamPeople()]);
   const names = new Map(people.map((person) => [person.principalId, person.displayName ?? person.email ?? person.principalId]));
   // A script row is for whoever could approve its version for the requested scope now (their role there, then every
-  // secret it uses), read in one call for the list; and for those it was forwarded to, with their refusal if any.
+  // secret it uses), read in one call for the list; for those it was forwarded to or who are asked about it, while they
+  // are in its project; and for whoever's agent waits for it, who may have to ask somebody. The last two read their
+  // refusal with it, if any.
   const scriptRows = rows.flatMap((row) => row.kind === 'script' ? [row] : []);
   const deciders = new Map<string, Promise<ScriptDeciderContext>>();
   const entries = await Promise.all(scriptRows.map(async (row) => {
@@ -45,9 +47,13 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     return { scriptId: row.script.scriptId, n: row.script.n, by: resolved, projectName: resolved.user.projectName };
   }));
   const refusals = entries.length === 0 ? [] : await accountObject(env.PROJECT_SECRETS, userId).scriptDecisionRefusals({ entries, people: Object.fromEntries(names) });
-  const scriptRefusal = new Map(scriptRows.map((row, index) => [row.id, refusals[index] ?? null]));
+  const scriptFor = new Map(scriptRows.map((row, index) => {
+    const refusal = refusals[index] ?? null;
+    const { personalFor = null, projectActions = null } = entries[index]?.by.decider ?? {};
+    return [row.id, { refusal, shown: refusal === null || personalFor !== null || (projectActions !== null && row.audience.principals.includes(viewer.principalId)) }];
+  }));
   const shown = await Promise.all(rows.map(async (row) => {
-    if (row.kind === 'script') return scriptRefusal.get(row.id) === null || row.audience.principals.includes(viewer.principalId) ? [row] : [];
+    if (row.kind === 'script') return scriptFor.get(row.id)?.shown ? [row] : [];
     // A sponsor request past its hour is read as expired: its row resolves here, with no alarm.
     if (row.kind === 'bot-secret' && row.botSecret.expiresAt <= Date.now()) {
       await vault.resolveAttention({ subjectKey: row.subjectKey, by: SYSTEM_ACTOR, resolution: 'expired' });
@@ -78,7 +84,7 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     if (row.kind === 'profile-machine') return { id, kind: 'profile-machine', since, updatedAt, count, profileMachine: row.profileMachine };
     if (row.kind === 'script') {
       const { by, ...script } = row.script;
-      return { id, kind: 'script', projectId: row.projectId, since, updatedAt, count, script: { ...script, by: { principalId: by, name: names.get(by) ?? by }, forwarded: row.audience.principals.includes(viewer.principalId), refusal: scriptRefusal.get(row.id) ?? null } };
+      return { id, kind: 'script', projectId: row.projectId, since, updatedAt, count, script: { ...script, by: { principalId: by, name: names.get(by) ?? by }, forwarded: row.audience.principals.includes(viewer.principalId), refusal: scriptFor.get(row.id)?.refusal ?? null } };
     }
     if (row.kind === 'script-prompt') return { id, kind: 'script-prompt', projectId: row.projectId, since, updatedAt, count, scriptPrompt: row.scriptPrompt };
     if (row.kind === 'bot-secret') {

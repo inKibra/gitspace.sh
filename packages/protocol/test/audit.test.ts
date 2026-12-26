@@ -97,6 +97,10 @@ describe('auditSentence', () => {
       { actor: 'Maya Chen', text: 'Approved script export-frames v1 for Maya Chen only in Crumb' }],
     ['a script forwarded', { actor: 'maya', action: 'script.forward', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', scope: 'team', to: ['theo', 'rina'] } },
       { actor: 'Maya Chen', text: 'Forwarded script seed-staging-db v2 to Theo Park, Rina Ortiz to approve for the team in Crumb' }],
+    ['a script somebody is asked to check', { actor: 'maya', action: 'script.ask', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '2', kind: 'check', to: ['theo'], note: 'Is it safe?' } },
+      { actor: 'Maya Chen', text: 'Asked Theo Park to check script seed-staging-db v2: “Is it safe?” in Crumb' }],
+    ['a value nobody asked has', { actor: 'theo', action: 'script.ask', subject: null, projectId: 'crumb', detail: { script: 'rotate-key', scriptId: 's-3', n: '1', kind: 'value', about: 'VENDOR_CODE', to: ['maya'] } },
+      { actor: 'Theo Park', text: 'Told Maya Chen they have no VENDOR_CODE for script rotate-key v1 in Crumb' }],
     ['a script declined', { actor: 'theo', action: 'script.decline', subject: null, projectId: 'crumb', detail: { script: 'seed-staging-db', scriptId: 's-1', n: '3', reason: 'Seeds production' } },
       { actor: 'Theo Park', text: 'Declined script seed-staging-db v3: Seeds production in Crumb' }],
     ['changes asked for', { actor: 'theo', action: 'script.changes', subject: null, detail: { script: 'seed-staging-db', scriptId: 's-1', n: '3', note: 'Pin the region' } },
@@ -144,9 +148,9 @@ describe('auditSentence', () => {
   });
 
   it('files every approved-script decision under approvals', () => {
-    const actions: readonly AuditAction[] = ['script.submit', 'script.approve', 'script.decline', 'script.changes', 'script.forward', 'script.edit', 'script.revoke'];
+    const actions: readonly AuditAction[] = ['script.submit', 'script.approve', 'script.decline', 'script.changes', 'script.forward', 'script.edit', 'script.revoke', 'script.ask', 'script.answer'];
     for (const action of actions) expect(auditGroup(action)).toBe('approval');
-    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke', 'scripts.edit'] as const) expect(PROCEDURE_AUDIT[path]).toEqual({ group: 'approval', writer: 'handler' });
+    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke', 'scripts.edit', 'scripts.ask', 'scripts.answer'] as const) expect(PROCEDURE_AUDIT[path]).toEqual({ group: 'approval', writer: 'handler' });
   });
 
   it('takes the project from a team change’s detail', () => {

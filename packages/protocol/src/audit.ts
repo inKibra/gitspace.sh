@@ -113,9 +113,12 @@ const DIRECT_ACTIONS = {
   'machine-profile.machine-decline': 'setting',
   /** Approved scripts (TEAMS-DESIGN §14): `script` its name, `scriptId`, `n` the version, `scope` (`team`, `project`,
    * `personal`) with `for` the principal of a personal library, `revokedOld` the versions an approval revoked, `to`
-   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. A run
-   * (`script.run`) names its `runId`, `machine`, typed `inputs` as `NAME=value` (never a secret) and its `exit` code,
-   * or `failed` with why. */
+   * the principals a version was forwarded to, `reason` a decline's or revoke's, `note` a request for changes. A request
+   * about a version (`script.ask`) names its `kind` and `to`, `about` the value it is for and its `note`; its answer
+   * (`script.answer`) `yes` or `no`, `from` who asked, and the `note`. A run (`script.run`) names its `runId`,
+   * `machine`, typed `inputs` as `NAME=value` (never a secret) and its `exit` code, or `failed` with why. */
+  'script.ask': 'approval',
+  'script.answer': 'approval',
   'script.submit': 'approval',
   'script.approve': 'approval',
   'script.decline': 'approval',
@@ -229,6 +232,12 @@ export const PROCEDURE_AUDIT = {
   'scripts.forward': handler('approval'),
   'scripts.revoke': handler('approval'),
   'scripts.edit': handler('approval'),
+  // A request about a version and its answer write their own `script.*` rows; opening a file is the reader's own.
+  'scripts.standing': null,
+  'scripts.asks': null,
+  'scripts.openFile': unrecorded('Which files a person has read of a script waiting for approval'),
+  'scripts.ask': handler('approval'),
+  'scripts.answer': handler('approval'),
   'settings.get': null,
   'settings.git.get': null,
   'settings.update': unrecorded('A person’s own preferences'),
@@ -869,6 +878,14 @@ export function auditSentence(entry: AuditEntry, names: AuditNames): AuditSenten
       namesProject = scope === 'project';
       break;
     }
+    case 'script.ask': {
+      const to = (Array.isArray(detail.to) ? detail.to : []).map((principalId: string) => names.person(principalId)).join(', ');
+      const named = `script ${text(detail, 'script')} v${text(detail, 'n')}`;
+      const kind = text(detail, 'kind');
+      said = `${kind === 'check' ? `Asked ${to} to check ${named}` : kind === 'help' ? `Asked ${to} for help with ${named}` : `Told ${to} they have no ${text(detail, 'about')} for ${named}`}${text(detail, 'note') ? `: “${text(detail, 'note')}”` : ''}`;
+      break;
+    }
+    case 'script.answer': said = `Answered ${names.person(text(detail, 'from'))} about script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'answer')}${text(detail, 'note') ? `, “${text(detail, 'note')}”` : ''}`; break;
     case 'script.decline': said = `Declined script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'reason')}`; break;
     case 'script.changes': said = `Asked for changes to script ${text(detail, 'script')} v${text(detail, 'n')}: ${text(detail, 'note')}`; break;
     case 'script.edit': said = `Edited script ${text(detail, 'script')} as v${text(detail, 'n')}`; break;

@@ -104,7 +104,7 @@ describe('device grants', () => {
   it('spends a script approval’s or revoke’s own passkey purpose, and makes every script decision the person’s', () => {
     expect(stepUpActionSchema.parse({ purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'project'] })).toEqual({ purpose: 'script.approve', targets: ['s-1', '2', 'sha256:ab', 'project'] });
     expect(passkeyCeremonyPurposeSchema.safeParse('script.revoke').success).toBe(true);
-    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke']) expect(requiresOperatorDecision(path)).toBe(true);
+    for (const path of ['scripts.approve', 'scripts.decline', 'scripts.requestChanges', 'scripts.forward', 'scripts.revoke', 'scripts.openFile', 'scripts.ask', 'scripts.answer']) expect(requiresOperatorDecision(path)).toBe(true);
     for (const path of ['scripts.list', 'scripts.get', 'scripts.approvers', 'scripts.edit']) expect(requiresOperatorDecision(path)).toBe(false);
     expect(requiredCapability('scripts.approve', 'mutation')).toBe('rpc.write');
   });

@@ -2,9 +2,10 @@ import { credentialProtocolBase64 } from '@gitspace/protocol';
 import {
   approverSecretRefusal, inputRefusal, ScriptDeclarationSchema, scriptContentHash, scriptDeclarationRefusal, ScriptNameSchema, scriptOfView, scopeChangeRefusal, scopeRoleRefusal, SCRIPT_SCOPES,
   scriptVersionHash, SCRIPT_DESCRIPTION_MAX, undeclaredVariables, widerScope,
-  type ApprovedScriptView, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView, type ScriptScope,
-  type ScriptPrompt, type ScriptScopeKind, type ScriptSecretView,
+  type ApprovedScriptView, type OpenedScriptFile, type ScriptAsk, type ScriptDecider, type ScriptDeclaration, type ScriptResolution, type ScriptReview, type ScriptRunContext, type ScriptRunView,
+  type ScriptPrompt, type ScriptScope, type ScriptScopeKind, type ScriptSecretView, type ScriptStanding,
 } from '@gitspace/protocol/approved-scripts';
+import { filesNamed, type ScriptFileContent } from '@gitspace/protocol/script-files';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
 import { sponsorApprovalRefusal, sponsorlessRefusal, type SponsorUse } from '@gitspace/protocol/bots';
 import { credentialMaterial } from '@gitspace/protocol-environment';
@@ -15,7 +16,8 @@ import {
   type SecretActor, type SecretNames, type SecretRule, type SecretRuleTarget, type SecretSubject,
 } from '@gitspace/protocol/secret-rules';
 import { accountObject } from './account-objects.js';
-import { ScriptLibrary, type ScriptConversation, type ScriptDecision, type ScriptPromptRecord, type ScriptSecretRefusal, type ScriptSecretUse } from './approved-scripts.js';
+import { ScriptLibrary, type ScriptConversation, type ScriptDecision, type ScriptFileRecord, type ScriptPromptRecord, type ScriptSecretRefusal, type ScriptSecretUse } from './approved-scripts.js';
+import { ScriptAskList, type ScriptAskRecord } from './script-asks.js';
 import { SecretAskReplies, type SecretAskAnswer, type SecretAskReply } from './secret-ask-replies.js';
 import { secretUses, type NamedUse } from './secret-uses.js';
 import { SponsorRequests, type SponsorRequestRecord } from './sponsor-requests.js';
@@ -279,12 +281,14 @@ export interface SecretAskRecord {
 
 export class ProjectSecretsDO extends BudgetedDurableObject {
   private readonly scripts: ScriptLibrary;
+  private readonly scriptAsks: ScriptAskList;
   private readonly sponsorRequests: SponsorRequests;
   private readonly askReplies: SecretAskReplies;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.scripts = new ScriptLibrary(ctx.storage);
+    this.scriptAsks = new ScriptAskList(ctx.storage);
     this.sponsorRequests = new SponsorRequests(ctx.storage);
     this.askReplies = new SecretAskReplies(ctx.storage.sql);
     ctx.blockConcurrencyWhile(async () => {
@@ -756,6 +760,7 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
       const own = sql.exec("DELETE FROM secrets WHERE scope = 'personal' AND scope_id = ? RETURNING name", owner).toArray().length;
       sql.exec("DELETE FROM secret_rules WHERE scope = 'personal' AND scope_id = ?", owner);
       const scriptIds = this.scripts.deleteOwnedBy(owner);
+      this.scriptAsks.forget(scriptIds);
       return { deleted: values + own + scriptIds.length, scriptIds };
     });
   }
@@ -1125,10 +1130,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
 
   /** Saves a submitted version as pending (`ScriptLibrary.submit`) once it parses, reads no variable it doesn't
    * declare, holds no credential, and each secret it names is set for `projectId` (by the project, the team or as an
-   * ask). `projectName` names the project in a refusal. */
+   * ask). `projectName` names the project in a refusal. `files`: the files of the working copy it runs, which its hash
+   * covers; absent from an object still on the former release. */
   async submitScript(input: {
     name: string; description: string; declaration: unknown; scope: ScriptScopeKind; submittedBy: string; submittedVia: string | null;
-    projectId: string; projectName: string; workspaceId: string | null; conversationId: string | null;
+    projectId: string; projectName: string; workspaceId: string | null; conversationId: string | null; files?: readonly ScriptFileContent[];
   }): Promise<{ scriptId: string; n: number; state: 'pending' | 'approved' }> {
     const projectId = validateProjectId(input.projectId);
     const name = ScriptNameSchema.safeParse(input.name);
@@ -1139,15 +1145,120 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     // A bot submitting may name its own secrets; a person has none of that kind.
     const missing = declaration.manifest.secrets.find((secret) => this.effectiveRows(projectId, input.workspaceId, [secret], null, input.submittedBy).length === 0 && this.askRule(projectId, secret) === null);
     if (missing !== undefined) throw new Error(`No secret ${missing} is set for ${input.projectName}`);
-    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    const secretFile = input.files?.find((file) => credentialMaterial.test(file.text));
+    if (secretFile !== undefined) throw new Error(`${secretFile.path}, which the script runs, holds what looks like a credential: name it as a secret instead`);
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration, input.files)]);
     return this.scripts.submit({
-      name: name.data, description, body: declaration.body, manifest: declaration.manifest, contentHash, versionHash, scope: input.scope,
+      name: name.data, description, body: declaration.body, manifest: declaration.manifest, contentHash, versionHash, scope: input.scope, files: input.files ?? null,
       submittedBy: input.submittedBy, submittedVia: input.submittedVia, projectId, workspaceId: input.workspaceId, conversationId: input.conversationId,
     });
   }
 
   script(scriptId: string): ApprovedScriptView | null {
     return this.scripts.get(scriptId);
+  }
+
+  /** The files version `n` runs (`ScriptLibrary.files`), which its machine checks before a run. */
+  scriptFiles(scriptId: string, n: number): ScriptFileRecord[] | null {
+    return this.scripts.files(scriptId, n);
+  }
+
+  /** The files version `n` runs as `principalId` sees them (`ScriptStandingSchema`). */
+  scriptFilesFor(input: { scriptId: string; n: number; principalId: string }): Pick<ScriptStanding, 'files' | 'unkept'> {
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    const files = this.scripts.files(input.scriptId, input.n);
+    if (files === null) return { files: null, unkept: version === undefined ? [] : filesNamed(version.body, version.manifest.inputs) };
+    const opened = new Set(this.scripts.opened(input.scriptId, input.n, input.principalId));
+    const inUse = script.versions.find((entry) => entry.state === 'approved' && entry.n < input.n);
+    const before = inUse === undefined ? null : this.scripts.files(input.scriptId, inUse.n);
+    return { unkept: [], files: files.map((file) => {
+      const was = before?.find((entry) => entry.path === file.path);
+      return { ...file, opened: opened.has(file.path), change: before === null ? null : was === undefined ? 'new' : was.hash === file.hash ? 'same' : 'changed' };
+    }) };
+  }
+
+  /** What file `path` of version `n` holds, once it is recorded that `principalId` opened it (`ScriptLibrary.openFile`). */
+  openScriptFile(input: { scriptId: string; n: number; path: string; principalId: string }): OpenedScriptFile {
+    return this.scripts.openFile(input);
+  }
+
+  /** The live requests `principalId` sent or got (`ScriptAskList`). */
+  scriptAsksOf(principalId: string): ScriptAskRecord[] {
+    return this.scriptAsks.of(principalId);
+  }
+
+  /** The live requests about script `scriptId`. */
+  scriptAsksAbout(scriptId: string): ScriptAskRecord[] {
+    return this.scriptAsks.about(scriptId);
+  }
+
+  /** Records what `by` asks `to` about waiting version `n`. Someone who could approve it for a scope asks for a check or
+   * for a value it names; someone whose agent waits for it (`personalFor`) asks for a value, or for help while they
+   * can't approve it, from those who could (`candidates`). `colleagues`: who is in the version's project. */
+  askAboutScript(input: { scriptId: string; n: number; kind: ScriptAsk['kind']; about: string | null; to: readonly string[]; note: string | null; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; colleagues: readonly string[]; people: Readonly<Record<string, string>> }): ScriptAskRecord {
+    const { by, people } = input;
+    const script = this.requireScript(input.scriptId);
+    const version = script.versions.find((entry) => entry.n === input.n);
+    if (version === undefined || version.state !== 'pending') throw new Error(`${script.name} v${input.n} isn’t waiting for approval`);
+    const from = by.decider.principalId;
+    const could = this.scriptReview({ scriptId: script.id, n: version.n, by, people }).scopes.some((scope) => scope.refusal === null);
+    const stuck = this.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: input.candidates, people });
+    if (input.kind === 'check' && !could) throw new Error('Only someone who could approve the script asks a colleague to check it');
+    if (input.kind === 'help' && stuck === null) throw new Error(could ? 'You can approve this script yourself' : 'Only someone whose agent waits for the script asks for help with it');
+    if (input.kind === 'value') {
+      if (!could && by.decider.personalFor === null) throw new Error('Only someone who could approve the script, or whose agent waits for it, asks for a value it needs');
+      if (input.about === null || ![...version.manifest.secrets, ...version.manifest.prompts.map((prompt) => prompt.name)].includes(input.about)) throw new Error(`${script.name} v${version.n} asks for no value ${input.about ?? ''}`.trimEnd());
+    }
+    const allowed = input.kind === 'help' ? stuck?.helpers ?? [] : input.colleagues;
+    const outside = input.to.find((principalId) => principalId === from || !allowed.includes(principalId));
+    if (outside !== undefined) throw new Error(outside === from ? 'Ask somebody else' : `${people[outside] ?? outside} ${input.kind === 'help' ? `can’t approve ${script.name}` : `isn’t in ${by.user.projectName}`}`);
+    this.scriptAsks.ask({ scriptId: script.id, n: version.n, versionHash: version.versionHash, kind: input.kind, about: input.kind === 'value' ? input.about : null, from, to: [...new Set(input.to)], note: input.note });
+    const asked = this.scriptAsks.about(script.id).find((ask) => ask.from === from && ask.kind === input.kind);
+    if (asked === undefined) throw new Error('The request was not kept');
+    return asked;
+  }
+
+  /** Answers a request (`ScriptAskList.answer`); a no says why, and a value where it is. */
+  answerScriptAsk(input: { askId: string; by: string; answer: 'yes' | 'no'; note: string | null }): ScriptAskRecord {
+    const ask = this.scriptAsks.of(input.by).find((entry) => entry.id === input.askId);
+    if (input.note === null && (input.answer === 'no' || ask?.kind === 'value')) throw new Error('Say why, or where to get it: whoever asked reads this');
+    if (ask?.kind === 'help' && input.answer === 'yes') throw new Error('Approve the script to help with it, or say no');
+    return this.scriptAsks.answer(input);
+  }
+
+  /** Why `by`'s own agent is held up by waiting version `n`, and who of `candidates` could approve it: null when the
+   * version isn't their agent's (`personalFor`), waits no longer, or they could approve it for some scope. With nobody
+   * able to use every secret it needs, the helpers are those whose role decides it. */
+  scriptStuck(input: { scriptId: string; n: number; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; people: Readonly<Record<string, string>> }): { why: string; helpers: string[] } | null {
+    const { by, people } = input;
+    const script = this.scripts.get(input.scriptId);
+    const version = script?.versions.find((entry) => entry.n === input.n);
+    if (script === null || version === undefined || version.state !== 'pending' || by.decider.personalFor === null) return null;
+    const { scopes, secrets } = this.scriptReview({ scriptId: input.scriptId, n: input.n, by, people });
+    if (scopes.some((scope) => scope.refusal === null)) return null;
+    const scope = version.requestedScope === 'team' ? 'team' : 'project';
+    const { projectName, roleNames, actor } = by.user;
+    const others = input.candidates.filter((candidate) => candidate.decider.principalId !== by.decider.principalId);
+    const able = this.scriptApprovers({ scriptId: input.scriptId, n: input.n, scope, projectName, candidates: others, people });
+    const refused = secrets.find((secret) => secret.refusal !== null);
+    const role = actor.projectRole === null ? null : roleNames[actor.projectRole] ?? actor.projectRole;
+    return {
+      why: refused === undefined ? `needs ${scope === 'team' ? 'an Owner or Admin' : 'a Lead, an Owner or an Admin'} to approve this script`
+        : refused.rule === null ? `needs ${refused.name}, which isn’t set in ${projectName}` : `needs ${refused.name}, which ${role === null ? 'you' : `${role}s`} can’t use`,
+      helpers: able.length > 0 ? able : others.filter((candidate) => scopeRoleRefusal(candidate.decider, scope, projectName) === null).map((candidate) => candidate.decider.principalId),
+    };
+  }
+
+  /** Of `entries`, approved scripts, those `by` (resolved in each one's project) couldn't run there: a secret it needs
+   * refuses them. */
+  scriptsBlocked(input: { entries: readonly { scriptId: string; by: ScriptDeciderContext }[]; people: Readonly<Record<string, string>> }): string[] {
+    return input.entries.flatMap(({ scriptId, by }) => {
+      const version = this.scripts.get(scriptId)?.versions.find((entry) => entry.state === 'approved');
+      if (version === undefined || version.manifest.secrets.length === 0) return [];
+      const { projectId, workspaceId, submittedBy } = version;
+      return this.approverRefusal(by, input.people)({ secrets: version.manifest.secrets, projectId, workspaceId, submittedBy }) === null ? [] : [scriptId];
+    });
   }
 
   /** The scripts `visible` reaches (`ScriptLibrary.list`). */
@@ -1265,6 +1376,20 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return { name: version.name, n: version.n, delivered };
   }
 
+  /** Of run `runId`'s secrets, the first that `user` may not use in a script there, and whose rule refuses them (the
+   * team's or the project's); null when none does, or a person's own does. Read to say whom to ask. */
+  scriptRunRefusal(input: { runId: string; projectId: string; workspaceId: string; user: SecretUser }): { name: string; scope: 'team' | 'project' } | null {
+    const run = this.scripts.run(input.runId);
+    const version = run === null ? undefined : this.requireScript(run.scriptId).versions.find((entry) => entry.n === run.n);
+    const place = input.workspaceId === input.projectId ? null : input.workspaceId;
+    for (const name of version?.manifest.secrets ?? []) {
+      const entry = this.effectiveRows(input.projectId, place, [name], input.user.actor.principalId, null)[0];
+      if (entry === undefined || this.refusal(entry, input.projectId, place, input.user, { channel: 'script' }) === null) continue;
+      return entry.scope === 'personal' ? null : { name, scope: entry.scope };
+    }
+    return null;
+  }
+
   /** The scripts holding a version submitted from `conversation` (`ScriptLibrary.submittedFrom`). */
   scriptsSubmittedIn(conversation: ScriptConversation): ApprovedScriptView[] {
     return this.scripts.submittedFrom(conversation);
@@ -1331,7 +1456,11 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const newest = script.versions[0];
     if (newest === undefined) throw new Error(`${script.name} has no version to edit`);
     const declaration = this.scriptDeclaration({ body: input.body, manifest: newest.manifest });
-    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration)]);
+    const files = this.scripts.files(script.id, newest.n);
+    // An edit is made away from the working copy, so it runs only files its version has.
+    const other = files === null ? undefined : filesNamed(declaration.body, declaration.manifest.inputs).find((path) => !files.some((file) => file.path === path));
+    if (other !== undefined) throw new Error(`It runs ${other}, which v${newest.n} doesn’t, so nobody could read it here: an agent has to submit that`);
+    const [contentHash, versionHash] = await Promise.all([scriptContentHash(declaration.body), scriptVersionHash(declaration, files ?? [])]);
     return this.scripts.edit({
       scriptId: input.scriptId, scope: input.scope, decider: input.by.decider, projectName: input.projectName, sponsor: input.sponsor,
       owner: input.people[script.scopeId] ?? script.scopeId, base: newest.n, body: declaration.body, contentHash, versionHash,
