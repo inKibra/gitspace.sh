@@ -166,6 +166,26 @@ function Tooltip({
     );
   };
 
+  // GitSpace local change (keep on registry refresh): a disabled control takes no pointer or focus, so its tooltip,
+  // often the reason it is disabled, hangs on a wrapper around it. A press there reaches nothing behind it.
+  const childProps: unknown = children.props;
+  const disabled =
+    typeof childProps === "object" &&
+    childProps !== null &&
+    "disabled" in childProps &&
+    childProps.disabled === true;
+  const trigger = disabled ? (
+    <span
+      className="inline-flex shrink-0"
+      tabIndex={0}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {children}
+    </span>
+  ) : (
+    children
+  );
+
   const tooltip = (
     <TooltipPrimitive.Root
       open={open}
@@ -177,7 +197,7 @@ function Tooltip({
       {/* An explicit delayDuration overrides the ambient provider's delay;
           left undefined, the trigger inherits it from the provider. */}
       <TooltipPrimitive.Trigger
-        render={children}
+        render={trigger}
         delay={delayDuration}
         onPointerMove={followCursor ? handleFollowMove : undefined}
       />
