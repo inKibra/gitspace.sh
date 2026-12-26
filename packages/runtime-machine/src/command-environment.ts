@@ -7,21 +7,11 @@
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { bundleTerminalSection, terminalEnvironment } from '@gitspace/protocol-environment';
 import { machineNativePlatformSchema } from '@gitspace/protocol/deployment';
 import type { EnvironmentRevisionTerminal } from '@gitspace/protocol/environment-revisions';
-import { commandSandbox, ContainedFiles } from '@gitspace/supervisor';
-
-/** Machine variables a supervised command may inherit; everything else is explicit. */
-export function inheritedCommandEnvironment(): Record<string, string> {
-  const environment: Record<string, string> = {};
-  for (const key of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
-    const value = process.env[key];
-    if (value !== undefined) environment[key] = value;
-  }
-  return environment;
-}
+import { commandSandbox, ContainedFiles, inheritedCommandEnvironment } from '@gitspace/supervisor';
 
 /** The machine's platform: `GITSPACE_PLATFORM` (`linux`, `darwin`), `GITSPACE_ARCH` (`x64`, `arm64`) and
  * `GITSPACE_MACHINE_PLATFORM`, the two joined as the machine reports them to the account (`linux-x64`). */
@@ -40,22 +30,22 @@ export type CheckoutRoots = { workspace: string; firstRepository: string };
  * repository's folder. A project with none (null) uses the checkout's `.gitspace/bundle.json` terminal section at the
  * first repository's root, its entries relative to that root; an unreadable or invalid bundle, or a link in its place,
  * adds nothing.
- * Path entries must exist and resolve (through symlinks) inside their root or home; others are dropped.
+ * An entry of the root must exist and resolve (through symlinks) inside it; one of the home folder (`~/`) is taken by
+ * name. Nothing outside is looked at, so what is dropped tells nothing about it.
  */
 export async function checkoutTerminalEnvironment(roots: CheckoutRoots, revision: EnvironmentRevisionTerminal | null, inherited: Record<string, string>): Promise<Record<string, string>> {
   const rootPath = revision ? roots.workspace : roots.firstRepository;
-  const bundle = revision ? revision.terminal
-    : bundleTerminalSection(await new ContainedFiles(rootPath).readText('.gitspace/bundle.json').catch(() => null));
-  const root = await realpath(rootPath).catch(() => null);
-  if (bundle === null || root === null) return { ...inherited };
+  // A repository's folder is the workspace's to replace; the workspace's own is not.
+  const files = new ContainedFiles(rootPath);
+  const bundle = revision ? revision.terminal : bundleTerminalSection(await files.readText('.gitspace/bundle.json').catch(() => null));
+  const workspace = await realpath(roots.workspace).catch(() => null);
+  if (bundle === null || workspace === null) return { ...inherited };
+  const root = join(workspace, relative(roots.workspace, rootPath));
   const home = await realpath(inherited.HOME ?? homedir()).catch(() => null);
   const path: string[] = [];
   for (const entry of bundle.path ?? []) {
-    const base = entry.startsWith('~/') ? home : root;
-    if (base === null) continue;
-    const resolved = await realpath(join(base, entry.startsWith('~/') ? entry.slice(2) : entry)).catch(() => null);
-    const fromBase = resolved === null ? '..' : relative(base, resolved);
-    if (fromBase !== '..' && !fromBase.startsWith('../') && !isAbsolute(fromBase)) path.push(entry);
+    if (entry.startsWith('~/')) { if (home !== null) path.push(entry); }
+    else if (await files.resolve(entry).then(found => files.exists(found), () => false)) path.push(entry);
   }
   return terminalEnvironment({ checkoutRoot: root, home: home ?? '', inherited, bundle: { ...bundle, path } });
 }

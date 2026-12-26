@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { commandSandbox, daemonClientForProject } from '@gitspace/supervisor';
+import { commandSandbox, daemonClientForProject, inheritedCommandEnvironment } from '@gitspace/supervisor';
 import type { DaemonBrokerClient, DaemonResponse, DaemonSnapshot } from '@gitspace/supervisor';
 import { TOOL_RESULT_MAX_BYTES } from '@gitspace/protocol-runtime';
-import { inheritedCommandEnvironment } from './command-environment.js';
 
 /** `project` names the supervisor that owns the process (the checkout root); it defaults to `cwd`. */
 /** `timeoutMs` is the command's own limit: reaching it stops the process tree and returns the output with exit code 124,

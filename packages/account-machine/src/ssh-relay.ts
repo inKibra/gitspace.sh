@@ -63,13 +63,14 @@ export function sshRequest(args: readonly string[]): { host: string; port: strin
   const rest = [...args];
   let port: string | null = null;
   for (;;) {
-    if (rest[0] === '-o' && rest[1] === 'SendEnv=GIT_PROTOCOL') { rest.splice(0, 2); continue; }
+    // The machine's own command says these already.
+    if (rest[0] === '-o' && (rest[1] === 'SendEnv=GIT_PROTOCOL' || rest[1] === 'BatchMode=yes')) { rest.splice(0, 2); continue; }
     if (rest[0] === '-p' && /^\d{1,5}$/u.test(rest[1] ?? '')) { port = rest[1] ?? null; rest.splice(0, 2); continue; }
     if (rest[0] === '-4' || rest[0] === '-6' || rest[0] === '--') { rest.shift(); continue; }
     break;
   }
   const [host, ...words] = rest;
-  if (!host || !/^(?:[\w.-]+@)?\w[\w.-]*$/u.test(host)) return null;
+  if (!host || !/^(?:\w[\w.-]*@)?\w[\w.-]*$/u.test(host)) return null;
   const command = words.join(' ');
   const path = /^git[ -](?:upload-pack|receive-pack) '([\w./~@+ -]+)'$/u.exec(command)?.[1] ?? /^git-lfs-authenticate '?([\w./~@+-]+)'? (?:download|upload)$/u.exec(command)?.[1];
   if (path === undefined) return null;
@@ -94,9 +95,9 @@ export function serveSsh(gateway: WorkspaceGateway, options: { repositories: (wo
     const asked = call.success ? sshRequest(call.data.args) : null;
     if (!call.success || asked === null) { refuse('GitSpace runs SSH here only for git, on this workspace’s own repositories.'); return; }
     const own = (await options.repositories(workspaceId)).map(sshRepository);
-    if (!own.includes(asked.repository)) { refuse(`${asked.repository} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. Ask a person to add it to the project.`); return; }
+    if (!own.includes(asked.repository)) { refuse(`${asked.repository} is not one of this workspace’s repositories, so GitSpace did not use the machine’s SSH key for it. To read it, use its HTTPS address with a token a person gave you as a secret.`); return; }
     const [program = 'ssh', ...words] = await options.command(workspaceId);
-    const child = Bun.spawn([program, ...words, '-o', 'SendEnv=GIT_PROTOCOL', ...asked.port === null ? [] : ['-p', asked.port], asked.host, asked.command], {
+    const child = Bun.spawn([program, ...words, '-o', 'SendEnv=GIT_PROTOCOL', ...asked.port === null ? [] : ['-p', asked.port], '--', asked.host, asked.command], {
       env: { ...Object.fromEntries(['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), ...call.data.protocol === null ? {} : { GIT_PROTOCOL: call.data.protocol } },
       stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
     });

@@ -100,7 +100,7 @@ test('a revision’s path entries are relative to the workspace root; the bundle
   expect((await checkoutTerminalEnvironment(checkoutRoots, { n: 2, terminal: { path: ['node_modules/.bin'] } }, inherited)).PATH).toBe('/usr/bin:/bin');
 });
 
-test('terminal.path keeps only existing directories whose real path stays inside the checkout or home', async () => {
+test('terminal.path keeps the checkout’s folders that lie in it, and the home’s by name', async () => {
   const root = await realpath(await checkout(bundle({ path: ['bin', 'node_modules/.bin', 'missing', 'inner', '~/tools', '~/linked'] })));
   const outside = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bundle-outside-')));
   const home = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bundle-home-')));
@@ -109,9 +109,12 @@ test('terminal.path keeps only existing directories whose real path stays inside
   await symlink(outside, join(root, 'bin'));
   await symlink(join(root, 'node_modules'), join(root, 'inner'));
   await mkdir(join(home, 'tools'));
-  await symlink(outside, join(home, 'linked'));
+  const elsewhere = await realpath(await mkdtemp(join(tmpdir(), 'runtime-bundle-elsewhere-')));
+  roots.push(elsewhere);
+  // The home folder is the workspace's own or, unconfined, the machine user's: where a link there leads is not looked at.
+  await symlink(elsewhere, join(home, 'linked'));
   const environment = await checkoutTerminalEnvironment({ workspace: root, firstRepository: root }, null, { PATH: '/usr/bin:/bin', HOME: home });
-  expect(environment.PATH).toBe(`${root}/node_modules/.bin:${root}/inner:${home}/tools:/usr/bin:/bin`);
+  expect(environment.PATH).toBe(`${root}/node_modules/.bin:${root}/inner:${home}/tools:${home}/linked:/usr/bin:/bin`);
   const output = await bash(root, 'escape-tool; bundle-tool');
   expect(output).toContain('escape-tool: command not found');
   expect(output).toContain('bundle-tool ran');

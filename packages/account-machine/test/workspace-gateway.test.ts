@@ -78,6 +78,7 @@ test('SSH takes git’s own requests, whatever way the repository is written, an
   expect(sshRequest(['-o', 'SendEnv=GIT_PROTOCOL', 'git@git.crumbco.example', "git-upload-pack 'shop/menu.git'"])).toMatchObject({ repository: 'git.crumbco.example/shop/menu', port: null });
   expect(sshRequest(['-p', '2222', 'git@git.crumbco.example', "git-receive-pack '/shop/menu.git'"])).toMatchObject({ repository: 'git.crumbco.example:2222/shop/menu', port: '2222' });
   expect(sshRequest(['git@git.crumbco.example', 'git-lfs-authenticate', 'shop/menu.git', 'download'])).toMatchObject({ repository: 'git.crumbco.example/shop/menu' });
+  expect(sshRequest(['-o', 'BatchMode=yes', '--', 'git@git.crumbco.example', 'git-lfs-authenticate', 'shop/menu.git', 'download'])).toMatchObject({ host: 'git@git.crumbco.example' });
   const refused = [
     ['-o', 'ProxyCommand=id', 'git@git.crumbco.example', "git-upload-pack 'shop/menu.git'"],
     ['git@git.crumbco.example', 'id'],
