@@ -5,14 +5,14 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { ExecutorJournal, MachineExecutor, MachineBrowser, runSupervisorCommand, prepareMachineAttachment, checkpointRepository, checkpointRepositories, extraRepoId, isOwnFolder, workspaceTempDir, workspaceTempRoot, type CheckoutRepository, type MachineBrowserOptions, type MachineExecutorOptions } from '@gitspace/runtime-machine';
 import { createTrashReaper, discoverDiskCheckouts, killPathsProcesses, moveToTrash } from './checkout-gc.js';
-import { locate, workspacePathOf } from '@gitspace/protocol/workspace-repositories';
+import { listedPathOf, locate } from '@gitspace/protocol/workspace-repositories';
 import { RuntimeGitCheckpointSchema, RuntimeAssignmentSchema, RuntimeAssignmentsResultSchema, RuntimeAttachmentReadyResultSchema, RuntimeHeartbeatInputSchema, RuntimeBrowserPublicKeySchema, RuntimeCacheObservationSchema, RuntimeJsonSchema, RuntimeRetiredCheckoutsResultSchema, KEPT_FILES_MAX, browserUnbase64, verifyRuntimeBrowserAuthorization, RuntimeSyncMachineArgumentsSchema, RuntimeSyncMachineCaptureSchema, RuntimeSyncMachineDiffSchema, RuntimeSyncMachineDiscardSchema, RuntimeSyncMachineRestoreSchema, RuntimeSyncMachineStatusSchema, type RuntimeToolDispatch, type RuntimeAttachment, type RuntimeAttachmentFailure, type RuntimeCacheObservation, type RuntimeKeptFiles, type RuntimeWaitingFiles } from '@gitspace/protocol-runtime';
 import { z } from 'zod';
 import type { CloudRuntimeClient } from './cloud-runtime-client.js';
 import { Database } from 'bun:sqlite';
 import { IncrementalGitSnapshots, createGitIntermediateCheckpoint, gitCheckoutUnsyncedWork, gitRefsBeyond, gitTreeChanges, gitTreePatch, readGitCheckpointInputStamp, readGitWorktreeSnapshot, resetGitWorktree, mergeGitBackupIntoWorktree, deleteGitRef, restoreGitIntermediateCheckpoint, applyGitCacheCheckpoint, gitCheckpointIncludes, readGitCacheBase, saveGitCacheBase } from './git-checkpoint.js';
 import { GitCheckpointError } from './git-command.js';
-import { waitingFiles } from './git-waiting-files.js';
+import { waitingFiles, waitingName } from './git-waiting-files.js';
 import type { GitIntermediateCheckpoint, GitTreeChange, KeptGitFile } from './git-checkpoint.js';
 import { artifactsPublicationRejection, repositoryBindingOf, type ArtifactsGitRemote } from './artifacts-git-remote.js';
 import { spaceGitCheckpointRef } from '@gitspace/protocol-workspace';
@@ -305,13 +305,13 @@ export async function createMachineExecutor(options: {
   /** Records ignored files about to be moved aside, by their workspace paths. */
   const recordKept = async (local: LocalAttachment, target: CheckoutRepository, moved: readonly KeptGitFile[]) => {
     const before = await keptStill(journal.attachment(local.attachment.attachmentId) ?? local) ?? { files: [], more: 0 };
-    const files = [...before.files, ...moved.map(file => ({ path: workspacePathOf(target.repo, file.path), kept: workspacePathOf(target.repo, file.kept) }))];
+    const files = [...before.files, ...moved.map(file => ({ path: listedPathOf(target.repo, file.path), kept: listedPathOf(target.repo, file.kept) }))];
     const current = journal.attachment(local.attachment.attachmentId) ?? local;
     saveCache(current, { ...cacheFor(current), kept: { files: files.slice(-KEPT_FILES_MAX), more: before.more + Math.max(0, files.length - KEPT_FILES_MAX) } });
   };
-  /** The files of a checkout that wait for a person (`holdExposedFiles`), by their workspace paths. */
+  /** The files and folders of a checkout that wait for a person (`holdExposedFiles`), by their workspace paths. */
   const waitingIn = async (local: LocalAttachment): Promise<RuntimeWaitingFiles | undefined> => {
-    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(file => ({ ...file, path: workspacePathOf(target.repo, file.path) }))))).flat();
+    const files = (await Promise.all(checkpointRepositories(local).map(async target => (await waitingFiles(target.root)).map(file => ({ ...file, path: waitingName(listedPathOf(target.repo, file.path)) }))))).flat();
     return files.length ? { files: files.slice(0, KEPT_FILES_MAX), more: Math.max(0, files.length - KEPT_FILES_MAX) } : undefined;
   };
   const stopFollowing = (local: LocalAttachment) => {
@@ -433,7 +433,7 @@ export async function createMachineExecutor(options: {
       if (pointerFailures.delete(key)) showSyncFailure(local.attachment);
       return;
     }
-    const named = paths.slice(0, POINTER_FILES_NAMED).map(path => workspacePathOf(target.repo, path)).join(', ');
+    const named = paths.slice(0, POINTER_FILES_NAMED).map(path => listedPathOf(target.repo, path)).join(', ');
     const text = `${paths.length === 1 ? 'A large file holds' : `${paths.length} large files hold`} only a Git LFS pointer on this machine, because the contents could not be downloaded: ${named}${paths.length > POINTER_FILES_NAMED ? ` and ${paths.length - POINTER_FILES_NAMED} more` : ''}. Retry sync to try again.`.slice(0, 2000);
     const before = pointerFailures.get(key);
     if (before?.message === text) return;
@@ -714,13 +714,13 @@ export async function createMachineExecutor(options: {
       if (latest) observe(latest);
       return reply(RuntimeSyncMachineCaptureSchema.parse({
         version: committedOf(key)?.worktreeCommit ?? null,
-        conflicts: chosen.flatMap(item => (committedOf(keyOf(local.attachment, extraRepoId(local, item)))?.conflicts ?? []).map(path => workspacePathOf(item.repo, path))),
+        conflicts: chosen.flatMap(item => (committedOf(keyOf(local.attachment, extraRepoId(local, item)))?.conflicts ?? []).map(path => listedPathOf(item.repo, path))),
       }));
     }
     const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
     const binding = repositoryBindingOf(local, repo);
     /** Git reports paths in the repository; the tool's paths are the workspace's. */
-    const inWorkspace = (changes: GitTreeChange[]) => changes.map(change => ({ ...change, path: workspacePathOf(repo, change.path) }));
+    const inWorkspace = (changes: GitTreeChange[]) => changes.map(change => ({ ...change, path: listedPathOf(repo, change.path) }));
     if (args.op === 'status' || args.op === 'diff') {
       const base = committedOf(key);
       const pending = Boolean(snapshotRow(key)?.pending);
@@ -744,7 +744,7 @@ export async function createMachineExecutor(options: {
         const current = await readGitWorktreeSnapshot(root, local.attachment.workspaceId, base?.lfs);
         const merged = await mergeGitBackupIntoWorktree({ repositoryPath: root, current, base: args.base, backup: args.commit });
         const accepted = await capture(local, undefined, target);
-        return reply(RuntimeSyncMachineRestoreSchema.parse({ restored: inWorkspace(merged.changes), mergeConflicts: merged.conflicts.map(path => workspacePathOf(repo, path)), version: accepted?.worktreeCommit ?? null, conflicts: (accepted?.conflicts ?? []).map(path => workspacePathOf(repo, path)) }));
+        return reply(RuntimeSyncMachineRestoreSchema.parse({ restored: inWorkspace(merged.changes), mergeConflicts: merged.conflicts.map(path => listedPathOf(repo, path)), version: accepted?.worktreeCommit ?? null, conflicts: (accepted?.conflicts ?? []).map(path => listedPathOf(repo, path)) }));
       } finally { resumeFollowing(local); }
     }
     // Discard: back the changes up to the cloud store, then reset the checkout to its base.
@@ -838,9 +838,9 @@ export async function createMachineExecutor(options: {
   const baseCapabilities = ['read', 'write', 'edit', 'apply_patch', 'grep', 'find', 'ast_grep', 'ast_edit', 'ast_resolve', 'checkpoint', 'sync_machine', ...Object.keys(options.operations ?? {})];
   const browserCapabilities = (): string[] => options.browser?.enabled === true ? ['browser', 'browser_control', 'browser.headless'] : [];
   let stopped = false;
-  /** Per attachment: the observation last accepted by the cloud, the settle timer of a pending change, and the one
-   * report in flight (a change during it costs one more report). */
-  const observations = new Map<string, { local: LocalAttachment; sent: string | null; settling: (() => void) | null; report: () => Promise<void> }>();
+  /** Per attachment: the observation last accepted by the cloud, the files last read as waiting, the settle timer of a
+   * pending change, and the one report in flight (a change during it costs one more report). */
+  const observations = new Map<string, { local: LocalAttachment; sent: string | null; waiting: RuntimeWaitingFiles | undefined; settling: (() => void) | null; report: () => Promise<void> }>();
   const reports = new Set<Promise<void>>();
   /** Reports the attachment's observation (`runtime.heartbeat`) when it differs from the last one the cloud accepted. */
   const report = async (attachmentId: string) => {
@@ -861,7 +861,13 @@ export async function createMachineExecutor(options: {
     }
     const materializedCommits = Object.keys(extras).length ? extras : undefined;
     const failure = local.attachment.failure ?? null;
-    const [kept, waiting] = await Promise.all([keptStill(local), waitingIn(local)]);
+    const [kept, waiting] = await Promise.all([keptStill(local), waitingIn(local).catch((error: unknown) => {
+      // The rest of the report still goes. A checkout whose waiting files can't be read can't be captured either, and
+      // that failure is in it.
+      console.error('[runtime-observation]', attachmentId, 'waiting files', message(error));
+      return entry.waiting;
+    })]);
+    entry.waiting = waiting;
     const observation = {
       projectId: local.attachment.projectId, workspaceId: local.attachment.workspaceId,
       machineId: options.machineId, attachmentId, generation: local.attachment.generation,
@@ -890,7 +896,7 @@ export async function createMachineExecutor(options: {
     let entry = observations.get(attachmentId);
     if (!entry || entry.local.attachment.generation !== local.attachment.generation) {
       entry?.settling?.();
-      entry = { local, sent: null, settling: null, report: coalesced(() => report(attachmentId)) };
+      entry = { local, sent: null, waiting: undefined, settling: null, report: coalesced(() => report(attachmentId)) };
       observations.set(attachmentId, entry);
     }
     entry.local = local;
@@ -1070,7 +1076,7 @@ export async function createMachineExecutor(options: {
   /** The LFS restore receipts of every repository of the checkout, each path the workspace's; none when no repository
    * has one. */
   const lfsRestoredOf = async (local: LocalAttachment) => {
-    const receipts = await Promise.all(checkpointRepositories(local).map(async ({ repo, root }) => (await gitLfsRestoreReceipt(root, 'read'))?.map(entry => ({ ...entry, path: workspacePathOf(repo, entry.path) }))));
+    const receipts = await Promise.all(checkpointRepositories(local).map(async ({ repo, root }) => (await gitLfsRestoreReceipt(root, 'read'))?.map(entry => ({ ...entry, path: listedPathOf(repo, entry.path) }))));
     return receipts.some(receipt => receipt !== undefined) ? receipts.flatMap(receipt => receipt ?? []) : undefined;
   };
   const announceReady = async (local: LocalAttachment, commit: string, signal: AbortSignal) => {

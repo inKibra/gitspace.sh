@@ -39,3 +39,13 @@ export async function runGit(repositoryPath: string, args: string[], options: { 
   if (exitCode !== 0 && !(options.allowMissingRef && exitCode === 1)) throw new GitCheckpointError(`git ${gitCommandName(args)}`, stderr.trim() || `exited with ${exitCode}`);
   return { exitCode, stdout: options.raw ? stdout : stdout.trim(), stderr: stderr.trim() };
 }
+
+/** The NUL-separated fields `git check-ignore` prints for `paths`; one ending in `/` is a folder. It takes pathspecs and
+ * cannot be told to take names, so a name starting with `:` is asked about as `./:name`: read as a pathspec, it would
+ * fail the whole call. */
+export async function checkIgnore(directory: string, paths: readonly string[], options: { args?: readonly string[]; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<string[]> {
+  if (!paths.length) return [];
+  const { args = [], env, signal } = options;
+  const { stdout } = await runGit(directory, ['check-ignore', '-z', ...args, '--stdin'], { env, signal, input: paths.map(path => `${path.startsWith(':') ? './' : ''}${path}\0`).join(''), raw: true, allowMissingRef: true });
+  return stdout.split('\0').map(field => field.startsWith('./:') ? field.slice(2) : field);
+}

@@ -7,7 +7,7 @@ import type { GitIntermediateCheckpoint, KeptGitFile, PendingGitSnapshot } from 
 import { ArtifactsGitRemote, ArtifactsRepositoryIncompatibleError } from '../src/artifacts-git-remote.js';
 import { GitLfsObjectSchema } from '@gitspace/protocol-workspace';
 import { CommitHooks, commitAttributionEnvironment } from '../src/commit-attribution.js';
-import { holdExposedFiles, settleWaitingFiles, waitingFiles } from '../src/git-waiting-files.js';
+import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingName } from '../src/git-waiting-files.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -431,6 +431,96 @@ describe('Git intermediate checkpoint', () => {
     renameSync(join(target, 'moved'), join(target, 'nested'));
     expect(git(target, 'ls-tree', '-r', '--name-only', (await captured()).worktreeTree)).not.toContain('nested/secret.env');
     expect(await waitingPaths(target)).toEqual(['nested/secret.env']);
+  });
+
+  it('folders and files of any name wait, one entry each, and are sent by `git add -f` or ignored again by name', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    rmSync(join(source, 'cache'), { recursive: true });
+    const folders = ['Maya’s recipes/private/', 'deep/er/private/', 'private/'];
+    const files = [' spaced name.env', ':(odd)name.env', 'a[b]*.env', 'back\\slash.env', 'crème brûlée.env'];
+    const rules = (kept: string) => `unrelated\n${kept}`;
+    writeFileSync(join(source, '.gitignore'), rules('private/\n*.env\n'));
+    await next();
+    for (const folder of folders) {
+      mkdirSync(join(target, folder, 'inner'), { recursive: true });
+      writeFileSync(join(target, folder, 'inner', 'key'), 'TOKEN=local\n');
+    }
+    for (const file of files) writeFileSync(join(target, file), 'TOKEN=local\n');
+    writeFileSync(join(source, '.gitignore'), rules(''));
+    const { checkpoint } = await next();
+    expect(await waitingPaths(target)).toEqual([...folders, ...files].toSorted());
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+    // A name Git would read as a pathspec is sent like any other.
+    writeFileSync(join(target, ':(odd)notes.txt'), 'buns\n');
+    const sent = async () => git(target, 'ls-tree', '-r', '-z', '--name-only', (await captured()).worktreeTree).split('\0');
+    expect(await sent()).toContain(':(odd)notes.txt');
+    git(target, '--literal-pathspecs', 'add', '-f', 'Maya’s recipes/private/', ':(odd)name.env');
+    expect((await sent()).filter(path => /key$|env$/u.test(path))).toEqual([':(odd)name.env', 'Maya’s recipes/private/inner/key']);
+    expect(await waitingPaths(target)).toEqual([...folders.slice(1), ' spaced name.env', ...files.slice(2)].toSorted());
+    writeFileSync(join(target, '.gitignore'), rules('/private/\n*.env\n'));
+    await captured();
+    expect(await waitingPaths(target)).toEqual(['deep/er/private/']);
+  });
+
+  // Thousands of names this long do not fit one command line.
+  const long = 'x'.repeat(240);
+  it('a folder of thousands of files waits as one entry, and thousands of files that wait one by one stop no capture', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'cache'), { recursive: true });
+    writeFileSync(join(source, '.gitignore'), 'secret.env\ncache/\nlogs/*\ntraces/*-*\n');
+    await next();
+    for (const [folder, count] of [['cache', 3_000], ['logs', 3_000], ['traces', 8_500]] as const) {
+      mkdirSync(join(target, folder));
+      for (let index = 0; index < count; index++) writeFileSync(join(target, folder, `${long}-${index}`), '');
+    }
+    writeFileSync(join(source, '.gitignore'), 'secret.env\n');
+    const { checkpoint } = await next();
+    const waiting = await waitingPaths(target);
+    expect(waiting.filter(path => !path.startsWith('traces/'))).toEqual(['cache/', 'logs/']);
+    expect(waiting).toHaveLength(8_502);
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+    // A rule that names them wins over what the checkout ignores for itself, and there is no room to leave out each.
+    writeFileSync(join(source, '.gitignore'), 'secret.env\n!traces/*\n');
+    const named = await next();
+    expect((await captured()).worktreeTree).toBe(named.checkpoint.worktreeTree);
+  }, 120_000);
+
+  it('thousands of waiting folders stop no capture', async () => {
+    const { source, target, next, captured } = await twoCheckouts();
+    writeFileSync(join(source, '.gitignore'), 'secret.env\ncache/\nbuilds/*-*/\n');
+    await next();
+    for (let index = 0; index < 8_500; index++) {
+      mkdirSync(join(target, 'builds', `${long}-${index}`), { recursive: true });
+      writeFileSync(join(target, 'builds', `${long}-${index}`, 'out'), '');
+    }
+    writeFileSync(join(source, '.gitignore'), 'secret.env\ncache/\n');
+    const { checkpoint } = await next();
+    expect(await waitingFiles(target)).toHaveLength(8_500);
+    expect((await captured()).worktreeTree).toBe(checkpoint.worktreeTree);
+  }, 120_000);
+
+  it('a file whose name is not UTF-8 waits, stays out of `git add -A`, and is named as far as it can be', async () => {
+    // macOS allows no such name.
+    if (process.platform === 'darwin') return;
+    const { source, target, next, captured } = await twoCheckouts();
+    rmSync(join(source, 'secret.env'));
+    const name = Buffer.concat([Buffer.from(join(target, 'caf')), Buffer.from([0xe9]), Buffer.from('.env')]);
+    writeFileSync(join(source, '.gitignore'), 'cache/\n*.env\n');
+    await next();
+    writeFileSync(name, 'TOKEN=local\n');
+    writeFileSync(join(target, 'settings.env'), 'TOKEN=local\n');
+    writeFileSync(join(source, '.gitignore'), 'cache/\n');
+    await next();
+    expect(await waitingPaths(target)).toEqual(['caf\uFFFD.env', 'settings.env']);
+    git(target, 'add', '-A');
+    await captured();
+    expect(git(target, 'ls-files', '-z')).not.toContain('.env');
+    expect(await waitingPaths(target)).toEqual(['caf\uFFFD.env', 'settings.env']);
+    expect(waitingName('caf\uFFFD.env')).toBe('caf\uFFFD.env (its name can\'t be shown whole: it is not UTF-8)');
+    expect(waitingName('two\nlines.env')).toBe('two\\x0alines.env');
+    rmSync(name);
+    expect(await waitingPaths(target)).toEqual(['settings.env']);
   });
 
   it('a refused version makes nothing wait, and one a stopped process left half written keeps its files waiting', async () => {

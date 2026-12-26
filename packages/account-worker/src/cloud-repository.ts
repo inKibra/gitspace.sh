@@ -1,6 +1,6 @@
 import { accountObject } from './account-objects.js';
 import { ArtifactsCodeStore, cloudRepositoryOf, projectCode } from '@gitspace/runtime-workspace-do';
-import { artifactsRepositoryOf, locate, workspaceLayoutOf, workspacePathOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, listedPathOf, locate, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary } from '@gitspace/protocol/project-authority';
 import { RuntimeIdentitySchema, type RuntimeGitCheckpoint, type WorkspaceStatePin } from '@gitspace/protocol-runtime';
 import { collectBytes, parseGitLfsPointer } from '@gitspace/protocol-workspace';
@@ -356,11 +356,6 @@ function fileOf(checkout: CloudCheckout, path: string): { at: RepositoryCheckout
   return { at: checkoutOf(checkout, found.repo), located: found.repoPath };
 }
 
-/** A path in `repo` as a workspace path. */
-function workspacePath(repo: WorkspaceRepository, path: string): string {
-  return repo.path === '.' ? path : workspacePathOf(repo, path);
-}
-
 /** The snapshots each mode compares: the same pair as its machine `git status`/`git diff` counterpart. */
 function compared(at: RepositoryCheckout, mode: RepositoryMode): { before: string | null; after: string } {
   return {
@@ -397,7 +392,7 @@ async function changes(at: RepositoryCheckout, mode: RepositoryMode, selected: s
     // Absent from the index but present in the worktree.
     const untracked = mode !== 'staged' && working.has(path) && working.get(path)!.before === undefined;
     result.push({
-      ...pair, at, path: workspacePath(at.repo, path), status: untracked && change === 'added' ? 'untracked' : change,
+      ...pair, at, path: listedPathOf(at.repo, path), status: untracked && change === 'added' ? 'untracked' : change,
       staged: mode === 'base' ? !untracked : staged!.has(path), working: mode === 'base' || untracked || working.has(path),
     });
   }
@@ -448,7 +443,7 @@ async function treeFiles(at: RepositoryCheckout, mode: RepositoryMode, selected:
   // As on a machine: environment and artifact mounts are never repository content, nor untracked build output.
   return [...entries].filter(([candidate]) => !candidate.startsWith('.gitspace/environments/') && !candidate.startsWith('.gitspace/artifacts/')
     && (index.has(candidate) || head.has(candidate) || (!candidate.startsWith('node_modules/') && !candidate.startsWith('dist/'))))
-    .map(([candidate, entry]) => [workspacePath(at.repo, candidate), entry]);
+    .map(([candidate, entry]) => [listedPathOf(at.repo, candidate), entry]);
 }
 
 function excludedRepoEntry(repoPath: string, tracked: boolean): boolean {
@@ -498,7 +493,7 @@ async function shallowSelectionEntries(
     if (entry.type === 'gitlink') continue;
     const repoPath = selected === null ? name : `${selected}/${name}`;
     if (excludedRepoEntry(repoPath, trackedNames.has(name))) continue;
-    const wsPath = workspacePath(at.repo, repoPath);
+    const wsPath = listedPathOf(at.repo, repoPath);
     if (entry.type === 'tree') {
       const dirStatus = changed.find(change => change.path.startsWith(`${wsPath}/`))?.status ?? 'clean';
       results.push({ ...identity, path: wsPath, name, kind: 'directory', status: dirStatus, oldPath: null, blobId: null, size: null });

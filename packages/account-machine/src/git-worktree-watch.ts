@@ -3,6 +3,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { coalesced } from './coalesced.js';
+import { checkIgnore } from './git-command.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
 
 export type GitWorktreeClock = { schedule(milliseconds: number, action: () => void): () => void };
@@ -184,7 +185,7 @@ export async function watchGitWorktree(options: {
       const unknown = paths.filter(path => !cache.has(path));
       let relevant = paths.some(path => cache.get(path) === false);
       if (unknown.length) {
-        const ignored = new Set((await watchGit(options.root, ['check-ignore', '-z', '--stdin'], `${unknown.join('\0')}\0`)).split('\0').filter(Boolean));
+        const ignored = new Set(await checkIgnore(options.root, unknown));
         if (closed) return;
         if (version !== generation) { for (const path of paths) pending.add(path); continue; }
         relevant ||= unknown.some(path => !ignored.has(path));

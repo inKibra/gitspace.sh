@@ -8,7 +8,7 @@ import { captureGitLfs, checkoutGitLfs, gitLfsRestoreReceipt, gitLfsWorktreeTree
 import { gitWorktreeClock, gitWorktreeDelay, type GitWorktreeClock } from './git-worktree-watch.js';
 import { artifactsPublicationRejection } from './artifacts-git-remote.js';
 import { hardenedGitEnvironment } from './git-hardening.js';
-import { GitCheckpointError, runGit } from './git-command.js';
+import { checkIgnore, GitCheckpointError, runGit } from './git-command.js';
 import { holdExposedFiles, settleWaitingFiles, waitingFiles, waitingListing } from './git-waiting-files.js';
 
 export type GitIntermediateCheckpoint = z.infer<typeof RuntimeGitCheckpointSchema>;
@@ -73,7 +73,7 @@ export async function readGitCheckpointInputStamp(repositoryPath: string): Promi
   ]);
   const paths = [...new Set([
     ...tracked.stdout.split('\0').filter(Boolean),
-    ...untracked.stdout.split('\0').filter(Boolean),
+    ...untracked.stdout.split('\0').filter(path => path && !waiting.holds(path)),
     ...waiting.include,
   ])].sort();
   const index = (await runGit(repositoryPath, ['rev-parse', '--git-path', 'index'])).stdout;
@@ -148,8 +148,8 @@ export async function createGitIntermediateCheckpoint(input: {
       `GitSpace tracked worktree checkpoint ${input.revision}`,
       signal,
     );
-    const waiting = input.portableUntrackedPaths ? { exclude: [], include: [] } : await waitingListing(input.repositoryPath);
-    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', withoutKept, ...waiting.exclude, '-z'], { raw: true, signal })).stdout.split('\0').filter(Boolean);
+    const waiting = input.portableUntrackedPaths ? null : await waitingListing(input.repositoryPath);
+    const discovered = input.portableUntrackedPaths ?? (await runGit(input.repositoryPath, ['ls-files', '--others', '--exclude-standard', withoutKept, ...waiting?.exclude ?? [], '-z'], { raw: true, signal })).stdout.split('\0').filter(path => path && !waiting?.holds(path));
     const portablePaths = [...new Set(discovered.map((path) => portablePath(input.repositoryPath, path)))].sort();
     for (const path of portablePaths) {
       signal?.throwIfAborted();
@@ -170,19 +170,21 @@ export async function createGitIntermediateCheckpoint(input: {
       }
       return kept;
     };
+    // By name and over stdin: `:` starts a pathspec's magic, and thousands of names do not fit a command line.
+    const add = (paths: readonly string[], ...args: string[]) => runGit(input.repositoryPath, [...rawFilters, 'add', ...args, '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...indexEnvironment, GIT_LITERAL_PATHSPECS: '1' }, input: paths.map(path => `${path}\0`).join(''), signal });
     const toAdd = await existingPaths(portablePaths);
     if (toAdd.length > 0) {
       try {
-        await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...toAdd], { env: indexEnvironment, signal });
+        await add(toAdd);
       } catch (error) {
         if (!(error instanceof GitCheckpointError) || !error.message.includes('did not match any files')) throw error;
         const remaining = await existingPaths(toAdd);
-        if (remaining.length > 0) await runGit(input.repositoryPath, [...rawFilters, 'add', '--', ...remaining], { env: indexEnvironment, signal });
+        if (remaining.length > 0) await add(remaining);
       }
     }
     // Git ignores the folder these are in here (`info/exclude`), though they are the workspace's own.
-    const ofVersion = await existingPaths(waiting.include);
-    if (ofVersion.length) await runGit(input.repositoryPath, [...rawFilters, 'add', '--force', '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { ...indexEnvironment, GIT_LITERAL_PATHSPECS: '1' }, input: ofVersion.map(path => `${path}\0`).join(''), signal });
+    const ofVersion = await existingPaths(waiting?.include ?? []);
+    if (ofVersion.length) await add(ofVersion, '--force');
     await lfs.sanitize(temporaryIndex, 'added');
     const worktreeTree = (await runGit(input.repositoryPath, ['write-tree'], { env: indexEnvironment, signal })).stdout;
     const worktreeCommit = await commitTree(
@@ -445,7 +447,7 @@ async function ignoredInTheWay(repositoryPath: string, before: string, after: st
   }
   const inTheWay = [...files.map(entry => entry.path), ...filesForFolders, ...foldersForFiles];
   if (!inTheWay.length) return { moves: [], same: [] };
-  const ignored = new Set((await runGit(repositoryPath, ['check-ignore', '-z', '--stdin'], { input: inTheWay.map(path => `${path}\0`).join(''), raw: true, allowMissingRef: true, signal })).stdout.split('\0').filter(Boolean));
+  const ignored = new Set(await checkIgnore(repositoryPath, inTheWay, { signal }));
   for (const { path } of await waitingFiles(repositoryPath)) ignored.add(path);
   const taken = new Set(added.map(entry => entry.path));
   const keptName = async (path: string) => {
@@ -466,7 +468,9 @@ async function ignoredInTheWay(repositoryPath: string, before: string, after: st
   }
   for (const path of foldersForFiles) {
     const list = async (...args: string[]) => (await runGit(repositoryPath, ['ls-files', ...args, '-z', '--', `:(literal)${path}`], { raw: true, signal })).stdout.split('\0').filter(Boolean);
-    const own = [...await list(), ...await list('--others', '--exclude-standard', withoutKept, ...(await waitingListing(repositoryPath)).exclude)].filter(file => !removed.has(file));
+    const waiting = await waitingListing(repositoryPath);
+    const untracked = (await list('--others', '--exclude-standard', withoutKept, ...waiting.exclude)).filter(file => !waiting.holds(file));
+    const own = [...await list(), ...untracked].filter(file => !removed.has(file));
     if (own.length) throw new GitCheckpointError('git apply', `${path}: a folder with unsent files here, a file in the cloud's version`);
     const held = await list('--others', '--ignored', '--exclude-standard', '--directory');
     if (!held.length) continue;

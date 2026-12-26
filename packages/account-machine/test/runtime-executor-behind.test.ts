@@ -491,6 +491,49 @@ test('archiving a workspace keeps the checkout whose files wait for a person', a
   expect(await machines.read('settings.env')).toBe('OVEN_KEY=mina\n');
 }, 60_000);
 
+test('a folder ignored here is named once in the report when a version from elsewhere stops ignoring it, and everything else is still reported', async () => {
+  const machines = await twoMachines();
+  const waiting = async (...paths: string[]) => (await machines.reported(report => JSON.stringify(report.cache?.waiting?.files.map(file => file.path) ?? []) === JSON.stringify(paths))).cache?.waiting;
+  await mkdir(join(machines.checkout, 'local', 'keys'), { recursive: true });
+  for (const name of ['mina.key', 'theo.key']) await writeFile(join(machines.checkout, 'local', 'keys', name), 'OVEN_KEY=mina\n');
+  await writeFile(join(machines.other, '.gitignore'), 'settings.env\n');
+  await machines.version();
+  await machines.refresh();
+  expect(await waiting('local/')).toEqual({ files: [{ path: 'local/', named: false }], more: 0 });
+  // Another file waiting later, and an edit, are reported beside it.
+  await writeFile(join(machines.checkout, 'settings.env'), 'OVEN_KEY=mina\n');
+  await writeFile(join(machines.other, '.gitignore'), 'none\n');
+  await machines.version();
+  await machines.refresh();
+  await waiting('local/', 'settings.env');
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  await machines.syncNow();
+  const { worktreeCommit } = { worktreeCommit: machines.current() };
+  await machines.reported(report => report.executionObservation.materializedCommit === worktreeCommit);
+  expect(await git(machines.checkout, 'ls-tree', '-r', '--name-only', worktreeCommit)).not.toContain('key');
+  await git(machines.checkout, 'add', '-f', 'local/');
+  await machines.syncNow();
+  await waiting('settings.env');
+  expect(await git(machines.checkout, 'ls-tree', '-r', '--name-only', machines.current())).toContain('local/keys/theo.key');
+  await writeFile(join(machines.checkout, '.gitignore'), 'settings.env\n');
+  await machines.syncNow();
+  await waiting();
+}, 60_000);
+
+test('a checkout whose list of waiting files cannot be read still reports the rest', async () => {
+  const machines = await twoMachines();
+  await writeFile(join(machines.checkout, 'settings.env'), 'OVEN_KEY=mina\n');
+  await writeFile(join(machines.other, '.gitignore'), 'local/\n');
+  await machines.version();
+  await machines.refresh();
+  await machines.reported(report => report.cache?.waiting !== undefined);
+  await writeFile(join(machines.checkout, '.git', 'gitspace-waiting-files.json'), 'not a list');
+  await writeFile(join(machines.checkout, 'menu.txt'), 'only buns\n');
+  await machines.syncNow();
+  // What was read before still stands, with the failure to send beside it.
+  expect(await machines.reported(report => report.failure !== null)).toMatchObject({ failure: { operation: 'publish' }, cache: { waiting: { files: [{ path: 'settings.env' }] } } });
+}, 60_000);
+
 test('edits made while sending had stopped follow the snapshot the cloud then accepts', async () => {
   const machines = await twoMachines();
   machines.accepting(false);
