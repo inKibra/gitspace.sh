@@ -36,7 +36,7 @@ import { AccountMailPage } from './mail-contacts.js';
 import { SlackPage } from './slack.js';
 import { useTeamTitle, useYouTitle } from './scope.js';
 import { SkillsSettings } from './skills.js';
-import { InvitePeopleAction, PeopleAndRolesPage } from './team.js';
+import { PeopleSettings } from './people.js';
 import { personName } from './team-flows.js';
 
 /** The pages the app renders with their own data, canvas and header (their group's title as its kicker). */
@@ -57,8 +57,9 @@ export interface SettingsFrameProps extends SettingsPageProps {
 
 /** `group`: the viewer's own pages (`you`) or the team's (`team`, Owners and Admins only: a Member never sees its nav
  * entries, and its address shows them who manages it in place of its controls). `action`: the account action a
- * viewer needs to see the page. */
-interface PageBase { group: 'you' | 'team'; icon: IconComponent; action?: AccountAction }
+ * viewer needs to see the page. `membersOnly`: the team's page shows Owners and Admins all of it, so only a Member's nav
+ * lists it. */
+interface PageBase { group: 'you' | 'team'; icon: IconComponent; action?: AccountAction; membersOnly?: true }
 /** A page under a heading (`SettingsHeading`). `noun`: what it lists, for a page the other group has too: someone who
  * sees both reads whose it is in its title ("Your machines"). */
 interface HeadedPage extends PageBase { noun?: string; description: ReactNode; learnMore?: string }
@@ -95,9 +96,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="yours" /> },
   'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
+  'my-people': { group: 'you', membersOnly: true, icon: glyph(Users01), description: 'Who works on your projects, and what each of them can do there.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="yours" /> },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', learnMore: '/remote-access#with-a-passkey', Canvas: PasskeysPage },
   mcp: { group: 'you', icon: glyph(Terminal), description: 'Apps that act as you, such as Claude or ChatGPT. Each gets only the projects and permissions you give it.', learnMore: '/assistant#connect-an-mcp-client', Canvas: McpClientsPage },
-  people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Page: PeopleAndRolesPage, Actions: InvitePeopleAction },
+  people: { group: 'team', icon: glyph(Users01), description: 'Who is on the team, and what each person can do.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="team" /> },
   inference: { group: 'team', icon: glyph(Stars01), surface: 'inference' },
   plugins: { group: 'team', noun: 'plugins', icon: glyph(PuzzlePiece01), description: 'Apps and tools agents can use, such as GitHub or Linear.', learnMore: '/teams#team-and-personal-resources', Canvas: (props) => <PluginsSettings {...props} whose="team" /> },
   browsers: { group: 'team', icon: glyph(Monitor01), surface: 'browsers' },
@@ -143,7 +145,7 @@ export function SettingsPage({ page, bot: botId, atMenu, surfaces, onOpenPage, o
   const href = (candidate: SettingsPageId, forBot: string | null) => `/settings?${SETTINGS_PAGE_PARAM}=${candidate}${forBot === null ? '' : `&${SETTINGS_BOT_PARAM}=${encodeURIComponent(forBot)}`}`;
   const item = (candidate: SettingsPageId, label: string, active: boolean, forBot: string | null) => <NavItem key={candidate} id={candidate} label={label} icon={SETTINGS_PAGES[candidate].icon}
     href={href(candidate, forBot)} active={active} onOpen={() => onOpenPage(candidate, forBot)} />;
-  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate))
+  const group = (id: PageBase['group']) => SETTINGS_PAGE_IDS.filter((candidate) => SETTINGS_PAGES[candidate].group === id && visible(candidate) && (!SETTINGS_PAGES[candidate].membersOnly || viewer?.accountRole === 'member'))
     .map((candidate) => item(candidate, SETTINGS_PAGE_LABELS[candidate], botId === null && candidate === page, null));
   const teamItems = group('team');
   const botName = bot ? personName(bot) : '';

@@ -10,7 +10,7 @@ import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { Button, Switch } from '@gitspace/ui';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { InputOf } from 'result-rpc';
-import type { SettingsPageId } from '../routes.js';
+import { navigateProductUrl, settingsItemUrl, type SettingsPageId } from '../routes.js';
 import { botRpcClient, rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView } from './props.js';
 import { PrincipalScriptsPage } from './approved-scripts.js';
@@ -156,6 +156,8 @@ function BotProfile({ bot, client, heading, onChanged }: { bot: PersonView; clie
     } catch (error) { failed(refusalOf(error, 'Save its profile')); }
     finally { setSaving(false); }
   };
+  // Its sponsor and its projects are changed in its panel on People & roles.
+  const openPanel = () => navigateProductUrl(settingsItemUrl('people', bot.principalId));
   return <SettingsCanvas {...heading} line={line}>
     <PartIndex parts={PARTS} action={<Button variant="primary" loading={saving} disabled={saving || !(nameChanged || gitChanged)} onClick={() => void save()}>Save changes</Button>} />
     <div data-bot-page="profile" className="flex flex-col gap-11">
@@ -164,7 +166,7 @@ function BotProfile({ bot, client, heading, onChanged }: { bot: PersonView; clie
         <Row title="What it’s for"><RowField label="What it’s for" value={description} onChange={setDescription} /></Row>
         <Row title="Handle" description="Its commits come from an address made of it."><span className="font-mono text-caption text-foreground">{bot.bot?.handle}</span></Row>
         <Row title="Team role" description="A bot is never more than a Member."><span className="text-caption text-foreground">Member</span></Row>
-        <Row title="Sponsor" description="Answers for what it does. Without one, its sign-ins are blocked."><span className="text-caption text-foreground">{sponsor?.name ?? 'None'}</span></Row>
+        <Row title="Sponsor" description="Answers for what it does. Without one, its sign-ins are blocked."><span className="flex items-center gap-2 text-caption text-foreground">{sponsor?.name ?? 'None'}<Button variant="tertiary" size="compact" aria-label="Change its sponsor" onClick={openPanel}>Change</Button></span></Row>
       </Rows></Section>
       <Section part="git" title="On its commits" description={`On commits from work ${title} starts.`}>
         {own.error ? <FlowError>{own.error}</FlowError> : own.settings === null ? <Hint>Loading…</Hint>
@@ -174,7 +176,7 @@ function BotProfile({ bot, client, heading, onChanged }: { bot: PersonView; clie
         <Rows label="GitHub"><TokenRow github={github} client={client} whose={`${title}’s`} onSaid={said} help={`From ${title}’s own GitHub user, made for a machine. It starts with github_pat_.`} /></Rows>
         {github.error ? <FlowError>{github.error}</FlowError> : null}
       </Section>
-      <Section part="projects" title="Projects" description={`A project’s Leads give ${title} its role, within their own.`}>
+      <Section part="projects" title="Projects" description={`A project’s Leads give ${title} its role, within their own.`} actions={<Button variant="tertiary" size="compact" aria-label="Change its projects" onClick={openPanel}>Change</Button>}>
         {projectsError ? <FlowError>{projectsError}</FlowError> : projects === null ? <Hint>Loading…</Hint>
           : projects.length ? <Rows label="Projects">{projects.map((entry) => <Row key={entry.projectId} title={entry.project}><span className="text-caption text-foreground">{entry.role}</span></Row>)}</Rows>
           : <Note>In no project you can see.</Note>}

@@ -2,15 +2,15 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
-  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, passkeyChallengePayload, passkeyRegistrationPayload, STEP_UP_HEADER,
-  type DeviceInvite, type PasskeyChallenge,
+  BROWSER_GRANT_CAPABILITIES, decodeStepUpProof, deviceInvitePayload, deviceProtocolBase64, passkeyChallengePayload, passkeyRegistrationPayload, signedPasskeyRegistrationSchema, STEP_UP_HEADER,
+  type DeviceInvite, type PasskeyChallenge, type PasskeyRegistration,
 } from '@gitspace/protocol/device-grant';
 import { decodeBase64Url, encodeBase64Url, verifyWebAuthnAssertion, verifyWebAuthnRegistration } from '@gitspace/protocol/passkey';
 import { passkeyRegisterRequestSchema, passkeySignInRequestSchema, type PasskeyChallengeView } from '@gitspace/protocol/passkey-access';
 import { softwareAuthenticator, type SoftwareAuthenticator } from '../../protocol/test/software-authenticator.js';
 import type { BrowserDevice } from './device.js';
 import { currentDevice } from './device-session.js';
-import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp } from './passkeys.js';
+import { preparePasskeyEnrollment, preparePasskeySignIn, requestStepUp, signJoinKey } from './passkeys.js';
 
 vi.mock('./device-session.js', () => ({ currentDevice: vi.fn(), deviceRejected: vi.fn() }));
 
@@ -133,6 +133,22 @@ describe('passkey enrollment', () => {
     const signature = deviceProtocolBase64.decode(body.registration.signature);
     expect(await crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(signature), Uint8Array.from(passkeyRegistrationPayload(body.registration.registration)))).toBe(true);
     expect(verifyWebAuthnRegistration(body.attestation, { challenge: decodeBase64Url(register.challenge), ...RP })).toMatchObject({ credentialId: authenticator.credentialId, publicKey: body.registration.registration.publicKey });
+  });
+});
+
+describe('the key people who join with GitHub are let in with', () => {
+  it('is signed by this browser only for its own account and address', async () => {
+    vi.stubGlobal('window', { location: { origin: ORIGIN, hostname: RP.rpId, href: `${ORIGIN}/` } });
+    const laptop = await device(`u-${'a'.repeat(32)}`);
+    vi.mocked(currentDevice).mockResolvedValue(laptop);
+    const prepared: PasskeyRegistration = { version: 1, userId: laptop.userId, credentialId: 'join-key-credential', publicKey: 'A'.repeat(43), algorithm: -8, label: 'Join with GitHub', ...RP, backupEligible: false, transports: [], createdAt: Date.now() };
+    const signed = signedPasskeyRegistrationSchema.parse(JSON.parse(await signJoinKey(JSON.stringify(prepared))));
+    expect(signed).toMatchObject({ registration: prepared, signer: { kind: 'device', deviceId: laptop.deviceId } });
+    expect(await crypto.subtle.verify('Ed25519', laptop.keyPair.publicKey, Uint8Array.from(deviceProtocolBase64.decode(signed.signature)), Uint8Array.from(passkeyRegistrationPayload(prepared)))).toBe(true);
+    for (const other of [{ userId: `u-${'b'.repeat(32)}` }, { origin: 'https://bob.gitspace.sh' }, { rpId: 'bob.gitspace.sh' }]) {
+      await expect(signJoinKey(JSON.stringify({ ...prepared, ...other }))).rejects.toMatchObject({ code: 'JOIN_KEY_MISMATCH' });
+    }
+    await expect(signJoinKey('no registration')).rejects.toMatchObject({ code: 'JOIN_KEY_MISMATCH' });
   });
 });
 

@@ -11,7 +11,7 @@ import type { Directory } from './useAccountDirectory.js';
 import { glyph } from './glyph.js';
 import { useMachineRefusals } from './machine-refusals.js';
 import { ProjectPermissionContext } from './project-permission.js';
-import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsUrl } from './routes.js';
+import { navigateProductUrl, projectSettingsUrl, setProductRoute, settingsOfProjectUrl, settingsUrl } from './routes.js';
 import { latestOperation, MachineCopyProgress, OperationCardActions, operationActive, OperationProgress, OperationStatusLine } from './OperationProgress.js';
 import { useToasts, type Toast } from './toasts.js';
 import { checkProjectOrigin, copyProjectInAndAttach, resetProjectBase, startProjectGitHubInstall, updateProjectBase } from './project-origin.js';
@@ -19,8 +19,7 @@ import { RepositoryAccessCard, type CopyMachine } from './GitHubAccess.js';
 import type { GitHubRepositoryReach } from '@gitspace/protocol/github';
 import type { JoinableProject } from '@gitspace/protocol/account-directory';
 import { procedureStepUp, type AccountRole } from '@gitspace/protocol/teams';
-import { JoinProjectDialog } from './settings/members.js';
-import { useConfirmedChange } from './settings/team-flows.js';
+import { JoinProjectDialog, useConfirmedChange } from './settings/team-flows.js';
 import { Facts, FlowDialog, FlowError, Hint, refusalOf, Summary } from './settings/team-kit.js';
 
 export interface AccountWorkPagesProps {
@@ -38,8 +37,9 @@ export interface AccountWorkPagesProps {
   };
   /** Every project's operations its views show (the account directory's), newest first. */
   operations?: readonly CloudProjectOperation[];
-  /** The projects an Admin is not in, by name and member count only, and joining one as Lead. */
-  joinable?: { projects: readonly JoinableProject[]; accountRole: AccountRole; onJoin(projectId: string): Promise<unknown> };
+  /** The projects an Admin is not in, by name and member count only, and joining one as Lead, which answers why not or
+   * null. */
+  joinable?: { projects: readonly JoinableProject[]; accountRole: AccountRole; onJoin(projectId: string): Promise<string | null> };
 }
 
 interface AccountWorkspace extends WorkspaceGraphItem {
@@ -153,7 +153,7 @@ export function AccountWorkPages(props: AccountWorkPagesProps) {
 
 /** For an Admin, the projects they aren't in: a name-only card each, with Join project and the project's Environment,
  * whose Instructions Owners and Admins edit in every project. */
-function JoinableProjects({ projects, onJoin }: { projects: readonly JoinableProject[]; onJoin(projectId: string): Promise<unknown> }) {
+function JoinableProjects({ projects, onJoin }: { projects: readonly JoinableProject[]; onJoin(projectId: string): Promise<string | null> }) {
   const [joining, setJoining] = useState<JoinableProject | null>(null);
   return <section aria-label="Projects you’re not in" className="flex flex-col gap-3">
     <div className="flex flex-col gap-1">
@@ -172,7 +172,7 @@ function JoinableProjects({ projects, onJoin }: { projects: readonly JoinablePro
         </CardFooter>
       </Card>)}
     </CardGroup>
-    {joining ? <JoinProjectDialog project={{ id: joining.projectId, name: joining.name }} onJoin={() => onJoin(joining.projectId)} onJoined={() => navigateProductUrl(projectSettingsUrl(joining.projectId, 'members'))} onClose={() => setJoining(null)} /> : null}
+    {joining ? <JoinProjectDialog project={{ id: joining.projectId, name: joining.name }} onJoin={() => onJoin(joining.projectId)} onJoined={() => navigateProductUrl(settingsOfProjectUrl('people', joining.projectId))} onClose={() => setJoining(null)} /> : null}
   </section>;
 }
 function ProjectsView({ projects, workspaces, directory, operations, joinable, onOpen, onOpenProject, onReleaseMachines, onArchiveWorkspace, onRestoreWorkspace, onCreateProject, onCreateWorkspace, onArchiveProject, onRestoreProject, onDeleteProject, onDeleteWorkspace }: {

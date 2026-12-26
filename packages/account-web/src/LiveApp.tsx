@@ -42,7 +42,6 @@ import { RecentSessionsProvider, sessionKey, useRecentSessions } from './recent-
 import { ProjectSettingsPage } from './settings/project.js';
 import { ProjectContactsPage } from './settings/mail-contacts.js';
 import { MailSurface } from './inspector/MailSurface.js';
-import type { ProjectMembersApi } from './settings/members.js';
 import { AccountSidebarContext, AppSidebar, PhasePermissionContext, sidebarWorkspaceSummary, type AppSidebarProps, type PhasePermissionRefusal, type SidebarArchive, type SidebarProject } from './AppSidebar.js';
 import { CommandKModal } from './CommandKModal.js';
 import { HandleProvider, useHandle } from './handle.js';
@@ -1437,15 +1436,11 @@ async function configurationResult<T>(request: Promise<{ status: 'ok'; value: T 
   return result.value;
 }
 
-const projectMembersApi: ProjectMembersApi = {
-  members: (projectId) => configurationResult(rpcClient.projects.members.list({ projectId })),
-  people: () => configurationResult(rpcClient.people.list({})),
-  roles: () => configurationResult(rpcClient.projectRoles.list({})),
-  add: (projectId, principalId, roleId) => configurationResult(rpcClient.projects.members.add({ projectId, principalId, roleId })),
-  setRole: (projectId, principalId, roleId) => configurationResult(rpcClient.projects.members.setRole({ projectId, principalId, roleId })),
-  remove: (projectId, principalId) => configurationResult(rpcClient.projects.members.remove({ projectId, principalId })),
-  join: (projectId) => configurationResult(rpcClient.projects.members.join({ projectId })),
-};
+/** An Admin joins a project they are not in; answers why not, or null. */
+async function joinProject(projectId: string): Promise<string | null> {
+  const answer = await rpcClient.projects.members.join({ projectId });
+  return answer.status === 'ok' ? null : refusalOf(answer.error, 'Join the project');
+}
 
 /** `refreshGraph` reads a project's relation graph again, so the sidebar shows an operation's stack moves once it ends. */
 export function useAccountWorkActions(account: NonNullable<ContextType<typeof AccountDirectoryContext>>, confirmLfs: ConfirmLfsTransition, refreshGraph: (projectId: string) => Promise<void>): AccountWorkActions {
@@ -1575,7 +1570,7 @@ function AccountWork() {
   const { onCreateProject, ...work } = actions;
   const createsProjects = viewer !== null && whyAccount(viewer.accountRole, 'account.team') === null;
   return <AccountWorkPages projects={account.projects} directory={account.directory} loading={account.loading} onRefresh={account.refresh} onOpenWorkspace={selectInspection} onOpenProject={(projectId) => selectInspection(projectId, null)} actions={createsProjects ? { ...work, onCreateProject } : work} operations={operations}
-    joinable={viewer ? { projects: joinable, accountRole: viewer.accountRole, onJoin: projectMembersApi.join } : undefined} />;
+    joinable={viewer ? { projects: joinable, accountRole: viewer.accountRole, onJoin: joinProject } : undefined} />;
 }
 
 /** A project's settings: Repositories and Inference from the account directory, the rest the app's own pages scoped to
@@ -1602,7 +1597,7 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
       access={environmentAccess(viewer?.accountRole ?? null, viewerRole)}
       proposesLibrary={viewer !== null && whyAccount(viewer.accountRole, 'account.resources') !== null && viewerRole?.id === DEFAULT_PROJECT_ROLES.lead.id}
       scripts={<ProjectScriptsSection projectId={projectId} projectName={name} />}
-      setup={outside ? <p className="text-caption text-muted-foreground">Join {name} to see its Workspace setup.</p>
+      setup={outside ? <p className="text-caption text-muted-foreground">Join {name} under Settings › People & roles to see its Workspace setup.</p>
         : <LiveEnvironment projectId={projectId} projectName={name} workspaceName={name} spaceId={projectId} workspace={false} onOpenAgent={() => selectInspection(projectId, null)} />} />,
     automations: <AutomationsPage projects={scoped.map((entry) => ({ id: entry.id, name: entry.name, mayEnable: viewerRole?.allowed.includes('automations.enable') ?? true, workspaces: (account.directory[entry.id]?.workspaces ?? []).map((workspace) => ({ id: workspace.id, name: workspace.name, active: !workspace.closedAt, phase: workspace.definition?.phase ?? 'plan' })) }))}
       projectId={projectId} runId={null} onSelectProject={(id) => { if (id) navigateProductUrl(projectSettingsUrl(id, 'automations')); }} onCloseRun={() => undefined}
@@ -1610,7 +1605,7 @@ function AccountProjectSettings({ projectId, page, atMenu }: { projectId: string
   };
   return <ProjectSettingsPage projects={account.projects} loading={account.loading} projectId={projectId} page={page} atMenu={atMenu} operations={operations} onSetBaseBranch={actions.onSetProjectBaseBranch}
     machines={(machines ?? []).filter((machine) => machine.state === 'online' && machine.rpcEndpoint !== null).map(({ id, label }) => ({ id, label }))} surfaces={surfaces}
-    members={viewer ? { viewer, api: projectMembersApi } : null} joinable={viewer?.accountRole === 'admin' ? joinable : []}
+    joinable={viewer?.accountRole === 'admin' ? joinable : []}
     onOpen={(id, next) => navigateProductUrl(projectSettingsUrl(id, next))} onBack={() => leaveProjectSettings(projectId)} />;
 }
 
@@ -1761,12 +1756,13 @@ function AccountPeople() {
     return workspace && workspace.id !== project.id ? `${workspace.name} in ${project.name}` : project.name;
   };
   if (!viewer) return <PageCanvas><p className="text-body text-muted-foreground">Loading people…</p></PageCanvas>;
-  if (!personId) return <PeoplePage viewer={viewer} people={people} presence={presence} place={place} error={error} now={Date.now()} onConfigure={() => navigateProductUrl(settingsUrl('people'))} onOpen={(id) => navigateProductUrl(peopleUrl(id))} />;
+  const configure = () => navigateProductUrl(settingsUrl(whyAccount(viewer.accountRole, 'account.team') === null ? 'people' : 'my-people'));
+  if (!personId) return <PeoplePage viewer={viewer} people={people} presence={presence} place={place} error={error} now={Date.now()} onConfigure={configure} onOpen={(id) => navigateProductUrl(peopleUrl(id))} />;
   const shown = page?.personId === personId ? page : null;
   return <>
     <PersonPage viewer={viewer} person={shown?.person} projects={shown?.projects ?? []} presence={presence.find((entry) => entry.principalId === personId)} connections={shown?.connections}
-      notices={shown?.notices ?? null} place={place} error={pageError} now={Date.now()} onBack={() => navigateProductUrl(peopleUrl(null))} onConfigure={() => navigateProductUrl(settingsUrl('people'))} onRevoke={setRevoking} />
-    {revoking && shown ? <RevokeCredentialDialog person={shown.person} target={revoking} own={shown.person.principalId === viewer.principalId} onClose={() => setRevoking(null)} onChanged={() => setRound((value) => value + 1)} /> : null}
+      notices={shown?.notices ?? null} place={place} error={pageError} now={Date.now()} onBack={() => navigateProductUrl(peopleUrl(null))} onConfigure={configure} onRevoke={setRevoking} />
+    {revoking && shown ? <RevokeCredentialDialog person={shown.person} target={revoking} own={shown.person.principalId === viewer.principalId} last={revoking.kind === 'passkey' && shown.connections.passkeys.length === 1} onClose={() => setRevoking(null)} onChanged={() => setRound((value) => value + 1)} /> : null}
   </>;
 }
 

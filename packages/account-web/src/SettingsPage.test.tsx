@@ -74,7 +74,8 @@ describe('Settings as a full page', () => {
     for (const role of ['owner', 'admin', 'member'] as const) {
       session.role = role;
       root.innerHTML = renderToStaticMarkup(frame('profile'));
-      expect(labels(root, 'you'), role).toEqual(yourPages);
+      // Owners and Admins see everyone on the team's page.
+      expect(labels(root, 'you'), role).toEqual(role === 'member' ? yourPages.toSpliced(yourPages.indexOf('Machines') + 1, 0, 'People in your projects') : yourPages);
       expect(root.querySelector('[data-settings-group="team"]'), role).toEqual(role === 'member' ? null : expect.anything());
       expect(labels(root, 'team'), role).toEqual(role === 'member' ? [] : teamPages);
     }

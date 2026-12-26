@@ -90,7 +90,7 @@ async function click(label: string) {
 const surfaces: ProjectSettingsPageProps['surfaces'] = { contacts: <p>contacts surface</p>, environment: <p>environment surface</p>, automations: <p>automations surface</p> };
 /** Renders `page` of `projectId`'s settings beside the account's `projectList`. */
 function settings(projectId: string, page: ProjectSettingsPageProps['page'], projectList: readonly ProjectLifecycleView[], overrides: Partial<ProjectSettingsPageProps> = {}) {
-  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
+  return act(() => root.render(<Toasts><ProjectSettingsPage projects={projectList} loading={false} projectId={projectId} page={page} atMenu={false} operations={[]} machines={[]} surfaces={surfaces} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} {...overrides} /></Toasts>));
 }
 
 it.each([
@@ -152,7 +152,7 @@ it('offers changing a project or its workspaces only to a role that may', async 
 });
 
 it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-only cards of projects they aren’t in to an Admin only: %s sees %i', async (accountRole, cards) => {
-  const onJoin = vi.fn(async () => undefined);
+  const onJoin = vi.fn(async () => null);
   await act(() => root.render(<Toasts><AccountWorkPages projects={projects} directory={directory} loading={false} onRefresh={vi.fn()} onOpenWorkspace={onOpenWorkspace} onOpenProject={onOpenProject} actions={{}}
     joinable={{ projects: [{ projectId: 'gamma', name: 'Gamma', memberCount: 3 }], accountRole, onJoin }} /></Toasts>));
   expect(container.querySelectorAll('[data-joinable="gamma"]')).toHaveLength(cards);
@@ -161,6 +161,8 @@ it.each([['admin', 1], ['member', 0], ['owner', 0]] as const)('shows the name-on
   await act(() => [...container.querySelectorAll<HTMLButtonElement>('[data-joinable="gamma"] button')].find((button) => button.textContent === 'Join project')!.click());
   await act(() => [...document.body.querySelectorAll<HTMLButtonElement>('[data-flow="join-project"] button')].find((button) => button.textContent === 'Join as Lead')!.click());
   expect(onJoin).toHaveBeenCalledExactlyOnceWith('gamma');
+  // Whoever joined sees who is in it.
+  await vi.waitFor(() => expect(`${window.location.pathname}${window.location.search}`).toBe('/settings?page=people&for=gamma'));
 });
 
 it('keeps archived projects out of the active list and restores the chosen archived project', async () => {
@@ -442,13 +444,13 @@ it('opens a project\'s settings page from its Settings on the Projects page', as
 it('lists the project\'s settings pages beside the page the address names, each its own component', async () => {
   rpc.repositoryAccess.mockResolvedValue(reach('https://github.com/acme/alpha.git'));
   await settings('alpha', 'repositories', projects);
-  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Members', 'Repositories', 'Inference', 'Contacts', 'Environment', 'Automations']);
+  expect([...document.body.querySelectorAll('[data-settings-nav]')].map((item) => item.textContent)).toEqual(['Repositories', 'Inference', 'Contacts', 'Environment', 'Automations']);
   expect(document.body.querySelector('[aria-current="page"]')?.getAttribute('data-settings-nav')).toBe('repositories');
   expect(document.body.querySelector('[data-settings-nav="contacts"]')?.getAttribute('href')).toBe('/settings?project=alpha&page=contacts');
   expect(document.body.querySelector('[data-back]')?.textContent).toBe('Back to Alpha');
   await vi.waitFor(() => expect(document.body.querySelector('[data-settings-page="repositories"] [role="group"]')?.textContent).toContain('https://github.com/acme/alpha.git'));
   const inference = { state: null, loading: true, pending: false, error: null, refresh: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), assign: vi.fn() };
-  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" atMenu={false} operations={[]} machines={[]} surfaces={surfaces} members={null} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
+  await act(() => root.render(<InferenceContext.Provider value={inference}><ProjectSettingsPage projects={projects} loading={false} projectId="alpha" page="inference" atMenu={false} operations={[]} machines={[]} surfaces={surfaces} joinable={[]} onOpen={vi.fn()} onBack={vi.fn()} /></InferenceContext.Provider>));
   expect(document.body.querySelector('[data-settings-page="inference"] [aria-label="Inference profile for Alpha"]')).not.toBeNull();
   const shown: readonly ProjectSurfaceId[] = ['contacts', 'environment', 'automations'];
   for (const page of shown) {

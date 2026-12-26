@@ -40,7 +40,7 @@ const PATH_BY_ROUTE: Record<ProductRoute, string> = {
 
 /** Settings' pages, in the order its nav lists them: the viewer's own (`my-*` the personal half of a resource the team
  * also has), then the team's. `/settings?page=<id>` opens one. */
-export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
+export const SETTINGS_PAGE_IDS = ['profile', 'agent', 'my-inference', 'my-plugins', 'my-browsers', 'my-skills', 'my-secrets', 'my-scripts', 'my-machines', 'my-people', 'passkeys', 'mcp', 'people', 'inference', 'plugins', 'browsers', 'skills', 'secrets', 'approved-scripts', 'machines', 'machine-profiles', 'team-slack', 'github', 'domains', 'source', 'runtime', 'audit', 'mail'] as const;
 export type SettingsPageId = (typeof SETTINGS_PAGE_IDS)[number];
 export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   profile: 'Profile',
@@ -52,6 +52,7 @@ export const SETTINGS_PAGE_LABELS: Record<SettingsPageId, string> = {
   'my-secrets': 'Secrets & values',
   'my-scripts': 'Approved scripts',
   'my-machines': 'Machines',
+  'my-people': 'People in your projects',
   passkeys: 'Passkeys and devices',
   mcp: 'MCP clients',
   people: 'People & roles',
@@ -82,18 +83,20 @@ export const SETTINGS_PROJECT_PARAM = 'for';
 export const SETTINGS_PART_PARAM = 'part';
 /** The row of a list whose panel is open. */
 export const SETTINGS_ITEM_PARAM = 'item';
+/** The tab a page with tabs shows. */
+export const SETTINGS_TAB_PARAM = 'tab';
 /** People & roles opens Create bot with this name (`newBotUrl`). */
 export const NEW_BOT_PARAM = 'new-bot';
 /** `?whose=yours` named the Yours side of a team page's old Team | Yours toggle; it opens that page's You page, and
  * `?whose=team` the team page. */
 const LEGACY_SCOPE_PARAM = 'whose';
-const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
+const YOUR_PAGES: Partial<Readonly<Record<SettingsPageId, SettingsPageId>>> = { people: 'my-people', inference: 'my-inference', plugins: 'my-plugins', browsers: 'my-browsers', skills: 'my-skills', secrets: 'my-secrets', 'approved-scripts': 'my-scripts', machines: 'my-machines' };
 /** What a Settings page reads from its own URL; each leaves with its page. Any page: `part` and `item`. Inference:
  * `profile` and `tab`. People & roles: `tab`, and `new-bot`, a name Create bot opens with. Plugins: `tab`, `pair`,
  * `resume`, `manage` and `setup`. Slack: `slack` and `message`, its install's outcome. GitHub: `github` and `message`, its
  * callbacks' outcome. Profile: `github-sign-in`, a GitHub sign-in to finish, and `github` and `message`. Project
  * Environment: `revision`, whose diff it opens with. An old `whose`. */
-const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', 'tab', NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
+const SETTINGS_PAGE_STATE = [SETTINGS_PART_PARAM, SETTINGS_ITEM_PARAM, 'profile', SETTINGS_TAB_PARAM, NEW_BOT_PARAM, 'pair', 'resume', 'manage', 'setup', 'slack', 'github', 'message', 'github-sign-in', 'revision', LEGACY_SCOPE_PARAM] as const;
 /** The paths these pages had before Settings held them. They open the page in Settings. */
 const LEGACY_PAGE_PATHS: Readonly<Record<string, SettingsPageId>> = { '/inference': 'inference', '/plugins': 'plugins', '/skills': 'skills', '/secrets': 'secrets' };
 /** Names other pages had, in `?page=` and in `?section=`, which named Settings' tabs before its pages and still does in
@@ -103,10 +106,9 @@ const FORMER_PAGES: Readonly<Record<string, SettingsPageId>> = { connections: 'p
 const PARTS_OF_PROFILE: Readonly<Record<string, string>> = { git: 'git', slack: 'slack' };
 
 /** A project's own settings pages, in the order its nav lists them. `/settings?project=<id>&page=<id>` opens one. */
-export const PROJECT_SETTINGS_PAGE_IDS = ['members', 'repositories', 'inference', 'contacts', 'environment', 'automations'] as const;
+export const PROJECT_SETTINGS_PAGE_IDS = ['repositories', 'inference', 'contacts', 'environment', 'automations'] as const;
 export type ProjectSettingsPageId = (typeof PROJECT_SETTINGS_PAGE_IDS)[number];
 export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string> = {
-  members: 'Members',
   repositories: 'Repositories',
   inference: 'Inference',
   contacts: 'Contacts',
@@ -115,7 +117,7 @@ export const PROJECT_SETTINGS_PAGE_LABELS: Record<ProjectSettingsPageId, string>
 };
 /** The pages a project's settings had that Settings shows for every project now, by the id their addresses still name.
  * They open that page with the project picked. */
-const FORMER_PROJECT_PAGES: Readonly<Record<string, SettingsPageId>> = { plugins: 'plugins', secrets: 'secrets' };
+const FORMER_PROJECT_PAGES: Readonly<Record<string, SettingsPageId>> = { plugins: 'plugins', secrets: 'secrets', members: 'people' };
 
 /** The project chosen on the Automations page; absent, it shows every project. */
 export const AUTOMATIONS_PROJECT_PARAM = SETTINGS_PROJECT_PARAM;
@@ -230,6 +232,13 @@ export function settingsForUrl(page: SettingsPageId | null, bot: string | null, 
   const next = settingsUrl(page, url);
   if (bot === null) next.searchParams.delete(SETTINGS_BOT_PARAM);
   else next.searchParams.set(SETTINGS_BOT_PARAM, bot);
+  return next;
+}
+
+/** `page` in Settings with the panel of its row `item` open. */
+export function settingsItemUrl(page: SettingsPageId, item: string, url: URL = new URL(window.location.href)): URL {
+  const next = settingsForUrl(page, null, url);
+  next.searchParams.set(SETTINGS_ITEM_PARAM, item);
   return next;
 }
 

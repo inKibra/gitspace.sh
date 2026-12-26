@@ -8,6 +8,7 @@ import { currentDevice, deviceRejected } from './device-session.js';
 import { requestStepUp, type StepUp } from './passkeys.js';
 import { parseRecoveryKey } from './recovery-key.js';
 import { TEAM_INVITE_TTL_MS } from '@gitspace/protocol/teams';
+import { SIGN_IN_LINK_TTL_MS } from '@gitspace/protocol/people-contract';
 import { z } from 'zod';
 
 const INVITATION_TTL_MS = 5 * 60_000;
@@ -108,14 +109,19 @@ export async function prepareBrowserInvitation(accountUrl: URL, view: DeviceView
   return { invite, stepUp: await requestStepUp({ purpose: 'browser-invitation.create', targets: [invite.invite.inviteId] }) };
 }
 
-/** A team invitation's link, signed by this browser and not yet sent: `token` goes to `invites.create` or
- * `invites.resend` with a `team.invite.create` step-up naming `inviteId`. */
+/** A team invitation's or a sign-in link's invitation, signed by this browser and not yet sent: `token` goes with the
+ * call, with a step-up naming `inviteId`. */
 export interface SignedTeamInvitation { inviteId: string; token: string }
 
 /** Signs a team invitation's link (map §4 step 1): a delegating browser invitation living `TEAM_INVITE_TTL_MS`, so the
  * browser it admits can enroll its person's passkey. */
 export async function signTeamInvitation(accountUrl: URL, view: DeviceView | undefined): Promise<SignedTeamInvitation> {
   const signed = await signBrowserInvitation(accountUrl, view, TEAM_INVITE_TTL_MS);
+  return { inviteId: signed.invite.inviteId, token: encodeDeviceInviteToken(signed) };
+}
+/** Signs the link that signs someone without a passkey in (`people.signInLink`), living `SIGN_IN_LINK_TTL_MS`. */
+export async function signSignInLink(accountUrl: URL, view: DeviceView | undefined): Promise<SignedTeamInvitation> {
+  const signed = await signBrowserInvitation(accountUrl, view, SIGN_IN_LINK_TTL_MS);
   return { inviteId: signed.invite.inviteId, token: encodeDeviceInviteToken(signed) };
 }
 

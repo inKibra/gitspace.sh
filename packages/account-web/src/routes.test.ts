@@ -139,6 +139,13 @@ describe('Settings addresses', () => {
     expect(browserPluginsUrl('project-a').search).toBe('?page=my-browsers&pair=project-a');
   });
 
+  it('leads a project’s former Members page to its people: the team’s page, and a Member from there to their own', () => {
+    const people = canonicalSettingsUrl(new URL('https://gitspace.test/settings?project=storefront&page=members'));
+    expect(people?.search).toBe('?page=people&for=storefront');
+    expect(people && ownPageUrl(people)?.search).toBe('?page=my-people&for=storefront');
+    expect(canonical('/settings?page=people&whose=yours')).toBe('/settings?page=my-people');
+  });
+
   it('leaves a page’s own parameters behind on another page, and keeps them on the same one', () => {
     const browsers = new URL('https://gitspace.test/settings?page=browsers&pair=project-a&whose=team&machine=machine-a');
     expect(settingsUrl('browsers', new URL(browsers)).href).toBe(browsers.href);
