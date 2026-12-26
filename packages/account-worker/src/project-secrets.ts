@@ -1194,8 +1194,8 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
   }
 
   /** Records what `by` asks `to` about waiting version `n`. Someone who could approve it for a scope asks for a check or
-   * for a value it names; someone whose agent waits for it (`personalFor`) asks for a value, or for help while they
-   * can't approve it, from those who could (`candidates`). `colleagues`: who is in the version's project. */
+   * for a value it names; someone who can't get on with it (`scriptStuck`) asks for a value, or for help from those who
+   * could approve it (`candidates`). `colleagues`: who is in the version's project. */
   askAboutScript(input: { scriptId: string; n: number; kind: ScriptAsk['kind']; about: string | null; to: readonly string[]; note: string | null; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; colleagues: readonly string[]; people: Readonly<Record<string, string>> }): ScriptAskRecord {
     const { by, people } = input;
     const script = this.requireScript(input.scriptId);
@@ -1205,9 +1205,9 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     const could = this.scriptReview({ scriptId: script.id, n: version.n, by, people }).scopes.some((scope) => scope.refusal === null);
     const stuck = this.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: input.candidates, people });
     if (input.kind === 'check' && !could) throw new Error('Only someone who could approve the script asks a colleague to check it');
-    if (input.kind === 'help' && stuck === null) throw new Error(could ? 'You can approve this script yourself' : 'Only someone whose agent waits for the script asks for help with it');
+    if (input.kind === 'help' && stuck === null) throw new Error(could ? 'You can approve this script yourself' : 'Only someone whose agent waits for the script, or whom only a secret keeps from approving it, asks for help with it');
     if (input.kind === 'value') {
-      if (!could && by.decider.personalFor === null) throw new Error('Only someone who could approve the script, or whose agent waits for it, asks for a value it needs');
+      if (!could && stuck === null) throw new Error('Only someone who could approve the script, or whose agent waits for it, asks for a value it needs');
       if (input.about === null || ![...version.manifest.secrets, ...version.manifest.prompts.map((prompt) => prompt.name)].includes(input.about)) throw new Error(`${script.name} v${version.n} asks for no value ${input.about ?? ''}`.trimEnd());
     }
     const allowed = input.kind === 'help' ? stuck?.helpers ?? [] : input.colleagues;
@@ -1227,16 +1227,17 @@ export class ProjectSecretsDO extends BudgetedDurableObject {
     return this.scriptAsks.answer(input);
   }
 
-  /** Why `by`'s own agent is held up by waiting version `n`, and who of `candidates` could approve it: null when the
-   * version isn't their agent's (`personalFor`), waits no longer, or they could approve it for some scope. With nobody
+  /** Why `by` can't get on with waiting version `n`, and who of `candidates` could approve it: their own agent waits for
+   * it (`personalFor`), or their role decides it and only a secret refuses them. Null when neither is so, it waits no
+   * longer, or they could approve it for some scope. With nobody
    * able to use every secret it needs, the helpers are those whose role decides it. */
   scriptStuck(input: { scriptId: string; n: number; by: ScriptDeciderContext; candidates: readonly ScriptDeciderContext[]; people: Readonly<Record<string, string>> }): { why: string; helpers: string[] } | null {
     const { by, people } = input;
     const script = this.scripts.get(input.scriptId);
     const version = script?.versions.find((entry) => entry.n === input.n);
-    if (script === null || version === undefined || version.state !== 'pending' || by.decider.personalFor === null) return null;
+    if (script === null || version === undefined || version.state !== 'pending') return null;
     const { scopes, secrets } = this.scriptReview({ scriptId: input.scriptId, n: input.n, by, people });
-    if (scopes.some((scope) => scope.refusal === null)) return null;
+    if (scopes.some((scope) => scope.refusal === null) || (by.decider.personalFor === null && !scopes.some((scope) => scope.secretBlock))) return null;
     const scope = version.requestedScope === 'team' ? 'team' : 'project';
     const { projectName, roleNames, actor } = by.user;
     const others = input.candidates.filter((candidate) => candidate.decider.principalId !== by.decider.principalId);

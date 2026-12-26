@@ -16,7 +16,7 @@ vi.mock('../rpc-client.js', () => ({
     account.asked.push(input);
     return account.refusal === null ? { status: 'ok', value: account.review }
       : { status: 'error', error: { _tag: 'gitspace/operation-failed', data: { operation: 'review script', message: account.refusal } } };
-  } } },
+  }, standing: async () => ({ status: 'ok', value: { viewer: 'maya', files: [], unkept: [], asks: [], colleagues: [], stuck: null } }) } },
   stepUpRpcClient: () => ({}),
 }));
 
@@ -73,7 +73,7 @@ it('shows the approval card of the version an agent submitted under its call, wh
   expect(account.asked).toEqual([{ scriptId: 'script-7', n: 1 }]);
   expect(card()?.getAttribute('data-script-version')).toBe('1');
   expect(card()?.textContent).toContain('Waiting for approval');
-  expect(card()?.textContent).toContain('Approve with passkey');
+  expect(card()?.textContent).toContain('Approve for Crumb with passkey');
 });
 
 it('shows no card for a script call that submitted nothing, and keeps it in its tool group', async () => {
@@ -100,5 +100,5 @@ it('reads the version again when it is decided somewhere else, so the card shows
   await render([submit], [question('approved')]);
   expect(account.asked).toHaveLength(2);
   expect(card()?.textContent).toContain('Approved');
-  expect(card()?.textContent).not.toContain('Approve with passkey');
+  expect(card()?.textContent).not.toContain('with passkey');
 });

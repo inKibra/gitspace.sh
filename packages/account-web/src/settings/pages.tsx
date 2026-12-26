@@ -15,7 +15,7 @@ import { whyAccount, type AccountAction } from '@gitspace/protocol/teams';
 import { useViewer } from '../SynchronizationProvider.js';
 import { useHandle } from '../handle.js';
 import { AuditLogPage } from './audit.js';
-import { PrincipalScriptsPage, TeamScriptsPage } from './approved-scripts.js';
+import { ScriptsPage } from './approved-scripts.js';
 import { BrowsersPage } from './browsers.js';
 import { MachineProfilesPage } from './machine-profiles.js';
 import { MachinesSettings } from './machines.js';
@@ -86,7 +86,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'my-browsers': { group: 'you', icon: glyph(Monitor01), ...BROWSERS, Canvas: (props) => <BrowsersPage {...props} whose="yours" /> },
   'my-skills': { group: 'you', noun: 'skills', icon: glyph(BookOpen01), description: <>Instructions your agents follow. Your own apply only to work you start or are {DRIVING}.</>, learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="yours" /> },
   'my-secrets': { group: 'you', noun: 'secrets', icon: glyph(Lock01), description: 'Secrets your projects ask you for. Only your agents use them.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="yours" /> },
-  'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <PrincipalScriptsPage principalId={null} projects={projects} />, Actions: NoActions },
+  'my-scripts': { group: 'you', icon: glyph(Code02), ...SCRIPTS, Canvas: (props) => <ScriptsPage {...props} whose="yours" /> },
   'my-machines': { group: 'you', noun: 'machines', icon: glyph(Server01), description: <>Your own computers. They run only <Term of="workspace">workspaces</Term> you’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="yours" /> },
   'my-people': { group: 'you', membersOnly: true, icon: glyph(Users01), description: 'Who works on your projects, and what each of them can do there.', learnMore: '/teams#people', Canvas: (props) => <PeopleSettings {...props} whose="yours" /> },
   passkeys: { group: 'you', icon: glyph(Key01), description: 'How you sign in, and the browsers you’re signed in on. Each browser has its own key, which you can revoke.', learnMore: '/remote-access#with-a-passkey', Canvas: PasskeysPage },
@@ -97,7 +97,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   browsers: { group: 'team', icon: glyph(Monitor01), ...BROWSERS, Canvas: (props) => <BrowsersPage {...props} whose="team" /> },
   skills: { group: 'team', noun: 'skills', icon: glyph(BookOpen01), description: 'Instructions agents follow when a task calls for them.', learnMore: '/agent-workflow#configure-team-and-project-access', Canvas: (props) => <SkillsSettings {...props} whose="team" /> },
   secrets: { group: 'team', noun: 'secrets & values', icon: glyph(Lock01), description: 'Passwords, tokens and plain settings for agents. Nobody can view a secret after it is saved.', learnMore: '/environment#secrets', Canvas: (props) => <SecretsPage {...props} whose="team" /> },
-  'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Page: ({ projects }) => <TeamScriptsPage projects={projects} />, Actions: NoActions },
+  'approved-scripts': { group: 'team', icon: glyph(Code02), ...SCRIPTS, Canvas: (props) => <ScriptsPage {...props} whose="team" /> },
   machines: { group: 'team', noun: 'machines', icon: glyph(Server01), description: <>Where <Term of="workspace">workspaces</Term> run. A person’s own machine runs only workspaces they’re {DRIVING}.</>, learnMore: '/remote-access#connect-a-machine', Canvas: (props) => <MachinesSettings {...props} whose="team" /> },
   'machine-profiles': { group: 'team', icon: glyph(LayersThree01), description: 'What a machine needs for a kind of work: checks, and a script that sets it up. A project’s Environment names the profiles its work needs.', learnMore: '/environment#machine-profiles', Canvas: MachineProfilesPage },
   'team-slack': { group: 'team', icon: glyph(MessageChatCircle), description: 'Where GitSpace posts in Slack, and what it reads.', learnMore: '/slack', Canvas: SlackPage },

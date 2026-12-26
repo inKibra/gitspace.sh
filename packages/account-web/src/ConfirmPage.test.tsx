@@ -7,7 +7,7 @@ import { STEP_UP_HEADER, type StepUpAction } from '@gitspace/protocol/device-gra
 import type { StepUp } from './passkeys.js';
 import { ConfirmPage } from './ConfirmPage.js';
 import type { ScriptReview } from '@gitspace/protocol/approved-scripts';
-import type { ScriptCardActions } from './scripts/ScriptApprovalCard.js';
+import { scriptActions, standingOf } from './scripts/script-fixture.js';
 
 // The page's signed fetch, answered by each test through `answer`.
 const api = vi.hoisted(() => ({ handle: async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => { throw new Error('No API in this test'); } }));
@@ -135,18 +135,26 @@ it('shows an MCP client’s script approval with the version’s whole card, rea
     secrets: [{ name: 'DATABASE_URL', refusal: null, rule: 'Leads and Engineers in Crumb · only while holding · only to approved scripts' }],
     previous: { n: 1, body: 'psql -f seed.sql' }, canForward: false,
   };
-  const unused = async (): Promise<string> => 'unused';
-  const scripts: ScriptCardActions = { review: async (scriptId, n) => { read.push([scriptId, n]); return review; }, approvers: unused, approve: unused, decline: unused, requestChanges: unused, forward: unused };
+  const scripts = scriptActions({
+    review: async (scriptId, n) => { read.push([scriptId, n]); return review; }, standing: async () => standingOf({ files: [{ path: 'seed.sql', hash: 'sha256:f', bytes: 9, opened: false, change: null }] }),
+    openFile: async (_scriptId, _n, path) => ({ path, hash: 'sha256:f', text: 'select 1', before: null }),
+  });
   view = { ...view, procedure: 'scripts.approve', change: 'Approve version 2 of approved script script-1 for Crumb',
     input: JSON.stringify({ scriptId: 'script-1', n: 2, scope: 'project', projectId: 'crumb', versionHash: 'sha256:v2', revokeOld: true }) };
   await act(async () => root.render(<ConfirmPage id={id} scripts={scripts} />));
   await settle();
   expect(read).toEqual([['script-1', 2]]);
-  expect(container.querySelector('[data-confirmation-script="script-1"]')?.textContent).toContain('Approves version 2 for Crumb, revoking version 1.');
+  expect(container.querySelector('[data-confirmation-script="script-1"]')?.textContent).toContain('Approves version 2 for Crumb, and stops version 1.');
   expect(container.querySelector('[data-script-card="script-1"]')).not.toBeNull();
-  expect(container.querySelector('[data-script-secret="DATABASE_URL"]')?.textContent).toContain('Theo may use it');
+  expect(container.querySelector('[data-script-secret="DATABASE_URL"]')?.textContent).toContain('you can use it');
   expect(container.textContent).toContain('Changes since v1');
-  expect(container.textContent).not.toContain('Approve with passkey');
+  expect(container.textContent).not.toContain('Approve for');
+  // Nothing is confirmed before the file it runs was read.
+  expect(container.querySelector('[data-script-gate]')?.textContent).toBe('Open seed.sql first.');
+  await press('Confirm with passkey');
+  expect(requests.filter((request) => request.op === 'confirm')).toEqual([]);
+  await press('Open…');
+  await act(async () => [...document.body.querySelectorAll('button')].find((candidate) => candidate.textContent === 'Close')?.click());
   await press('Confirm with passkey');
   expect(requests.at(-1)).toEqual({ op: 'confirm', id });
 });

@@ -12,6 +12,7 @@ import { rpcClient, stepUpRpcClient } from '../rpc-client.js';
 import { itemId } from '../settings/secrets-data.js';
 import { useConfirmedChange } from '../settings/team-flows.js';
 import { Field, FlowDialog, FlowError, FlowSuccess, Summary, refusalOf } from '../settings/team-kit.js';
+import type { ScriptAsk } from '@gitspace/protocol/approved-scripts';
 import type { PrincipalNotice } from '@gitspace/protocol/rpc-contract';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
 import type { ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
@@ -214,6 +215,43 @@ function ColumnCard({ children, tone, id }: { children: ReactNode; tone?: string
   return <section data-column-card={id} className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card px-3 py-2.5" style={tone ? { boxShadow: `inset 3px 0 0 color-mix(in oklab, ${tone} 70%, transparent)` } : undefined}>{children}</section>;
 }
 
+/** A script the viewer may approve, is asked about, or whose agent is stuck on it: what is wanted of them, and why. */
+function ScriptRow({ item, held, now, onOpen }: { item: Extract<AccountItem, { kind: 'script' }>; held: HeldActions; now: number; onOpen: OpenWorkspace }) {
+  const sources = useInboxSources();
+  const name = names(sources);
+  const { script, since } = item.item;
+  const workspaceId = script.workspaceId;
+  const scope = script.scope === 'team' ? 'for the team' : script.scope === 'project' ? `for ${name.project(item.projectId)}` : 'for the holder';
+  const asks = sources.scriptAsks.asks.filter(ask => ask.scriptId === script.scriptId && ask.n === script.n);
+  const asked = asks.find(ask => ask.state === 'open' && ask.from.principalId !== sources.viewer);
+  const answered = asks.find(ask => ask.state !== 'open' && ask.from.principalId === sources.viewer);
+  const stuck = sources.scriptAsks.stuck.find(entry => entry.scriptId === script.scriptId && entry.n === script.n);
+  const help = asks.find(ask => ask.kind === 'help' && ask.state === 'open' && ask.from.principalId === sources.viewer);
+  const code = <span className="font-mono">{script.name}</span>;
+  const title = asked?.kind === 'check' ? <>Check {code} for {asked.from.name}</> : asked?.kind === 'help' ? <>{asked.from.name} asks for help with {code}</> : asked ? <>{asked.from.name} has no {asked.about} for {code}</>
+    : stuck ? <>Your agent is stuck on {code}</> : <>Approve script {code}{script.n > 1 ? ` v${script.n}` : ''}</>;
+  const people = (ask: ScriptAsk) => ask.by?.name ?? ask.to.map(person => person.name).join(', ');
+  const why = asked ? asked.note === null ? null : `“${asked.note}”` : help ? `Asked ${people(help)}. Your agent waits until then.` : stuck ? `It ${stuck.why}.` : script.refusal;
+  const answer = !answered || asked || help ? null : answered.state === 'yes' ? answered.kind === 'check' ? `${people(answered)} checked it: it looks right.` : `${people(answered)}: “${answered.answer}”`
+    : `${people(answered)} ${answered.kind === 'check' ? 'found a problem' : 'said no'}: “${answered.answer}”`;
+  const [helper] = stuck?.helpers ?? [];
+  return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
+    <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
+      <KindMark icon={Code02} tone={badgeColors.amber} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{title}</span><Waited since={since} now={now} agent={false} /></span>
+        <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {scope}</span> · {script.description} · submitted by {script.by.name}{workspaceId ? ` in ${name.workspace(workspaceId)}` : ''}{script.forwarded && !asked ? ' · forwarded to you' : ''}</span>
+        {why ? <span className="text-[12px] leading-snug text-foreground">{why}</span> : null}
+        {answer ? <span className="text-[12px] leading-snug text-foreground">{answer}</span> : null}
+      </div>
+    </div>
+    <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
+      {workspaceId && !asked ? <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button> : null}
+      <Button variant="primary" size="compact" onClick={() => window.location.assign(scriptApprovalUrl(script.scriptId, script.n))}>{stuck && !asked && !help && helper ? `Ask ${stuck.helpers.length === 1 ? helper.name : 'for help'}…` : 'Review'}</Button>
+    </div>
+  </Held></ColumnCard>;
+}
+
 /** The account's own rows: no model provider connected (Your own accounts, Connect a provider: Inference, Connections),
  * a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
  * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
@@ -323,25 +361,7 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       </div>
     </Held></ColumnCard>;
   }
-  if (item.kind === 'script') {
-    const { script, since } = item.item;
-    const workspaceId = script.workspaceId;
-    const scope = script.scope === 'team' ? 'for the team' : script.scope === 'project' ? `for ${name.project(item.projectId)}` : 'for the holder';
-    return <ColumnCard tone={badgeColors.amber}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={Code02} tone={badgeColors.amber} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">Approve script <span className="font-mono">{script.name}</span>{script.n > 1 ? ` v${script.n}` : ''}</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">{name.project(item.projectId)} · {scope}</span> · {script.description} · submitted by {script.by.name}{workspaceId ? ` in ${name.workspace(workspaceId)}` : ''}{script.forwarded ? ' · forwarded to you' : ''}</span>
-          {script.refusal ? <span className="text-[12px] leading-snug text-destructive">{script.refusal}</span> : null}
-        </div>
-      </div>
-      <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        {workspaceId ? <Button variant="ghost" size="compact" onClick={() => onOpen(item.projectId, workspaceId)}>Open workspace</Button> : null}
-        <Button variant="primary" size="compact" onClick={() => window.location.assign(scriptApprovalUrl(script.scriptId, script.n))}>Review</Button>
-      </div>
-    </Held></ColumnCard>;
-  }
+  if (item.kind === 'script') return <ScriptRow item={item} held={held} now={now} onOpen={onOpen} />;
   if (item.kind === 'bot-secret') return <BotSecretRow item={item} now={now} onOpen={onOpen} />;
   if (item.kind === 'secret-ask') {
     const { person, name: secret, note, at } = item.told;

@@ -335,7 +335,7 @@ export function scriptCloudProcedures(env: Env, userId: string, viewer: ProjectV
       const by = there.find((candidate) => candidate.decider.principalId === viewer.principalId);
       const stuck = by === undefined ? null : await library.scriptStuck({ scriptId: script.id, n: version.n, by, candidates: there, people: names });
       return ok({
-        ...files, asks: await askViews(asks.filter((ask) => ask.scriptId === script.id && ask.n === version.n), names),
+        viewer: viewer.principalId, ...files, asks: await askViews(asks.filter((ask) => ask.scriptId === script.id && ask.n === version.n), names),
         colleagues: there.filter(isColleague).map((candidate) => named(names, candidate.decider.principalId)),
         stuck: stuck === null ? null : { why: stuck.why, helpers: stuck.helpers.map((principalId) => named(names, principalId)) },
       });

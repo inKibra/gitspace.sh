@@ -8,6 +8,8 @@ import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import { emptyWorkspaceStatus, type WaitingItem } from '@gitspace/protocol-workspace';
 import { AccountRows, InboxRows, InboxSourcesContext } from './index.js';
 import { UNDO_MS } from './held.js';
+import type { ScriptAsk, ScriptAsks } from '@gitspace/protocol/approved-scripts';
+import { askOf } from '../scripts/script-fixture.js';
 import { approvalGroups, inboxCount, needsYou, workspaceItems, type InboxSources } from './model.js';
 
 const rpc = vi.hoisted(() => ({
@@ -39,7 +41,7 @@ function sources(rows: WorkspaceStatusRow[], changes: Partial<InboxSources> = {}
       placements: [],
       machines: [],
     },
-    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, secretAsks: [], ...changes,
+    incidents: [], topics: new Map(), dismissedMachines: new Set(), viewer: null, managesStorage: true, needsYou: { items: [], notices: [] }, sponsors: new Map(), providerConnected: true, secretAsks: [], scriptAsks: { asks: [], stuck: [], blocked: [] }, ...changes,
   };
 }
 function lifecycle(key: string, scripts: { hash: string; fileName: string }[]): WaitingItem {
@@ -406,6 +408,27 @@ it('shows an approved-script request in its project’s scope, naming the scope 
   act(() => button('Review').click());
   expect(String(assign.mock.calls[0]?.[0])).toBe(`${window.location.origin}/approve/script-1/2`);
   assign.mockRestore();
+});
+
+it('says what somebody asks the viewer about a script, whom to ask when their own agent is stuck, and what was answered', () => {
+  const at = { id: 'row-9', kind: 'script' as const, projectId: 'crumb', since: minutesAgo(5), updatedAt: minutesAgo(5), count: 1,
+    script: { scriptId: 'script-1', n: 2, name: 'seed', description: 'Seeds the menu', scope: 'project' as const, workspaceId: 'slot-holds', by: { principalId: 'p-theo', name: 'Theo' }, forwarded: true, refusal: 'Only a Lead approves' } };
+  const ines = { principalId: 'p-ines', name: 'Ines' };
+  const ask = (change: Partial<ScriptAsk>) => askOf({ scriptId: 'script-1', n: 2, from: ines, to: [{ principalId: 'p-maya', name: 'Maya' }], ...change });
+  const card = (scriptAsks: Partial<ScriptAsks>) => {
+    render(sources([], { viewer: 'p-maya', needsYou: { items: [at], notices: [] }, scriptAsks: { asks: [], stuck: [], blocked: [], ...scriptAsks } }), <AccountRows scope={null} onOpen={() => {}} />);
+    return container.querySelector('[data-needs-you="row-9"]')?.closest('section')?.textContent ?? '';
+  };
+  expect(card({ asks: [ask({ note: 'Is it safe?' })] })).toContain('Check seed for Ines');
+  expect(card({ asks: [ask({ kind: 'value', about: 'VENDOR_CODE' })] })).toContain('Ines has no VENDOR_CODE for seed');
+  const stuck = [{ scriptId: 'script-1', n: 2, why: 'needs DATABASE_URL, which Designers can’t use', helpers: [ines] }];
+  const own = card({ stuck });
+  expect(own).toContain('Your agent is stuck on seed');
+  expect(own).toContain('It needs DATABASE_URL, which Designers can’t use.');
+  expect(own).toContain('Ask Ines…');
+  const sent = ask({ kind: 'help', from: { principalId: 'p-maya', name: 'Maya' }, to: [ines] });
+  expect(card({ stuck, asks: [sent] })).toContain('Asked Ines. Your agent waits until then.');
+  expect(card({ stuck, asks: [{ ...sent, state: 'no', by: ines, answer: 'Use the export' }] })).toContain('Ines said no: “Use the export”');
 });
 
 it('counts a script waiting in a workspace once, as its approver’s row, and marks that workspace for them; its holder who can’t approve it gets no row', () => {

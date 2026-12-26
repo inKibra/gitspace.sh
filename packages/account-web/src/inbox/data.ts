@@ -6,6 +6,7 @@
 import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { accountLiveKey, projectLiveKey } from '@gitspace/protocol/live-notice';
 import { whyAccount } from '@gitspace/protocol/teams';
+import type { ScriptAsks } from '@gitspace/protocol/approved-scripts';
 import type { ChatterTopic, ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { RuntimeIdentitySchema, type RuntimeLifecycleApprovalAnswer } from '@gitspace/protocol-runtime';
 import type { WaitingItem } from '@gitspace/protocol-workspace';
@@ -21,6 +22,9 @@ export const InboxSourcesContext = createContext<InboxSources | null>(null);
 const NO_SPONSORS: ReadonlyMap<string, string | null> = new Map();
 
 const incidentsSource = liveState('inbox:storage-incidents', [accountLiveKey('storage-incidents')], signal => rpcClient.storageIncidents.list({}, { signal }));
+const NO_SCRIPT_ASKS: ScriptAsks = { asks: [], stuck: [], blocked: [] };
+const scriptAsksSource = liveState('inbox:script-asks', [accountLiveKey('needs-you')], signal => rpcClient.scripts.asks({}, { signal }));
+const noScriptAsksSource = liveState('inbox:no-script-asks', [], async () => ({ status: 'ok', value: NO_SCRIPT_ASKS }));
 const needsYouSource = liveState('inbox:needs-you', [accountLiveKey('needs-you')], signal => rpcClient.needsYou.list({}, { signal }));
 const secretAsksSource = liveState('inbox:secret-asks', [accountLiveKey('needs-you')], signal => rpcClient.secrets.asks.waiting({}, { signal }));
 /** Whether the team's default inference profile or the viewer's own accounts have a provider signed in. A provider change
@@ -74,6 +78,9 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const incidents = useSynchronizedResource('inbox:storage-incidents', incidentsSource).value;
   const needsYou = useSynchronizedResource('inbox:needs-you', needsYouSource).value;
   const secretAsks = useSynchronizedResource('inbox:secret-asks', secretAsksSource).value;
+  // Read only while a script waits for the viewer.
+  const scripts = needsYou?.items.some(item => item.kind === 'script') === true;
+  const scriptAsks = useSynchronizedResource(scripts ? 'inbox:script-asks' : 'inbox:no-script-asks', scripts ? scriptAsksSource : noScriptAsksSource).value;
   const providerConnected = useSynchronizedResource(PROVIDER_CONNECTED, providerConnectedSource).value;
   const projectIds = (directory?.projects ?? []).filter(project => project.archivedAt === null && project.lifecycle === 'active').map(project => project.id).sort();
   const resource = `inbox:issues:${projectIds.join(',')}`;
@@ -93,8 +100,8 @@ export function InboxProvider({ children }: { children: ReactNode }) {
   const sponsors = useHandle()?.sponsors ?? NO_SPONSORS;
   const value = useMemo((): InboxSources => ({
     rows, directory, incidents: incidents ?? [], topics: new Map(topics ?? []), dismissedMachines: dismissed, viewer: principalId, managesStorage, needsYou: needsYou ?? { items: [], notices: [] }, sponsors,
-    providerConnected: providerConnected ?? null, secretAsks: secretAsks ?? [],
-  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected, secretAsks]);
+    providerConnected: providerConnected ?? null, secretAsks: secretAsks ?? [], scriptAsks: scriptAsks ?? NO_SCRIPT_ASKS,
+  }), [rows, directory, incidents, topics, dismissed, principalId, managesStorage, needsYou, sponsors, providerConnected, secretAsks, scriptAsks]);
   return createElement(InboxSourcesContext.Provider, { value }, children);
 }
 

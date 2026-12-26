@@ -2,6 +2,7 @@
 // its open items, the directory's machines and placements, the storage incidents and each project's open Chatter issue
 // topics. Approvals are one row per content hash across workspaces; the badge counts fresh rows that block work.
 import { waitingItemAddressed, type AccountDirectorySnapshot, type WorkspaceStatusRow } from '@gitspace/protocol/account-directory';
+import type { ScriptAsks } from '@gitspace/protocol/approved-scripts';
 import type { ChatterTopic } from '@gitspace/protocol/chatter-contract';
 import type { NeedsYouItem, PrincipalNotice, SecretAskTold, StorageIncidentView } from '@gitspace/protocol/rpc-contract';
 import type { ProjectAction } from '@gitspace/protocol/teams';
@@ -91,6 +92,8 @@ export interface InboxSources {
   providerConnected: boolean | null;
   /** Who has none of a secret a project asks for, and waits for the viewer to say what to do. */
   secretAsks: readonly SecretAskTold[];
+  /** What people asked each other about the scripts among the rows, and which of them the viewer's agents are stuck on. */
+  scriptAsks: ScriptAsks;
 }
 
 /** The project ids a view shows; null shows every one. */

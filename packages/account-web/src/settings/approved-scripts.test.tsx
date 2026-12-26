@@ -2,14 +2,16 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SCRIPT_USAGE_MAX, type ApprovedScriptView, type ScriptUsage, type ScriptVersionView } from '@gitspace/protocol/approved-scripts';
+import type { ApprovedScriptView, ScriptScopeKind } from '@gitspace/protocol/approved-scripts';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { StepUp } from '../passkeys.js';
-import { PrincipalScriptsPage, TeamScriptsPage, type ScriptLibraryActions } from './approved-scripts.js';
+import type { ScriptActions } from '../scripts/script-actions.js';
+import { askOf, reviewOf, scriptActions, scriptVersion, scriptView, STAMP, standingOf } from '../scripts/script-fixture.js';
+import { ProjectScriptsSection, ScriptsPage } from './approved-scripts.js';
 
-// Step-ups the pages ask for: each proof names its purpose and targets.
+// Step-ups the page asks for: each proof names its purpose and targets.
 const stepUps = vi.hoisted(() => ({ requested: new Array<StepUpAction>() }));
 vi.mock('../passkeys.js', () => ({
   requestStepUp: async (action: StepUpAction): Promise<StepUp> => {
@@ -20,236 +22,165 @@ vi.mock('../passkeys.js', () => ({
 const session = vi.hoisted(() => ({ principalId: 'sam', role: 'member' }));
 vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => ({ principalId: session.principalId, accountRole: session.role, owner: { principalId: 'maya', name: 'Maya' } }) }));
 
-const stamp = '2026-11-30T00:00:00.000Z';
-const version = (n: number, state: ScriptVersionView['state'], body: string, decidedBy: string | null = 'theo'): ScriptVersionView => ({
-  n, state, contentHash: `sha256:${String(n).repeat(64)}`, versionHash: `sha256:v${n}-${body.length}`, body,
-  manifest: { secrets: ['DATABASE_URL'], inputs: [{ name: 'TARGET', kind: 'enum', values: ['staging', 'preview'] }], prompts: [], network: [], profile: null },
-  requestedScope: 'project', submittedBy: 'sam', submittedVia: 'agent in seed-db', projectId: 'crumb', workspaceId: 'seed-db', conversationId: null,
-  submittedAt: stamp, forwardedTo: [], decidedBy: state === 'pending' ? null : decidedBy, decidedAt: state === 'pending' ? null : stamp, note: null,
-});
-const script = (id: string, name: string, scope: ApprovedScriptView['scope'], scopeId: string, versions: ScriptVersionView[]): ApprovedScriptView => ({
-  id, name, description: `${name} does its job`, scope, scopeId, createdBy: 'sam', createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions,
-});
-const person = (principalId: string, displayName: string, accountRole: AccountRole): PersonView => ({
-  principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null,
-});
-const releaseBot: PersonView = { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: 'theo', name: 'Theo Park' }, blocked: null } };
-const PEOPLE = [person('sam', 'Sam Rivera', 'member'), person('theo', 'Theo Park', 'admin'), releaseBot];
-const PROJECTS = [{ id: 'crumb', name: 'Crumb' }];
-
-let library: ApprovedScriptView[];
-let calls: { method: string; input: unknown; proof?: string | null }[];
-let actions: ScriptLibraryActions;
+let calls: unknown[];
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   if (!('getAnimations' in Element.prototype)) Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true, value: () => [] });
-  session.principalId = 'sam';
-  session.role = 'member';
-  stepUps.requested = [];
   calls = [];
-  library = [];
-  actions = {
-    list: async () => library,
-    people: async () => PEOPLE,
-    revoke: async (input, proof) => { calls.push({ method: 'revoke', input, proof }); return 'unexpected revoke'; },
-    edit: async (input) => { calls.push({ method: 'edit', input }); return 'unexpected edit'; },
-    review: async () => 'unused',
-    approve: async () => 'unused',
-    usage: async () => [],
-  };
+  stepUps.requested = [];
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); document.body.innerHTML = ''; vi.unstubAllGlobals(); });
-
-async function settle() {
-  for (let round = 0; round < 4; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; });
-}
-function button(text: string): HTMLElement {
-  const found = [...document.body.querySelectorAll<HTMLElement>('button')].find((candidate) => candidate.textContent?.trim() === text);
-  if (!found) throw new Error(`No button "${text}" in: ${document.body.textContent ?? ''}`);
+async function settle() { for (let round = 0; round < 4; round += 1) await act(async () => { const tick = Promise.withResolvers<void>(); setTimeout(tick.resolve, 0); await tick.promise; }); }
+/** The last button called `text`: a dialog's is after the page's. */
+function button(text: string): HTMLButtonElement {
+  const found = [...document.body.querySelectorAll<HTMLButtonElement>('button')].filter((entry) => entry.textContent?.trim() === text || entry.getAttribute('aria-label') === text).at(-1);
+  if (!found) throw new Error(`No button ${text}: ${document.body.textContent ?? ''}`);
   return found;
 }
-async function click(element: HTMLElement) { await act(async () => element.click()); await settle(); }
-async function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set;
-  await act(async () => { setter?.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })); });
-  await settle();
-}
-/** The script rows under `within`, each once (a card group may draw a row's title twice). */
-const rows = (within: ParentNode = document.body) => [...new Set([...within.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))];
-const versionStates = () => [...document.body.querySelectorAll('[data-script-version]')].map((entry) => `v${entry.getAttribute('data-script-version')} ${entry.querySelector('[data-version-label]')?.textContent ?? ''}`);
-async function choose(id: string) {
-  const choice = document.body.querySelector<HTMLElement>(`[data-choice="${id}"]`);
-  if (!choice) throw new Error(`No choice ${id}`);
-  await click(choice);
+const has = (text: string) => [...document.body.querySelectorAll('button')].some((entry) => entry.textContent?.trim() === text);
+async function press(text: string) { await act(async () => button(text).click()); await settle(); }
+async function type(label: string, value: string) {
+  const field = document.body.querySelector<HTMLTextAreaElement | HTMLInputElement>(`textarea[aria-label="${label}"], input[aria-label="${label}"]`) ?? document.body.querySelector<HTMLInputElement>('[data-flow] input');
+  if (!field) throw new Error(`No field ${label}`);
+  await act(async () => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); });
 }
 
-it('shows a Member only their own personal scripts as theirs, and a bot’s page only the bot’s', async () => {
-  library = [
-    script('s-mine', 'tail-logs', 'personal', 'sam', [version(1, 'approved', 'tail -f log', 'sam')]),
-    script('s-theo', 'theo-tool', 'personal', 'theo', [version(1, 'approved', 'echo theo', 'theo')]),
-    script('s-bot', 'cut-release', 'personal', 'b-release', [version(1, 'approved', 'echo cut', 'theo')]),
-    script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'echo seed')]),
-  ];
-  await act(async () => root.render(<PrincipalScriptsPage principalId={null} projects={PROJECTS} actions={actions} />));
-  await settle();
-  expect(rows(document.body.querySelector('[aria-label="My scripts"]') ?? document.createElement('div'))).toEqual(['s-mine']);
-  expect(rows()).not.toContain('s-theo');
-  expect(rows()).toContain('s-team');
-
-  session.principalId = 'theo';
-  session.role = 'admin';
-  await act(async () => root.render(<PrincipalScriptsPage key="bot" principalId="b-release" botName="Release bot" projects={PROJECTS} actions={actions} />));
-  await settle();
-  expect(rows()).toEqual(['s-bot']);
-  expect(document.body.textContent).toContain('Release bot’s approved scripts');
+const person = (principalId: string, displayName: string, accountRole: AccountRole): PersonView => ({
+  principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: STAMP, passkeys: 1, lastPasskeyUse: null, bot: null,
 });
+const PEOPLE = [person('sam', 'Sam', 'member'), person('theo', 'Theo', 'admin'),
+  { ...person('b-release', 'Release bot', 'member'), kind: 'bot', email: null, passkeys: 0, bot: { handle: 'release-bot', description: 'Cuts releases', sponsor: { principalId: 'theo', name: 'Theo' }, blocked: null } } satisfies PersonView];
+const PROJECTS = [{ id: 'crumb', name: 'Crumb' }, { id: 'oven', name: 'Oven Ops' }];
+const HEADING = { kicker: 'You', title: 'Approved scripts', description: 'Commands agents may run.' };
+const mine = scriptView('tail-logs', 'personal', 'sam', [scriptVersion(1, 'approved', 'tail -f log')]);
+const bots = scriptView('cut-release', 'personal', 'b-release', [scriptVersion(1, 'approved', 'echo cut')]);
+const team = scriptView('seed', 'team', '', [scriptVersion(1, 'approved', 'echo seed')]);
+const crumb = scriptView('photos', 'project', 'crumb', [scriptVersion(2, 'pending', 'echo two'), scriptVersion(1, 'approved', 'echo one')]);
+const oven = scriptView('bake', 'project', 'oven', [scriptVersion(1, 'approved', 'echo bake', { projectId: 'oven' })]);
 
-it('shows a Member a team script they may run with no Edit or Revoke, and an Admin both', async () => {
-  library = [script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'echo seed')])];
-  const labels = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim());
-  await act(async () => root.render(<PrincipalScriptsPage principalId={null} projects={PROJECTS} actions={actions} />));
-  await settle();
-  await click(button('Open'));
-  expect(labels()).not.toContain('Edit');
-  expect(labels()).not.toContain('Revoke');
+/** The page of `whose` at its address with `query`, whose viewer may approve a version for `allowed`. */
+async function show(whose: Parameters<typeof ScriptsPage>[0]['whose'], scripts: readonly ApprovedScriptView[], { query = '', allowed = [], ...change }: Partial<ScriptActions> & { query?: string; allowed?: ScriptScopeKind[] } = {}) {
+  window.history.replaceState(null, '', `/settings?page=approved-scripts${query ? `&${query}` : ''}`);
+  const actions = scriptActions({
+    list: async () => scripts, people: async () => PEOPLE,
+    review: async (id, n) => { const found = scripts.find((script) => script.id === id); return found ? reviewOf(found, n ?? 1, allowed) : 'Gone'; }, ...change,
+  });
   await act(async () => root.unmount());
   root = createRoot(container);
+  await act(async () => root.render(<ScriptsPage whose={whose} projects={PROJECTS} heading={HEADING} actions={actions} />));
+  await settle();
+}
+const rows = () => [...container.querySelectorAll('[data-item]')].map((row) => row.querySelector('button')?.textContent);
+const row = (name: string) => container.querySelector(`[data-item="s-${name}"]`)?.textContent ?? '';
+const panel = () => container.querySelector('[data-side-panel]')?.textContent ?? '';
+const line = () => container.querySelector('[data-change-line]')?.textContent ?? '';
+beforeEach(() => { session.principalId = 'sam'; session.role = 'member'; });
+
+it('lists a Member every script they see, an Admin their own on You and the rest on Team, and a bot’s page the bot’s', async () => {
+  await show('yours', [mine, team, crumb]);
+  expect(rows()).toEqual(['photos', 'seed', 'tail-logs']);
+  await act(async () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.startsWith('Yours'))?.click());
+  expect(rows()).toEqual(['tail-logs']);
   session.principalId = 'theo';
   session.role = 'admin';
-  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
-  await settle();
-  await click(button('Open'));
-  expect(labels()).toContain('Edit');
-  expect(labels()).toContain('Revoke');
+  await show('yours', [team, crumb, bots]);
+  expect(rows()).toEqual([]);
+  expect(container.textContent).toContain('No scripts of your own yet.');
+  await show('team', [team, crumb, oven, bots]);
+  expect(rows()).toEqual(['bake', 'cut-release', 'photos', 'seed']);
+  expect(row('cut-release')).toContain('Release bot’s');
+  await show({ bot: 'b-release', name: 'Release bot' }, [team, crumb, bots]);
+  expect(rows()).toEqual(['cut-release']);
 });
 
-it('shows a Member Promote only on a personal script whose project they may approve it for, and an Admin on a project script', async () => {
-  const labels = () => [...document.body.querySelectorAll('button')].map((candidate) => candidate.textContent?.trim());
-  const mine = script('s-mine', 'tail-logs', 'personal', 'sam', [version(1, 'approved', 'tail -f log', 'sam')]);
-  const crumb = script('s-crumb', 'seed-db', 'project', 'crumb', [version(1, 'approved', 'echo seed')]);
-  let projectRefusal: string | null = 'Your project role (Writer) can’t approve scripts for Crumb';
-  actions.review = async (scriptId) => ({
-    script: mine, n: 1, viewer: 'sam', projectName: 'Crumb', workspaceName: 'seed-db', submittedBy: 'sam', personalFor: null, secrets: [], previous: null, canForward: false,
-    scopes: [{ scope: 'personal', refusal: null, secretBlock: false }, { scope: 'project', refusal: projectRefusal, secretBlock: false }, { scope: 'team', refusal: `${scriptId} needs an Owner or Admin`, secretBlock: false }],
-  });
-  // On You › Approved scripts: the viewer's own, then those they may also run.
-  const open = async (opened: ApprovedScriptView) => {
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    library = [opened];
-    await act(async () => root.render(<PrincipalScriptsPage principalId={null} projects={PROJECTS} actions={actions} />));
-    await settle();
-    await click(button('Open'));
-  };
-  await open(crumb);
-  expect(labels()).not.toContain('Promote');
-  await open(mine);
-  expect(labels()).not.toContain('Promote');
-  projectRefusal = null;
-  await open(mine);
-  expect(labels()).toContain('Promote');
-  // A project script's only wider scope is the team's.
-  await open(crumb);
-  expect(labels()).not.toContain('Promote');
-  session.principalId = 'theo';
-  session.role = 'admin';
-  await open(crumb);
-  expect(labels()).toContain('Promote');
+it('shows a picked project its own scripts and the team’s, and leaves out another project’s', async () => {
+  session.role = 'owner';
+  await show('team', [team, crumb, oven], { query: 'for=crumb' });
+  expect(rows()).toEqual(['photos', 'seed']);
 });
 
-it('revokes with the typed name and a passkey naming the script, warns when it is the only approved version, and shows it revoked', async () => {
-  session.principalId = 'theo';
+it('says what waits for the viewer first, and on whom the rest waits', async () => {
+  const stuck = { scriptId: oven.id, n: 1, why: 'needs a Lead', helpers: [] };
+  const check = scriptView('names', 'personal', 'maya', [scriptVersion(1, 'pending', 'echo names')]);
+  const waits = scriptView('wait', 'project', 'crumb', [scriptVersion(1, 'pending', 'echo wait')]);
+  const held = { ...oven, versions: [scriptVersion(1, 'pending', 'echo bake')] };
+  await show('yours', [waits, team, crumb, check, held], { approvable: async () => [crumb.id], asks: async () => ({ asks: [askOf({ scriptId: check.id, n: 1, to: [{ principalId: 'sam', name: 'Sam' }] })], stuck: [stuck], blocked: [team.id] }) });
+  expect(rows()).toEqual(['bake', 'names', 'photos', 'seed', 'wait']);
+  expect(row('photos')).toContain('In useApprove v2');
+  expect(row('names')).toContain('Check v1');
+  expect(row('bake')).toContain('Stuck');
+  expect(row('seed')).toContain('You can’t run it');
+  expect(row('wait')).toContain('Waiting for a Lead');
+});
+
+it('gives a Member no way to change a team script, and says who can', async () => {
+  await show('yours', [team], { query: 'item=s-seed' });
+  expect(panel()).toContain('An Owner or an Admin can change or stop it.');
+  for (const label of ['Edit…', 'Stop agents running it…', 'Approve for more people…']) expect(has(label), label).toBe(false);
+});
+
+it('stops a script with its typed name and a passkey', async () => {
   session.role = 'admin';
-  const seed = script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'psql "$DATABASE_URL" -f seed.sql')]);
-  library = [seed];
-  actions.revoke = async (input, proof) => {
-    calls.push({ method: 'revoke', input, proof });
-    return { ...seed, revokedAt: stamp, revokedBy: 'theo', versions: [{ ...version(1, 'revoked', 'psql "$DATABASE_URL" -f seed.sql') }] };
-  };
-  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+  const stopped = { ...team, revokedAt: STAMP, revokedBy: 'theo', versions: [scriptVersion(1, 'revoked', 'echo seed')] };
+  await show('team', [team], { query: 'item=s-seed', allowed: ['team'], revoke: async (input, proof) => { calls.push({ input, proof }); return stopped; } });
+  await press('Stop agents running it…');
+  await type('Type seed to confirm', 'see');
+  expect(button('Stop with passkey').disabled).toBe(true);
+  await type('Type seed to confirm', 'seed');
   await settle();
-  await click(button('Open'));
-  await click(button('Revoke'));
-  await choose('1');
-  await click(button('Continue'));
-  expect(document.body.textContent).toContain('v1 is the only approved version: agents can’t run seed-db until a new version is approved.');
-  await click(button('Back'));
-  await choose('all');
-  await click(button('Continue'));
-  const confirm = document.body.querySelector<HTMLInputElement>('input[aria-label="Type seed-db to confirm"]');
-  if (!confirm) throw new Error('No confirm field');
-  await type(confirm, 'seed');
-  await click(button('Revoke with passkey'));
-  expect(document.body.textContent).toContain('Type seed-db exactly to confirm; you typed “seed”.');
+  await press('Stop with passkey');
+  expect(calls).toEqual([{ input: { scriptId: 's-seed', scope: 'team' }, proof: 'script.revoke:s-seed/all:passkey' }]);
+  expect(line()).toContain('Agents can’t run seed any more.');
+});
+
+it('edits what it runs into a version that waits, and refuses one that reads what the script doesn’t declare', async () => {
+  session.role = 'admin';
+  await show('team', [team], { query: 'item=s-seed', allowed: ['team'], edit: async (input) => { calls.push(input); return { ...team, versions: [scriptVersion(2, 'pending', input.body), ...team.versions] }; } });
+  await press('Edit…');
+  await press('Submit for approval');
+  expect(document.body.textContent).toContain('Nothing changed: it is the same as v1.');
+  await type('What it runs', 'echo $GITHUB_TOKEN');
+  await press('Submit for approval');
+  expect(document.body.textContent).toContain('It reads $GITHUB_TOKEN, which isn’t among its secrets or inputs.');
   expect(calls).toEqual([]);
-  await type(confirm, 'seed-db');
-  await click(button('Revoke with passkey'));
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'script.revoke', targets: ['s-team', 'all'] });
-  expect(calls).toEqual([{ method: 'revoke', input: { scriptId: 's-team', scope: 'team' }, proof: 'script.revoke:s-team/all:passkey' }]);
-  expect(document.body.textContent).toContain('seed-db is revoked');
-  await click(button('Done'));
-  expect(document.body.querySelector('[data-script-row="s-team"]')?.textContent).toContain('Revoked');
+  await type('What it runs', 'echo $TARGET');
+  await press('Submit for approval');
+  expect(calls).toEqual([{ scriptId: 's-seed', scope: 'team', body: 'echo $TARGET' }]);
+  expect(line()).toContain('seed v2 is waiting for approval.');
 });
 
-it('edits an approved script into a new pending version that keeps the old one in use, and refuses an edit reading what it doesn’t declare', async () => {
-  session.principalId = 'theo';
-  session.role = 'admin';
-  const seed = script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'psql "$DATABASE_URL" -f seed.sql')]);
-  library = [seed];
-  actions.edit = async (input) => {
-    calls.push({ method: 'edit', input });
-    return { ...seed, versions: [version(2, 'pending', 'psql "$DATABASE_URL" -f seed.sql --set target=$TARGET'), ...seed.versions] };
-  };
-  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
-  await settle();
-  await click(button('Open'));
-  await click(button('Edit'));
-  expect(document.body.textContent).toContain('v1 stays in use until it is approved');
-  const content = document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Content"]');
-  if (!content) throw new Error('No content field');
-  await type(content, 'psql "$DATABASE_URL" -f seed.sql && echo $GITHUB_TOKEN');
-  await click(button('Submit for approval'));
-  expect(document.body.textContent).toContain('The script reads $GITHUB_TOKEN, which isn’t among its secrets or typed inputs.');
-  expect(calls).toEqual([]);
-  await type(content, 'psql "$DATABASE_URL" -f seed.sql --set target=$TARGET');
-  await click(button('Submit for approval'));
-  expect(calls).toEqual([{ method: 'edit', input: { scriptId: 's-team', scope: 'team', body: 'psql "$DATABASE_URL" -f seed.sql --set target=$TARGET' } }]);
-  expect(document.body.textContent).toContain('v2 is waiting for approval');
-  expect(document.body.textContent).toContain('v1 stays in use until v2 is approved; approving it offers to revoke v1.');
-  await click(button('Done'));
-  expect(versionStates()).toEqual(['v2 Waiting for approval', 'v1 In use']);
-  expect(document.body.querySelector('[data-script-review="2"]')?.getAttribute('href')).toBe('/approve/s-team/2');
+it('approves a person’s own script for its project once they read its files, leaving theirs as it is', async () => {
+  const landed = scriptView('tail-logs', 'project', 'crumb', [scriptVersion(1, 'approved', 'tail -f log')], { id: 's-copy' });
+  let opened = false;
+  await show('yours', [mine], { query: 'item=s-tail-logs', allowed: ['personal', 'project'], approve: async (input, proof) => { calls.push({ input, proof }); return landed; },
+    standing: async () => standingOf({ files: [{ path: 'log.sh', hash: 'sha256:f', bytes: 1, opened, change: null }] }), openFile: async (_id, _n, path) => { opened = true; return { path, hash: 'sha256:f', text: 'x', before: null }; } });
+  expect(button('Approve for more people…').disabled).toBe(true);
+  await press('Open log.sh');
+  await press('Close');
+  await press('Approve for more people…');
+  await press('Approve for Crumb with passkey');
+  expect(calls).toEqual([{ input: { scriptId: 's-tail-logs', n: 1, versionHash: 'sha256:v1', scope: 'project', revokeOld: false, projectId: 'crumb' }, proof: 'script.approve:s-tail-logs/1/sha256:v1/project:passkey' }]);
+  expect(new URLSearchParams(window.location.search).get('item')).toBe('s-copy');
 });
 
-it('shows a script’s usage: each run’s who, workspace, version, state, exit code, start and duration; an honest empty state; and that a full list is the last 50', async () => {
-  session.principalId = 'theo';
-  session.role = 'admin';
-  library = [script('s-team', 'seed-db', 'team', '', [version(1, 'approved', 'echo seed')])];
-  const run = (index: number, state: ScriptUsage['state'], exitCode: number | null, endedAt: string | null): ScriptUsage => ({
-    runId: `run-${index}`, n: 1, by: { principalId: 'sam', name: 'Sam Rivera' }, projectId: 'crumb', workspace: { id: 'seed-db', name: 'seed-db' }, state, exitCode, startedAt: stamp, endedAt,
-  });
-  let runs: ScriptUsage[] = [];
-  actions.usage = async (scriptId) => { calls.push({ method: 'usage', input: scriptId }); return runs; };
-  await act(async () => root.render(<TeamScriptsPage projects={PROJECTS} actions={actions} />));
+it('keeps its versions and its runs in History', async () => {
+  const run = { runId: 'r-1', n: 1, by: { principalId: 'sam', name: 'Sam' }, projectId: 'crumb', workspace: { id: 'menu', name: 'Menu' }, state: 'ended', exitCode: 3, startedAt: STAMP, endedAt: '2026-12-01T10:02:05.000Z' } as const;
+  await show('yours', [crumb], { query: 'item=s-photos', usage: async () => [run] });
+  await press('Show versions and runs');
+  expect(container.querySelector('[data-script-version="1"]')?.textContent).toContain('v1 · In useapproved by Theo');
+  await press('v1 · In use');
+  expect(container.querySelector('[data-script-version="1"] pre')?.textContent).toBe('echo one');
+  expect(container.querySelector('[data-script-run="r-1"]')?.textContent).toContain('Sam, v1Failed, exit code 3');
+  expect(container.querySelector('[data-script-run="r-1"]')?.textContent).toContain('2m 5s');
+});
+
+it('lists a project’s scripts in its Environment, each leading to its panel', async () => {
+  await act(async () => root.render(<ProjectScriptsSection projectId="crumb" projectName="Crumb" actions={scriptActions({ list: async () => [crumb, oven, team] })} />));
   await settle();
-  await click(button('Open'));
-  expect(calls).toEqual([{ method: 'usage', input: 's-team' }]);
-  expect(document.body.querySelector('[data-script-runs]')?.textContent).toContain('No runs yet in the projects you can see.');
-  await click(button('Close'));
-
-  runs = [run(1, 'ended', 0, '2026-11-30T00:02:05.000Z'), run(2, 'running', null, null)];
-  await click(button('Open'));
-  const cells = (id: string) => [...document.body.querySelectorAll(`[data-script-run="${id}"] td`)].map((cell) => cell.textContent);
-  expect(cells('run-1')).toEqual(['Sam Rivera', 'seed-db', 'v1', 'Ended', '0', new Date(stamp).toLocaleString(), '2m 5s']);
-  expect(cells('run-2')).toEqual(['Sam Rivera', 'seed-db', 'v1', 'Running', '—', new Date(stamp).toLocaleString(), 'Not ended']);
-  expect(document.body.textContent).not.toContain('Showing the last');
-  await click(button('Close'));
-
-  runs = Array.from({ length: SCRIPT_USAGE_MAX }, (_, index) => run(index, 'failed', 1, stamp));
-  await click(button('Open'));
-  expect(document.body.querySelectorAll('[data-script-run]')).toHaveLength(SCRIPT_USAGE_MAX);
-  expect(document.body.textContent).toContain(`Showing the last ${SCRIPT_USAGE_MAX} runs.`);
+  const links = [...container.querySelectorAll('a')].map((link) => new URL(link.href).search);
+  expect(links).toHaveLength(1);
+  expect([...new URLSearchParams(links[0])]).toEqual(expect.arrayContaining([['page', 'my-scripts'], ['for', 'crumb'], ['item', 's-photos']]));
 });

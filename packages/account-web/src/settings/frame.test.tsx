@@ -12,7 +12,7 @@ import { HandleContext, type HandleApi } from '../handle.js';
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
 // The Profile page reads the viewer's GitHub, SSH key and Slack links; Agent preferences the viewer's own; Approved scripts the library.
 vi.mock('../rpc-client.js', () => ({ rpcClient: {
-  people: { list: rpc.peopleList, get: async () => ({ status: 'ok', value: { projects: [] } }) }, scripts: { list: rpc.scriptsList }, github: { person: { get: rpc.githubGet } },
+  people: { list: rpc.peopleList, get: async () => ({ status: 'ok', value: { projects: [] } }) }, scripts: { list: rpc.scriptsList, asks: async () => ({ status: 'ok', value: { asks: [], stuck: [], blocked: [] } }) }, needsYou: { list: async () => ({ status: 'ok', value: { items: [], notices: [] } }) }, github: { person: { get: rpc.githubGet } },
   settings: { agent: { get: rpc.agentGet }, git: { get: async () => ({ status: 'ok', value: null }) } },
   slack: { get: async () => ({ status: 'ok', value: { app: null } }), links: { get: async () => ({ status: 'ok', value: { links: [] } }) } },
 }, botRpcClient: rpc.botRpcClient }));
@@ -142,8 +142,8 @@ it('lists a bot’s approved scripts on its Approved scripts page, through the v
   await render('approved-scripts', 'b-release');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"]')?.getAttribute('data-settings-page')).toBe('my-scripts');
   expect(document.body.querySelector('[data-settings-for-bot="b-release"] h1')?.textContent).toBe('Approved scripts');
-  expect([...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))]).toEqual(['s-bot']);
-  expect(document.body.textContent).toContain('Release bot’s approved scripts');
+  expect([...document.body.querySelectorAll('[data-item]')].map((row) => row.getAttribute('data-item'))).toEqual(['s-bot']);
+  expect(document.body.textContent).toContain('Settings for Release bot');
 });
 
 it('tells someone who manages no bot why its pages don’t open', async () => {
@@ -154,25 +154,23 @@ it('tells someone who manages no bot why its pages don’t open', async () => {
   expect(rpc.botRpcClient).not.toHaveBeenCalled();
 });
 
-it('lists only the viewer’s own approved scripts (and those they may run) on You › Approved scripts, and the team’s with everyone else’s on Team', async () => {
+it('lists an Owner’s own approved scripts on You and everyone’s on Team, and a Member’s with those they may run on You', async () => {
   const version = { n: 1, state: 'approved', contentHash: `sha256:${'2'.repeat(64)}`, versionHash: 'sha256:v1', body: 'echo hi', manifest: { secrets: [], inputs: [], prompts: [], network: [], profile: null },
     requestedScope: 'team', submittedBy: 'robin', submittedVia: 'agent in crumb', projectId: 'crumb', workspaceId: 'crumb', conversationId: null, submittedAt: stamp, forwardedTo: [], decidedBy: 'theo', decidedAt: stamp, note: null };
   const script = (id: string, name: string, scope: 'team' | 'personal', scopeId: string) => ({ id, name, description: name, scope, scopeId, createdBy: 'robin', createdAt: stamp, revokedAt: null, revokedBy: null, revokeReason: null, versions: [version] });
   rpc.scriptsList.mockResolvedValue(ok([script('s-team', 'deploy', 'team', 'team'), script('s-robin', 'tail-logs', 'personal', 'robin'), script('s-bot', 'cut-release', 'personal', 'b-release')]));
-  const rows = () => [...new Set([...document.body.querySelectorAll('[data-script-row]')].map((row) => row.getAttribute('data-script-row')))];
+  const rows = () => [...document.body.querySelectorAll('[data-item]')].map((row) => row.getAttribute('data-item'));
   for (const role of ['owner', 'member'] as const) {
     session.role = role;
     await act(() => root.unmount());
     root = createRoot(container);
     await render('my-scripts', null);
-    // The viewer's own first, then the team's they may run; never another person's.
-    expect(rows(), role).toEqual(['s-robin', 's-team']);
+    expect(rows(), role).toEqual(role === 'owner' ? ['s-robin'] : ['s-bot', 's-team', 's-robin']);
     expect(document.body.querySelector('[data-settings-page="my-scripts"]')?.textContent, role).toContain('You · Robin Meadowlark');
   }
   session.role = 'owner';
   await act(() => root.unmount());
   root = createRoot(container);
   await render('approved-scripts', null);
-  expect(rows()).toEqual(['s-team', 's-bot']);
-  expect(document.body.querySelector('[aria-label="Everyone"] [data-script-row="s-bot"]')).not.toBeNull();
+  expect(rows()).toEqual(['s-bot', 's-team', 's-robin']);
 });

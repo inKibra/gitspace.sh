@@ -497,7 +497,8 @@ export const ScriptAskSchema = z.object({
   state: z.enum(SCRIPT_ASK_STATES), by: ScriptApproverSchema.nullable(), answer: z.string().nullable(),
 }).strict();
 export type ScriptAsk = z.infer<typeof ScriptAskSchema>;
-/** The viewer's own agent waits for a version they can't approve for any scope: `why`, and who could (`helpers`). */
+/** The viewer can't approve a version for any scope, and their own agent waits for it or only a secret keeps them from
+ * it: `why`, and who could (`helpers`). */
 const stuck = { why: z.string(), helpers: z.array(ScriptApproverSchema) };
 export const ScriptStuckSchema = z.object({ scriptId: z.string(), n: z.number().int().positive(), ...stuck }).strict();
 /** Every open or answered request about a waiting version the viewer sent or got, the versions their agents are stuck
@@ -510,9 +511,10 @@ export type ScriptAsks = z.infer<typeof ScriptAsksSchema>;
 export const ScriptFileViewSchema = z.object({ path: z.string(), hash: z.string(), bytes: z.number().int().nonnegative(), opened: z.boolean(), change: z.enum(['same', 'changed', 'new']).nullable() }).strict();
 export type ScriptFileView = z.infer<typeof ScriptFileViewSchema>;
 /** What surrounds version `n` for the viewer. `files`: the files it runs, null for a version submitted before GitSpace
- * kept them, whose `unkept` names those its body does. `colleagues`: whom the viewer may ask to check it. */
+ * kept them, whose `unkept` names those its body does. `colleagues`: whom the viewer may ask to check it. `viewer`:
+ * their principal id, which tells the requests they sent from those they got. */
 export const ScriptStandingSchema = z.object({
-  files: z.array(ScriptFileViewSchema).nullable(), unkept: z.array(z.string()), asks: z.array(ScriptAskSchema),
+  viewer: z.string(), files: z.array(ScriptFileViewSchema).nullable(), unkept: z.array(z.string()), asks: z.array(ScriptAskSchema),
   colleagues: z.array(ScriptApproverSchema), stuck: z.object(stuck).strict().nullable(),
 }).strict();
 export type ScriptStanding = z.infer<typeof ScriptStandingSchema>;

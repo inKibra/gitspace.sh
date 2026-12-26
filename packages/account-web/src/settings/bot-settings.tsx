@@ -13,7 +13,7 @@ import type { InputOf } from 'result-rpc';
 import { navigateProductUrl, settingsItemUrl, type SettingsPageId } from '../routes.js';
 import { botRpcClient, rpcClient } from '../rpc-client.js';
 import type { SettingsMachineView } from './props.js';
-import { PrincipalScriptsPage } from './approved-scripts.js';
+import { ScriptsPage } from './approved-scripts.js';
 import { BotSecretsPage, botSecretsApi } from './bot-secrets.js';
 import { BotSignIns } from './bot-signins.js';
 import { PartIndex, SettingsCanvas, useChangeLine, type SettingsHeading } from './frame.js';
@@ -32,7 +32,7 @@ export const BOT_PAGES: Partial<Readonly<Record<SettingsPageId, BotPage>>> = {
   agent: (name) => ({ label: 'Agent preferences', description: `How ${name} wants agents to work: its own, never its sponsor’s. An agent gets them as a message on the turns ${name} starts. Plain text, never a secret value.` }),
   'my-inference': (name) => ({ label: 'Inference', description: `${name}’s own keys for AI providers. They pay only for work ${name} starts.` }),
   'my-secrets': (name) => ({ label: `${name}’s secrets`, description: `${name}’s own secrets: only turns ${name} starts use them, under each one’s rule.` }),
-  'my-scripts': (name) => ({ label: 'Approved scripts', description: `Scripts approved For ${name}: only ${name}’s agents run them, while it holds the workspace. Its sponsor revokes and edits them.` }),
+  'my-scripts': (name) => ({ label: 'Approved scripts', description: `Commands only ${name}’s agents may run, in workspaces it is driving. Its sponsor approves, changes and stops them.` }),
   'my-machines': (name) => ({ label: 'Machines', description: `Where ${name}’s new work starts.` }),
   passkeys: (name) => ({ label: 'Sign-ins', description: `How ${name} signs in over MCP: connected apps and client secrets, each with its slice of ${name}’s projects and capabilities.` }),
 };
@@ -79,8 +79,8 @@ export function BotSettingsPage({ bot, page, projects, machines, onChanged }: { 
   if (page === 'my-machines') return <BotMachines key={bot.principalId} bot={bot} client={client} heading={heading} machines={machines} />;
   if (page === 'my-inference') return <BotInferencePage key={bot.principalId} heading={heading} client={client} bot={{ id: bot.principalId, name }} />;
   if (page === 'agent') return <div data-bot-page="agent" className="flex min-h-0 flex-1 flex-col"><AgentPreferencesPage key={bot.principalId} api={preferences} owner={name} heading={heading} /></div>;
+  if (page === 'my-scripts') return <ScriptsPage key={bot.principalId} whose={{ bot: bot.principalId, name }} projects={projects} heading={heading} />;
   const body: ReactNode = page === 'my-secrets' ? <BotSecretsPage api={secrets} bot={name} sponsor={bot.bot?.sponsor?.name ?? 'its sponsor'} />
-    : page === 'my-scripts' ? <PrincipalScriptsPage principalId={bot.principalId} botName={name} projects={projects} />
     : <BotSignIns bot={bot} projects={projects} />;
   return <SettingsCanvas {...heading}><div data-bot-page={page} className="flex flex-col gap-8">{body}</div></SettingsCanvas>;
 }
