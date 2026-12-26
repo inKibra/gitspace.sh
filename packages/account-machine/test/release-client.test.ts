@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -60,6 +60,8 @@ describe('release client', () => {
     writeFileSync(join(installed.environment.GITSPACE_INSTALL_DIR, 'gitspace'), '#!/bin/sh\necho old client\n', { mode: 0o755 });
     expect(await followReleaseClient(record, blobs, installed.environment)).toBe(true);
     expect((await Bun.$`${join(installed.environment.GITSPACE_INSTALL_DIR, 'gitspace')} machine start`.text()).trim()).toBe('release client machine start');
+    // Every workspace on the computer reads this folder: it holds programs and nothing else.
+    expect(readdirSync(installed.environment.GITSPACE_DATA_DIR, { recursive: true }).sort()).toEqual(['releases', `releases/${record.sha}`, `releases/${record.sha}/gitspace.js`]);
 
     const bare = computer();
     expect(await followReleaseClient(record, blobs, bare.environment)).toBe(false);

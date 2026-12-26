@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INSTALL_METADATA_MARKER, installScript } from '../src/install-script.js';
@@ -75,6 +75,8 @@ it('installs the account release\'s client on its pinned Bun, then pairs with th
   expect(new Uint8Array(await readFile(result.bun))).toEqual(bun);
   expect(new Uint8Array(await readFile(result.client))).toEqual(client);
   expect(await readFile(result.launcher, 'utf8')).toBe(`#!/bin/sh\nexec '${result.bun}' '${result.client}' "$@"\n`);
+  // Every workspace on the computer reads this folder: it holds programs and nothing else.
+  expect((await readdir(join(result.home, '.local/share/gitspace'), { recursive: true })).sort()).toEqual(['bun', `bun/${sha256(bun)}`, `bun/${sha256(bun)}/bun`, 'releases', 'releases/r1', 'releases/r1/gitspace.js']);
   expect(result.setup).toBe(`${result.client}\nmachine\nsetup\n--pair\ngsp_token\n--label\nDesk\n`);
 });
 
