@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { StepUpAction } from '@gitspace/protocol/device-grant';
 import { machineProfileHash } from '@gitspace/protocol-environment';
 import type { StepUp } from '../passkeys.js';
-import { MachineProfiles } from './machine-profiles.js';
+import { MachineProfilesPage } from './machine-profiles.js';
 
 // Step-ups the page asks for: each proof names its purpose and targets.
 const stepUps = vi.hoisted(() => ({ requested: new Array<StepUpAction>() }));
@@ -18,6 +18,8 @@ vi.mock('../passkeys.js', () => ({
 const rpc = vi.hoisted(() => ({
   list: vi.fn(), save: vi.fn(), remove: vi.fn(), propose: vi.fn(), approve: vi.fn(), decline: vi.fn(), approveForTeam: vi.fn(), machineDecision: vi.fn(), machines: vi.fn(), people: vi.fn(), proofs: new Array<string | null>(),
 }));
+const session = vi.hoisted(() => ({ viewer: { principalId: 'maya', accountRole: 'admin' } }));
+vi.mock('../SynchronizationProvider.js', () => ({ useViewer: () => session.viewer }));
 vi.mock('../rpc-client.js', () => {
   const client = (proof: string | null) => ({
     machine: { profiles: {
@@ -55,6 +57,8 @@ beforeEach(() => {
   root = createRoot(container);
   for (const mock of Object.values(rpc)) if (typeof mock === 'function') mock.mockReset();
   rpc.proofs = [];
+  session.viewer = { principalId: 'maya', accountRole: 'admin' };
+  window.history.replaceState(null, '', '/settings?page=machine-profiles');
   stepUps.requested = [];
   rpc.list.mockResolvedValue(ok(LIBRARY));
   rpc.machines.mockResolvedValue(ok([{ id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'box', label: 'Linux box', state: 'offline' }]));
@@ -91,154 +95,125 @@ async function type(label: string, value: string) {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function render(viewer: { principalId: string; accountRole: 'owner' | 'admin' | 'member' } | null = null) {
-  await act(async () => root.render(<MachineProfiles viewer={viewer} />));
+async function render(item: string | null = null) {
+  if (item !== null) window.history.replaceState(null, '', `/settings?page=machine-profiles&item=${item}`);
+  await act(async () => root.render(<MachineProfilesPage heading={{ kicker: 'Team', title: 'Machine profiles' }} />));
   await settle();
 }
+const row = (id: string) => document.querySelector(`[data-item="${id}"]`)?.textContent ?? '';
+const panel = () => document.querySelector('[data-side-panel]');
+const line = () => document.querySelector('[data-change-line]')?.textContent ?? '';
+const dialogButton = async (text: string) => { await act(async () => buttons(text).at(-1)?.click()); await settle(); };
 
-it('shows the library, each machine\'s readiness and the team approval, with no proposal: Leads propose from their project', async () => {
-  await render();
-  expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Version 1');
-  expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Approved for team machines');
-  expect(document.body.textContent).toContain('bun, gh · Ready on 1 machine');
-  expect(buttons('Propose a profile')).toEqual([]);
-  expect(buttons('Propose a version')).toEqual([]);
-  await click('Show');
-  const detail = document.querySelector('[data-profile-detail="web"]')?.textContent ?? '';
-  expect(detail).toContain('bun --version');
-  expect(document.querySelector('[data-profile-detail="web"] [data-machine="mini"]')?.textContent).toContain('Ready');
-  expect(document.querySelector('[data-profile-detail="web"] [data-machine="box"]')?.textContent).toContain('Missing bun');
-  expect(document.querySelector('[data-profile-state="mini:web"]')?.textContent).toContain('Approved for team machines');
-  expect(detail).toContain('Version 1 · First version · Maya');
+it('lists each profile with how many machines are ready, and its panel says where it stands on each', async () => {
+  await render('web');
+  expect(row('web')).toContain('Version 1');
+  expect(row('web')).toContain('Approved');
+  expect(row('web')).toContain('1 machine');
+  expect(panel()?.textContent).toContain('bun --version');
+  expect(panel()?.querySelector('[data-machine="mini"]')?.textContent).toContain('Approved for team machines · Ready');
+  expect(panel()?.querySelector('[data-machine="box"]')?.textContent).toContain('Missing bun');
+  expect(panel()?.textContent).toContain('Version 1 · First version');
 });
 
-it('lets a machine\'s owner approve the current version on it with a passkey, and shows another Member no decision there', async () => {
-  const machines = [{ id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'ada-mac', label: 'Ada’s Mac', state: 'online', owner: 'ada' }];
+it('lets a machine’s owner approve the version on it with a passkey, and doesn’t offer that to anyone else', async () => {
+  const machines = [{ id: 'mini', label: 'Mac mini', state: 'online' }, { id: 'inas-mac', label: 'Ina’s Mac', state: 'online', owner: 'ina' }];
   rpc.machines.mockResolvedValue(ok(machines));
-  rpc.people.mockResolvedValue(ok([{ principalId: 'ada', displayName: 'Ada', email: null }, { principalId: 'maya', displayName: 'Maya', email: null }]));
-  await render({ principalId: 'theo', accountRole: 'member' });
-  await click('Show');
-  const state = () => document.querySelector('[data-profile-state="ada-mac:web"]');
-  expect(state()?.getAttribute('data-state')).toBe('needs-approval');
-  expect(state()?.textContent).toContain('Waits for Ada to approve it here');
-  expect(state()?.querySelectorAll('button')).toHaveLength(0);
-  // Not ready while undecided, though its checks passed there.
-  rpc.list.mockResolvedValue(ok({ ...LIBRARY, readiness: [...READINESS, { ...READINESS[0]!, machineId: 'ada-mac' }] }));
+  // Its checks passed on Ina's Mac, which counts only once she approved it there.
+  rpc.list.mockResolvedValue(ok({ ...LIBRARY, readiness: [...READINESS, { ...READINESS[0]!, machineId: 'inas-mac' }] }));
+  await render('web');
+  expect(row('web')).toContain('1 machine');
+  const there = () => panel()?.querySelector('[data-machine="inas-mac"]');
+  expect(there()?.textContent).toContain('Waits for ina to approve it here');
+  expect(there()?.querySelector('[aria-label^="Approve"]')).toBeNull();
+  session.viewer = { principalId: 'ina', accountRole: 'admin' };
   await act(() => root.unmount());
   root = createRoot(container);
-  await render({ principalId: 'ada', accountRole: 'member' });
-  expect(document.body.textContent).toContain('bun, gh · Ready on 1 machine');
-  await click('Show');
-  const decided = { ...LIBRARY, decisions: [{ machineId: 'ada-mac', profileId: 'web', decision: 'approved', hash: V1, by: 'ada', at: 5 }] };
-  rpc.machineDecision.mockResolvedValue(ok(decided));
-  await click('Approve');
+  await render('web');
+  rpc.machineDecision.mockResolvedValue(ok({ ...LIBRARY, decisions: [{ machineId: 'inas-mac', profileId: 'web', decision: 'approved', hash: V1, by: 'ina', at: 5 }] }));
+  await click('Approve…');
   await click('Approve with passkey');
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.machine', targets: ['ada-mac', 'web', V1] });
-  expect(rpc.machineDecision).toHaveBeenLastCalledWith({ machineId: 'ada-mac', profileId: 'web', hash: V1, decision: 'approved' });
-  expect(rpc.proofs.at(-1)).toContain('machine-profile.machine');
-  await click('Done');
-  expect(state()?.getAttribute('data-state')).toBe('approved');
-  expect(state()?.textContent).toContain('Approved by Ada');
+  expect(rpc.machineDecision).toHaveBeenLastCalledWith({ machineId: 'inas-mac', profileId: 'web', hash: V1, decision: 'approved' });
+  expect(rpc.proofs.at(-1)).toBe(`machine-profile.machine:inas-mac/web/${V1}:passkey`);
+  expect(there()?.getAttribute('data-state')).toBe('approved');
+  expect(line()).toContain('Web can run on Ina’s Mac');
 });
 
-it('lets an Admin decline a profile on someone\'s machine with a short reason, and the machine reads declined', async () => {
-  rpc.machines.mockResolvedValue(ok([{ id: 'ada-mac', label: 'Ada’s Mac', state: 'online', owner: 'ada' }]));
-  rpc.people.mockResolvedValue(ok([{ principalId: 'ada', displayName: 'Ada', email: null }, { principalId: 'maya', displayName: 'Maya', email: null }]));
-  await render({ principalId: 'maya', accountRole: 'admin' });
-  await click('Show');
-  // An Admin declines but never approves on another person's machine.
-  expect(document.querySelector('[data-profile-state="ada-mac:web"]')?.textContent).not.toContain('Approve');
-  await click('Decline');
-  await type('Why', 'x'.repeat(81));
-  // The dialog's Decline, after the row's.
-  await act(async () => buttons('Decline').at(-1)?.click());
-  await settle();
-  expect(document.body.textContent).toContain('At most 80 characters');
+it('lets an Admin decline a profile on a machine, with a reason of at most 80 letters', async () => {
+  rpc.machines.mockResolvedValue(ok([{ id: 'inas-mac', label: 'Ina’s Mac', state: 'online', owner: 'ina' }]));
+  await render('web');
+  await click('Decline…');
+  await type('Why?', 'x'.repeat(81));
+  await dialogButton('Decline');
+  expect(document.body.textContent).toContain('Keep it to 80 letters');
   expect(rpc.machineDecision).not.toHaveBeenCalled();
-  rpc.machineDecision.mockResolvedValue(ok({ ...LIBRARY, decisions: [{ machineId: 'ada-mac', profileId: 'web', decision: 'declined', hash: V1, reason: 'no Xcode here', by: 'maya', at: 5 }] }));
-  await type('Why', 'no Xcode here');
-  await act(async () => buttons('Decline').at(-1)?.click());
-  await settle();
-  expect(rpc.machineDecision).toHaveBeenLastCalledWith({ machineId: 'ada-mac', profileId: 'web', hash: V1, decision: 'declined', reason: 'no Xcode here' });
-  expect(rpc.proofs.at(-1)).toBeNull();
-  await click('Done');
-  expect(document.querySelector('[data-profile-state="ada-mac:web"]')?.textContent).toContain('Declined by Maya: no Xcode here');
+  rpc.machineDecision.mockResolvedValue(ok({ ...LIBRARY, decisions: [{ machineId: 'inas-mac', profileId: 'web', decision: 'declined', hash: V1, reason: 'no Xcode here', by: 'maya', at: 5 }] }));
+  await type('Why?', 'no Xcode here');
+  await dialogButton('Decline');
+  expect(rpc.machineDecision).toHaveBeenLastCalledWith({ machineId: 'inas-mac', profileId: 'web', hash: V1, decision: 'declined', reason: 'no Xcode here' });
+  expect(panel()?.querySelector('[data-machine="inas-mac"]')?.textContent).toContain('Declined by you: no Xcode here');
 });
 
-it('lets an Admin create a profile and save a new version with a passkey that names its content, which approves it for team machines', async () => {
+it('creates a profile and saves a new version with a passkey that names what it holds, and says so', async () => {
   rpc.save.mockResolvedValue(ok(LIBRARY));
   await render();
-  await click('New profile');
-  await click('Continue');
-  expect(document.body.querySelector('[data-flow-error]')?.textContent).toBe('Name the profile.');
+  await click('New profile…');
+  await click('Next');
+  expect(document.body.querySelector('[data-flow-error]')?.textContent).toBe('Give it a name.');
   await type('Name', 'iOS');
-  await type('Label', 'Xcode');
-  await type('Command (exits 0 when present)', 'xcodebuild -version');
+  await type('What it looks for', 'Xcode');
+  await type('Command that works when it is there', 'xcodebuild -version');
   await type('Setup script', 'xcodebuild -downloadPlatform iOS');
-  await click('Continue');
-  await vi.waitFor(() => expect(document.body.textContent).toContain('Saving approves this version for team machines'));
+  await click('Next');
   const created = await machineProfileHash({ checks: [{ label: 'Xcode', command: 'xcodebuild -version', install: '' }], setup: 'xcodebuild -downloadPlatform iOS', teardown: '' });
   await click('Create with passkey');
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.approve', targets: ['profile', 'new:iOS', created] });
   expect(rpc.save).toHaveBeenLastCalledWith({ name: 'iOS', summary: '', image: null, note: '', checks: [{ label: 'Xcode', command: 'xcodebuild -version', install: '' }], setup: 'xcodebuild -downloadPlatform iOS', teardown: '', hash: created });
   expect(rpc.proofs.at(-1)).toBe(`machine-profile.approve:profile/new:iOS/${created}:passkey`);
-  await click('Done');
-  await click('New version');
+  expect(line()).toContain('iOS is ready');
+  await act(async () => document.querySelector<HTMLElement>('[data-item="web"]')?.click());
+  await click('New version…');
   await type('Setup script', 'mise use -g bun@1.3');
-  await type('What changed', 'bun 1.3');
-  await click('Continue');
-  await click('Save with passkey');
-  const v2 = await machineProfileHash({ checks: CHECKS, setup: 'mise use -g bun@1.3', teardown: '' });
-  expect(rpc.save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'web', expected: 1, setup: 'mise use -g bun@1.3', note: 'bun 1.3', checks: CHECKS, hash: v2 }));
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.approve', targets: ['profile', 'web', v2] });
+  await type('What changed?', 'bun 1.3');
+  await click('Next');
+  await click('Save version 2 with passkey');
+  const second = await machineProfileHash({ checks: CHECKS, setup: 'mise use -g bun@1.3', teardown: '' });
+  expect(rpc.save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'web', expected: 1, setup: 'mise use -g bun@1.3', note: 'bun 1.3', checks: CHECKS, hash: second }));
 });
 
-it('lets an Admin approve a stale proposal against the current version with a passkey, or decline it with a reason', async () => {
+it('approves an older proposal against the current version, which it shows beside it, or declines it with a reason', async () => {
   const V3 = `sha256:${'c'.repeat(64)}`;
   const current = { ...WEB, versions: [{ ...WEB.versions[0]!, n: 2, hash: V3 }, WEB.versions[0]!] };
   rpc.list.mockResolvedValue(ok({ ...LIBRARY, profiles: [current], teamApprovals: [], proposals: [proposal()] }));
-  rpc.approve.mockResolvedValue(ok({ ...LIBRARY, proposals: [proposal({ status: 'approved', decidedBy: 'maya', decidedAt: 4 })] }));
   await render();
-  expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Not approved for team machines');
-  expect(document.body.textContent).toContain('Proposed by Theo · Python too · Version 2 is current: it is reviewed against that version');
-  await click('Review');
+  expect(row('web')).toContain('Not approved');
+  expect(document.body.textContent).toContain('version 2 is current, so you compare it with that one');
+  await click('Review…');
   expect(document.body.textContent).toContain('Version 2 was saved after this was proposed');
   expect(document.body.textContent).toContain('mise use -g python@3.12');
-  await click('Approve against version 2');
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.approve', targets: ['proposal', 'p-1', V2] });
+  await click('Decline…');
+  expect(buttons('Decline').at(-1)?.disabled).toBe(true);
+  await type('Why?', 'Every project still needs bun');
+  rpc.decline.mockResolvedValue({ status: 'error', error: new Error('It was decided already') });
+  await dialogButton('Decline');
+  expect(rpc.decline).toHaveBeenLastCalledWith({ proposalId: 'p-1', reason: 'Every project still needs bun' });
+  expect(document.querySelector('[data-flow-error]')).not.toBeNull();
+  await dialogButton('Cancel');
+  rpc.approve.mockResolvedValue(ok({ ...LIBRARY, proposals: [proposal({ status: 'approved', decidedBy: 'maya', decidedAt: 4 })] }));
+  await click('Review…');
+  await click('Approve with passkey');
   expect(rpc.approve).toHaveBeenLastCalledWith({ proposalId: 'p-1', hash: V2, against: 2 });
   expect(rpc.proofs.at(-1)).toBe(`machine-profile.approve:proposal/p-1/${V2}:passkey`);
-  expect(document.body.textContent).toContain('Saved as version 3 of Web');
-  await click('Done');
-  expect(document.querySelector('[data-proposal="p-1"]')?.textContent).toContain('Approved');
-
-  rpc.list.mockResolvedValue(ok({ ...LIBRARY, proposals: [proposal()] }));
-  rpc.decline.mockResolvedValue(ok({ ...LIBRARY, proposals: [proposal({ status: 'declined', decidedBy: 'maya', decidedAt: 5, reason: 'Every project still needs bun' })] }));
-  await act(() => root.unmount());
-  root = createRoot(container);
-  await render();
-  await click('Review');
-  await click('Decline…');
-  await click('Decline');
-  expect(document.body.querySelector('[data-flow-error]')?.textContent).toBe('Say why, in a line: Theo is told.');
-  expect(rpc.decline).not.toHaveBeenCalled();
-  await type('Why decline it', 'Every project still needs bun');
-  await click('Decline');
-  expect(rpc.decline).toHaveBeenLastCalledWith({ proposalId: 'p-1', reason: 'Every project still needs bun' });
-  await click('Done');
-  expect(document.querySelector('[data-proposal="p-1"]')?.textContent).toContain('Declined');
-  expect(document.body.textContent).toContain('Declined by Maya: Every project still needs bun');
+  expect(line()).toContain('Web is approved, as version 3');
+  expect(document.body.textContent).toContain('approved by you');
 });
 
-it('lets an Admin approve for team machines a version saved before saves approved it', async () => {
+it('approves for team machines a version saved before saves approved it', async () => {
   rpc.list.mockResolvedValue(ok({ ...LIBRARY, teamApprovals: [] }));
   rpc.approveForTeam.mockResolvedValue(ok(LIBRARY));
-  await render();
-  await click('Approve for team machines');
+  await render('web');
+  await click('Approve for team machines…');
   await click('Approve with passkey');
-  expect(stepUps.requested.at(-1)).toEqual({ purpose: 'machine-profile.approve', targets: ['profile', 'web', V1] });
   expect(rpc.approveForTeam).toHaveBeenLastCalledWith({ id: 'web', hash: V1 });
-  await click('Done');
-  expect(document.querySelector('[data-profile="web"]')?.textContent).toContain('Approved for team machines');
-  expect(buttons('Approve for team machines')).toEqual([]);
+  expect(rpc.proofs.at(-1)).toBe(`machine-profile.approve:profile/web/${V1}:passkey`);
+  expect(buttons('Approve for team machines…')).toEqual([]);
 });

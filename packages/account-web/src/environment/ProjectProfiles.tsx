@@ -11,7 +11,7 @@ import type { MachineProfile, MachineProfilesView, ProfileProposalView } from '@
 import type { EnvironmentRevision, EnvironmentRevisionsView } from '@gitspace/protocol/environment-revisions';
 import { rpcClient } from '../rpc-client.js';
 import { profileOnMachine, profileStateText, readinessText, type DecisionMachine } from '../settings/machine-profile-decisions.js';
-import { ProfileEditor } from '../settings/machine-profiles.js';
+import { ProfileEditor } from '../settings/profile-flows.js';
 import { ChipPicker, Field, FlowDialog, FlowError, FlowSuccess, Hint, Pill, Row, Rows, Section, refusalOf } from '../settings/team-kit.js';
 import type { EnvironmentAccess } from './ProjectEnvironment.js';
 
