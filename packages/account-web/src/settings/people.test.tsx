@@ -114,7 +114,7 @@ beforeEach(() => {
   answers('people.left.list', []);
   answers('people.news', []);
   answers('team.join.get', joinWith());
-  answers('team.repositories.list', { changed: [] });
+  answers('team.repositories.list', { changed: [], waiting: [] });
   answers('automations.list', { automations: [] });
   answers('people.connections', connections);
   answers('people.get', { person: people[2], projects: [] });
@@ -868,8 +868,38 @@ it('shows who waits to join and who was removed, and lets only an Owner let them
   expect(button('Let Nora Bell join again as norabell…')?.closest('[data-refused]')).not.toBeNull();
 });
 
+it('shows an Owner or Admin who could join by a project’s other repository before they accept it, and lets them decline', async () => {
+  const change = { changeId: 'c-1', projectId: 'storefront', project: 'Storefront', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', people: 2, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
+  answers('team.repositories.list', { changed: [], waiting: [change] });
+  answers('team.repositories.preview', { known: true, number: 7002, people: [{ login: 'rosablom', name: 'Rosa Blom', roleId: 'contributor', role: 'Contributor' }, { login: 'kofi', name: null, roleId: 'viewer', role: 'Viewer' }] });
+  asked('change-storefront', 'decide-repository');
+  await render();
+  expect(sent('team.repositories.preview')).toEqual([{ projectId: 'storefront', repositoryUrl: change.repositoryUrl }]);
+  expect(dialog()?.textContent).toContain('Ines Faro asks for it');
+  expect(dialog()?.textContent).toContain('Rosa Blom rosablomContributor');
+  expect(dialog()?.textContent).toContain('kofiViewer');
+  // Refused, since GitHub says something else now: it is read again.
+  rpc.answers.set('team.repositories.decide', () => refused('Look again before you accept.'));
+  await click('Use it');
+  expect(alerts(dialog())).toEqual(['Look again before you accept.']);
+  expect(sent('team.repositories.preview')).toHaveLength(2);
+  answers('team.repositories.decide', {});
+  await click('Use it');
+  expect(sent('team.repositories.decide').at(-1)).toEqual({ projectId: 'storefront', changeId: 'c-1', accept: true, number: 7002 });
+  expect(dialog()).toBeNull();
+  await act(() => root.unmount());
+  root = createRoot(container);
+  answers('team.repositories.preview', { known: false, number: null, people: [] });
+  asked('change-storefront', 'decide-repository');
+  await renderAs('theo', 'admin');
+  expect(alerts(dialog())[0]).toContain('GitHub didn’t say who could then join Storefront.');
+  await click('Decline');
+  expect(sent('team.repositories.decide').at(-1)).toEqual({ projectId: 'storefront', changeId: 'c-1', accept: false, number: null });
+  expect(line()).toContain('Storefront keeps its repository.');
+});
+
 it('asks which repository is right when another one has the name, and lets an Owner or Admin say so', async () => {
-  answers('team.repositories.list', { changed: [{ projectId: 'storefront', project: 'Storefront', repository: 'crumbco/storefront', number: 7003, since: stamp }] });
+  answers('team.repositories.list', { changed: [{ projectId: 'storefront', project: 'Storefront', repository: 'crumbco/storefront', number: 7003, since: stamp }], waiting: [] });
   asked('repository-storefront:crumbco/storefront', 'settle-repository');
   await render();
   expect(dialog()?.querySelector('a')?.href).toBe('https://github.com/crumbco/storefront');

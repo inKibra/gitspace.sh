@@ -7,7 +7,7 @@ import {
   type GitHubProjectAccess, type GitHubProjectBridge, type GitHubRepositoryAccess, type GitHubRepositoryReach, type GitHubRepositoryToken, type GitHubState,
 } from '@gitspace/protocol/github';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition, type ProjectRepository } from '@gitspace/protocol';
-import { JOIN_RETURN_PARAM, type ChangedRepository, type JoinAnswer, type JoinAsk, type JoinPreview, type JoinState } from '@gitspace/protocol/people-contract';
+import { JOIN_RETURN_PARAM, type ChangedRepository, type JoinAnswer, type JoinAsk, type JoinPreview, type JoinState, type RepositoryChangePreview, type WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
 import { ArtifactsCodeStore, projectCode } from '@gitspace/runtime-workspace-do';
 import { workspaceLayoutOf } from '@gitspace/protocol/workspace-repositories';
 import { accountAccessResponse, activeAccount } from './account-access.js';
@@ -18,6 +18,7 @@ import { GitHubApiError, base64url, githubRequest } from './github-api.js';
 import type { GitHubRead } from './github-access.js';
 import { GITHUB_JOINING_TABLES, GitHubJoining, JOIN_COOKIE, type InstalledOrganization, type JoinStarted, type NumberedRepository, type RepositoryPlace } from './github-joining.js';
 import { CHANGED_REPOSITORIES_TABLE, RepositoryNumbers, type RepositoryIdentity } from './github-repositories.js';
+import { RepositoryChanges, WAITING_REPOSITORY_CHANGES_TABLE, type RepositoryChangeAnswer } from './github-repository-changes.js';
 import { serviceCookie } from './service-sessions.js';
 import { completeGuideReaderSignIn } from './guide-shares.js';
 import { completeServiceGitHubSignIn } from './service-shares.js';
@@ -328,6 +329,8 @@ export class GitHubAppDO extends BudgetedDurableObject {
   private asks: { members: boolean; until: number } | null = null;
   /** Which repositories the projects mean (`github-repositories.ts`). */
   private readonly numbers: RepositoryNumbers;
+  /** The changes of a project's repository that wait for an Owner or Admin (`github-repository-changes.ts`). */
+  private readonly changes: RepositoryChanges;
   /** Joining with GitHub (`github-joining.ts`). */
   private readonly joining: GitHubJoining;
 
@@ -451,12 +454,15 @@ export class GitHubAppDO extends BudgetedDurableObject {
       armAlarm: () => this.armAlarm(),
     });
     ctx.storage.sql.exec(GITHUB_JOINING_TABLES);
+    ctx.storage.sql.exec(WAITING_REPOSITORY_CHANGES_TABLE);
+    this.changes = new RepositoryChanges({ env, sql: ctx.storage.sql, couldJoin: (project, repositoryUrl) => this.joining.couldJoin(project, repositoryUrl), changed: () => this.changed() });
     this.joining = new GitHubJoining({
       env, sql: ctx.storage.sql,
       organizations: () => this.organizations(),
       refresh: (installationId) => this.refreshOrganization(installationId),
       read: (installationId, members) => this.reader(installationId, members),
       locate: (projectId, repository, installationId) => this.locate(projectId, repository, installationId),
+      find: (name) => this.find(name),
       app: () => {
         const app = this.app();
         const settings = app?.owner_kind === 'organization' ? `organizations/${app.owner_login}/settings` : 'settings';
@@ -1562,12 +1568,19 @@ export class GitHubAppDO extends BudgetedDurableObject {
   askJoin(cookie: string | null, ask: JoinAsk): Promise<JoinAnswer> { return this.joining.ask(cookie, ask); }
   resumeJoin(principalId: string): Promise<void> { return this.joining.resume(principalId); }
   joinerSigningIn(principalId: string): Promise<boolean> { return this.joining.signingIn(principalId); }
-  /** A project's repositories were set here, `repositories` of them anew: each gets its number, and who joined with GitHub
-   * is looked at again. */
-  async projectRepositoriesSet(projectId: string, repositories: readonly string[]): Promise<void> {
-    await this.numbers.set(projectId, repositories);
+  /** A project's repositories were set here, `repositories` of them anew: each gets its number (`number`, where one was
+   * decided by it), what waited for the project is over, and who joined with GitHub is looked at again. */
+  async projectRepositoriesSet(projectId: string, repositories: readonly string[], number: number | null = null): Promise<void> {
+    this.changes.end(projectId);
+    await this.numbers.set(projectId, repositories, number);
     await this.joining.projectsChanged();
   }
+  askRepositoryChange(project: CloudProjectSummary, repositoryUrl: string, by: string): Promise<RepositoryChangeAnswer> { return this.changes.ask(project, repositoryUrl, by); }
+  previewRepositoryChange(project: CloudProjectSummary, repositoryUrl: string): Promise<RepositoryChangePreview> { return this.changes.preview(project, repositoryUrl); }
+  waitingRepositoryChanges(): Promise<WaitingRepositoryChange[]> { return this.changes.waiting(); }
+  repositoryChangeOf(projectId: string): Promise<{ change: WaitingRepositoryChange | null; deciders: string[] }> { return this.changes.of(projectId); }
+  decideRepositoryChange(project: CloudProjectSummary, input: { changeId: string; accept: boolean; number: number | null }, by: string): Promise<{ repositoryUrl: string; number: number | null } | null> { return this.changes.decide(project, input, by); }
+  endRepositoryChange(projectId: string, changeId: string): void { this.changes.end(projectId, changeId); }
   /** The project repositories whose names another repository has on GitHub now. */
   changedRepositories(): Promise<ChangedRepository[]> { return this.numbers.changed(); }
   /** An Owner or Admin says the repository numbered `number`, which they were shown, is the project's. */
@@ -1649,6 +1662,18 @@ export class GitHubAppDO extends BudgetedDurableObject {
       get: (path, schema) => githubRequest(path, { token, schema }),
       query: (query, variables, schema) => githubRequest('/graphql', { method: 'POST', token, body: { query, variables }, schema }),
     };
+  }
+
+  /** The repository GitHub answers `name` with now (`GitHubJoiningHost.find`). */
+  private async find(name: string): Promise<{ number: number | null; place: RepositoryPlace | null; owner: string }> {
+    const covering = this.coverage(name);
+    const found = await githubRequest(`/repos/${name}`, { token: covering === null ? await this.anyToken() : await this.wideToken(covering, { metadata: 'read' }), schema: z.object({ id: z.number().int().positive(), full_name: GitHubRepositoryNameSchema }) }).catch((error: unknown) => {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) return null;
+      throw error;
+    });
+    const row = found === null ? undefined : this.ctx.storage.sql.exec<{ installation_id: number; full_name: string }>('SELECT installation_id, full_name FROM installation_repositories WHERE repository_number = ? ORDER BY installation_id LIMIT 1', found.id).toArray()[0];
+    const now = found?.full_name ?? name;
+    return { number: found?.id ?? null, place: found && row ? { installationId: row.installation_id, repository: row.full_name, number: found.id } : null, owner: now.slice(0, now.indexOf('/')) };
   }
 
   /** Where GitSpace reads a project's repository (`GitHubJoiningHost.locate`). A name no installation covers may be a former

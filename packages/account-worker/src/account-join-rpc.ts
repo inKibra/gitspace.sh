@@ -2,10 +2,12 @@
 // what they would get, the news of who came and went by GitHub, and giving one project role back to GitHub.
 import { err, ok } from 'result-rpc';
 import { serverRpc } from 'result-rpc/server';
-import type { GitSpaceRpcContext } from '@gitspace/protocol';
-import { admitJoinRequestContract, clearTeamNewsContract, confirmRepositoryContract, followGitHubRoleContract, getTeamJoinContract, keepTeamJoinContract, letBackContract, listJoinRequestsContract, listTeamNewsContract, previewTeamJoinContract, setTeamJoinContract, teamRepositoriesContract, type PersonView } from '@gitspace/protocol/rpc-contract';
+import type { CloudProjectSummary, GitSpaceRpcContext } from '@gitspace/protocol';
+import { normalizeRemoteRepositoryUrl } from '@gitspace/protocol/project-authority';
+import { admitJoinRequestContract, clearTeamNewsContract, confirmRepositoryContract, decideRepositoryChangeContract, followGitHubRoleContract, getTeamJoinContract, keepTeamJoinContract, letBackContract, listJoinRequestsContract, listTeamNewsContract, previewRepositoryChangeContract, previewTeamJoinContract, setTeamJoinContract, teamRepositoriesContract, type PersonView } from '@gitspace/protocol/rpc-contract';
 import { accountObject } from './account-objects.js';
 import type { TeamActor } from './application.js';
+import { moveProjectRepository } from './cloud-workspace-lifecycle.js';
 import type { ProjectViewer } from './project-authority.js';
 import { acrossRelease } from './release-worker.js';
 
@@ -58,12 +60,38 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     catch (error) { return err(errors.OperationFailed({ operation: 'keep the people who joined', message: message(error) })); }
   });
   const listRepositories = server.implement(teamRepositoriesContract).handler(async ({ errors }) => {
-    try { return ok({ changed: await acrossRelease(() => github.changedRepositories()) }); }
+    try {
+      const [changed, waiting] = await Promise.all([acrossRelease(() => github.changedRepositories()), acrossRelease(() => github.waitingRepositoryChanges())]);
+      return ok({ changed, waiting });
+    }
     catch (error) { return err(errors.OperationFailed({ operation: 'read what waits about repositories', message: message(error) })); }
   });
   const confirmRepository = server.implement(confirmRepositoryContract).handler(async ({ input, errors }) => {
     try { await acrossRelease(() => github.confirmRepository(input)); return ok({}); }
     catch (error) { return err(errors.OperationFailed({ operation: 'confirm the repository', message: message(error) })); }
+  });
+  const projectNow = async (projectId: string): Promise<CloudProjectSummary> => {
+    const project = await acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${projectId}`).getProject());
+    if (!project || project.lifecycle === 'deleting') throw new Error('This project is gone');
+    return project;
+  };
+  const previewChange = server.implement(previewRepositoryChangeContract).handler(async ({ input, errors }) => {
+    try {
+      const repositoryUrl = normalizeRemoteRepositoryUrl(input.repositoryUrl);
+      // Of a project an Admin is not in, they read only who could join by the change they are asked about.
+      if (viewer.accountRole !== 'owner' && (await index.projectAccess(viewer, input.projectId)).status !== 'member'
+        && !(await acrossRelease(() => github.waitingRepositoryChanges())).some((change) => change.projectId === input.projectId && change.repositoryUrl === repositoryUrl)) throw new Error('You are not in this project');
+      const project = await projectNow(input.projectId);
+      return ok(await acrossRelease(() => github.previewRepositoryChange(project, repositoryUrl)));
+    } catch (error) { return err(errors.OperationFailed({ operation: 'read who could join', message: message(error) })); }
+  });
+  const decideChange = server.implement(decideRepositoryChangeContract).handler(async ({ input: { projectId, ...decision }, errors }) => {
+    try {
+      const project = await projectNow(projectId);
+      const accepted = await acrossRelease(() => github.decideRepositoryChange(project, decision, actor.principalId));
+      if (accepted !== null) await moveProjectRepository(env, userId, project, accepted.repositoryUrl, accepted.number);
+      return ok({});
+    } catch (error) { return err(errors.OperationFailed({ operation: 'decide the project’s other repository', message: message(error) })); }
   });
   const followGitHub = server.implement(followGitHubRoleContract).handler(async ({ input, errors }) => {
     try {
@@ -87,5 +115,5 @@ export function joinCloudProcedures(env: Env, userId: string, viewer: ProjectVie
     try { return ok({ cleared: await acrossRelease(() => vault.clearTeamNews(actor.principalId, input.ids)) }); }
     catch (error) { return err(errors.OperationFailed({ operation: 'clear the news', message: message(error) })); }
   });
-  return { join: { get, preview, set, keepPeople, waiting, admit, letBack }, repositories: { list: listRepositories, confirm: confirmRepository }, followGitHub, news, clearNews };
+  return { join: { get, preview, set, keepPeople, waiting, admit, letBack }, repositories: { list: listRepositories, confirm: confirmRepository, preview: previewChange, decide: decideChange }, followGitHub, news, clearNews };
 }

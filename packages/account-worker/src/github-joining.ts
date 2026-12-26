@@ -1,7 +1,7 @@
-import { projectRepositories } from '@gitspace/protocol';
+import { projectRepositories, type CloudProjectSummary } from '@gitspace/protocol';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
-import { githubProjectRole, type JoinAnswer, type JoinAsk, type JoinOrganization, type JoinPreview, type JoinRefusal, type JoinState, type RepositoryUse } from '@gitspace/protocol/people-contract';
+import { githubProjectRole, type JoinAnswer, type JoinAsk, type JoinOrganization, type JoinPreview, type JoinRefusal, type JoinState, type RepositoryChangePreview, type RepositoryUse } from '@gitspace/protocol/people-contract';
 import { z } from 'zod';
 import { accountObject, principalObject } from './account-objects.js';
 import type { TeamActor } from './application.js';
@@ -66,6 +66,9 @@ export interface GitHubJoiningHost {
    * asked with `installationId`'s token. Null for one GitSpace can't see, whose number it does not know yet, or whose name
    * answers with another repository now, which is kept for the Owners and Admins (`changedRepositories`). */
   locate(projectId: string, repository: NumberedRepository, installationId: number): Promise<RepositoryPlace | null>;
+  /** The repository GitHub answers `name` with now: its number, null when GitSpace can't see it; where GitSpace reads it, null
+   * when no installation covers it; and whose it is. */
+  find(name: string): Promise<{ number: number | null; place: RepositoryPlace | null; owner: string }>;
   /** `owner`: whose own account on GitHub the App is, null for an organization's. */
   app(): { clientId: string; name: string; settingsUrl: string; owner: string | null } | null;
   /** Whether the App itself asks for the Members permission. */
@@ -655,6 +658,40 @@ export class GitHubJoining {
       organizationId: organization.id, writers: input.writers, people: gets.size, everywhere: [...gets.values()].filter((count) => count === projects.length).length, projects,
       elsewhere: [], onTeam: members.filter((_, position) => standings[position] === 'member').map(shown),
     };
+  }
+
+  /** Who is not on the team and could join `project` with its (first) repository at `repositoryUrl`, and can't with the ones
+   * it has; and GitHub's number of that repository, null where nobody can join. Throws while GitHub doesn't say, and where
+   * GitSpace can't see a repository of an organization that is let in. */
+  async couldJoin(project: CloudProjectSummary, repositoryUrl: string): Promise<{ number: number | null; people: RepositoryChangePreview['people'] }> {
+    const rules = this.host.app() === null ? [] : (await this.vault.githubJoinRules()).filter((rule) => rule.on);
+    if (rules.length === 0) return { number: null, people: [] };
+    const names = projectRepositories(project).map((entry, position) => position === 0 ? repositoryUrl : entry.url).map((url) => url === null ? null : githubRepositoryOf(url));
+    const [found, projects, roles] = await Promise.all([Promise.all(names.map((name) => name === null ? null : this.host.find(name))), this.projects(), this.index.projectRoles()]);
+    const current = projects.find((candidate) => candidate.id === project.id);
+    const look = new Look(this.host, [], true);
+    const could = new Map<number, RepositoryChangePreview['people'][number]>();
+    const can = new Set<number>();
+    for (const rule of rules) {
+      const organization = await look.organization(rule.organizationId);
+      if (organization === null || await look.singleSignOn(organization)) continue;
+      if (found.some((entry) => entry !== null && entry.place === null && entry.owner.toLowerCase() === organization.login.toLowerCase())) throw new Error(`GitSpace can’t see a repository in @${organization.login}`);
+      const seen = found.flatMap((entry) => entry?.place ?? []);
+      const after = seen.length === found.length && seen.some((place) => place.installationId === organization.installationId) ? seen : null;
+      const before = current && await look.touches(current, organization) ? await look.repositoriesOf(current, organization) : null;
+      const members = [...(await look.members(organization)).values()];
+      const standings = await this.vault.githubJoinStandings(members);
+      const called = await memberNames(await this.host.read(organization.installationId, true), organization.login);
+      const roleBy = async (places: readonly RepositoryPlace[] | null, person: GitHubPerson) => places === null ? null : githubProjectRole(await Promise.all(places.map((place) => look.use(place, person))), rule.writers);
+      for (const [position, person] of members.entries()) {
+        if (standings[position] !== 'free') continue;
+        if (await roleBy(before, person) !== null) can.add(person.id);
+        const roleId = await roleBy(after, person);
+        if (roleId !== null) could.set(person.id, { login: person.login, name: called.get(person.id) ?? null, roleId, role: roles.find((role) => role.roleId === roleId)?.name ?? roleId });
+      }
+    }
+    const people = [...could].filter(([id]) => !can.has(id)).map(([, person]) => person);
+    return { number: found[0]?.number ?? null, people: people.sort((left, right) => (left.name ?? left.login).localeCompare(right.name ?? right.login)) };
   }
 
   /** Turns joining on or off, or changes who may, as `actor`. An organization is let in only while GitSpace can see who is

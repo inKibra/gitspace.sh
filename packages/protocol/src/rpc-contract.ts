@@ -131,7 +131,7 @@ import {
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
 import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
-import { ChangedRepositoryCodec, CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
+import { ChangedRepositoryCodec, CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinRequestCodec, JoinStateCodec, LeftBehindCodec, RepositoryChangePreviewCodec, RoleSourceCodec, TeamNewsCodec, WaitingRepositoryChangeCodec } from './people-contract.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
 import { SlackAssistantModelSetCodec, SlackAssistantViewSetCodec, SlackChannelSetCodec, SlackCredentialsCodec, SlackLinkOfferCodec, SlackLinksCodec, SlackStateCodec } from './slack.js';
 
@@ -933,11 +933,28 @@ export const setProjectBaseBranchContract = gitspaceRpc
   .output(ProjectOperationViewCodec)
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** Point the project at another repository address (a fork, a moved repository); workspaces keep their branches. */
+/** Point the project at another repository address (a fork, a moved repository); workspaces keep their branches. Made by
+ * somebody who is no Owner or Admin, it waits for one where people who are not on the team could then join the project
+ * with GitHub, or GitHub does not say: refused then, saying so, and kept as `project.repositoryChange`. */
 export const setProjectRepositoryContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string, expectedRevision: wire.number, repositoryUrl: wire.string }))
   .output(ProjectLifecycleViewCodec)
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** The change of the project's repository that waits for an Owner or Admin, or that one declined; `deciders`: who may
+ * decide, by name. `decides`: whether the caller may, whose own change is made at once. */
+export const projectRepositoryChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string }))
+  .output(wire.object({ change: wire.nullable(WaitingRepositoryChangeCodec), deciders: wire.array(wire.string), decides: wire.boolean }))
+  .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Takes back the change that waits, or puts away the one that was declined. */
+export const withdrawRepositoryChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, changeId: wire.string }))
+  .output(wire.object({}))
   .errors({ ProjectNotFound: rpcErrors.projectNotFound, OperationFailed: rpcErrors.operationFailed })
   .mutation();
 
@@ -3245,11 +3262,12 @@ export const setTeamJoinContract = gitspaceRpc
   .output(JoinStateCodec)
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
-/** What waits for an Owner or Admin about the projects' repositories. `changed`: names another repository has now. */
+/** What waits for an Owner or Admin about the projects' repositories. `changed`: names another repository has now.
+ * `waiting`: changes of a project's repository, longest first. */
 export const teamRepositoriesContract = gitspaceRpc
   .procedure()
   .input(wire.object({}))
-  .output(wire.object({ changed: wire.array(ChangedRepositoryCodec) }))
+  .output(wire.object({ changed: wire.array(ChangedRepositoryCodec), waiting: wire.array(WaitingRepositoryChangeCodec) }))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .query();
 /** Says that the repository numbered `number`, which has the name `repository` on GitHub now, is the project's. Refused
@@ -3257,6 +3275,22 @@ export const teamRepositoriesContract = gitspaceRpc
 export const confirmRepositoryContract = gitspaceRpc
   .procedure()
   .input(wire.object({ projectId: wire.string, repository: wire.string, number: wire.integer({ min: 1 }) }))
+  .output(wire.object({}))
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .mutation();
+/** Who could join a project with GitHub once its repository is at `repositoryUrl`, asked of GitHub now. An Admin asks it of
+ * the projects they are in, and of any project about the change that waits there. */
+export const previewRepositoryChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, repositoryUrl: wire.string }))
+  .output(RepositoryChangePreviewCodec)
+  .errors({ OperationFailed: rpcErrors.operationFailed })
+  .query();
+/** Accepts or declines a change of a project's repository that waits. `number`: the repository's, as the preview named it;
+ * accepting is refused when GitHub answers with another now. */
+export const decideRepositoryChangeContract = gitspaceRpc
+  .procedure()
+  .input(wire.object({ projectId: wire.string, changeId: wire.string, accept: wire.boolean, number: wire.nullable(wire.integer({ min: 1 })) }))
   .output(wire.object({}))
   .errors({ OperationFailed: rpcErrors.operationFailed })
   .mutation();
@@ -5030,7 +5064,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     name: { set: setTeamNameContract },
     domains: { list: listAllowedDomainsContract, add: addAllowedDomainContract, remove: removeAllowedDomainContract },
     join: { get: getTeamJoinContract, preview: previewTeamJoinContract, set: setTeamJoinContract, keepPeople: keepTeamJoinContract, waiting: listJoinRequestsContract, admit: admitJoinRequestContract, letBack: letBackContract },
-    repositories: { list: teamRepositoriesContract, confirm: confirmRepositoryContract },
+    repositories: { list: teamRepositoriesContract, confirm: confirmRepositoryContract, preview: previewRepositoryChangeContract, decide: decideRepositoryChangeContract },
   },
   invites: { list: listTeamInvitesContract, create: createTeamInviteContract, resend: resendTeamInviteContract, revoke: revokeTeamInviteContract },
   audit: { list: listAuditContract, export: exportAuditContract },
@@ -5251,6 +5285,8 @@ export const gitspaceContract = gitspaceRpc.contract({
     restore: restoreProjectContract,
     setBaseBranch: setProjectBaseBranchContract,
     setRepository: setProjectRepositoryContract,
+    repositoryChange: projectRepositoryChangeContract,
+    withdrawRepositoryChange: withdrawRepositoryChangeContract,
     updateBase: updateProjectBaseContract,
     resetBase: resetProjectBaseContract,
     seed: projectSeedContract,

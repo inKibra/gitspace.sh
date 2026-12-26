@@ -11,6 +11,7 @@ import { navigateProductUrl, settingsForUrl } from '../routes.js';
 import { rpcClient } from '../rpc-client.js';
 import { dateText, type Answer } from './page-parts.js';
 import type { PeopleFlow } from './people-dialogs.js';
+import { JoiningPeople } from './people-repository-changes.js';
 import { useSceneChange, type PeopleScene } from './people-scene.js';
 import { countPeople, joined, withArticle } from './people-words.js';
 import { PasskeyDialog, firstName } from './team-flows.js';
@@ -108,16 +109,12 @@ function shortOf({ short }: PreviewProject, writers: boolean): string | null {
   const lacks = [...new Set(short.flatMap((person) => person.lacks))];
   return `${names} can’t ${writers ? 'write to' : 'use'} ${lacks.length === 1 ? lacks[0] ?? '' : 'every repository here'}, so ${short.length === 1 ? 'doesn’t' : 'don’t'} get it.`;
 }
-const PEOPLE_SHOWN = 5;
 function ProjectPreview({ project, writers }: { project: PreviewProject; writers: boolean }) {
-  const [all, setAll] = useState(false);
   const { people } = project;
-  const shown = people.length > PEOPLE_SHOWN + 1 && !all ? people.slice(0, PEOPLE_SHOWN) : people;
   const short = shortOf(project, writers);
   return <section aria-label={project.project} className="flex flex-col gap-1.5">
     <h3 className="text-body font-medium text-foreground">{project.project} · {people.length}<span className="ml-2 text-caption font-normal text-muted-foreground">{joined(project.repositories)}</span></h3>
-    {people.length ? <ul className="flex flex-col gap-1 text-body">{shown.map((person) => <li key={person.login} className="flex items-baseline justify-between gap-3"><span>{person.name ? `${person.name} ` : ''}<span className="font-mono text-caption text-muted-foreground">{person.login}</span></span><span className="text-caption text-muted-foreground">{person.role}</span></li>)}</ul> : <Hint>Nobody new.</Hint>}
-    {shown.length < people.length ? <div><Button variant="ghost" size="compact" onClick={() => setAll(true)}>Show all {people.length}</Button></div> : null}
+    {people.length ? <JoiningPeople people={people} /> : <Hint>Nobody new.</Hint>}
     {short ? <Hint>{short}</Hint> : null}
     {project.outside.length ? <Hint>GitSpace can’t read who can use {joined(project.outside)}, so nobody gets this project.</Hint> : null}
   </section>;

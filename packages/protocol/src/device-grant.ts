@@ -712,7 +712,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
     'slack.credentials.set', 'slack.install', 'slack.disconnect', 'slack.channels.set', 'slack.channels.remove', 'slack.assistantView.set', 'slack.model.set',
     'storageIncidents.resume', 'storageIncidents.pause', 'storageIncidents.inspect',
     'people.setAccountRole', 'people.remove', 'people.left.leaveWorkspaces', 'people.left.leaveProject', 'people.left.deleteStored', 'people.signInLink', 'projects.members.add', 'projects.members.setRole', 'projects.members.remove', 'projects.members.join', 'projects.members.followGitHub',
-    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.set', 'team.join.keepPeople', 'team.join.admit', 'team.join.letBack', 'team.repositories.confirm', 'invites.create', 'invites.resend', 'invites.revoke',
+    'projectRoles.create', 'projectRoles.update', 'projectRoles.delete', 'team.name.set', 'team.domains.add', 'team.domains.remove', 'team.join.set', 'team.join.keepPeople', 'team.join.admit', 'team.join.letBack', 'team.repositories.confirm', 'team.repositories.decide', 'invites.create', 'invites.resend', 'invites.revoke',
     'bots.create', 'bots.update', 'bots.reassign', 'machine.setOwner'].includes(path)) return 'account.admin';
   if (['environment.approve', 'environment.revokeApproval', 'environment.cancelRun'].includes(path)) return 'lifecycle.control';
   if (path === 'environment.runPhase' && input && typeof input === 'object' && (input as Record<string, unknown>).phase === 'cloud/destroy') return 'lifecycle.control';
@@ -722,7 +722,7 @@ export function requiredAdministrativeCapability(path: string, input?: unknown):
 /** Procedures and session commands that decide as the person (`operator.decide`). */
 const OPERATOR_PROCEDURES: Readonly<Record<string, true>> = {
   // Which repository on GitHub is a project's: who joins with GitHub, and what tokens reach, follow from it.
-  'team.repositories.confirm': true,
+  'team.repositories.confirm': true, 'team.repositories.decide': true,
   'runtime.answer': true, 'inspector.guide.setApproval': true, 'inspector.requirement.setAcceptance': true,
   'github.request.cancel': true, 'github.installation.confirm': true, 'github.installation.uninstall': true,
   'github.uninstalled.dismiss': true, 'github.removed.clear': true, 'github.person.set': true,

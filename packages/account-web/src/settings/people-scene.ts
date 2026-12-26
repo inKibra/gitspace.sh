@@ -3,7 +3,7 @@
 import type { DeviceView } from '@gitspace/protocol';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
-import type { ChangedRepository, JoinState, LeftBehind, TeamNews } from '@gitspace/protocol/people-contract';
+import type { ChangedRepository, JoinState, LeftBehind, TeamNews, WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
 import type { AllowedDomain, PersonPresence, PersonView, ProjectMember, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { whyAccount, whyChangeMemberRole, whyMembers, whyProject, type AccountRole, type ProjectAction } from '@gitspace/protocol/teams';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -34,7 +34,7 @@ export interface PeopleData {
   news: readonly TeamNews[];
   join: JoinState | null;
   /** What waits about the projects' repositories. */
-  repositories: { changed: readonly ChangedRepository[] };
+  repositories: { changed: readonly ChangedRepository[]; waiting: readonly WaitingRepositoryChange[] };
   paused: readonly AutomationView[];
 }
 type Rosters = Pick<PeopleData, 'roles' | 'members' | 'invites' | 'domains' | 'left' | 'news' | 'join' | 'repositories'>;
@@ -82,7 +82,7 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
         team ? optional(rpcClient.people.left.list({}), 'Read what people left', []) : [],
         team ? optional(rpcClient.people.news({}), 'Read what is new', []) : [],
         team ? optional<JoinState | null>(rpcClient.team.join.get({}), 'Read who may join with GitHub', null) : null,
-        team ? optional(rpcClient.team.repositories.list({}), 'Read what waits about repositories', { changed: [] }) : { changed: [] },
+        team ? optional(rpcClient.team.repositories.list({}), 'Read what waits about repositories', { changed: [], waiting: [] }) : { changed: [], waiting: [] },
       ]);
       if (!live) return;
       if (roles.status === 'error') { setError(refusalOf(roles.error, 'Read project roles')); return; }

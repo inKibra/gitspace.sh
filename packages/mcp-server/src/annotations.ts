@@ -215,6 +215,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
   "team.join.letBack": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
   "team.repositories.list": { "readOnlyHint": true, "openWorldHint": false },
   "team.repositories.confirm": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
+  "team.repositories.preview": { "readOnlyHint": true, "openWorldHint": true },
+  "team.repositories.decide": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true },
   "invites.list": { "readOnlyHint": true, "openWorldHint": false },
   "invites.create": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
   "invites.resend": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
@@ -1199,6 +1201,8 @@ export const reviewedAnnotations: Record<string, ToolAnnotation> = {
     "openWorldHint": true
   },
   "project.setRepository": { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  "project.repositoryChange": { readOnlyHint: true, openWorldHint: false },
+  "project.withdrawRepositoryChange": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   "project.updateBase": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   "project.resetBase": { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   "project.seed": { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

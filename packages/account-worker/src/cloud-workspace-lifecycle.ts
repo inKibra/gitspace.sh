@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { BaseDivergence, BaseReset, BaseRewriteCounts, CloudProjectOperation, CloudProjectSummary, CloudWorkspaceDefinition } from '@gitspace/protocol';
 import { cloudResourceId, GITSPACE_SOURCE_PROJECT_ROLE, NO_BASE_REWRITE, normalizeRemoteRepositoryUrl, projectRepositories } from '@gitspace/protocol';
 import { githubRepositoryOf } from '@gitspace/protocol/github';
+import { whyAccount } from '@gitspace/protocol/teams';
 import type { RuntimeWorkspaceMutationArgumentsSchema } from '@gitspace/protocol/inspector-contract';
 import { artifactsRepositoryOf, workspaceLayoutOf, workspaceRepositories, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { WorkspaceContextHandoffSchema, type RuntimeGitCheckpoint, type RuntimeSnapshot, type WorkspaceContextHandoff, type WorkspaceState } from '@gitspace/protocol-runtime';
@@ -13,8 +14,9 @@ import { baseRewriteCounts, divergenceText, readBaseDivergence, resetNoticeText,
 import { forwardPosition, type ForwardPosition } from './cloud-stack-status.js';
 import { notifyMachines } from './machine-notices.js';
 import { CLOUD_READ_REMOTE, cloudRemote, originAccess, OriginNeedsMachineError, originReadCredentials } from './origin-access.js';
-import type { ProjectAuthorityDO } from './project-authority.js';
+import type { ProjectAuthorityDO, ProjectViewer } from './project-authority.js';
 import { readOriginHeads, refreshProjectRemote } from './project-remote.js';
+import { acrossRelease } from './release-worker.js';
 import type { SpaceAuthorityDO } from './space-authority.js';
 import { forgetTenantScope } from './tenant-store.js';
 import type { TurnActor } from './turn-starters.js';
@@ -725,19 +727,33 @@ async function runProjectSetBaseBranch({ env, userId, authority, operation, requ
   await accountObject(env.SPACE_AUTHORITY, `${userId}:${projectId}`).runtimeSetBaseBranch({ projectId, workspaceId: projectId }, project.revision, baseBranch);
 }
 
-/** The project's origin moves to `repositoryUrl` (a fork, a moved repository); its workspaces keep their branches and
- * the base space reads from the new origin from now on. A project repository the old origin's base branch never reached
- * holds nothing, so it is discarded first and the next import fills a new one from the new origin; one holding any ref
- * is kept. The new origin is read at once, as Check origin would. */
-export async function setCloudProjectRepository(env: Env, userId: string, projectId: string, expectedRevision: number, repositoryUrl: string): Promise<CloudProjectSummary> {
+/** `by` points a project at `repositoryUrl` (a fork, a moved repository). Where people who are not on the team could then join
+ * the project with GitHub, or GitHub doesn't say, and `by` is no Owner or Admin, that waits for one of them
+ * (`github-repository-changes.ts`): the project stays as it is, and this throws what waits. */
+export async function setCloudProjectRepository(env: Env, userId: string, by: ProjectViewer, input: { projectId: string; expectedRevision: number; repositoryUrl: string }): Promise<CloudProjectSummary> {
+  const project = await requireProjectAt(await requireProject(env, userId, input.projectId), input.projectId, input.expectedRevision);
+  const repositoryUrl = normalizeRemoteRepositoryUrl(input.repositoryUrl);
+  if (project.lifecycle !== 'active' || whyAccount(by.accountRole, 'account.team') === null) return moveProjectRepository(env, userId, project, repositoryUrl);
+  const { number, waits } = await acrossRelease(() => accountObject(env.GITHUB_APP, userId).askRepositoryChange(project, repositoryUrl, by.principalId));
+  if (waits === null) return moveProjectRepository(env, userId, project, repositoryUrl, number);
+  const repository = githubRepositoryOf(repositoryUrl) ?? repositoryUrl;
+  const why = waits.people === null ? `GitHub didn’t say who could then join ${project.name}.` : `${waits.people === 1 ? '1 person who isn’t' : `${waits.people} people who aren’t`} on the team could then join ${project.name} with GitHub.`;
+  throw new Error(`${project.name} keeps its repository for now: using ${repository} waits for an Owner or Admin${waits.deciders.length ? ` (${waits.deciders.join(', ')})` : ''}. ${why} They find it in Needs you.`);
+}
+
+/** The project's origin moves to `repositoryUrl`; its workspaces keep their branches and the base space reads from the new
+ * origin from now on. A project repository the old origin's base branch never reached holds nothing, so it is discarded
+ * first and the next import fills a new one from the new origin; one holding any ref is kept. The new origin is read at
+ * once, as Check origin would. `number`: GitHub's number of that repository, where somebody decided by it. */
+export async function moveProjectRepository(env: Env, userId: string, project: CloudProjectSummary, repositoryUrl: string, number: number | null = null): Promise<CloudProjectSummary> {
+  const projectId = project.id;
   const authority = await requireProject(env, userId, projectId);
-  const project = await requireProjectAt(authority, projectId, expectedRevision);
-  if (project.lifecycle === 'active' && normalizeRemoteRepositoryUrl(repositoryUrl) !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
-  const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(expectedRevision, repositoryUrl));
+  if (project.lifecycle === 'active' && repositoryUrl !== project.repositoryReference) await new ArtifactsCodeStore(env.ARTIFACTS).discardEmptyProject(projectCode(projectId));
+  const updated = await accountObject(env.USER_PROJECTS, userId).put(await authority.setRepository(project.revision, repositoryUrl));
   const before = project.repositoryReference === null ? null : githubRepositoryOf(project.repositoryReference);
   const now = updated.repositoryReference === null ? null : githubRepositoryOf(updated.repositoryReference);
   // Another address of the same name (SSH for HTTPS) is the repository the project had, whatever has that name now.
-  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now]).catch((error: unknown) => {
+  await accountObject(env.GITHUB_APP, userId).projectRepositoriesSet(projectId, now === null || now.toLowerCase() === before?.toLowerCase() ? [] : [now], number).catch((error: unknown) => {
     console.warn(JSON.stringify({ event: 'project_repository_joiners_unread', projectId, message: error instanceof Error ? error.message : String(error) }));
   });
   await refreshProjectRemote(env, userId, projectId).catch((error: unknown) => {

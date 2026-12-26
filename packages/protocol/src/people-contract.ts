@@ -129,6 +129,22 @@ export type JoinPreview = InputOf<typeof JoinPreviewCodec>;
  * GitSpace makes no token and no share by it for the project. */
 export const ChangedRepositoryCodec = wire.object({ projectId: wire.string, project: wire.string, repository: wire.string, number: wire.integer({ min: 1 }), since: wire.string });
 export type ChangedRepository = InputOf<typeof ChangedRepositoryCodec>;
+/** Who is not on the team and could join a project with GitHub once its repository is another one, and can't as it is.
+ * `known` false while GitHub does not say who, or GitSpace can't see that repository; then nobody is named. `number`:
+ * GitHub's number of that repository, null where it was not asked or is not known. */
+export const RepositoryChangePreviewCodec = wire.object({
+  known: wire.boolean, number: wire.nullable(wire.integer({ min: 1 })),
+  people: wire.array(wire.object({ login: wire.string, name: wire.nullable(wire.string), roleId: wire.string, role: wire.string })),
+});
+export type RepositoryChangePreview = InputOf<typeof RepositoryChangePreviewCodec>;
+/** A change of a project's repository that somebody who is no Owner or Admin made, and that waits for one, since `people`
+ * who are not on the team could then join (null: GitHub did not say). `askedBy`, `declinedBy`: their names. One that was
+ * declined stays for the project's settings until somebody there puts it away. */
+export const WaitingRepositoryChangeCodec = wire.object({
+  changeId: wire.string, projectId: wire.string, project: wire.string, repository: wire.string, repositoryUrl: wire.string, people: wire.nullable(wire.integer({ min: 0 })),
+  askedBy: wire.string, askedAt: wire.string, declinedBy: wire.nullable(wire.string),
+});
+export type WaitingRepositoryChange = InputOf<typeof WaitingRepositoryChangeCodec>;
 
 /** What GitHub did to who is on the team, for the Owners and Admins until each says Got it (`people.clearNews`, by `id`).
  * `joined`: they joined from `organization` with `projects`. `left`: they left it and are off the team. `stays`: they

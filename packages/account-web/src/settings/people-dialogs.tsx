@@ -1,5 +1,5 @@
 // Which dialog of People & roles is open, and drawing it.
-import type { ChangedRepository, JoinOrganization, JoinState, KeptOut, LeftBehind } from '@gitspace/protocol/people-contract';
+import type { ChangedRepository, JoinOrganization, JoinState, KeptOut, LeftBehind, WaitingRepositoryChange } from '@gitspace/protocol/people-contract';
 import type { PersonConnections, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
 import { Button } from '@gitspace/ui';
@@ -10,6 +10,7 @@ import { InstallAgain, JoinDialog, JoinFixDialog, JoinOffDialog, LetBackDialog, 
 import { DeleteStoredDialog, KeepAutomationDialog, LeftMachineGiveDialog, LeftMachineRemoveDialog, LeftWorkspacesDialog, PickLeadDialog, type PausedAutomation } from './people-left.js';
 import { giveBot } from './people-panel.js';
 import { SettleRepositoryDialog } from './people-repositories.js';
+import { DecideRepositoryDialog } from './people-repository-changes.js';
 import { DeleteRoleDialog, RoleDialog } from './people-roles.js';
 import type { PeopleScene } from './people-scene.js';
 import { personName, RevokeCredentialDialog, type RevokeTarget } from './team-flows.js';
@@ -27,7 +28,7 @@ export type PeopleFlow =
   /** `role` null makes one. */
   | { kind: 'role'; role: ProjectRoleView | null } | { kind: 'delete-role'; role: ProjectRoleView }
   | { kind: 'join' | 'join-off' | 'join-fix'; organization: JoinOrganization } | { kind: 'let-back'; kept: KeptOut } | { kind: 'let-in'; asked: JoinState['waiting'][number] }
-  | { kind: 'settle-repository'; changed: ChangedRepository }
+  | { kind: 'settle-repository'; changed: ChangedRepository } | { kind: 'decide-repository'; change: WaitingRepositoryChange }
   | { kind: 'keep-automation'; paused: PausedAutomation }
   | { kind: 'left-machine-remove'; machine: LeftBehind['machines'][number] } | { kind: 'left-machine-give'; machine: LeftBehind['machines'][number]; name: string }
   | { kind: 'left-workspaces' | 'delete-stored'; left: LeftBehind }
@@ -66,6 +67,7 @@ export function PeopleDialog({ scene, flow, onFlow, onClose }: { scene: PeopleSc
     case 'let-back': return <LetBackDialog {...shared} kept={flow.kept} />;
     case 'let-in': return <LetInDialog {...shared} asked={flow.asked} />;
     case 'settle-repository': return <SettleRepositoryDialog {...shared} changed={flow.changed} />;
+    case 'decide-repository': return <DecideRepositoryDialog {...shared} change={flow.change} />;
     case 'keep-automation': return <KeepAutomationDialog {...shared} paused={flow.paused} />;
     case 'left-machine-remove': return <LeftMachineRemoveDialog {...shared} machine={flow.machine} />;
     case 'left-machine-give': return <LeftMachineGiveDialog {...shared} machine={flow.machine} name={flow.name} />;

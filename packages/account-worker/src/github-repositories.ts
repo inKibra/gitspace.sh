@@ -140,12 +140,13 @@ export class RepositoryNumbers {
     }
   }
 
-  /** Numbers the repositories somebody set for a project just now, each as GitHub answers its name now. */
-  async set(projectId: string, repositories: readonly string[]): Promise<void> {
+  /** Numbers the repositories somebody set for a project just now: `number`, where one was decided by it, else each as GitHub
+   * answers its name now. */
+  async set(projectId: string, repositories: readonly string[], number: number | null = null): Promise<void> {
     for (const repository of repositories) {
       try {
-        const number = await this.now(repository, true);
-        if (number !== null) await this.confirm(projectId, repository, number);
+        const found = number ?? await this.now(repository, true);
+        if (found !== null) await this.confirm(projectId, repository, found);
       } catch (error) {
         console.error(JSON.stringify({ event: 'github_repository_number_unread', projectId, repository, message: error instanceof Error ? error.message : String(error) }));
         await this.read(Date.now() + RETRY_MS);

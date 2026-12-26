@@ -860,6 +860,8 @@ export const PROCEDURE_POLICY = {
   'project.restore': settings,
   'project.setBaseBranch': settings,
   'project.setRepository': settings,
+  'project.repositoryChange': visible,
+  'project.withdrawRepositoryChange': settings,
   'project.updateBase': settings,
   'project.resetBase': settings,
   'project.seed': settings,
@@ -976,6 +978,8 @@ export const PROCEDURE_POLICY = {
   'team.join.letBack': { account: 'account.owners' },
   'team.repositories.list': { account: 'account.team' },
   'team.repositories.confirm': { account: 'account.team' },
+  'team.repositories.preview': { account: 'account.team' },
+  'team.repositories.decide': { account: 'account.team' },
   // An Owner invitation, its resend and its revocation need an Owner: the vault applies `account.owners`.
   'invites.list': { account: 'account.team' },
   'invites.create': { account: 'account.team' },

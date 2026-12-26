@@ -19,10 +19,12 @@ const rpc = vi.hoisted(() => ({
   updateBase: vi.fn(), refresh: vi.fn(), checkInterval: vi.fn(async () => ({ status: 'ok', value: { interval: 'daily' } })), setAutoUpdateBase: vi.fn(async ({ enabled }: { enabled: boolean }) => ({ status: 'ok', value: { enabled } })),
   projectAccess: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { state: 'ready' } })), seed: vi.fn(), seedOperation: vi.fn(), branches: vi.fn(), retry: vi.fn(), dismiss: vi.fn(),
   repositoryAccess: vi.fn<() => Promise<unknown>>(), installStart: vi.fn(), attach: vi.fn(), resetBase: vi.fn(), proofs: new Array<string>(),
+  repositoryChange: vi.fn<() => Promise<unknown>>(async () => ({ status: 'ok', value: { change: null, deciders: [], decides: false } })), setRepository: vi.fn<(input: unknown) => Promise<unknown>>(), withdraw: vi.fn<(input: unknown) => Promise<unknown>>(), couldJoin: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock('./rpc-client.js', () => ({ rpcClient: {
   github: { projectAccess: rpc.projectAccess, repositoryAccess: rpc.repositoryAccess, install: { start: rpc.installStart } },
-  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval, setAutoUpdateBase: rpc.setAutoUpdateBase }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
+  project: { updateBase: rpc.updateBase, seed: rpc.seed, seedOperation: rpc.seedOperation, setRepository: rpc.setRepository, repositoryChange: rpc.repositoryChange, withdrawRepositoryChange: rpc.withdraw, remote: { refresh: rpc.refresh, branches: rpc.branches, checkInterval: rpc.checkInterval, setAutoUpdateBase: rpc.setAutoUpdateBase }, operations: { retry: rpc.retry, dismiss: rpc.dismiss } },
+  team: { repositories: { preview: rpc.couldJoin } },
   runtime: { attachment: { cache: { request: rpc.attach } } },
 },
 // A call confirmed with the passkey carries its proof.
@@ -389,6 +391,62 @@ it('lists the project\'s one repository in Settings › Repositories with its ad
   expect(rows[0]!.textContent).toContain('GitSpace Cloud');
   expect(section.querySelector('[aria-label="Repository access"]')).toBeNull();
   expect([...document.body.querySelectorAll('button')].some((button) => /add/i.test(button.textContent ?? ''))).toBe(false);
+});
+
+/** Saves `address` as the repository of the project whose settings `section` shows. */
+async function changeRepository(section: HTMLElement, address: string): Promise<void> {
+  await act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === 'Change')!.click(); });
+  const input = section.querySelector<HTMLInputElement>('form input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, address);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === 'Save')!.click(); });
+}
+
+it('says for whom another repository waits, which its Lead takes back, and what somebody declined', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/crumbco/storefront' };
+  const waiting = { changeId: 'c-1', projectId: 'alpha', project: 'Alpha', repository: 'crumbco/handbook', repositoryUrl: 'https://github.com/crumbco/handbook', people: 3, askedBy: 'Ines Faro', askedAt: stamp, declinedBy: null };
+  const stands = (change: unknown) => rpc.repositoryChange.mockResolvedValue({ status: 'ok', value: { change, deciders: ['Maya Park', 'Theo Lind'], decides: false } });
+  stands(null);
+  const section = await openRepositories(project, { state: 'ready' });
+  expect(section.querySelector('[role="note"]')).toBeNull();
+  rpc.setRepository.mockImplementation(async () => { stands(waiting); return { status: 'error', error: { _tag: 'OperationFailed', data: { operation: 'set project repository', message: 'It waits' }, message: 'It waits' } }; });
+  await changeRepository(section, 'crumbco/handbook');
+  expect(rpc.couldJoin).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(section.querySelector('[role="note"]')?.textContent).toContain('crumbco/handbook waits for an Owner or Admin (Maya Park, Theo Lind). People who aren’t on the team could then join Alpha with GitHub.'));
+  expect(section.querySelector('form')).toBeNull();
+  rpc.withdraw.mockImplementation(async () => { stands({ ...waiting, declinedBy: 'Maya Park' }); return { status: 'ok', value: {} }; });
+  const press = (label: string) => act(async () => { [...section.querySelectorAll('button')].find((button) => button.textContent === label)!.click(); });
+  await press('Withdraw');
+  expect(rpc.withdraw).toHaveBeenCalledWith({ projectId: 'alpha', changeId: 'c-1' });
+  await vi.waitFor(() => expect(section.querySelector('[role="note"]')?.textContent).toContain('Maya Park declined crumbco/handbook, so Alpha keeps this repository.'));
+  rpc.withdraw.mockImplementation(async () => { stands(null); return { status: 'ok', value: {} }; });
+  await press('Dismiss');
+  await vi.waitFor(() => expect(section.querySelector('[role="note"]')).toBeNull());
+  // A refusal that leaves nothing waiting stays on the field.
+  rpc.setRepository.mockResolvedValue({ status: 'error', error: { _tag: 'OperationFailed', data: { operation: 'set project repository', message: 'Enter a repository' }, message: 'Enter a repository' } });
+  await changeRepository(section, 'crumbco');
+  await vi.waitFor(() => expect(section.querySelector('form [role="alert"]')).not.toBeNull());
+});
+
+it('shows an Owner or Admin who could join before they change the repository themselves, and asks nothing where nobody could', async () => {
+  const project: ProjectLifecycleView = { ...projects[0]!, repositoryReference: 'https://github.com/crumbco/storefront' };
+  rpc.repositoryChange.mockResolvedValue({ status: 'ok', value: { change: null, deciders: [], decides: true } });
+  rpc.setRepository.mockClear();
+  rpc.setRepository.mockResolvedValue({ status: 'ok', value: project });
+  rpc.couldJoin.mockResolvedValue({ status: 'ok', value: { known: true, number: 7002, people: [{ login: 'samode', name: 'Sam Ode', roleId: 'viewer', role: 'Viewer' }] } });
+  const section = await openRepositories(project, { state: 'ready' });
+  await changeRepository(section, 'crumbco/handbook');
+  await vi.waitFor(() => expect(dialog('change-repository')?.textContent).toContain('Sam Ode samodeViewer'));
+  expect(rpc.setRepository).not.toHaveBeenCalled();
+  await press('change-repository', 'Use it');
+  expect(rpc.setRepository).toHaveBeenCalledExactlyOnceWith({ projectId: 'alpha', expectedRevision: 4, repositoryUrl: 'crumbco/handbook' });
+  expect(dialog('change-repository')).toBeNull();
+  rpc.couldJoin.mockResolvedValue({ status: 'ok', value: { known: true, number: 7003, people: [] } });
+  await changeRepository(section, 'crumbco/shelves');
+  await vi.waitFor(() => expect(rpc.setRepository).toHaveBeenCalledTimes(2));
+  expect(dialog('change-repository')).toBeNull();
 });
 
 it('lists a project of several repositories read-only in Settings › Repositories, each with its folder and base branch', async () => {

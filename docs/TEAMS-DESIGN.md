@@ -248,6 +248,17 @@ in. Its tokens go on, since the number is known wherever the App covers the repo
 decides. A repository GitSpace can't read there gets its number when it is first used and GitSpace can see it, so a link
 from before goes on with its first visitor.
 
+**Who may change what a project means.** A project's repository says who may join it, so changing it can let people into the
+team. An Owner or Admin changes it at once, and the page shows them first who isn't on the team and could then join, as
+GitHub says it. When somebody else, a Lead or an agent working for one, changes it (`project.setRepository`, in Settings
+or through a client), GitSpace asks GitHub the same: where nobody new could join, it is done at once. Otherwise it waits
+(`waiting_repository_changes` in the App's object, one per project): the project keeps its repository, and everybody
+their place. It waits too when GitHub doesn't say, or when GitSpace can't see a repository of an organization that is let
+in. The Owners and Admins find it in **Needs you**, read who they would be, and accept or decline; accepting names the
+repository they were shown, by its number. The project's settings say for whom it waits and what was declined, and
+**Withdraw** takes it back. With joining off everywhere, nothing waits. The code:
+`account-worker/src/github-repository-changes.ts`.
+
 **The App's permission.** It takes **Members** (read only). A new App asks for it; an older one is changed by its owner,
 and each organization approves that. Until then its row says so and can't be turned on.
 

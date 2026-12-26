@@ -101,6 +101,7 @@ function flowOf(scene: PeopleScene, does: string, item: string): PeopleFlow | nu
     case 'take-over': { const bot = data.people.find(({ principalId }) => principalId === item); return bot ? { kind: 'take-over', bot } : null; }
     case 'let-in': { const asked = data.join?.waiting.find(({ requestId }) => requestId === item); return asked ? { kind: 'let-in', asked } : null; }
     case 'settle-repository': { const changed = data.repositories.changed.find(({ projectId, repository }) => item === `repository-${projectId}:${repository}`); return changed ? { kind: 'settle-repository', changed } : null; }
+    case 'decide-repository': { const change = data.repositories.waiting.find(({ projectId }) => item === `change-${projectId}`); return change ? { kind: 'decide-repository', change } : null; }
   }
   if (!does.startsWith('pick-lead:')) return undefined;
   const left = data.left.find(({ principalId }) => item === `left-${principalId}`), project = left?.withoutLead.find(({ projectId }) => does === `pick-lead:${projectId}`);
