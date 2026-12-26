@@ -50,10 +50,10 @@ You attach a machine with **Attach machine**, once you [hold the workspace](/tea
 Each attached machine holds a copy of the workspace's cloud working tree. Changes flow both ways:
 
 - A machine's changes are a diff against the state it last synced from. The cloud merges them three ways, so a machine can't delete a file the cloud added after that point.
-- Changes to the same file on both sides are a **sync conflict**. **Sync conflicts** lists them: choose **Keep cloud** or **Keep machine**. The other version is backed up first.
+- Changes to the same file on both sides are a **sync conflict**. **Sync conflicts** lists them: choose **Keep cloud** or **Keep machine**. The other version is backed up first. A file that isn't text can't be merged: on the machine, move its `.gitspace-machine-…` copy over it, or delete the copy.
 - **Sync now** sends a machine's changes and brings in the workspace's; **Show unsent changes** lists what the machine hasn't sent yet.
 - A file Git ignores on a machine stays there and is never sent. If the workspace starts tracking a file at the same path, the machine gets the workspace's version and keeps its own beside it as `<name>.gitspace-kept-1`. The machine's card lists the kept files until you delete them.
-- A failed sync retries after 5 seconds, then less often, for about 10 minutes. After that it waits for an edit, a newer version of the workspace, or **Sync now**. Meanwhile the machine reads **out of step**, on its card and on the **Machines** page, with since when, why, and what to do. The agent is told about conflicts, and about a sync that has failed for 5 minutes.
+- A failed sync retries after 5 seconds, then less often, for about 10 minutes. After that it waits for an edit, a newer version of the workspace, or **Sync now**. Meanwhile the machine reads **out of step**, on its card and on the **Machines** page, with since when, why, and what to do. The agent is told about each conflict once, and about a sync that has failed for 5 minutes.
 
 Nothing is lost without a backup: discarding a machine's unsent changes, or resolving a conflict, first saves the version you didn't keep. Agents use their `sync` tool to check status, sync, diff, discard, restore a backup, or resolve a conflict.
 

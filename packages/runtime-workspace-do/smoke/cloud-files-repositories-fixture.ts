@@ -138,7 +138,7 @@ export class CloudFilesRepositoriesProof extends DurableObject {
     const libConflicted = RuntimeGitCheckpointSchema.parse({ ...library, checkpointRef: 'refs/gitspace/spaces/cache-m/checkpoints/3', worktreeCommit: '8'.repeat(40), conflicts: ['HEAD', 'util.txt'] });
     await store.commitMachine(libConflicted, libWritten.worktreeCommit, 'machine', undefined, 'lib');
     assert.equal((await store.state()).version, 5);
-    assert.deepEqual(await store.conflicts(), [{ repo: list[1], worktreeCommit: libConflicted.worktreeCommit, paths: ['vendor/lib/HEAD', 'vendor/lib/util.txt'] }]);
+    assert.deepEqual(await store.conflicts(), [{ repo: list[1], repository: libRepository, worktreeCommit: libConflicted.worktreeCommit, worktreeTree: libConflicted.worktreeTree, repoPaths: ['HEAD', 'util.txt'], paths: ['vendor/lib/HEAD', 'vendor/lib/util.txt'] }]);
     const located = await store.checkoutAt('vendor/lib/util.txt');
     assert.deepEqual([located.key, located.repoPath, located.repository, located.checkpoint.conflicts], ['lib', 'util.txt', libRepository, ['HEAD', 'util.txt']]);
     // The first repository syncs on, unaffected.

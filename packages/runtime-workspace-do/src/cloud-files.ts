@@ -7,8 +7,9 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import type { AttachmentStore } from './attachments.js';
 import type { ArtifactsCodeStore, ArtifactsSnapshotError } from './artifacts.js';
 import { validateSnapshotPath } from './artifacts-snapshot.js';
+import type { RepositoryConflicts } from './conflicts.js';
 import { parseEnvironmentBundleJson } from '@gitspace/protocol-environment';
-import { artifactsRepositoryOf, locate, workspacePathOf, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
+import { artifactsRepositoryOf, listedPathOf, locate, workspaceRepositories, type LocatedPath, type WorkspaceRepository } from '@gitspace/protocol/workspace-repositories';
 import { advanceWorkspaceState, checkpointIdentity, keyByRepository, readWorkspaceState, repositoryKey, singletonOf, workspaceRepositoryState } from './workspace-state.js';
 
 /** `resolve_head` keeps the cloud's branch head over a machine's: it clears the HEAD conflict and changes no file. */
@@ -158,13 +159,15 @@ export class CloudFileStore {
     await this.snapshot();
     return readWorkspaceState(this.storage, this.firstRepository()).state;
   }
-  /** Each repository with conflicts, in list order: its checkpoint's commit and its conflicts as workspace paths (a
-   * repository's `HEAD` is its mount's `HEAD`). */
-  async conflicts(): Promise<{ repo: WorkspaceRepository; worktreeCommit: string; paths: string[] }[]> {
-    const { repositories } = await this.state();
-    return this.repositories().flatMap(repo => {
+  /** Each repository with conflicts, in list order (a repository's `HEAD` is its mount's `HEAD`). */
+  async conflicts(): Promise<RepositoryConflicts[]> {
+    const { repositories } = await this.state(), list = this.repositories();
+    return list.flatMap(repo => {
       const checkpoint = repositories[repo.repoId]?.checkpoint;
-      return checkpoint?.conflicts?.length ? [{ repo, worktreeCommit: checkpoint.worktreeCommit, paths: checkpoint.conflicts.map(path => workspacePathOf(repo, path)) }] : [];
+      return checkpoint?.conflicts?.length ? [{
+        repo, repository: artifactsRepositoryOf(list, this.workspaceId, repo.repoId), worktreeCommit: checkpoint.worktreeCommit, worktreeTree: checkpoint.worktreeTree,
+        repoPaths: checkpoint.conflicts, paths: checkpoint.conflicts.map(path => listedPathOf(repo, path)),
+      }] : [];
     });
   }
   /** Each repository with a cloud checkout, in list order: the Artifacts repository holding its commits and its
@@ -606,7 +609,7 @@ export class CloudFileStore {
         let paths: string[] = [];
         for (const repo of repos) {
           const repoPaths = await this.paths(repositoryKey(list, repo), cloudCheckoutOf(list, this.workspaceId)(repo, repositories));
-          paths = repo.path === '.' ? repoPaths : [...paths, ...repoPaths.map(repoPath => workspacePathOf(repo, repoPath))];
+          paths = repo.path === '.' ? repoPaths : [...paths, ...repoPaths.map(repoPath => listedPathOf(repo, repoPath))];
         }
         if (repos.length > 1) paths.sort();
         const matches = paths.filter(candidate => (!root || root === '.' || candidate === root || candidate.startsWith(`${root}/`)) && attributeMatches(args.pattern, candidate));
@@ -763,7 +766,7 @@ export class CloudFileStore {
       await this.storage.sync();
       return failed;
     }
-    const completed: RuntimeToolResult = { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: input.tool === 'resolve_head' ? `Kept the cloud's branch head ${previous.headCommit ?? '(none)'}; HEAD is no longer in conflict` : `${input.tool === 'write' ? 'Wrote' : input.tool === 'apply_patch' ? 'Patched' : 'Edited'} ${pending.mutations.map(mutation => workspacePathOf(repo, mutation.path)).join(', ')}` }] };
+    const completed: RuntimeToolResult = { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text: input.tool === 'resolve_head' ? `Kept the cloud's branch head ${previous.headCommit ?? '(none)'}; HEAD is no longer in conflict` : `${input.tool === 'write' ? 'Wrote' : input.tool === 'apply_patch' ? 'Patched' : 'Edited'} ${pending.mutations.map(mutation => listedPathOf(repo, mutation.path)).join(', ')}` }] };
     this.storage.transactionSync(() => {
       const current = this.checkpointOf(repo);
       if (!current || checkpointIdentity(current) !== checkpointIdentity(previous)) throw new Error('Cloud snapshot predecessor changed');

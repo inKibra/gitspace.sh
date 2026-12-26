@@ -38,10 +38,14 @@ import { personalSkills, teamSkills } from '../src/user-skills.js';
 const unsupported = async (): Promise<never> => { throw new Error('Unexpected external operation'); };
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '') {
-    const files = new Map([['hello.txt', 'cloud original\n'], ['src/a.ts', 'one\n'], ['src/nested/b.md', 'two\n'], ['other/c.ts', 'three\n']]);
-    const trees = new Map<string, ArtifactsTreeEntry[]>();
-    const blobs = new Map<string, Blob>();
+/** A workspace's repository as Artifacts holds it. One given to two fixtures in turn outlives the first's runtime. */
+const fixtureRepository = () => ({
+  files: new Map([['hello.txt', 'cloud original\n'], ['src/a.ts', 'one\n'], ['src/nested/b.md', 'two\n'], ['other/c.ts', 'three\n']]),
+  trees: new Map<string, ArtifactsTreeEntry[]>(), blobs: new Map<string, Blob>(), revision: 1,
+});
+
+async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjectState, identity = RuntimeIdentitySchema.parse({ projectId: 'owner-project', workspaceId: 'owner-workspace' }), decide: (input: { args: JsonValue }) => Promise<ProfileDecision> = unsupported, loadInstructions: () => Promise<string> = async () => '', stored = fixtureRepository()) {
+    const { files, trees, blobs } = stored;
     const digest = async (value: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     /** Content-addressed trees of the current files, as Artifacts serves them. */
     const writeTree = async (prefix = ''): Promise<string> => {
@@ -59,7 +63,6 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
       return hash;
     };
     const checkpoint = RuntimeGitCheckpointSchema.parse({ checkpointRef: 'refs/gitspace/checkpoints', headCommit: 'a'.repeat(40), branch: 'main', indexCommit: 'b'.repeat(40), trackedWorktreeCommit: 'c'.repeat(40), worktreeCommit: 'c'.repeat(40), indexTree: 'd'.repeat(40), worktreeTree: await writeTree() });
-    let revision = 1;
     /** Every file path of a tree the fixture wrote, with its blob hash. */
     const flatten = (oid: string, prefix = ''): Map<string, string> => new Map((trees.get(oid) ?? []).flatMap(entry => entry.type === 'tree' ? [...flatten(entry.hash, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, entry.hash]]));
     const code: WorkspaceRuntimeOptions['code'] = {
@@ -73,7 +76,7 @@ async function ownerFixture(environment: WorkspaceEnvironment, ctx: DurableObjec
       mergeSnapshot: unsupported,
       async writeSnapshot(input) {
         for (const mutation of input.mutations) if (mutation.content === null) files.delete(mutation.path); else files.set(mutation.path, new TextDecoder().decode(mutation.content));
-        const commit = (++revision).toString(16).padStart(40, '0');
+        const commit = (++stored.revision).toString(16).padStart(40, '0');
         return Result.ok({ ...input.previous, worktreeCommit: commit, trackedWorktreeCommit: commit, worktreeTree: await writeTree() });
       },
     };
@@ -1018,6 +1021,93 @@ test('machines attach takes a person\'s own machine only into a workspace they h
     await index.claimHandle({ workspaceId, principalId: people.engineer, via: 'claim' });
     expect(await attach({ machine: 'Eli laptop' })).toMatchObject({ status: 'completed', requested: [laptop] });
     expect(await attach({})).toMatchObject({ status: 'completed', requested: [laptop] });
+  });
+});
+
+test('an agent starts nothing on someone\'s own computer once its owner lets go: it uses another machine, and still syncs and stops there', async () => {
+  const { people } = await starterProject('own-machine-work');
+  const workspaceId = `own-machine-work-${crypto.randomUUID()}`;
+  await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:own-machine-work`).putWorkspace({ id: workspaceId, projectId: 'own-machine-work', kind: 'worktree', name: 'Gift cards', branch: workspaceId, phase: 'code', sourceKind: 'base', sourceRef: 'main', sourceCommit: null, lifecycle: 'active', goalId: null, expectedRevision: 0 });
+  const index = env.USER_PROJECTS.getByName(env.ACCOUNT_ID);
+  await index.putWorkspaceLocation(workspaceId, 'own-machine-work');
+  const identity = RuntimeIdentitySchema.parse({ projectId: 'own-machine-work', workspaceId });
+  await withFleet([{ label: 'Eli laptop', owner: people.engineer }, { label: 'Team box' }], null, async ids => {
+    const laptop = machineId(ids, 'Eli laptop'), box = machineId(ids, 'Team box');
+    /** What the agent's calls did with the laptop attached and ready: each result's text, what machines ran, and what it
+     * asked to attach. */
+    const work = (calls: Array<[tool: string, args: JsonValue]>) => runInDurableObject(env.SPACE_AUTHORITY.getByName(`own-machine-work:${crypto.randomUUID()}`), async (instance, ctx) => {
+      const fixture = await ownerFixture(instance, ctx, identity);
+      const ran: string[] = [], texts: string[] = [];
+      vi.spyOn(fixture.runtime.attachments, 'execute').mockImplementation(async dispatch => {
+        ran.push(`${dispatch.tool} ${dispatch.machineId === laptop ? 'laptop' : 'box'}`);
+        return { status: 'completed', requestId: dispatch.requestId, attemptId: dispatch.attemptId, content: [{ type: 'text', text: 'done' }] };
+      });
+      try {
+        const record = RuntimeAttachmentSchema.parse({ ...identity, attachmentId: 'eli-checkout', machineId: laptop, generation: 1, state: 'ready', checkout: { kind: 'shared', branch: 'main' }, capabilities: [...executorCapabilities], updatedAt: new Date().toISOString(), online: true });
+        ctx.storage.sql.exec('INSERT INTO runtime_attachments(id,record,secret) VALUES(?,?,?)', record.attachmentId, JSON.stringify(record), 'fixture');
+        await startTurn(ctx, identity, fixture.runtime, String(fixture.root.id));
+        for (const [tool, args] of calls) {
+          // As a turn's call goes: what it needs first, then the call.
+          try { await fixture.services.tools.preflight({ tool, args, conversationId: String(fixture.root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(500) }); }
+          catch (error) { texts.push(error instanceof Error ? error.message : String(error)); continue; }
+          const result = await fixture.invoke(tool, args);
+          texts.push(result.status === 'failed' ? result.error.message : fixture.text(result));
+        }
+        return { ran, texts, requested: fixture.attachRequests };
+      } finally { await fixture.runtime.snapshot(); await fixture.runtime.harness.close(BACKGROUND_CONTEXT); }
+    });
+    await index.claimHandle({ workspaceId, principalId: people.engineer, via: 'claim' });
+    expect(await work([['bash', { command: 'bun test' }], ['machines', { op: 'attach' }]])).toMatchObject({ ran: ['bash laptop'], requested: [] });
+    await index.releaseHandle({ workspaceId, principalId: people.engineer });
+    const after = await work([['bash', { command: 'bun test', on: laptop }], ['bash', { command: 'bun test' }], ['bash', { op: 'cancel', attemptId: 'earlier' }]]);
+    expect(after).toMatchObject({ texts: [expect.stringContaining('Eli laptop is'), expect.stringContaining('Team box is being attached'), 'done'], ran: ['bash laptop'], requested: [box] });
+  });
+});
+
+test('a conflict is told once however many versions pass before it is settled, across a restart too, and only a file `sync` settles is sent to it', async () => {
+  await runInDurableObject(env.SPACE_AUTHORITY.getByName(`conflict-notice:${crypto.randomUUID()}`), async (instance, ctx) => {
+    const stored = fixtureRepository();
+    const open = async () => {
+      const { runtime, root, services } = await ownerFixture(instance, ctx, undefined, undefined, undefined, stored);
+      const write = async (path: string, content: string) => {
+        const result = await services.tools.invoke({ tool: 'write', args: { path, content }, conversationId: String(root.id), taskId: 'proof', requestId: crypto.randomUUID(), attemptId: crypto.randomUUID(), replay: 'unsafe', signal: AbortSignal.timeout(10_000) });
+        expect(result.status).toBe('completed');
+      };
+      return {
+        write,
+        /** Oldest first. */
+        notices: async () => (await root.entries({}, 100, undefined, BACKGROUND_CONTEXT)).items
+          .filter(entry => entry.kind === 'gitspace.machine-notice').flatMap(entry => entry.model?.map(message => String(message.content)) ?? []).reverse(),
+        /** Writes another version of the workspace, in which `paths` are in conflict. */
+        version: async (...paths: string[]) => {
+          vi.spyOn(runtime.cloudFiles, 'conflicts').mockResolvedValue([{ repo: { repoId: 'origin', path: '.' }, repository: 'workspace', worktreeCommit: 'c'.repeat(40), worktreeTree: 'd'.repeat(40), repoPaths: paths, paths }]);
+          await write('orders.txt', crypto.randomUUID());
+        },
+        close: async () => { await runtime.snapshot(); await runtime.harness.close(BACKGROUND_CONTEXT); },
+      };
+    };
+    const first = await open();
+    for (const [path, content] of [['menu.md', '<<<<<<< cloud\nRye\n||||||| base\nBread\n=======\nSourdough\n>>>>>>> machine\n'], ['logo.png', 'cloud\0logo'], ['logo.png.gitspace-machine-1', 'machine\0logo'], ['hours.md', 'Open at 8\n'], ['hours.md.gitspace-machine-1', 'Open at 7\n']] as const) await first.write(path, content);
+    await first.version('menu.md', 'hours.md', 'logo.png');
+    const told = 'Sync conflict: menu.md, hours.md, logo.png changed both here and on a machine. Settle menu.md, hours.md with sync (method resolve, keep cloud or machine) before relying on them. '
+      + 'logo.png can\'t be merged as text. On a machine, move logo.png.gitspace-machine-1 over logo.png to keep the machine\'s version, or delete logo.png.gitspace-machine-1 to keep the cloud\'s; the conflict clears on the next sync.';
+    await vi.waitFor(async () => expect(await first.notices()).toEqual([told]));
+    // Later versions still hold them; a new conflict is told alone.
+    await first.version('menu.md', 'hours.md', 'logo.png');
+    await first.version('menu.md', 'hours.md', 'logo.png', 'orders.txt');
+    const added = 'Sync conflict: orders.txt changed both here and on a machine. orders.txt has no conflict markers or machine copy left: edit it directly to clear the conflict.';
+    await vi.waitFor(async () => expect(await first.notices()).toEqual([told, added]));
+    await first.close();
+
+    const second = await open();
+    try {
+      await second.version('menu.md', 'orders.txt', 'HEAD');
+      const head = 'Sync conflict: HEAD changed both here and on a machine. HEAD: the branch moved both here and on a machine, and the cloud kept its own head. sync (method resolve, keep cloud) accepts that; to keep the machine\'s commits, merge them there.';
+      await vi.waitFor(async () => expect(await second.notices()).toEqual([told, added, head]));
+      // Settled above, and in conflict again: told again.
+      await second.version('menu.md', 'orders.txt', 'HEAD', 'hours.md');
+      await vi.waitFor(async () => expect(await second.notices()).toEqual([told, added, head, 'Sync conflict: hours.md changed both here and on a machine. Settle hours.md with sync (method resolve, keep cloud or machine) before relying on it.']));
+    } finally { await second.close(); }
   });
 });
 

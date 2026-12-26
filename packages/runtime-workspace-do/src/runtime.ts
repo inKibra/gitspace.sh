@@ -21,6 +21,7 @@ import { boundSnapshotMessages, createReplicaStore, replicaEvents } from './repl
 import { WorkspaceDraftStore } from './draft.js';
 import type { WorkspaceDraftSave, WorkspaceDraftSaveResult } from '@gitspace/protocol-runtime/draft';
 import { CloudFileStore } from './cloud-files.js';
+import { createConflictNotices } from './conflicts.js';
 import { CodeSearchIndex, type CodeSearchSource } from './cloud-search-index.js';
 import { HistorySearchIndex } from './history-search-index.js';
 import { artifactsWorkspaceRepository, type ArtifactsCodeStore } from './artifacts.js';
@@ -317,16 +318,12 @@ async function openWorkspaceRuntime(options: WorkspaceRuntimeOptions, marks: Run
     snapshots: { current: () => cloudFiles.snapshot(), distance: (ancestor, descendant, limit) => cloudFiles.snapshotDistance(ancestor, descendant, limit) },
     schedule: options.schedule, report: reporting('code search'), mark: marks.stage,
   });
+  const tellConflicts = createConflictNotices({ harness: () => harness, conversationId: () => runtime.root.id, conflicts: () => cloudFiles.conflicts(), code, told: () => publish() });
   /** Every canonical snapshot change republishes the projection, queues indexing for the next alarm and tells every
    * attached machine except the one whose publication made it. */
   function codeChanged(source?: string) {
     publish(); options.waitUntil(codeSearch.changed());
-    // Each repository's conflicts by workspace path; a repository mounted below the root is named.
-    options.waitUntil(cloudFiles.conflicts().then(async conflicts => {
-      if (!conflicts.length) return;
-      const listed = conflicts.map(({ repo, paths }) => repo.path === '.' ? paths.join(', ') : `${paths.join(', ')} (repository ${repo.repoId})`).join('; ');
-      await notice(`Sync conflict: ${listed} changed both here and on a machine. Resolve it with sync_machine (method resolve) before relying on these files.`, `conflicts:${conflicts.map(group => group.worktreeCommit).join(':')}`);
-    }).catch(reporting('sync conflict notice')));
+    options.waitUntil(tellConflicts().catch(reporting('sync conflict notice')));
     options.snapshotChanged?.(attachments.list().filter(item => item.state !== 'detached' && item.machineId !== source).map(item => item.machineId));
   }
   async function notice(text: string, key?: string, source = 'Machine') {

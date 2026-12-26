@@ -12,7 +12,7 @@ import type { DocumentMarkdown } from './document-markdown.js';
 import { CHATTER_PROJECT_STRIP, chatterDigestText, chatterPersonName, toolingChatterTopic, type ChatterAuthor, type ChatterLink, type ChatterPost, type ChatterTopic, type ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
 import { acrossRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, readConflict, readSnapshotText, resolveSnapshotConflictText, unsettledConflict, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
@@ -776,17 +776,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }
     const reader = code.reader(repository);
     const entries = await snapshotEntries(reader, cloud.worktreeTree).finally(() => reader.close());
-    const sibling = [...entries.keys()].find(other => other.startsWith(`${repoPath}.gitspace-machine-`)) ?? null;
-    const textOf = async (target: string) => { const blob = await code.readFile(repository, cloud.worktreeCommit, target); return blob ? readSnapshotText(blob) : null; };
-    const current = entries.has(repoPath) ? await textOf(repoPath) : null;
-    const machineCopy = sibling ? await textOf(sibling) : null;
+    const { sibling, current, machineCopy, settled } = await readConflict(entries.keys(), async target => {
+      const blob = await code.readFile(repository, cloud.worktreeCommit, target);
+      return blob ? readSnapshotText(blob) : null;
+    }, repoPath);
     const siblingPath = sibling === null ? null : workspacePathOf(repo, sibling);
-    const markers = current !== null && hasSnapshotConflictMarkers(current);
-    if (!markers && (!sibling || machineCopy === null || (entries.has(repoPath) && current === null))) {
-      throw new Error(siblingPath
-        ? `${path} is a binary conflict. On the machine, move ${siblingPath} over ${path} to keep the machine's version, or delete ${siblingPath} to keep the cloud's; the conflict clears on the next sync.`
-        : `${path} has no conflict markers or machine copy left; edit it directly to clear the conflict.`);
-    }
+    if (settled === null) throw new Error(unsettledConflict(path, siblingPath));
     const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}-${crypto.randomUUID()}`;
     await code.copyCommit(repository, repository, checkpointRef, cloud.worktreeCommit, null);
     const message = `Resolve conflict in ${path}: keep ${keep}`;
@@ -794,7 +789,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const result = await runtime.cloudFiles.execute({ ...input, requestId: `${input.requestId}:resolve:${step}`, attemptId: `${input.attemptId}:resolve:${step}`, tool, args }, input.signal);
       if (result.status !== 'completed') throw new Error(result.status === 'failed' ? result.error.message : `Resolving ${path} was interrupted; check sync status before retrying`);
     };
-    if (markers) await mutate(1, 'write', { path, content: resolveSnapshotConflictText(current, keep), message });
+    if (settled === 'markers' && current !== null) await mutate(1, 'write', { path, content: resolveSnapshotConflictText(current, keep), message });
     else {
       if (keep === 'machine' && machineCopy !== null) await mutate(1, 'write', { path, content: machineCopy, message });
       else if (current !== null) await mutate(1, 'write', { path, content: current, message });
