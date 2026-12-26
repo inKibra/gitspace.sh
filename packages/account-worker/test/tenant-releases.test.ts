@@ -693,6 +693,41 @@ describe('tenant releases', () => {
     expect(await desired()).toMatchObject({ worker: 'first', machine: 'trial', frontend: 'first' });
   });
 
+  it('a Worker launch over one whose Worker is not live keeps the computers where they were, not where that one would move them', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    for (const sha of ['runs', 'first', 'second']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'runs', targets: ['machine'] });
+    await releases.launch({ sha: 'first', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'second', targets: ['worker', 'frontend'] });
+    await releases.setWorkerStatus('second', { status: 'applied', error: null, startupTimeMs: null });
+    expect((await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired).toMatchObject({ worker: 'second', machine: 'runs', frontend: 'second' });
+  });
+
+  it('the code of a former release that starts before the platform\'s answer is recorded finds every target of its launch selected, and what it selects later stands', async () => {
+    const { userId } = await tenant();
+    await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
+      const asked = { sha: null, version: null, startupTimeMs: null };
+      const stored = () => state.storage.sql.exec('SELECT worker_sha, machine_sha, frontend_sha FROM release_selection').one();
+      for (const sha of ['newer', 'former', 'trial']) await releases.stage(stageInput(sha), 'machine-a');
+      await releases.launch({ sha: 'newer', targets: ['worker', 'machine', 'frontend'] });
+      await releases.setWorkerStatus('newer', { status: 'applied', error: null, startupTimeMs: null });
+
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      expect(stored()).toEqual({ worker_sha: 'former', machine_sha: 'former', frontend_sha: 'former' });
+      expect((await releases.status(userId, asked)).desired).toMatchObject({ worker: 'former', machine: 'newer', frontend: 'newer' });
+      // Refused: nothing of it stays stored for whatever code reads it next.
+      await releases.setWorkerStatus('former', { status: 'failed', error: 'refused', startupTimeMs: null });
+      expect(stored()).toEqual({ worker_sha: 'newer', machine_sha: 'newer', frontend_sha: 'newer' });
+
+      // The former release's code records its Worker as applied and later moves the web app; it knows no waiting launch.
+      await releases.launch({ sha: 'former', targets: ['worker', 'machine', 'frontend'] });
+      state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
+      state.storage.sql.exec("UPDATE release_selection SET frontend_sha = 'trial'");
+      expect((await new TenantReleasesDO(state, env).status(userId, asked)).desired).toMatchObject({ worker: 'former', machine: 'former', frontend: 'trial' });
+    });
+  });
+
   it('swaps the worker through the platform and surfaces auto-reverts', async () => {
     const { userId, control } = await tenant();
     const platform: Partial<Env> = { PLATFORM_URL: 'https://platform.test', PLATFORM_TOKEN: 'tenant-token' };
