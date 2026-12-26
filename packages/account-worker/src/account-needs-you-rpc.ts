@@ -56,11 +56,17 @@ export async function needsYouFor(env: Env, userId: string, viewer: ProjectViewe
     const { personalFor = null, projectActions = null } = entries[index]?.by.decider ?? {};
     return [row.id, { refusal, shown: refusal === null || personalFor !== null || (projectActions !== null && row.audience.principals.includes(viewer.principalId)) }];
   }));
+  // A setup for a computer that is no longer connected has nowhere to run: its row resolves here.
+  const computers = rows.some((row) => row.kind === 'profile-machine') ? new Set((await accountObject(env.FLEET_CATALOG, userId).listMachines()).map(({ id }) => id)) : null;
   const shown = await Promise.all(rows.map(async (row) => {
     if (row.kind === 'script') return scriptFor.get(row.id)?.shown ? [row] : [];
     // A sponsor request past its hour is read as expired: its row resolves here, with no alarm.
     if (row.kind === 'bot-secret' && row.botSecret.expiresAt <= Date.now()) {
       await vault.resolveAttention({ subjectKey: row.subjectKey, by: SYSTEM_ACTOR, resolution: 'expired' });
+      return [];
+    }
+    if (row.kind === 'profile-machine' && computers?.has(row.profileMachine.machineId) === false) {
+      await vault.resolveAttention({ subjectKey: row.subjectKey, by: SYSTEM_ACTOR, resolution: 'computer removed' });
       return [];
     }
     return (row.audience.staff && viewer.accountRole !== 'member') || row.audience.principals.includes(viewer.principalId)

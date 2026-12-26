@@ -132,6 +132,13 @@ export function MachinesSettings({ whose, heading, settings, onSave, projects, d
     flows.open({ kind: does, machineId: item });
     return true;
   }, machines.length > 0 && cloudImages.length > 0);
+  // A setup to approve or decline is on the computer's panel, which a computer that was removed no longer has.
+  useNeedAction((does, item) => {
+    if (item === null || !/^(?:approve|decline):/u.test(does) || machines.some(({ id }) => id === item)) return false;
+    failed('That computer isn’t connected any more, so there is nothing to approve or decline.');
+    close();
+    return true;
+  }, machineViewer !== null);
 
   const items = machines.filter((machine) => whose === 'team' || (machine.owner === undefined ? !manager : machine.owner === viewerId)).map((machine): MachineItem => {
     const update = machineUpdate(deployment, machine.id);
