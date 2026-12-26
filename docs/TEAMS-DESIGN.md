@@ -248,36 +248,30 @@ that project.
 day, and a new link or passkey ends it. **Lost a device** cuts off the browsers, passkeys, clients, computers and Chromes
 picked, with one passkey confirmation.
 
-### Onboarding (proposed 2026-12-12; not built)
+### First steps (built 2026-12-26)
 
-Today one wizard (Profile, Machine, Inference, Voice, Advanced, Git, New work) runs for the first Owner only. Its
-Inference step edits the team's Default profile, so the Owner's own subscription becomes the team's without saying so
-(#268). A person who joins by invite gets no setup at all: `applyTeamJoins` marks their onboarding complete. A new
-team's Default profile lets no one's own account pay (`providers.personal` is `[]`).
+One list in Settings (`?page=start`), above Needs you, replaces the wizard that ran for the first Owner only. It can be
+left and come back to, and nothing waits for it. It goes when every step is done or its person dismisses it.
 
-Two flows replace it:
+- **Who has one:** the team's first Owner, from the first time they open GitSpace, and everyone who joins from now on, by
+  invite or with GitHub. Nobody who was on the team before.
+- **For the team**, the first Owner only: name the team, connect GitHub, set up the Default inference profile, add a
+  machine, and invite people (optional).
+- **For you**, everyone: a passkey, the secrets their projects ask them for, a skill of their own, an app of their own,
+  and, where a project's profile lets a person's account pay, their own subscription (optional). Someone who may edit a
+  project's secrets, so works in the code, also checks the name and email on their commits and may pair their own Chrome
+  (optional).
+- **A step is read from what it is about** (`account-first-steps-rpc.ts`), so it ticks itself whoever did it. Only a
+  commit author left as it is takes the person's word. What is stored with the person's settings is that they have the
+  list, dismissed it, or left that step as it was.
+- The first run makes the team's own GitSpace project and opens the list. If that project can't be made, the person may
+  go on without it.
 
-1. **Team setup**, once, by the first Owner; every step says it is for the team:
-   - the team's name and hostname;
-   - the GitHub App, installed on the team's repositories: GitHub access goes through it (section 11);
-   - **how the team pays for AI:** GitSpace credits, a team API key, or each person's own accounts. The choice sets
-     the Default profile's team accounts and `providers.personal`. A subscription may be the team's, pooled for every
-     turn in the team, or a person's own; connecting one for the team shows that warning.
-     Choosing each person's own warns that automations need a team account (section 2, the AI page);
-   - a machine: a cloud machine, or **Add a computer**;
-   - invites (optional).
-2. **Your setup**, for everyone, the first Owner right after team setup, and each person on their first sign-in,
-   invited ones included:
-   - your name;
-   - your Git identity and your GitHub sign-in;
-   - your own AI accounts (optional), saying when they pay ("while you hold a workspace or start its turn"), or that
-     the team doesn't let them pay;
-   - a second passkey or the recovery key;
-   - agent preferences (optional).
+The seven-step wizard (Profile, Machine, Inference, Voice, Advanced, Git, New work) stays under Runtime › **Run setup
+again**.
 
-   It ends on the AI page.
-
-Voice, the Advanced runtime settings and New work leave the wizard; they stay settings.
+**Not built:** choosing how the team pays for AI as a step of its own (GitSpace credits, a team API key, or each person's
+own accounts), and a second passkey or the recovery key as a step.
 
 ## 4. Project roles
 
