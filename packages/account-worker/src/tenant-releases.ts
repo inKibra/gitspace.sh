@@ -248,15 +248,18 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   }
 
   /** Keeps the account's latest launch as its building machine reports it; an older report of the same launch never
-   * overwrites a newer one. */
-  recordLaunchProgress(machineId: string, value: LaunchProgress): void {
+   * overwrites a newer one. False, recording nothing, for a launch nobody asked the machine for (`asked`) that is not the
+   * latest one it reported already. A Worker on a release that does not judge this leaves `asked` out. */
+  recordLaunchProgress(machineId: string, value: LaunchProgress, asked: boolean | undefined): boolean {
     const progress = launchProgressSchema.parse(value);
     const stored = this.latestLaunch();
-    if (stored?.launchId === progress.launchId && stored.updatedAt > progress.updatedAt) return;
+    if (asked === false && (stored?.launchId !== progress.launchId || this.ctx.storage.sql.exec('SELECT 1 FROM latest_launch WHERE machine_id=?', machineId).toArray().length === 0)) return false;
+    if (stored?.launchId === progress.launchId && stored.updatedAt > progress.updatedAt) return true;
     this.ctx.storage.sql.exec(
       'INSERT INTO latest_launch(id, machine_id, record_json) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET machine_id = excluded.machine_id, record_json = excluded.record_json',
       machineId, JSON.stringify(progress),
     );
+    return true;
   }
 
   /** The launch's outcome, recorded where its release is applied: a machine that builds and launches its own release is
@@ -447,7 +450,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     if (!this.findRelease(sha)) throw new ReleaseNotFoundError(sha);
     const now = new Date().toISOString();
     const progress = launchProgressSchema.parse({ launchId: crypto.randomUUID(), source: { kind: 'release', sha }, targets, sha, phase: 'launch', message: `launching into ${targets.join(', ')}`, status: 'running', error: null, startedAt: now, updatedAt: now });
-    this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress);
+    this.recordLaunchProgress(ACCOUNT_LAUNCHER, progress, true);
     const launched = await this.launch({ sha, targets });
     if (!launched) throw new ReleaseNotFoundError(sha);
     if (!targets.includes('worker')) { this.finishLaunch(launched.record, targets); return this.latestLaunch() ?? progress; }
@@ -639,6 +642,21 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     const record = this.findRelease(sha);
     if (!record || record.artifacts.frontend === null) return null;
     return { sha: record.sha, keyPrefix: record.artifacts.frontend.key };
+  }
+
+  /** The frontends that may have been served before `frontend()`, the last staged first, at most `count`: those launched,
+   * and published releases, since the one an account started on ran as its default without a launch. */
+  formerFrontends(count: number): FrontendRelease[] {
+    const current = this.frontend()?.sha;
+    const rows = this.ctx.storage.sql.exec<ReleaseRow>(
+      `SELECT record_json FROM releases WHERE sha IS NOT ?
+         AND (json_extract(record_json, '$.status.frontend') = 'applied' OR json_extract(record_json, '$.source.kind') = 'release')
+       ORDER BY created_at DESC, sha LIMIT ?`, current ?? null, count,
+    ).toArray();
+    return rows.flatMap((row) => {
+      const record = this.parseRecord(row.record_json, this.desired().worker);
+      return record.artifacts.frontend === null ? [] : [{ sha: record.sha, keyPrefix: record.artifacts.frontend.key }];
+    });
   }
 
   private desired(): TenantDesired {

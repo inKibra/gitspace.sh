@@ -94,7 +94,7 @@ function CompactOriginStrip({
   const Chevron = open ? ChevronDown : ChevronRight;
   const edge: CSSProperties & Record<'--edge', string> = { '--edge': tone };
   return <section
-    className={`relative isolate min-w-0 overflow-hidden border ${dashed ? 'border-dashed' : ''} ${shape.container}`}
+    className={`@container relative isolate min-w-0 overflow-hidden border ${dashed ? 'border-dashed' : ''} ${shape.container}`}
     style={{
       ...edge,
       borderColor: dashed ? `color-mix(in oklab, ${tone} 38%, var(--border))` : `color-mix(in oklab, ${tone} 26%, var(--border))`,
@@ -102,12 +102,13 @@ function CompactOriginStrip({
     }}
   >
     <span aria-hidden className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full" style={{ background: tone }} />
-    <div className="flex min-h-9 min-w-0 items-center gap-2 px-2.5 py-1.5 pl-3">
+    {/* In a narrow conversation the title has a line of its own, above the actions and the time. */}
+    <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 pl-3 @md:flex-nowrap">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]"
+        className="flex min-w-0 flex-1 basis-full items-center gap-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] @md:basis-0"
       >
         <span className="flex size-5 shrink-0 items-center justify-center rounded-full" style={{ color: tone, background: `color-mix(in oklab, ${tone} 14%, transparent)` }}>{icon}</span>
         <span
@@ -118,12 +119,12 @@ function CompactOriginStrip({
         </span>
         <span className="min-w-0 truncate text-caption font-medium text-foreground">{title}</span>
         {preview ? (
-          <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground" style={previewTone ? { color: previewTone } : undefined}>
+          <span className="hidden min-w-0 flex-1 truncate text-caption text-muted-foreground @md:inline" style={previewTone ? { color: previewTone } : undefined}>
             {preview}
           </span>
         ) : <span className="flex-1" />}
       </button>
-      {actions ? <span className="flex shrink-0 items-center gap-1.5 text-caption">{actions}</span> : null}
+      {actions ? <span className="ml-auto flex shrink-0 items-center gap-1.5 text-caption">{actions}</span> : null}
       <ItemTime at={at} className="shrink-0" />
       <button
         type="button"

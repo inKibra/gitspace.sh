@@ -1,6 +1,7 @@
 import { automationErrors } from '@gitspace/protocol/automations-contract';
 import { rpcErrors } from '@gitspace/protocol/rpc-contract';
 import { isTaggedError } from 'result-rpc';
+import { refusalMessage } from './rpc-refusal.js';
 
 const frameworkMessages: Readonly<Record<string, string>> = {
   'server/internal': 'The server could not complete this request.',
@@ -42,7 +43,8 @@ export function rpcErrorMessage(error: unknown, operation: string): string {
     ? fields.message : undefined;
   const incidentId = fields && 'incidentId' in fields && typeof fields.incidentId === 'string' && fields.incidentId.trim()
     ? fields.incidentId : undefined;
-  // Framework errors deliberately expose only an allowlisted explanation, never causes or response bodies.
-  const message = frameworkMessages[error._tag] ?? domainMessage ?? domainMessages[error._tag] ?? `The request failed (${error._tag}).`;
+  // Framework errors deliberately expose only an allowlisted explanation, never causes or response bodies. A refusal is
+  // the server's sentence to the person.
+  const message = refusalMessage(error) ?? frameworkMessages[error._tag] ?? domainMessage ?? domainMessages[error._tag] ?? `The request failed (${error._tag}).`;
   return `${operation}: ${message}${incidentId ? ` Incident ID: ${incidentId}.` : ''}`;
 }

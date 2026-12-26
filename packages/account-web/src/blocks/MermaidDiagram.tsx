@@ -12,13 +12,14 @@ import { useDarkScheme } from '../appearance.js';
 import { Lightbox } from '../Lightbox.js';
 import { BlockErrorCard, BlockPlaceholder } from './BlockFrames.js';
 import { CopyMarkdownButton } from './CopyMarkdown.js';
+import { PartMissing, partMissing } from '../on-demand.js';
 
 const LIGHT: MermaidConfig = { theme: 'neutral' };
 const DARK: MermaidConfig = { theme: 'dark' };
 
 let renders = 0;
 
-type Drawn = { svg: string; width: number; height: number } | { error: string };
+type Drawn = { svg: string; width: number; height: number } | { error: string } | { missing: true };
 
 /** The drawing's size, from the viewBox Mermaid gives every diagram. */
 function measured(svg: string): { width: number; height: number } {
@@ -33,16 +34,22 @@ function MermaidDiagram({ source }: { source: string }) {
   useEffect(() => {
     let active = true;
     void (async () => {
-      // Mermaid is loaded on the first diagram, so pages without one do not load it.
-      const { mermaid } = await import('@streamdown/mermaid');
-      renders += 1;
-      const next: Drawn = await mermaid.getMermaid(dark ? DARK : LIGHT).render(`mermaid-${id}-${renders}`, source)
-        .then(({ svg }) => ({ svg, ...measured(svg) }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+      let next: Drawn;
+      try {
+        // Mermaid is loaded on the first diagram, so pages without one do not load it; it loads each kind of diagram itself.
+        const { mermaid } = await import('@streamdown/mermaid');
+        renders += 1;
+        const { svg } = await mermaid.getMermaid(dark ? DARK : LIGHT).render(`mermaid-${id}-${renders}`, source);
+        next = { svg, ...measured(svg) };
+      } catch (error) {
+        next = partMissing(error) ? { missing: true } : { error: error instanceof Error ? error.message : String(error) };
+      }
       if (active) setDrawn(next);
     })();
     return () => { active = false; };
   }, [source, dark, id]);
   if (drawn === null) return <BlockPlaceholder />;
+  if ('missing' in drawn) return <PartMissing what="This diagram" />;
   if ('error' in drawn) return <BlockErrorCard issues={[{ path: '', message: `the Mermaid diagram could not be drawn: ${drawn.error}` }]} source={source} sourceLabel="Mermaid" />;
   const download = (): void => {
     const url = URL.createObjectURL(new Blob([drawn.svg], { type: 'image/svg+xml' }));

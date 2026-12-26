@@ -6,6 +6,7 @@ import { rpcErrorMessage } from './rpc-error-message.js';
 
 export interface CloudSessionControls {
   result: RuntimeSessionResult | null;
+  /** Why the controls could not be read. Any other command's failure is its caller's to show. */
   error: string | null;
   pending: boolean;
   run(command: RuntimeSessionCommand, signal?: AbortSignal): Promise<RuntimeSessionResult>;
@@ -22,14 +23,15 @@ export function useCloudSessionControls(snapshot: RuntimeSnapshot, conversationI
   const key = JSON.stringify([projectId, workspaceId, conversationId]);
   const run = useCallback(async (command: RuntimeSessionCommand, signal?: AbortSignal) => {
     const request = ++revision.current;
-    if (live.current) { setPending(true); setError(null); }
+    const reading = command.type === 'control';
+    if (live.current) { setPending(true); if (reading) setError(null); }
     try {
       const response = await rpcClient.runtime.session({ ...RuntimeIdentitySchema.parse({ projectId, workspaceId }), ...(conversationId ? { conversationId } : {}), command }, { signal });
       if (response.status === 'error') throw response.error;
-      if (live.current && request === revision.current) setAccepted({ key, value: response.value });
+      if (live.current && request === revision.current) { setAccepted({ key, value: response.value }); setError(null); }
       return response.value;
     } catch (cause) {
-      if (live.current && !signal?.aborted && request === revision.current) setError(rpcErrorMessage(cause, 'Cloud session control'));
+      if (reading && live.current && !signal?.aborted && request === revision.current) setError(rpcErrorMessage(cause, 'Cloud session control'));
       throw cause;
     } finally { if (live.current && request === revision.current) setPending(false); }
   }, [projectId, workspaceId, conversationId, key]);

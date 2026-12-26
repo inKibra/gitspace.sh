@@ -140,7 +140,7 @@ export function runtimeOperationIsReadOnly(name: string, args: z.infer<typeof Ru
 export const RuntimeWorkspaceStatusArgumentsSchema = z.object({}).strict();
 export const RuntimeMachinesArgumentsSchema = z.union([
   z.object({ op: z.literal('list').default('list').describe('List the account\'s machines and their attachment to this workspace.') }),
-  z.object({ op: z.literal('detach').describe('Detach a machine from this workspace.'), attachmentId: path.describe('The attachment to detach, from list.'), generation: z.number().int().nonnegative().describe('The attachment\'s generation, from list: a newer attachment of the machine is never detached.') }),
+  z.object({ op: z.literal('detach').describe('Detach a machine from this workspace. Commands running there stop; services and processes keep running on the machine, out of reach, with their URLs and shares ended: stop them first with proc.'), attachmentId: path.describe('The attachment to detach, from list.'), generation: z.number().int().nonnegative().describe('The attachment\'s generation, from list: a newer attachment of the machine is never detached.') }),
   /** `machine` is an id or label; omitted, the account default machine, else any online machine offering `needs`. */
   z.object({ op: z.literal('attach').describe('Attach a machine to this workspace.'), machine: z.string().min(1).optional().describe('Machine id or label; when omitted, the account default machine, else any online machine offering needs.'), needs: RuntimeMachineNeedsSchema.optional() }).strict(),
 ]);

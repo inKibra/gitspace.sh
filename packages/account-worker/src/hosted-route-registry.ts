@@ -630,6 +630,17 @@ export class HostedRouteRegistryDO extends BudgetedDurableObject {
     await this.endVisits(ids);
   }
 
+  /** Ends the public and private links `createdBy` made here, who may no longer share outside the team, and what their
+   * visitors have open. Their GitHub access needs no permission while a repository is private: it stays on that footing
+   * (`outside`) and is answered. */
+  async endOutsideSharesOf(tenant: string, workspaceId: string, createdBy: string): Promise<{ id: string; repositories: string[] } | null> {
+    const { sql } = this.ctx.storage;
+    sql.exec("UPDATE service_shares SET revoked_at=? WHERE tenant=? AND workspace_id=? AND created_by=? AND mode<>'github' AND revoked_at IS NULL", new Date().toISOString(), tenant, workspaceId, createdBy);
+    sql.exec("UPDATE service_shares SET outside=0 WHERE tenant=? AND workspace_id=? AND created_by=? AND mode='github'", tenant, workspaceId, createdBy);
+    await this.endVisits(sql.exec<{ id: string }>("SELECT id FROM service_shares WHERE tenant=? AND workspace_id=? AND created_by=? AND mode<>'github'", tenant, workspaceId, createdBy).toArray().map(row => row.id));
+    return this.listShares(tenant, workspaceId).find(share => share.mode === 'github' && share.createdBy === createdBy) ?? null;
+  }
+
   /** The relay closes the requests and WebSockets visitors opened with these shares: a cookie is checked on each request,
    * but an open WebSocket makes no more of them. */
   private async endVisits(shareIds: string[]): Promise<void> {

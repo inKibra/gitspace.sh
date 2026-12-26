@@ -11,9 +11,10 @@ import worker from '../src/index.js';
 import { launchPublishedRelease, readTenantDeployment } from '../src/application.js';
 import { publishedFrontendTreeHash } from '../src/channel.js';
 import { network } from './network.js';
-import { listComputers } from './machines.js';
+import { askLaunch, listComputers } from './machines.js';
 import { tenantRootPrivateKey } from './setup.js';
 import { BudgetedDurableObject, WORKER_VERSION } from '../src/storage-quarantine.js';
+import { TenantReleasesDO } from '../src/tenant-releases.js';
 
 // The fixture platform swaps no code: every object already runs the code under test, so none restarts for a launch
 // (`release-rollout.test.ts` covers the restart).
@@ -79,6 +80,7 @@ async function published(commit: string, tag: string): Promise<Published> {
   const pages: Array<{ path: string; contentType: string; text: string }> = [
     { path: 'index.html', contentType: 'text/html; charset=utf-8', text: `<main>${tag}</main>` },
     { path: 'assets/app-1.js', contentType: 'text/javascript; charset=utf-8', text: 'export {};' },
+    { path: `assets/part-${tag}.js`, contentType: 'text/javascript; charset=utf-8', text: `// ${tag}` },
   ];
   const frontend = [];
   for (const page of pages) frontend.push({ ...await object(`${prefix}frontend/${page.path}`, encoder.encode(page.text)), path: page.path, contentType: page.contentType });
@@ -243,6 +245,7 @@ it('answers its machines and the platform with a published release\'s files from
   expect((await worker.fetch(new Request(`https://auth.test/v1/data/${portable}`, { headers: { 'x-gitspace-control': signed('data.get', portable) } }), runtime)).status).toBe(400);
   const missing = `channel/defaults/releases/${release.commit}/missing`;
   expect((await machineRead(missing, cliHash)).status).toBe(404);
+  await askLaunch('machine-a');
   const write = await worker.fetch(new Request(`https://auth.test/v1/data/${portable}`, { method: 'PUT', headers: { 'content-length': '1', 'x-gitspace-control': signed('data.put', portable) }, body: 'x' }), runtime);
   expect(write.status).toBe(400);
 
@@ -280,6 +283,16 @@ it('launches a published release by its tag to every target with no machine, and
   expect(finished.desired).toMatchObject({ worker: next.commit, machine: next.commit, frontend: next.commit });
   expect(deploys).toEqual([{ accountId: userId, sha: next.commit, manifestKey: `users/${userId}/channel/${next.worker.key}`, manifestHash: `sha256:${next.worker.sha256}`, metadata: WORKER_METADATA }]);
   expect(await (await worker.fetch(new Request(`${origin}/`), runtime)).text()).toBe('<main>v1.1.0</main>');
+  // A tab opened on the former release still loads its parts: a file only that one has, and nothing that is no hashed file.
+  const part = await worker.fetch(new Request(`${origin}/assets/part-v1.0.0.js`), runtime);
+  expect([part.status, part.headers.get('x-gitspace-frontend-release'), part.headers.get('x-gitspace-frontend-releases-behind'), await part.text()]).toEqual([200, first.commit, '1', '// v1.0.0']);
+  const own = await worker.fetch(new Request(`${origin}/assets/app-1.js`), runtime);
+  expect([own.headers.get('x-gitspace-frontend-release'), own.headers.get('x-gitspace-frontend-releases-behind')]).toEqual([next.commit, '0']);
+  for (const missing of ['assets/part-v0.9.0.js', 'part-v1.0.0.js']) expect((await worker.fetch(new Request(`${origin}/${missing}`), runtime)).status).toBe(404);
+  // While the releases object runs a release that keeps no former ones, their files are missing, as they were there.
+  const outdated = vi.spyOn(TenantReleasesDO.prototype, 'formerFrontends').mockImplementation(() => { throw new TypeError('The RPC receiver does not implement the method "formerFrontends".'); });
+  expect((await worker.fetch(new Request(`${origin}/assets/part-v1.0.0.js`), runtime)).status).toBe(404);
+  outdated.mockRestore();
 });
 
 it('launches a published commit the account already built as the release it holds, from its own files', async () => {

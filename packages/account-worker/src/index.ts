@@ -3,7 +3,8 @@ import { acrossRelease } from './release-worker.js';
 import { accountUrl, DOMAINS_PATH, domainsFromSettings } from '@gitspace/protocol-environment/domains';
 import { accountStatus } from './account-access.js';
 import { DEVICE_AUTHORITY_UNAVAILABLE, DEVICE_AUTHORITY_UNAVAILABLE_MESSAGE, deviceAuthority, withDeviceAuthority } from './device-authority.js';
-import { MACHINE_ACCESS_DENIED, machineOwner, machineRefusalResponse, machineStanding, ownerProjectRefusal } from './machine-access.js';
+import { MACHINE_ACCESS_DENIED, machineOwner, machineRefusalResponse, machineStanding, ownerProjectRefusal, recordMachineRefusal } from './machine-access.js';
+import { hasWork, noWork } from './team-machine-access.js';
 import type { ProjectViewer } from './project-authority.js';
 import { projectRefusal } from './runtime-access.js';
 import { runtimeFailureReporter } from './runtime-failures.js';
@@ -53,7 +54,7 @@ import { buildOpenIdConfiguration } from './space-api.js';
 import type { CodemodeJson } from '@gitspace/protocol/codemode-unit';
 import { z } from 'zod';
 import { rpcBodySha256 } from '@gitspace/protocol/device-grant';
-import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, NO_SUCH_SERVICE, visibleService } from './service-access.js';
+import { fetchInternalService, isHostedServiceHostname, isWorkspaceServiceHostname, machineService, NO_SUCH_SERVICE, visibleService } from './service-access.js';
 import { serveIngress } from './service-ingress.js';
 import { serveServiceTokenRefresh } from './service-tokens.js';
 import { forwardSharedServiceRequest, handleServiceShareRedeem } from './service-shares.js';
@@ -215,6 +216,7 @@ async function currentMachineAuthority(
   });
   if (result.status === 'ok') return null;
   const { code, message } = result.error;
+  if (code === 'ACCESS_DENIED' || code === MACHINE_ACCESS_DENIED) recordMachineRefusal(env, { id: grant.grant.machineId, label: grant.grant.machineId }, { operation: 'relay' }, message);
   if (code === DEVICE_AUTHORITY_UNAVAILABLE || code === 'ACCOUNT_AUTHORITY_UNAVAILABLE') return jsonError(503, code, message);
   if (code === 'ACCOUNT_UNAVAILABLE' || code === MACHINE_ACCESS_DENIED) return jsonError(403, code, message);
   return jsonError(401, 'MACHINE_GRANT_REJECTED', message);
@@ -306,7 +308,7 @@ async function authorizedMachineRequest(request: Request, env: Env, machineId: s
   if (machineId !== null) return null;
   const rejected = await currentMachineAuthority(env, signedGrant, 'storage.access');
   if (rejected) return rejected;
-  const standing = await machineStanding(env, grant.machineId);
+  const standing = await machineStanding(env, grant.machineId, { operation: 'relay' });
   return standing.status === 'error' ? machineRefusalResponse(standing.error) : null;
 }
 
@@ -889,7 +891,7 @@ export class UserRelayDO extends BudgetedDurableObject {
     if (machineGrant) {
       const rejected = await currentMachineAuthority(this.env, machineGrant, 'space.control');
       if (rejected || authorizedUntil <= Date.now()) return rejected ?? jsonError(401, 'MACHINE_GRANT_REJECTED', 'Machine grant has expired');
-      const standing = await machineStanding(this.env, machineGrant.grant.machineId);
+      const standing = await machineStanding(this.env, machineGrant.grant.machineId, { operation: 'relay' });
       if (standing.status === 'error') return machineRefusalResponse(standing.error);
       owner = standing.value.owner?.principalId;
       const query = new URL(request.url).searchParams;
@@ -1290,33 +1292,40 @@ export default {
       const machineId = request.headers.get('x-gitspace-machine');
       let subjectPrefix: string;
       // Minting a workspace's token takes the project role `spaceApi.mintOidcToken` takes, the machine's owner's on a
-      // person's own computer. A team machine mints for the workspaces it works on.
-      let refusal: (projectId: string) => Promise<string | null> = async () => null;
+      // person's own computer. A team machine mints for the workspaces it has work from.
+      let refusal: string | null = null;
+      // The index says whose the workspace is, opened yet or not; null for none.
+      const located = () => acrossRelease(() => accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' }));
+      let projectId: string | null;
       if (machineId) {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), `POST\n${url.pathname}${url.search}`, machineId, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-        const standing = await machineStanding(env, machineId);
+        projectId = await located();
+        const ask = { operation: 'spaceApi.mintOidcToken', payload: { projectId, workspaceId } };
+        const standing = await machineStanding(env, machineId, ask);
         if (standing.status === 'error') return machineRefusalResponse(standing.error);
-        const { owner } = standing.value;
-        if (owner !== null) refusal = (projectId) => ownerProjectRefusal(env, owner, projectId, 'automations.enable');
+        const machine = standing.value;
+        refusal = machine.owner !== null ? await ownerProjectRefusal(env, machine.owner, projectId, 'automations.enable')
+          : hasWork(machine, projectId, workspaceId) ? null : noWork(machine, 'workspace');
+        if (refusal !== null) recordMachineRefusal(env, machine, ask, refusal);
         subjectPrefix = `machine:${machineId}`;
       } else {
         const auth = await withDeviceAuthority(env, (view, now) => view.authorizeRequest({ header: request.headers.get('x-gitspace-device'), method: 'POST', target: `${url.pathname}${url.search}`, body: rawBytes, capabilities: ['rpc.write'], browserOnly: false, accountScope: true }, now));
         if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === 'RPC_FORBIDDEN' ? 403 : auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
+        projectId = await located();
         const viewer: ProjectViewer = { principalId: auth.value.principalId, accountRole: auth.value.accountRole };
-        if (viewer.accountRole !== 'owner') refusal = async (projectId) => projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'automations.enable');
+        if (viewer.accountRole !== 'owner' && projectId !== null) refusal = projectRefusal(await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).projectAccess(viewer, projectId), 'automations.enable');
         subjectPrefix = `device:${auth.value.device.deviceId}`;
       }
+      if (refusal !== null) return jsonError(403, 'PROJECT_ROLE_FORBIDDEN', refusal);
+      if (projectId === null) return jsonError(404, 'WORKSPACE_NOT_FOUND', 'This team has no such workspace');
       let parsedBody: { subject?: string; audience?: string; ttlSeconds?: number; scopes?: string[] } = {};
       if (rawBytes.byteLength > 0) {
         try { parsedBody = z.object({ subject: z.string().min(1).max(120).optional(), audience: z.string().min(1).max(200).optional(), ttlSeconds: z.number().int().min(60).max(3_600).optional(), scopes: z.array(z.string().min(1).max(80)).max(16).optional() }).parse(JSON.parse(new TextDecoder().decode(rawBytes))); }
         catch { return jsonError(400, 'INVALID_REQUEST', 'Invalid OIDC token request JSON'); }
       }
       const space = accountObject(env.SPACE_AUTHORITY, `${env.ACCOUNT_ID}:${workspaceId}`);
-      const view = JSON.parse(await space.spaceApiView()) as { projectId: string };
-      const refused = await refusal(view.projectId);
-      if (refused !== null) return jsonError(403, 'PROJECT_ROLE_FORBIDDEN', refused);
-      const grant = await space.spaceApiMintOidcToken({ projectId: view.projectId, workspaceId }, {
+      const grant = await space.spaceApiMintOidcToken({ projectId, workspaceId }, {
         issuer: url.origin,
         subject: parsedBody.subject ? `workspace:${workspaceId}:${parsedBody.subject}` : `workspace:${workspaceId}:${subjectPrefix}`,
         ...(parsedBody.audience ? { audience: parsedBody.audience } : {}),
@@ -1498,9 +1507,16 @@ export default {
       // A declared route of a workspace URL admits signed callers by credential alone: no origin check, cookie or sign-in.
       const resolved = hostedServiceUrlKind(url.hostname) === 'workspace' ? await env.HOSTED_ROUTES.getByName(url.hostname).resolve(request.method, url.pathname) : undefined;
       if (resolved?.ingress && resolved.ingress.tenant === env.ACCOUNT_ID) return serveIngress(env, request, resolved.ingress, resolved);
-      // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile).
+      /** The visit of a private link or a GitHub sign-in, by its cookie, checked live against revocation and expiry. */
+      const linkVisit = async () => {
+        const cookie = resolved ? serviceCookie(request, SERVICE_SHARE_COOKIE) : null;
+        const share = cookie ? await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, cookie)) : null;
+        return share && { workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}) };
+      };
+      // Mode 1: Active time-bounded public open lease — skips cookie auth and origin checks (webhooks, demos, mobile). A
+      // visitor of another share stays its visitor, so the end of the public link leaves what they have open.
       if (resolved?.publicShare && resolved.publicShare.tenant === env.ACCOUNT_ID && !url.pathname.startsWith('/__gitspace/')) {
-        return forwardSharedServiceRequest(env, request, resolved, {
+        return forwardSharedServiceRequest(env, request, resolved, await linkVisit() ?? {
           workspaceId: resolved.publicShare.workspaceId, mode: 'public', shareId: resolved.publicShare.id, endsAt: Date.parse(resolved.publicShare.expiresAt),
         });
       }
@@ -1533,16 +1549,9 @@ export default {
       }
       const session = await relay.serviceValidate(serviceCookie(request, SERVICE_COOKIE), url.hostname);
       if (session) return fetchInternalService(env, session.caller, request, session, resolved);
-      // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in), checked live against revocation/expiry.
-      const shareCookieValue = hostedServiceUrlKind(url.hostname) === 'workspace' ? serviceCookie(request, SERVICE_SHARE_COOKIE) : null;
-      if (shareCookieValue && resolved) {
-        const share = await acrossRelease(() => env.HOSTED_ROUTES.getByName(url.hostname).validateShareCookie(env.ACCOUNT_ID, shareCookieValue));
-        if (share) {
-          return forwardSharedServiceRequest(env, request, resolved, {
-            workspaceId: share.workspaceId, mode: share.mode, shareId: share.shareId, endsAt: share.endsAt, ...(share.githubLogin ? { githubLogin: share.githubLogin } : {}),
-          });
-        }
-      }
+      // Modes 2 & 3: Active share cookie (private share link or GitHub repo sign-in).
+      const visit = await linkVisit();
+      if (visit && resolved) return forwardSharedServiceRequest(env, request, resolved, visit);
       if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return jsonError(401, 'SERVICE_LOGIN_REQUIRED', 'Open this service in the browser to approve access');
       const state = crypto.randomUUID();
       const gatePath = resolved?.githubShare && resolved.githubShare.tenant === env.ACCOUNT_ID ? '/service-share' : '/service-access';
@@ -1662,15 +1671,20 @@ export default {
       const target = `${request.method}\n${url.pathname}${url.search}`;
       const auth = await withDeviceAuthority(env, (view, now) => view.authorizeMachineRelay(request.headers.get('authorization'), target, machineId, now));
       if (auth.status === 'error') return Response.json(auth, { status: auth.error.code === DEVICE_AUTHORITY_UNAVAILABLE ? 503 : 401 });
-      const standing = await machineStanding(env, machineId);
+      const standing = await machineStanding(env, machineId, { operation: url.pathname.endsWith('/trust') ? 'services.trust' : 'services.fetch' });
       if (standing.status === 'error') return machineRefusalResponse(standing.error);
       if (url.pathname.endsWith('/trust')) return Response.json(await accountObject(env.ACCOUNT_STATE, env.ACCOUNT_ID).browserTrust());
       const targetUrl = url.searchParams.get('url');
       if (!targetUrl) return jsonError(400, 'SERVICE_URL_REQUIRED', 'Service URL required');
-      const { owner } = standing.value;
-      // A person's own computer reaches the services of the projects they are in.
-      const service = owner === null ? undefined : URL.canParse(targetUrl) ? await visibleService(env, owner, new URL(targetUrl).hostname) : null;
-      if (service === null) return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
+      const machine = standing.value;
+      // A person's own computer reaches the services of the projects they are in, a team machine those of the projects it
+      // has work from.
+      const hostname = URL.canParse(targetUrl) ? new URL(targetUrl).hostname : '';
+      const service = machine.owner === null ? await machineService(env, machine, hostname) : await visibleService(env, machine.owner, hostname);
+      if (service === null) {
+        recordMachineRefusal(env, machine, { operation: 'services.fetch' }, hostname === '' ? NO_SUCH_SERVICE : `${NO_SUCH_SERVICE} (${hostname.slice(0, 253)})`);
+        return jsonError(404, 'SERVICE_ROUTE_NOT_FOUND', NO_SUCH_SERVICE);
+      }
       const headers = new Headers(request.headers);
       const applicationAuthorization = headers.get('x-gitspace-service-authorization');
       headers.delete('x-gitspace-service-authorization');

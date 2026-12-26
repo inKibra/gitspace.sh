@@ -4,6 +4,7 @@ import { domainsFromSettings, hostedServiceSuffix } from '@gitspace/protocol-env
 import { SERVICE_ASSERTION_HEADER, ServiceCallerSchema, stripGitSpaceCredentials, type ServiceCaller, type ServiceShareMode } from '@gitspace/protocol/service-access';
 import type { HostedRouteTarget } from './hosted-route-registry.js';
 import type { ProjectViewer } from './project-authority.js';
+import { hasWork, type MachineWork } from './team-machine-access.js';
 import { forwardTunnelRequest, INTERNAL_SIGNED_TARGET, INTERNAL_SERVICE_SESSION, INTERNAL_SERVICE_VISIT } from './relay-request.js';
 import { ServiceSessionSchema, sameServiceCaller, type ServiceSession, type ServiceVisit } from './service-sessions.js';
 
@@ -30,17 +31,31 @@ export function hostnameServesWorkspace(env: Pick<Env, 'TENANT_ID' | 'SERVICE_DO
   return part.endsWith(digest) && part.length < label.length && label.startsWith(part.slice(0, -digest.length));
 }
 
-/** The service at `hostname`, live or offline, when `viewer` is in its workspace's project; null for no such service
- * and for one they may not see alike. An Owner is in every project. */
-export async function visibleService(env: Env, viewer: ProjectViewer, hostname: string): Promise<HostedRouteTarget | null> {
+/** The service of this team at `hostname`, live or offline, and its workspace; null for none. */
+async function serviceAt(env: Env, hostname: string): Promise<{ target: HostedRouteTarget; workspaceId: string } | null> {
   if (!isHostedServiceHostname(env, hostname)) return null;
   const registry = env.HOSTED_ROUTES.getByName(hostname);
   const route = await registry.get();
   const offline = route === null ? await registry.offline() : null;
   const service = route ?? offline;
-  if (service?.tenant !== env.ACCOUNT_ID) return null;
-  if (viewer.accountRole !== 'owner' && await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) === null) return null;
-  return { route, offline };
+  return service?.tenant === env.ACCOUNT_ID ? { target: { route, offline }, workspaceId: service.workspaceId } : null;
+}
+
+/** The service at `hostname`, live or offline, when `viewer` is in its workspace's project; null for no such service
+ * and for one they may not see alike. An Owner is in every project. */
+export async function visibleService(env: Env, viewer: ProjectViewer, hostname: string): Promise<HostedRouteTarget | null> {
+  const service = await serviceAt(env, hostname);
+  if (service === null) return null;
+  return viewer.accountRole === 'owner' || await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, viewer) !== null ? service.target : null;
+}
+
+/** As `visibleService`, for a team machine: the services of the projects it has work from. */
+export async function machineService(env: Env, machine: Pick<MachineWork, 'workspaces'>, hostname: string): Promise<HostedRouteTarget | null> {
+  const service = await serviceAt(env, hostname);
+  if (service === null) return null;
+  if (machine.workspaces.some((held) => held.workspaceId === service.workspaceId)) return service.target;
+  const projectId = await accountObject(env.USER_PROJECTS, env.ACCOUNT_ID).locateWorkspace(service.workspaceId, { principalId: env.ACCOUNT_ID, accountRole: 'owner' });
+  return projectId !== null && hasWork(machine, projectId) ? service.target : null;
 }
 /** What someone reads for a service `visibleService` answers null for. */
 export const NO_SUCH_SERVICE = 'No service is running at this address, or it belongs to a project you’re not in. A Lead of the project can add you.';

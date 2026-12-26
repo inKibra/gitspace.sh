@@ -24,6 +24,7 @@ import { WorkspaceEnvironmentManager } from './workspace-environment.js';
 import { ProjectHomes } from './project-home.js';
 import { createServerClock, credentialProtocolBase64, machineLiveNoticeSchema, machineLiveResource, projectRepositories, relayNoticeSchema, type MachineLiveNotice, type RelayNoticeTopic } from '@gitspace/protocol';
 import { checkoutRootOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
+import { untilAnswered } from './account-wait.js';
 import { coalesced } from './coalesced.js';
 import { createNoticeRetries, receiveMachineNotices, type MachineNoticeTargets } from './machine-notices.js';
 import { appendFileSync, existsSync } from 'node:fs';
@@ -209,7 +210,7 @@ export async function startMachineRuntime() {
     github,
     workspaceSsh,
   );
-  await gitIdentity.refresh();
+  await untilAnswered('the Git identity', () => gitIdentity.refresh());
   const commitHooks = await CommitHooks.install(join(environmentRoot, 'commit-hooks'));
   startup('git-identity');
   await installDefaultGitSpaceSkills(join(environmentRoot, 'agent'));
@@ -240,7 +241,7 @@ export async function startMachineRuntime() {
     authority,
     (userSettings) => gitIdentity.apply(userSettings),
   );
-  const existingMachine = (await authority.listMachineDefinitions()).find((machine) => machine.id === machineId);
+  const existingMachine = (await untilAnswered('its own definition', () => authority.listMachineDefinitions())).find((machine) => machine.id === machineId);
   if (existingMachine) await applyCommandSandboxSetting(existingMachine.commandSandbox ?? 'on');
   startup('machine-definition');
   const browserEnabled = existingMachine?.kind === 'physical' && existingMachine.provider === 'physical';
@@ -554,7 +555,7 @@ export async function startMachineRuntime() {
   // (a new release may configure them differently, e.g. a repository that became reachable through the GitHub App).
   // It reads each checkout's origin access from the account, so it runs after startup instead of holding readiness:
   // a release's readiness limit (120 s) was spent on it on 2026-11-02.
-  void settings.start().then(() => startup('settings'));
+  void settings.refresh().then(() => startup('settings'), (error: unknown) => noticeTargets.failed('settings', error));
   // An administrator of the computer can allow the whole sandbox while the machine runs (`gitspace machine allow-full-sandbox`).
   const allowed = setInterval(() => {
     void allowedCommandSandbox().then(changed => changed ? releases.nudge() : undefined).catch((error: unknown) => console.error('[gitspace-sandbox]', error));

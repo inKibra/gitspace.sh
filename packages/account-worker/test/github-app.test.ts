@@ -929,6 +929,17 @@ describe('GitHub App', () => {
     expect(await outsider.json()).toMatchObject({ denied: 'no-access', login: 'outsider' });
     // A tampered cookie is no session.
     expect((await read(link, `${member}x`)).status).toBe(401);
+    // GitHub not answering, or the App gone since the guide was shared, is said on the guide's own page.
+    const again = await signIn(link, 'code-member');
+    network.use(http.get(`${API}/repos/:owner/:name`, () => HttpResponse.json({ message: 'Bad gateway' }, { status: 502 }), { once: true }));
+    const unanswered = await read(link, again);
+    expect([unanswered.status, await unanswered.json()]).toEqual([503, { error: expect.stringContaining('GitHub did not answer') }]);
+    const appless = vi.spyOn(GitHubAppDO.prototype, 'readerClientId').mockReturnValue(null);
+    const closed = await read(link, member);
+    expect([closed.status, await closed.json()]).toEqual([503, { error: expect.stringContaining('has no GitHub App') }]);
+    const started = await read(`${link}/sign-in`);
+    expect([started.status, started.headers.get('location')]).toEqual([303, shared.url]);
+    appless.mockRestore();
 
     expect(await env.PROJECT_AUTHORITY.getByName(`${env.ACCOUNT_ID}:${pantry.id}`).revokeGuideShare(shared.id, shared.workspaceId)).toBe(true);
     expect((await read(link, member)).status).toBe(404);
@@ -956,6 +967,8 @@ describe('GitHub App', () => {
     expect(publicGuide.status).toBe(200);
     // The guide's walkthrough travels with its share; its comments do not.
     expect(await publicGuide.json()).toMatchObject({ title: 'Pantry search', walkthrough: tour });
+    vi.spyOn(GitHubAppDO.prototype, 'readerClientId').mockReturnValue(null);
+    await expect(share(pantry.id)).rejects.toThrow('Readers of a private repository’s guide sign in through the team’s GitHub App, and this team has none');
   });
 
   it('shares a guide of several repositories publicly only when every one is public, else with GitHub readers of all of them', async () => {

@@ -1,5 +1,5 @@
 import { accountObject, accountPrincipalIds, personalObjectName } from './account-objects.js';
-import type { ReleaseRecord } from '@gitspace/protocol/deployment';
+import { RELEASE_UPDATING, type ReleaseRecord } from '@gitspace/protocol/deployment';
 import { accountHost, InstallManagedReleases, type WorkerSwap } from './host.js';
 import type { BudgetedDurableObject } from './storage-quarantine.js';
 
@@ -50,30 +50,81 @@ export async function restartObjectsForRelease(env: Env, userId: string, sha: st
 /** Thrown by `acrossRelease` when the object called still runs code from before the release that added the method. */
 export class ReleaseUpdatingError extends Error {
   override readonly name = 'ReleaseUpdatingError';
-  constructor() { super('GitSpace is finishing an update. Try again in a minute.'); }
+  constructor() { super(RELEASE_UPDATING); }
 }
 
 /** Waits before each retry; the restart after a release lands an object on the new code within a second. */
 const RELEASE_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000];
+/** Waits before a read is repeated on an object that failed by itself. */
+const FAILURE_RETRY_DELAYS_MS = [100, 400, 1_000];
+
+async function pause(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  await promise;
+}
+
+/** How the reason starts with which an object ends its calls to restart on a release's code (`abortForRelease`). */
+export const RELEASE_RESTART = 'Restarting on release';
+
+/** Whether the object called runs code from before the release that added the method. Nothing ran. */
+function lacksMethod(error: unknown): error is Error {
+  return error instanceof Error && error.message.includes('does not implement the method');
+}
+
+/** Whether an object failed by itself, so what it threw decides nothing about the request: the runtime marks a reset, an
+ * overload and a broken connection; an object that restarts on a release's code ends its calls; and one on another
+ * release lacks a method or says so (`ReleaseUpdatingError`, whose class an object's caller does not see). */
+export function objectFailed(error: unknown): boolean {
+  return lacksMethod(error) || (error instanceof Error && (('retryable' in error && error.retryable === true)
+    || ('overloaded' in error && error.overloaded === true) || error.message.includes(RELEASE_RESTART) || error.message.includes(RELEASE_UPDATING)));
+}
 
 /**
  * Calls a method of another Durable Object that a recent release added. Right after a release the object can still
  * run the previous code, whose RPC receiver answers "does not implement the method" without running anything, so the
  * call is safe to repeat: it is retried a few times, then fails with `ReleaseUpdatingError`. Any other error is thrown
- * at once.
+ * at once. What a machine asks never waits here (`onEitherRelease`): an object can stay on the previous code for minutes.
  */
 export async function acrossRelease<T>(call: () => Promise<T>): Promise<T> {
   for (const delay of [...RELEASE_RETRY_DELAYS_MS, null]) {
     try {
       return await call();
     } catch (error) {
-      if (!(error instanceof Error && error.message.includes('does not implement the method'))) throw error;
+      if (!lacksMethod(error)) throw error;
       console.warn(JSON.stringify({ event: 'rpc_receiver_outdated', message: error.message, retrying: delay !== null }));
       if (delay === null) break;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, delay);
-      await promise;
+      await pause(delay);
     }
   }
   throw new ReleaseUpdatingError();
+}
+
+/**
+ * Calls a method a recent release added, for a machine's request. An object still on the previous code answers with
+ * `older` at once, which uses only what that code has, and the log says so. A machine that is refused while an object
+ * catches up stops, and nobody is there to start it again.
+ */
+export async function onEitherRelease<T>(call: () => Promise<T>, older: () => T | Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (!lacksMethod(error)) throw error;
+    console.warn(JSON.stringify({ event: 'answered_from_previous_release', message: error.message }));
+    return older();
+  }
+}
+
+/** Repeats a read while the object it asks fails by itself, as one does that restarts on a release's code. `read` takes
+ * a new stub each time: the one an object failed on stays broken. */
+export async function repeatedRead<T>(read: () => Promise<T>): Promise<T> {
+  for (const delay of FAILURE_RETRY_DELAYS_MS) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!objectFailed(error)) throw error;
+      await pause(delay);
+    }
+  }
+  return read();
 }

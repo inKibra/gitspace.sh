@@ -10,9 +10,9 @@ import type { WorkspaceEnvironment } from './space-environment.js';
 import { lifecycleApprovalRequest } from './lifecycle-approval-card.js';
 import type { DocumentMarkdown } from './document-markdown.js';
 import { CHATTER_PROJECT_STRIP, chatterDigestText, chatterPersonName, toolingChatterTopic, type ChatterAuthor, type ChatterLink, type ChatterPost, type ChatterTopic, type ChatterTopicAction } from '@gitspace/protocol/chatter-contract';
-import { acrossRelease } from './release-worker.js';
+import { acrossRelease, onEitherRelease } from './release-worker.js';
 import { readWorkspaceMetadata } from './workspace-metadata.js';
-import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, hasSnapshotConflictMarkers, readSnapshotText, resolveSnapshotConflictText, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
+import { ArtifactsCodeStore, artifactsWorkspaceRepository, locateCloudPath, readCurrentCheckpoint, textPage, snapshotEntries, readConflict, readSnapshotText, resolveSnapshotConflictText, unsettledConflict, CloudPublicationUncertain, isAttachmentOnline, isAttachmentReady, type WorkspaceRuntime, type WorkspaceRuntimeOptions } from '@gitspace/runtime-workspace-do';
 import { workspacePathOf, workspaceRepositories } from '@gitspace/protocol/workspace-repositories';
 import { projectRepositories, type CloudProjectSummary, type CloudWorkspaceDefinition } from '@gitspace/protocol';
 import type { WorkspacePhase } from '@gitspace/protocol-workspace';
@@ -56,7 +56,8 @@ import { appendAuditBestEffort, phaseRefusal, principalRefusal, turnCommitCredit
 import { scriptDeciderIn, syncScriptAttention, tellScriptSubmitter } from './account-scripts-rpc.js';
 import { scopeOfView, scopePhrase, scriptApprovalPage, type ScriptPrompt, type ScriptResolution, type ScriptRunView } from '@gitspace/protocol/approved-scripts';
 import { RuntimeScriptArgumentsSchema, type RuntimeScriptArguments } from '@gitspace/protocol-runtime/tool-arguments';
-import { actingFor, defaultMachines, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
+import { actingFor, defaultMachines, HOLDERS_TTL_MS, lifecycleRequester, personalPrincipals, workspaceHolders, type ActingPerson } from './acting-person.js';
+import { machineWorkRefusal, ownComputerRefusal } from './machine-access.js';
 import { autofillSecret } from './secure-input.js';
 import { workspaceBrowserUse } from './browser-owners.js';
 import { SYSTEM_ACTOR } from '@gitspace/protocol/audit';
@@ -95,8 +96,8 @@ type ServicesOptions = {
   /** The inference profile a conversation's admitted run uses. */
   profileId(conversationId: string, signal?: AbortSignal): Promise<string>;
   instructionLoader: RuntimeInstructionLoader;
-  /** Requests a workspace attachment of the machine through the human cache-request path; returns before setup. */
-  requestAttachment(machineId: string): Promise<{ attachment: RuntimeAttachment }>;
+  /** Requests a workspace attachment of the machine for `by` through the human cache-request path; returns before setup. */
+  requestAttachment(machineId: string, by: ActingPerson): Promise<{ attachment: RuntimeAttachment }>;
   /** The workspace object's own environment, called in-process. */
   environment: WorkspaceEnvironment;
   documentMarkdown: DocumentMarkdown;
@@ -162,12 +163,44 @@ export function savedToolDispatch(storage: DurableObjectStorage, attemptId: stri
   return row ? RuntimeToolDispatchSchema.parse(JSON.parse(row.dispatch)) : null;
 }
 
+/** The lifecycle runs kept dispatches sent `machineId` for `principalId`, by their ids. A dispatch is kept long after its
+ * run ended (`DISPATCH_KEEP_MS`). */
+export function sentLifecycleRuns(storage: DurableObjectStorage, machineId: string, principalId: string): string[] {
+  return storage.sql.exec<{ run: string }>(
+    "SELECT json_extract(dispatch,'$.args.runId') AS run FROM runtime_host_dispatch WHERE expires_at>=? AND json_extract(dispatch,'$.tool')='lifecycle' AND json_extract(dispatch,'$.machineId')=? AND json_extract(dispatch,'$.principal.principalId')=?", Date.now(), machineId, principalId,
+  ).toArray().map(row => row.run);
+}
+
 /** A call this workspace sent a machine hosting an MCP server (`runtime_mcp_host_calls`), claimed by that machine once
  * (`runtime.mcp.call`): the row is deleted as it is read, and when the call ends. Null when it is not this machine's,
  * already claimed, or over. */
 export function claimMcpHostCall(storage: DurableObjectStorage, callId: string, machineId: string): Omit<RuntimeMcpHostCall, 'holders'> | null {
   const row = storage.sql.exec<{ call: string }>('DELETE FROM runtime_mcp_host_calls WHERE call_id=? AND machine_id=? RETURNING call', callId, machineId).toArray()[0];
   return row ? RuntimeMcpHostCallSchema.omit({ holders: true }).parse(JSON.parse(row.call)) : null;
+}
+
+/** Sends a workspace's call to the machine hosting its MCP server: the relay carries only the call's id, which that
+ * machine claims (`claimMcpHostCall`) while this waits. The machine may have no checkout in this project, so the fleet
+ * holds that it was asked (`machine_tasks`) for as long as the call runs. */
+export function mcpHostFor(storage: DurableObjectStorage, env: Env, identity: ServicesOptions['identity']): McpHost {
+  return async (machineId, call, signal) => {
+    const callId = crypto.randomUUID();
+    const task = { kind: 'mcp', projectId: identity.projectId, ref: callId } as const;
+    await onEitherRelease<void>(() => accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).beginMachineTask(machineId, task), () => {});
+    storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
+    try {
+      // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.
+      const response = await dispatchRuntimeMcp(env, { machineId, body: JSON.stringify({ projectId: identity.projectId, workspaceId: identity.workspaceId, callId }), signal: signal ?? AbortSignal.timeout(30 * 60_000) });
+      const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
+      if (!result.success) throw new Error(`The machine hosting this MCP server answered ${response.status} ${response.statusText}`);
+      if ('error' in result.data) throw new Error(result.data.error);
+      return result.data.value;
+    } finally {
+      storage.sql.exec('DELETE FROM runtime_mcp_host_calls WHERE call_id=?', callId);
+      // One left standing ends at its own time.
+      await accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).endMachineTask(machineId, task).catch((error: unknown) => console.error(JSON.stringify({ event: 'machine_task_end_failed', machineId, kind: task.kind, message: message(error) })));
+    }
+  };
 }
 
 /** The "Workspace layout" instruction of a workspace whose repositories sit in subfolders (the project agent's: the
@@ -215,22 +248,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
    * tool result is redacted for all of them (`redactKnown`) before the runtime records it, so the transcript keeps the
    * redacted result. Values a machine delivers (shell, lifecycle) are redacted on that machine. */
   const delivered = new Set<string>();
-  /** Sends a call to the machine hosting its server: the relay carries only the call's id, which that machine claims
-   * (`claimMcpHostCall`) while this waits. */
-  const mcpHost: McpHost = async (machineId, call, signal) => {
-    const callId = crypto.randomUUID();
-    ctx.storage.sql.exec('INSERT INTO runtime_mcp_host_calls(call_id,machine_id,call) VALUES(?,?,?)', callId, machineId, JSON.stringify(call));
-    try {
-      // A call with no signal of its own ends when its server's timeout on the machine does, or at this bound.
-      const response = await dispatchRuntimeMcp(env, { machineId, body: JSON.stringify({ projectId: identity.projectId, workspaceId: identity.workspaceId, callId }), signal: signal ?? AbortSignal.timeout(30 * 60_000) });
-      const result = RuntimeMcpHostResultSchema.safeParse(await response.json().catch(() => null));
-      if (!result.success) throw new Error(`The machine hosting this MCP server answered ${response.status} ${response.statusText}`);
-      if ('error' in result.data) throw new Error(result.data.error);
-      return result.data.value;
-    } finally {
-      ctx.storage.sql.exec('DELETE FROM runtime_mcp_host_calls WHERE call_id=?', callId);
-    }
-  };
+  const mcpHost = mcpHostFor(ctx.storage, env, identity);
   function redactResult(result: RuntimeToolResult): RuntimeToolResult {
     if (delivered.size === 0) return result;
     const content = result.content.map(item => item.type === 'text' ? { ...item, text: redactKnown(item.text, delivered) } : item);
@@ -262,7 +280,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   };
   const browser = createRuntimeBrowserAuthority({
     storage: ctx.storage, env, identity, runtime: options.runtime,
-    selectExecution: (args, candidates) => selections.cache(args, candidates),
+    selectExecution: async (args, candidates) => readyMachine(args, null, candidates),
     services: () => authority().workspaceServices(identity.workspaceId),
     approvedSites: async () => {
       const { state, source } = await options.environment.refreshBrowserOrigins(identity);
@@ -386,6 +404,43 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }
     return { requestId: input.requestId, attemptId: input.attemptId, status: 'completed', content: [{ type: 'text', text }] };
   }
+  /** Until when a machine is taken to be free to start work here for who asks, read again as often as the holders are. */
+  const freeToStart = new Map<string, number>();
+  /** Why `machineId` may start nothing here for `asker` (`machineWorkRefusal`), or null. */
+  async function startRefusal(machineId: string, asker: string | null): Promise<string | null> {
+    const key = JSON.stringify([machineId, asker]), now = Date.now();
+    if ((freeToStart.get(key) ?? 0) > now) return null;
+    const why = await machineWorkRefusal(env, machineId, identity, asker);
+    if (why === null) freeToStart.set(key, now + HOLDERS_TTL_MS);
+    return why;
+  }
+  const askerIn = async (conversationId: string): Promise<string | null> => {
+    const actor = await actingFor(ctx.storage, conversationId);
+    return actor.system ? null : actor.principalId;
+  };
+  /** The ready machine `args` selects among those that may start work here, or null, and why the first one passed over may
+   * not. `among`: the attachments to choose from, else every one. A setup run may also use an attaching one. */
+  async function workMachine(args: unknown, asker: string | null, among?: readonly RuntimeAttachment[], setup = false): Promise<{ machine: RuntimeAttachment | null; refused: string | null }> {
+    let candidates = [...among ?? options.runtime().attachments.list()], refused: string | null = null;
+    for (;;) {
+      const machine = await selections.find(args, candidates, setup);
+      const why = machine === null ? null : await startRefusal(machine.machineId, asker);
+      if (machine === null || why === null) return { machine, refused };
+      refused ??= why;
+      candidates = candidates.filter(item => item.machineId !== machine.machineId);
+    }
+  }
+  /** `workMachine`, or an error saying why there is none. */
+  async function readyMachine(args: unknown, asker: string | null, among?: readonly RuntimeAttachment[], setup = false): Promise<RuntimeAttachment> {
+    const { machine, refused } = await workMachine(args, asker, among, setup);
+    if (machine === null && refused !== null) throw new Error(refused);
+    return machine ?? selections.cache(args, [], setup);
+  }
+  /** Whether a machine call only reads, sends or stops: it needs no more than an attachment. */
+  const startsNothing = (tool: string, args: unknown): boolean => {
+    const parsed = RuntimeJsonSchema.parse(args), op = object.safeParse(parsed).data?.op;
+    return tool === 'sync_machine' || tool === 'checkpoint_code' || op === 'stop' || op === 'cancel' || runtimeOperationIsReadOnly(tool, parsed);
+  };
   /** Single-flight coalescing for concurrent auto-attach calls (`machine === undefined`) so parallel tool calls on a
    * cold workspace pick and attach one machine instead of fanning out across the pool (specs/machine-attachment.qnt). */
   const inFlightAutoAttach = new Map<string, Promise<MachineAttachOutcome>>();
@@ -409,15 +464,14 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   /** The named machine; else the machine the acting person, then the other holders, chose as their default when it is
    * online and permitted; else any online permitted machine offering `needs`: its tools and platform
    * (`machineCapabilities`). Its attachment is requested without waiting for setup, and the conversation hears when it is
-   * ready. A machine agents may not attach becomes a question to the user instead. A person's or bot's own machine joins
-   * only a workspace its owner holds (TEAMS-DESIGN §7, P5). */
+   * ready. A machine agents may not attach becomes a question to the user instead. Someone's own computer is none of them
+   * where it may not join (`ownComputerRefusal`; TEAMS-DESIGN §7, P5). */
   async function attachMachineOnce(conversationId: string, request: { machine?: string; needs?: readonly string[] }): Promise<MachineAttachOutcome> {
     const runtime = options.runtime();
     const attachments = runtime.attachments.list();
     const [machines, reports] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).listMachines(), accountObject(env.TENANT_RELEASES, env.ACCOUNT_ID).machineReports()]);
     const fleet = machines.filter(machine => machine.desiredState !== 'removed');
-    const holders = fleet.some(machine => machine.owner !== undefined) ? await workspaceHolders(env, identity.workspaceId) : [];
-    const joins = (machine: FleetMachineDefinition) => machine.owner === undefined || holders.includes(machine.owner);
+    const actor = await actingFor(ctx.storage, conversationId), asker = actor.system ? null : actor.principalId;
     // The workspace's repository layout is a need of every attachment to it.
     const layout = layoutNeeds(runtime.cloudFiles.repositories());
     const needs = [...request.needs ?? [], ...layout];
@@ -437,16 +491,19 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const capabilities = offered(chosen.id);
       const missing = layout.filter(need => !capabilities.has(need));
       if (missing.length) throw new Error(`${chosen.label} does not offer ${missing.join(', ')}, which this workspace's repository layout needs. Update GitSpace on ${chosen.label} or attach another machine.`);
-      if (!joins(chosen)) throw new Error(`${chosen.label} is someone's own machine: it joins only workspaces its owner holds. Attach a team machine, or ask its owner to hold this workspace.`);
+      const refused = await ownComputerRefusal(env, chosen, identity, asker);
+      if (refused !== null) throw new Error(refused);
     } else {
       // A machine already ready or setting up for this workspace is the one to reuse (specs/machine-attachment.qnt).
-      const alreadyReady = attachments.find(item => isAttachmentReady(item) && offers(item.machineId));
+      const usable: RuntimeAttachment[] = [];
+      for (const item of attachments) if (isAttachmentOnline(item) && offers(item.machineId) && await startRefusal(item.machineId, asker) === null) usable.push(item);
+      const alreadyReady = usable.find(isAttachmentReady);
       if (alreadyReady) return { state: 'ready', machineId: alreadyReady.machineId, label: fleet.find(machine => machine.id === alreadyReady.machineId)?.label ?? alreadyReady.machineId, attachmentId: alreadyReady.attachmentId, generation: alreadyReady.generation };
-      const settingUp = attachments.find(item => isAttachmentOnline(item) && item.state === 'attaching' && offers(item.machineId));
+      const settingUp = usable.find(item => item.state === 'attaching');
       if (settingUp) return { state: 'attaching', machineId: settingUp.machineId, label: fleet.find(machine => machine.id === settingUp.machineId)?.label ?? settingUp.machineId, attachmentId: settingUp.attachmentId, generation: settingUp.generation };
       // Machines ready for the project's machine profiles first (a soft preference: with none ready, the rest in order);
       // then the default machine of the actor, then of the other holders, oldest hold first; the rest by load, in turn.
-      const defaults = await defaultMachines(env, identity.workspaceId, await actingFor(ctx.storage, conversationId));
+      const defaults = await defaultMachines(env, identity.workspaceId, actor);
       const preference = (machineId: string) => defaults.includes(machineId) ? defaults.indexOf(machineId) : defaults.length;
       const profiles = (await acrossRelease(() => authority().currentEnvironment()))?.snapshot.profiles ?? [];
       const catalog = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
@@ -454,9 +511,13 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
         profiles.length ? catalog.readyMachines(profiles) : Promise.resolve({}),
         catalog.placementLoad(),
       ]);
-      const online = placementOrder(fleet.filter(machine => machine.state === 'online' && joins(machine) && offers(machine.id)), preference, ready, load);
+      const offering = fleet.filter(machine => machine.state === 'online' && offers(machine.id));
+      const refusals = await Promise.all(offering.map(machine => ownComputerRefusal(env, machine, identity, asker)));
+      const online = placementOrder(offering.filter((_, index) => refusals[index] === null), preference, ready, load);
       chosen = online.find(machine => machine.agentsMayAttach !== false) ?? online[0];
       if (!chosen) {
+        const refused = refusals.find(why => why !== null);
+        if (refused) throw new Error(refused);
         if (needs.length && fleet.some(machine => machine.state === 'online')) {
           const online = fleet.filter(machine => machine.state === 'online').map(machine => `${machine.label} (${reports[machine.id]?.platform ?? 'platform not reported'})`).sort();
           throw new Error(`No online machine offers ${needs.join(', ')}. Online: ${online.join(', ')}.`);
@@ -480,7 +541,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       }, BACKGROUND_CONTEXT);
       return { state: 'awaiting-approval', machineId: machine.id, label: machine.label, questionId };
     }
-    const attachment = attachments.find(item => item.machineId === machine.id && item.state !== 'detached') ?? (await options.requestAttachment(machine.id)).attachment;
+    const attachment = attachments.find(item => item.machineId === machine.id && item.state !== 'detached') ?? (await options.requestAttachment(machine.id, actor)).attachment;
     const ready = isAttachmentReady(attachment);
     if (!ready) runtime.noticeWhenReady({ attachmentId: attachment.attachmentId, generation: attachment.generation, conversationId, label: machine.label });
     return { state: ready ? 'ready' : 'attaching', machineId: machine.id, label: machine.label, attachmentId: attachment.attachmentId, generation: attachment.generation };
@@ -488,7 +549,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
   /** A machine tool called with no ready machine attaches one the way `machines attach` does and fails at once,
    * saying so; the agent retries the call once the machine is ready. */
   async function requireMachine(input: Pick<Invocation, 'conversationId' | 'tool'>, args: unknown): Promise<void> {
-    if (await selections.find(args)) return;
+    const asker = await askerIn(input.conversationId);
+    if (startsNothing(input.tool, args) ? await selections.find(args) : (await workMachine(args, asker)).machine) return;
     const selector = RuntimeDispatchSelectionSchema.parse(args).on;
     const hint = input.tool === 'grep' ? ' Meanwhile, code_search searches the cloud copy without a machine.' : '';
     let outcome: MachineAttachOutcome;
@@ -497,7 +559,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     if (outcome.state === 'awaiting-approval') throw new Error(`No machine is attached. Attaching ${outcome.label} needs the user's approval; they have been asked. Retry this call once it is attached and ready.${hint}`);
     if (outcome.state === 'attaching') throw new Error(`No machine was ready, so ${outcome.label} is being attached to this workspace. Retry this call when its setup finishes; a notice will arrive.${hint}`);
     // Attached and ready, yet not what the call selects (a profile it has not prepared): the selection explains.
-    await selections.cache(args);
+    await readyMachine(args, asker);
   }
   const selecting = new Map<string, { fingerprint: string; promise: Promise<RuntimeToolResult> }>();
   /** Runs `input` on a machine. `runPerson`: whose secrets an approved script run uses, sent as the dispatch's
@@ -536,7 +598,8 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     try {
       if (!dispatch) {
         const runtime = options.runtime();
-        const selected = await selections.cache(input.args, undefined, input.tool === 'lifecycle');
+        const setup = input.tool === 'lifecycle';
+        const selected = startsNothing(input.tool, input.args) ? await selections.cache(input.args, undefined, setup) : await readyMachine(input.args, await askerIn(input.conversationId), undefined, setup);
         // The dispatch's `snapshot` is the first repository's checkpoint: a machine grep materializes that repository
         // only. The kept dispatch records every repository's entry.
         const snapshot = await runtime.cloudFiles.initializeSnapshot();
@@ -730,17 +793,12 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     }
     const reader = code.reader(repository);
     const entries = await snapshotEntries(reader, cloud.worktreeTree).finally(() => reader.close());
-    const sibling = [...entries.keys()].find(other => other.startsWith(`${repoPath}.gitspace-machine-`)) ?? null;
-    const textOf = async (target: string) => { const blob = await code.readFile(repository, cloud.worktreeCommit, target); return blob ? readSnapshotText(blob) : null; };
-    const current = entries.has(repoPath) ? await textOf(repoPath) : null;
-    const machineCopy = sibling ? await textOf(sibling) : null;
+    const { sibling, current, machineCopy, settled } = await readConflict(entries.keys(), async target => {
+      const blob = await code.readFile(repository, cloud.worktreeCommit, target);
+      return blob ? readSnapshotText(blob) : null;
+    }, repoPath);
     const siblingPath = sibling === null ? null : workspacePathOf(repo, sibling);
-    const markers = current !== null && hasSnapshotConflictMarkers(current);
-    if (!markers && (!sibling || machineCopy === null || (entries.has(repoPath) && current === null))) {
-      throw new Error(siblingPath
-        ? `${path} is a binary conflict. On the machine, move ${siblingPath} over ${path} to keep the machine's version, or delete ${siblingPath} to keep the cloud's; the conflict clears on the next sync.`
-        : `${path} has no conflict markers or machine copy left; edit it directly to clear the conflict.`);
-    }
+    if (settled === null) throw new Error(unsettledConflict(path, siblingPath));
     const checkpointRef = `refs/gitspace/backups/cloud/${Date.now()}-${crypto.randomUUID()}`;
     await code.copyCommit(repository, repository, checkpointRef, cloud.worktreeCommit, null);
     const message = `Resolve conflict in ${path}: keep ${keep}`;
@@ -748,7 +806,7 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
       const result = await runtime.cloudFiles.execute({ ...input, requestId: `${input.requestId}:resolve:${step}`, attemptId: `${input.attemptId}:resolve:${step}`, tool, args }, input.signal);
       if (result.status !== 'completed') throw new Error(result.status === 'failed' ? result.error.message : `Resolving ${path} was interrupted; check sync status before retrying`);
     };
-    if (markers) await mutate(1, 'write', { path, content: resolveSnapshotConflictText(current, keep), message });
+    if (settled === 'markers' && current !== null) await mutate(1, 'write', { path, content: resolveSnapshotConflictText(current, keep), message });
     else {
       if (keep === 'machine' && machineCopy !== null) await mutate(1, 'write', { path, content: machineCopy, message });
       else if (current !== null) await mutate(1, 'write', { path, content: current, message });
@@ -1072,9 +1130,10 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
     // ready for the version's profile) first.
     const selection = args.on === undefined ? {} : { on: args.on };
     const needs = asks ? [APPROVED_SCRIPTS_FEATURE, SCRIPT_PROMPTS_FEATURE] : [APPROVED_SCRIPTS_FEATURE];
-    const preferred = args.on === undefined ? await selections.find({ on: { needs, ...(profile === null ? {} : { profile }) } }) : null;
+    const asker = await askerIn(input.conversationId);
+    const preferred = args.on === undefined ? (await workMachine({ on: { needs, ...(profile === null ? {} : { profile }) } }, asker)).machine : null;
     if (preferred === null) await requireMachine(input, selection);
-    const selected = preferred ?? await selections.cache(selection);
+    const selected = preferred ?? await readyMachine(selection, asker);
     const fleet = accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID);
     const label = (await fleet.listMachines()).find(machine => machine.id === selected.machineId)?.label ?? selected.machineId;
     if (!selected.capabilities.includes(APPROVED_SCRIPTS_FEATURE)) throw new Error(`${label} needs a machine release to run approved scripts: update GitSpace on it, then run ${args.name} again`);
@@ -1225,6 +1284,9 @@ export function createRuntimeServices(options: ServicesOptions): Pick<WorkspaceR
           // As a person's detach does: its service URLs and their shares end with the first, the machine hears with the second.
           await options.environment.publishMachineAssignments();
           await options.environment.releaseMachines(identity, [attachment.machineId]);
+          const actor = await actingFor(ctx.storage, input.conversationId);
+          const [machine, workspace] = await Promise.all([accountObject(env.FLEET_CATALOG, env.ACCOUNT_ID).getMachine(attachment.machineId), authority().getWorkspace(identity.workspaceId)]);
+          ctx.waitUntil(appendAuditBestEffort(env, { actor: actor.principalId, action: 'runtime.attachment.detach', subject: null, via: actor.via, viaDevice: actor.deviceId, projectId: identity.projectId, workspaceId: identity.workspaceId, detail: { machine: machine?.label ?? attachment.machineId, workspace: workspace?.name ?? null } }));
           return completed(input, detached);
         }
         // Every machine of the account, with this workspace's attachment of it; one whose heartbeat lapsed is reported offline first.

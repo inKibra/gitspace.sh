@@ -28,12 +28,12 @@ export const TOAST_VISIBLE = 3;
 /** The workspace status dot's blue, orange and red. */
 const TONE_COLOR: Record<ToastTone, string> = { info: '#3b82f6', warning: '#f97316', error: '#ef4444' };
 
-/** `shown`: false while the pane reporting it is hidden, which shows no toast. */
-interface Entry { owner: string; toast: Toast; seq: number; timer: number | null; shown: boolean }
+/** `shown`: false while the pane reporting it is hidden, which shows no toast. `dismissed`: hidden by the person, or by
+ * its time running out, until its owner stops reporting it. */
+interface Entry { owner: string; toast: Toast; seq: number; timer: number | null; shown: boolean; dismissed: boolean }
 
 class ToastStore {
   private readonly owned = new Map<string, Map<string, Entry>>();
-  private readonly dismissed = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private seq = 0;
   private shown: readonly Entry[] = [];
@@ -51,7 +51,8 @@ class ToastStore {
     const before = this.owned.get(owner) ?? new Map<string, Entry>();
     const after = new Map<string, Entry>();
     for (const toast of toasts) {
-      const entry = before.get(toast.key) ?? { owner, toast, seq: ++this.seq, timer: null, shown };
+      // Another caller on screen may report the same condition, already dismissed.
+      const entry = before.get(toast.key) ?? { owner, toast, seq: ++this.seq, timer: null, shown, dismissed: shown && this.entries().some((other) => other.shown && other.dismissed && other.toast.key === toast.key) };
       entry.toast = toast;
       entry.shown = shown;
       if (!shown && entry.timer !== null) {
@@ -73,23 +74,24 @@ class ToastStore {
     this.publish();
   }
 
+  /** Dismisses the toast `key` for everyone reporting it on screen. A hidden pane's own report of it stays. */
   dismiss(key: string): void {
-    this.dismissed.add(key);
+    for (const entry of this.entries()) if (entry.shown && entry.toast.key === key) entry.dismissed = true;
     this.publish();
   }
 
-  /** A dismissal is forgotten once no caller reports its key. */
+  private entries(): Entry[] {
+    return [...this.owned.values()].flatMap((entries) => [...entries.values()]);
+  }
+
   private close(entry: Entry): void {
     if (entry.timer !== null) window.clearTimeout(entry.timer);
-    const key = entry.toast.key;
-    if (![...this.owned.values()].some((entries) => entries.has(key))) this.dismissed.delete(key);
   }
 
   /** Newest first; callers reporting the same key show it once. */
   private publish(): void {
     const seen = new Set<string>();
-    this.shown = [...this.owned.values()].flatMap((entries) => [...entries.values()])
-      .filter((entry) => entry.shown && !this.dismissed.has(entry.toast.key))
+    this.shown = this.entries().filter((entry) => entry.shown && !entry.dismissed)
       .sort((left, right) => right.seq - left.seq)
       .filter((entry) => {
         if (seen.has(entry.toast.key)) return false;

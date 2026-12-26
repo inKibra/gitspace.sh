@@ -27,7 +27,7 @@ import relayWorker, { CredentialVaultDO, UserRelayDO } from '../src/index.js';
 import { SERVICE_ASSERTION_HEADER, verifyServiceAssertion } from '@gitspace/protocol/service-access';
 import { fetchInternalService } from '../src/service-access.js';
 import { dispatchRuntimeMcp } from '../src/account-runtime-host.js';
-import { computer } from './machines.js';
+import { computer, giveWork } from './machines.js';
 
 const privateKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const machinePrivateKey = Uint8Array.from({ length: 32 }, (_, index) => 100 + index);
@@ -645,6 +645,7 @@ describe('portable RelayDO', () => {
     const keyB = Uint8Array.from({ length: 32 }, (_, index) => index + 50);
     await env.CREDENTIALS.getByName(env.ACCOUNT_ID).registerDevice(signCredentialAuthorityGrant({ ...machineGrant.grant, machineId: 'machine-b', signingPublicKey: credentialProtocolBase64.encode(ed25519.getPublicKey(keyB)) }, privateKey));
     await env.FLEET_CATALOG.getByName(env.ACCOUNT_ID).putMachine({ ...computer('machine-b'), state: 'offline' });
+    await giveWork('machine-b', 'project-a', 'space-a');
     const path = `/api/services/fetch?url=${encodeURIComponent(`https://${hostname}/from-b`)}`;
     const responseB = await exports.default.fetch(new Request(`https://relay.test${path}`, { headers: { 'x-gitspace-machine': 'machine-b', authorization: createRelayAuthorization(keyB, `GET\n${path}`) } }));
     expect(await responseB.text()).toBe('private service');

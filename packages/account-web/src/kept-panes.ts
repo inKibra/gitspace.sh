@@ -18,12 +18,14 @@ export function visitPane(panes: readonly KeptPane[], target: Omit<KeptPane, 'ke
   return [panes.find((pane) => pane.key === key) ?? { key, projectId: target.projectId, workspaceId: target.workspaceId }, ...panes.filter((pane) => pane.key !== key)].slice(0, max);
 }
 
-/** The panes to mount while `current` is on screen: it and the last ones visited since the caller mounted, less those
- * `gone` (archived or deleted). Always in one order: moving a pane's element would lose every scroll position in it. */
-export function useKeptPanes(current: Omit<KeptPane, 'key'>, gone: (pane: KeptPane) => boolean): readonly KeptPane[] {
+/** The panes to mount while `current` is on screen, or none is (null): it and the last ones visited since the caller
+ * mounted, less those `gone` (archived or deleted). Always in one order: moving a pane's element would lose every scroll
+ * position in it. */
+export function useKeptPanes(current: Omit<KeptPane, 'key'> | null, gone: (pane: KeptPane) => boolean): readonly KeptPane[] {
   const [panes, setPanes] = useState<readonly KeptPane[]>([]);
-  const visited = visitPane(panes, current);
-  const kept = visited.some((pane, index) => index > 0 && gone(pane)) ? visited.filter((pane, index) => index === 0 || !gone(pane)) : visited;
+  const visited = current ? visitPane(panes, current) : panes;
+  const shown = current ? visited[0] : undefined;
+  const kept = visited.some((pane) => pane !== shown && gone(pane)) ? visited.filter((pane) => pane === shown || !gone(pane)) : visited;
   if (kept !== panes) setPanes(kept);
   return kept.toSorted((left, right) => left.key < right.key ? -1 : 1);
 }

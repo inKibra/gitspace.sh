@@ -222,7 +222,9 @@ Voice, the Advanced runtime settings and Defaults leave the wizard; they stay se
   - **Environment:** edit the project's Instructions and approve environment proposals (Leads; any member may propose,
     see `ENVIRONMENT-DESIGN.md`).
   - **Services:** share a running service outside the team (Leads by default): a public link, a private link, or GitHub
-    access while every repository of the project is public. Whoever made a share may also end it.
+    access while every repository of the project is public. Whoever made a share may also end it. Someone who loses the
+    permission, by a change of project role, team role or what the role allows, loses the shares that take it.
+    GitHub access needs the team's GitHub App, through which visitors sign in.
   - **Secrets and connections:** see; edit project secrets; edit project connections. Each is its own permission.
   - **Automations:** propose; enable and pause.
   - **Chatter:** post; pin and rename topics; close topics.
@@ -288,6 +290,12 @@ resources a turn uses.
 - **Notes.** *Holders* message the agent; anyone else in the project is a *writer*: in place of the composer they get a
   note bar ("Leave a note for Maya…", Add note) and a line naming the holders with **Ask for handle**. Holders write no
   notes. Writing one takes the commenting right (`chatter.post`).
+- **Machines and services** (`machinesRefusal`): attaching or detaching a machine, starting, stopping or restarting its
+  services, and discarding, restoring or resolving its changes are the holders'. Reading them, and Sync now, which only
+  hurries what the machine does by itself, are every member's. Two exceptions: a computer's own owner may always detach
+  it and stop its services, and the project's own space, while nobody holds it, is for whoever may edit the project's
+  settings, since the machine attached there keeps the project's copy of its repository. An agent acts for its holders,
+  and an automation needs no handle.
 - **A note is a comment by a non-holder** (docs/BLOCK-DOCUMENTS-DESIGN.md §4). It belongs to the turn it was written on
   and may anchor to a passage, block or item of that turn's agent message, with the same gestures as comments ("+ Note"
   where a holder sees "Comment"). A note without an anchor goes on the newest turn. Notes don't carry over: the
@@ -324,6 +332,13 @@ resources a turn uses.
 | Approved scripts | Team and project libraries | Personal library (section 14) |
 
 - **Machines of any kind at either scope:** a container machine, a cloud VM, or a physical computer.
+- **Someone's own computer** (`ownComputerRefusal`) joins only workspaces its owner holds, and starts work only there,
+  whoever asks: a person, an agent, an automation or the computer itself. In the project's own space, while nobody holds
+  it, its owner brings it in when they may edit the project's settings. Once its owner lets go it stays attached: syncing,
+  reading and stopping go on, and nothing new starts on it.
+- **A team machine** works in the projects of the workspaces it is attached to, and where someone asked it to launch a
+  release, copy a project in, read a project's origin or run a plugin server (`TEAM_MACHINE_RULES`). A person or an
+  agent attaches it; it only asks again for an attachment it has.
 - **Personal resources are used while their owner holds the handle**, not only in turns they start. Automations and the
   team's Slack bot use team resources only.
 - **Inference:** the project's inference profile decides whether holders' own credentials may pay and from which

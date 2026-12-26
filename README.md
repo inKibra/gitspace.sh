@@ -190,7 +190,7 @@ Do not manually write runtime-selection files or call `/__environment/launch` as
 
 Native-v1 hosts reject native-v2 machine artifacts before draining. Upgrade the verifying host through authenticated bootstrap/recovery before activating such a release; selecting new source does not make an old host understand its manifest.
 
-For source recovery on a compatible host, use the CLI's product entrypoint:
+For source recovery on a compatible host, use the CLI's product entrypoint on an Owner's own computer (a team machine launches only what someone asked it to launch from GitSpace):
 
 ```bash
 gitspace machine recover --source /path/to/held/gitspace-checkout --workspace <workspace-id>

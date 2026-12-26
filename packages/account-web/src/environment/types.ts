@@ -45,6 +45,10 @@ export interface EnvironmentMachine {
   home: MachineStatus['home'];
   /** `terminalName` is set while an interactive run is running in that terminal. */
   runs: readonly { id: string; phase: LifecycleRunPhase; status: string; startedAt: string; active: boolean; terminalName: string | null }[];
+  /** Why the viewer may not detach it, or null. */
+  detachRefusal: string | null;
+  /** Why the viewer may not open a terminal on it, or null. */
+  terminalRefusal: string | null;
 }
 
 export interface EnvironmentViewModel {
@@ -56,7 +60,12 @@ export interface EnvironmentViewModel {
   notes: string;
   bindings: Readonly<Record<string, string>>;
   machines: readonly EnvironmentMachine[];
-  attachable: readonly { id: string; label: string }[];
+  /** Why the viewer may not attach machines or settle conflicts here, or null. */
+  changeRefusal: string | null;
+  /** Why the viewer may not run checks and setup here or prompt the agent, or null. */
+  driveRefusal: string | null;
+  /** `refusal`: why this one can't be attached, such as someone's own computer whose owner does not hold the workspace. */
+  attachable: readonly { id: string; label: string; refusal: string | null }[];
   /** The machine whose results the Setup section shows and whose runs it starts. */
   setupMachineId: string | null;
   steps: readonly EnvironmentStep[];
