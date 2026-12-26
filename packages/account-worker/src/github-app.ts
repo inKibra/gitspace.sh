@@ -436,6 +436,11 @@ export class GitHubAppDO extends BudgetedDurableObject {
     });
   }
 
+  /** Whether the App is installed on any organization or account. */
+  isInstalled(): boolean {
+    return this.ctx.storage.sql.exec('SELECT 1 FROM installations LIMIT 1').toArray().length > 0;
+  }
+
   /** The installs waiting for somebody to say they are the account's, oldest first. */
   unconfirmedInstalls(): GitHubState['unconfirmed'] {
     return GitHubStateSchema.shape.unconfirmed.parse(this.ctx.storage.sql.exec<UnclaimedRow>('SELECT * FROM unclaimed_installations WHERE confirm = 1 ORDER BY installed_at, installation_id').toArray().map((row) => ({

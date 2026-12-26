@@ -4187,6 +4187,19 @@ export class CredentialVaultDO extends BudgetedDurableObject {
     return z.array(z.string()).catch([]).parse((providers as Record<string, unknown>).personal ?? []);
   }
 
+  /** What `principalId`'s first steps read here, in one call: whether anybody was invited or joined, whether the Default
+   * profile and the person's own accounts have a sign-in, and which of `projectIds` let a person's own account pay. */
+  async firstStepFacts(principalId: string, projectIds: readonly string[]): Promise<{ invited: boolean; teamSignedIn: boolean; ownSignedIn: boolean; ownPaysIn: string[] }> {
+    const [team, own] = await Promise.all([this.cloudProviders(DEFAULT_INFERENCE_PROFILE_ID), this.cloudProviders(personalCredentialsId(principalId))]);
+    const { profiles, assignments } = this.inferenceState();
+    const pays: Record<string, boolean> = Object.fromEntries(profiles.map(({ id, settings }) => [id, this.personalProviderKinds(settings).length > 0]));
+    return {
+      invited: this.teamInvites().length > 0 || this.teamPeople().filter(({ kind, status }) => kind === 'person' && status === 'active').length > 1,
+      teamSignedIn: team.some(({ hasAuth }) => hasAuth), ownSignedIn: own.some(({ hasAuth }) => hasAuth),
+      ownPaysIn: projectIds.filter((projectId) => pays[assignments.find((assignment) => assignment.projectId === projectId)?.profileId ?? DEFAULT_INFERENCE_PROFILE_ID] === true),
+    };
+  }
+
   /** Passive runtime reads never initialize profiles, unseal credentials, or read providers. */
   cloudInferenceCatalog(projectId: string, people: readonly string[] = [], viewer: string | null = null): CloudInferenceCatalog | null {
     if (!this.config() || this.ctx.storage.sql.exec<{ version: number }>('SELECT version FROM inference_migration WHERE id = 1').one().version !== 1) return null;

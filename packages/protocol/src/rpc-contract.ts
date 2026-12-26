@@ -129,6 +129,7 @@ import {
   ProjectMcpGrantViewCodec,
 } from './mcp-contract.js';
 import { MachineDiscardConfirmationCodec, MachineDiscardRequiredCodec } from './machine-discard.js';
+import { FirstStepsChangeCodec, FirstStepsCodec } from './first-steps.js';
 import { GitHubAppManifestFormCodec, GitHubAppOwnerCodec, GitHubPersonCodec, GitHubProjectAccessCodec, GitHubRemoteReachCodec, GitHubRepositoryReachCodec, GitHubStateCodec } from './github.js';
 import { CutOffFields, GitHubJoinerCodec, JoinPreviewCodec, JoinStateCodec, LeftBehindCodec, RoleSourceCodec, TeamNewsCodec } from './people-contract.js';
 import { NEED_PARTS, SettingsNeedCodec } from './needs-you.js';
@@ -1207,6 +1208,14 @@ export const setAgentPreferencesContract = gitspaceRpc
   .output(AgentPreferencesCodec)
   .errors({ SettingsConflict: rpcErrors.settingsConflict, OperationFailed: rpcErrors.operationFailed })
   .mutation();
+
+/** The caller's first steps; null when they have none: they were here before there was a list, dismissed it, or did
+ * everything on it. */
+export const getFirstStepsContract = gitspaceRpc.procedure().input(wire.object({}))
+  .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).query();
+/** Changes the caller's own list and answers it as it is then. */
+export const setFirstStepsContract = gitspaceRpc.procedure().input(FirstStepsChangeCodec)
+  .output(wire.nullable(FirstStepsCodec)).errors({ OperationFailed: rpcErrors.operationFailed }).mutation();
 
 export const getRuntimeSettingsContract = gitspaceRpc
   .procedure()
@@ -4913,6 +4922,7 @@ export const gitspaceContract = gitspaceRpc.contract({
     runtime: { get: getRuntimeSettingsContract, set: setRuntimeSettingContract },
     state: settingsStateContract,
     agent: { get: getAgentPreferencesContract, set: setAgentPreferencesContract },
+    steps: { get: getFirstStepsContract, set: setFirstStepsContract },
   },
   inference: {
     list: inferenceListContract, create: inferenceCreateContract, update: inferenceUpdateContract, delete: inferenceDeleteContract, assign: inferenceAssignContract,

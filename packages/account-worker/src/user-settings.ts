@@ -117,6 +117,7 @@ export class UserSettingsDO extends BudgetedDurableObject {
         );
         CREATE TABLE IF NOT EXISTS directory_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS team_name (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS first_steps (id INTEGER PRIMARY KEY CHECK (id = 1), begun_at TEXT NOT NULL, dismissed_at TEXT, kept_json TEXT NOT NULL);
       `);
       if (!this.ctx.storage.sql.exec('SELECT id FROM runtime_config WHERE id = 1').toArray().length) {
         const legacy = this.readOmp();
@@ -136,6 +137,22 @@ export class UserSettingsDO extends BudgetedDurableObject {
         this.ctx.storage.sql.exec('INSERT INTO runtime_config(id, generation, content, checksum, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?)', legacy.generation, content, await sha256(content), legacy.updatedAt, 'runtime-migration');
       }
     });
+  }
+  /** The person's first steps, with those they left as they were; null when they have no list, or dismissed it. */
+  firstSteps(): { kept: string[] } | null {
+    const row = this.ctx.storage.sql.exec<{ dismissed_at: string | null; kept_json: string }>('SELECT dismissed_at, kept_json FROM first_steps WHERE id = 1').toArray()[0];
+    return row === undefined || row.dismissed_at !== null ? null : { kept: JSON.parse(row.kept_json) };
+  }
+  /** Gives the person the list, once: somebody who had one keeps what they made of it. */
+  beginFirstSteps(): void {
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO first_steps(id, begun_at, dismissed_at, kept_json) VALUES (1, ?, NULL, '[]')", new Date().toISOString());
+  }
+  keepFirstStep(step: string): void {
+    const kept = this.firstSteps()?.kept;
+    if (kept !== undefined && !kept.includes(step)) this.ctx.storage.sql.exec('UPDATE first_steps SET kept_json = ? WHERE id = 1', JSON.stringify([...kept, step]));
+  }
+  dismissFirstSteps(): void {
+    this.ctx.storage.sql.exec('UPDATE first_steps SET dismissed_at = ? WHERE id = 1 AND dismissed_at IS NULL', new Date().toISOString());
   }
   get(machineId: string): UserSettings {
     const row = this.ctx.storage.sql.exec<StoredSettingsRow>('SELECT revision, settings_json, updated_at, updated_by FROM user_settings WHERE id = 1').toArray()[0];

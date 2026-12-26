@@ -220,6 +220,7 @@ Every exposed operation has a reviewed entry in the [annotation table](../packag
 | `settings.omp.set` | `rpc.write` | F | T | F | F | Tool | Changes, replaces, or removes saved state/permissions. Revision checks are not a general retry guarantee. Configuration can affect later execution; describe that effect. |
 | `settings.agent.get` | `rpc.read` | T | - | - | F | Tool | The caller's own agent preferences (text, revision, last save); revision 0 before the first save. A manager reads a bot's through `as` ("Settings for"). |
 | `settings.agent.set` | `rpc.write` | F | T | F | F | Tool | Replaces the caller's own agent preferences at `expectedRevision` (`SettingsConflict` when stale); at most 4,096 bytes; text with a secret-looking value (`credentialLooking`) is refused. Audited `settings.agent.set` with the revision and byte length, never the text. A bot's sponsor, or an Owner or Admin, sets a bot's through `as`. |
+| `settings.steps.get`<br>`settings.steps.set` | `rpc.read`<br>`rpc.write` | T/F | -/F | -/T | F | Excluded | A person's first steps in Settings: each leads to a page and is read from what it is about, so there is nothing for a client to do with the list. `set` begins it, leaves a step as it is, or dismisses it. |
 | `settings.events` | `rpc.read` | T | - | - | F | Tool | Cursor query: returns only the changes after `after`, bounded; read again from the newest cursor. Browsers learn when to read from a live notice. |
 
 ### inference

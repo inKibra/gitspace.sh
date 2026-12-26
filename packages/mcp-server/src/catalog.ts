@@ -25,12 +25,12 @@ export const pagedStreams: Record<string, true> = {
 // browser made on GitHub, a person's GitHub sign-in, the Slack app's pasted credentials and its install redirect,
 // confirming a Slack link from an @GitSpace reply, pairing a Chrome, protected terminal bytes, and what a browser signs
 // with its own key: a person's sign-in link, and who may join with GitHub. Decisions the person makes are tools for a
-// connection granted `operator.decide` (`requiresOperatorDecision`). Also the two calls tabs from before `skills.library`
-// make, which say less than it does.
+// connection granted `operator.decide` (`requiresOperatorDecision`). Also a person's first steps in Settings, which lead
+// to its pages, and the two calls tabs from before `skills.library` make, which say less than it does.
 export const excluded = (path: string) => path.startsWith('providers.login.') || path.startsWith('personal.providers.login.') || [
   'mcp.composio.authorize', 'mcp.composio.reconnect', 'mcp.connections.signIn', 'terminals.live', 'runtime.browserTrust',
   'github.app.start', 'github.app.rotateKey', 'github.install.start', 'github.request.record', 'github.person.signIn', 'github.person.connect',
-  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'skills.list', 'skills.update',
+  'slack.credentials.set', 'slack.install', 'slack.link.preview', 'slack.link.confirm', 'settings.steps.get', 'settings.steps.set', 'skills.list', 'skills.update',
   'people.signInLink', 'team.join.prepareKey', 'team.join.set',
 ].includes(path);
 /** Without `operator.decide`, a session command that decides as the person is left out of the schema. */

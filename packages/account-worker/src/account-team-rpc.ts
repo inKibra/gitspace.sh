@@ -502,9 +502,9 @@ export function teamCloudProcedures(env: Env, userId: string, actor: TeamActor &
 /**
  * Finishes joins through accepted team invitations (one invitation's, or one person's): puts the person in the
  * invitation's projects, marks their onboarding done, since a person joining a team uses its inference (TEAMS-DESIGN
- * question 23), then marks the invitation applied; and the joining with GitHub of one person whose projects were not
- * applied. Each step is safe to repeat. A failure is logged and the join stays pending, so the person's next request
- * (`handleAccountCloudRpc`) applies it.
+ * question 23), and gives them their first steps, then marks the invitation applied; and the joining with GitHub of one
+ * person whose projects were not applied. Each step is safe to repeat. A failure is logged and the join stays pending, so
+ * the person's next request (`handleAccountCloudRpc`) applies it.
  */
 export async function applyTeamJoins(env: Env, userId: string, select: { inviteId: string } | { principalId: string }): Promise<void> {
   const vault = accountObject(env.CREDENTIALS, userId);
@@ -518,6 +518,7 @@ export async function applyTeamJoins(env: Env, userId: string, select: { inviteI
         const written = await settings.update('team-invite', { expectedRevision: current.revision, onboardingComplete: true, profile: current.profile, git: current.git, defaults: current.defaults });
         if (written.status !== 'ok') throw new Error('Their settings changed while they joined');
       }
+      await settings.beginFirstSteps();
       await vault.completeTeamJoin({ inviteId: join.inviteId, applied });
     }
     if ('principalId' in select && joins.length === 0) await acrossRelease(() => accountObject(env.GITHUB_APP, userId).resumeJoin(select.principalId));
