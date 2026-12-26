@@ -21,7 +21,7 @@ import { noticeTitle } from '../PeoplePage.js';
 import { automationsUrl, environmentRevisionUrl, navigateProductUrl, projectSettingsUrl, scriptApprovalUrl, SETTINGS_PART_PARAM, settingsUrl } from '../routes.js';
 import { StorageInspection } from '../StorageIncidents.js';
 import { rpcErrorMessage } from '../rpc-error-message.js';
-import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, takeOverBot, useInboxSources, type AnswerValue } from './data.js';
+import { actOnTopic, answerLifecycle, clearNotice, pauseObject, resumeObject, retryAutomationRun, retryProblem, runLog, sendAnswer, setMachineDismissed, startMachine, useInboxSources, type AnswerValue } from './data.js';
 import { UNDO_MS, useHeldActions, type HeldActions } from './held.js';
 import { accountItems, approvalGroups, entrySince, issueItems, noticeItems, workspaceItems, type AccountItem, type ApprovalEntry, type ApprovalGroup, type InboxSources, type IssueItem, type Scope, type WorkspaceItem } from './model.js';
 
@@ -253,7 +253,7 @@ function ScriptRow({ item, held, now, onOpen }: { item: Extract<AccountItem, { k
 
 /** The account's own rows: no model provider connected (Your own accounts, Connect a provider: Inference, Connections),
  * a machine offline (Start, Move workspace, Dismiss), a failing automation (Open log,
- * Automation settings, Run again), a blocked bot (Take it over), the legacy API clients revoked soon (Open them), an
+ * Automation settings, Run again), the legacy API clients revoked soon (Open them), an
  * Environment proposal (Review: its diff on the Environment page, where it is approved or declined), an approved-script
  * version to decide (Open workspace; Review: its card on `/approve/<scriptId>/<n>`), a bot's request to use its own
  * secret once (Deny, Approve with passkey), what waits for the viewer in Settings (`NeedRow`, as its page shows it), an
@@ -285,24 +285,6 @@ function AccountRow({ item, held, now, onOpen }: { item: AccountItem; held: Held
       <KindMark icon={Settings02} tone={badgeColors.amber} />
       <NeedRow need={need} where={needWhere(need, sources.directory?.projects ?? [], true)} main="primary" />
     </div></ColumnCard>;
-  }
-  if (item.kind === 'bot') {
-    const { bot, since } = item.item;
-    const viewer = sources.viewer;
-    const expires = new Date(bot.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const tone = bot.stage === 'blocked' ? badgeColors.amber : badgeColors.red;
-    return <ColumnCard tone={tone}><Held rowKey={item.key} held={held} now={now}>
-      <div className="flex min-w-0 items-start gap-2.5" data-needs-you={item.item.id}>
-        <KindMark icon={AlertCircle} tone={tone} />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline justify-between gap-2"><span className="truncate text-[13.5px] font-medium text-foreground">{bot.name} is blocked</span><Waited since={since} now={now} agent={false} /></span>
-          <span className="text-[12px] leading-snug text-muted-foreground"><span className="text-foreground/80">Team · bots</span> · its sponsor {bot.formerSponsor.name} {bot.reason === 'left' ? 'left the team' : 'lost Admin'} · {bot.stage === 'expired' ? `its sign-ins expired ${expires}` : `its sign-ins are refused and expire ${expires}`}</span>
-        </div>
-      </div>
-      {viewer ? <div className="-mx-1 flex flex-wrap items-center justify-end gap-1.5">
-        <Button variant="primary" size="compact" onClick={() => held.hold(item.key, { label: 'Taking it over', about: bot.name, run: () => takeOverBot(bot.principalId, viewer) })}>Take it over</Button>
-      </div> : null}
-    </Held></ColumnCard>;
   }
   if (item.kind === 'api-clients') {
     const { apiClients, since } = item.item;

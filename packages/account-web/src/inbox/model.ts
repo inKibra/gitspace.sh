@@ -33,8 +33,8 @@ export interface ApprovalGroup { key: string; projectId: string; place: { kind: 
  * online and is not, an object the storage watchdog stopped
  * or flagged (one row per object, its newest incident with how many are open, about the workspace or project the
  * object belongs to when its name says so), or a row the server's Needs you holds for the viewer (`automation`: a
- * failing automation; `bot`: a bot blocked because its sponsor left or lost Admin, about no project; `api-clients`: the
- * legacy API clients revoked soon, about no project; `environment`: an Environment proposal to decide; `script`: an
+ * failing automation; `api-clients`: the legacy API clients revoked soon, about no project; `environment`: an
+ * Environment proposal to decide; `script`: an
  * approved-script version to decide or forwarded to the viewer; `script-prompt`: a running approved script asks the
  * viewer something on its prompt page; `bot-secret`: a bot the viewer sponsors asks to use its own secret once; the
  * server has already chosen who sees each), or what waits for the viewer in Settings (`settings`, the same row its page
@@ -45,7 +45,6 @@ export type AccountItem =
   | { key: string; kind: 'machine'; projectId: string | null; machineId: string; label: string; state: string; error: string | null; workspaces: readonly { projectId: string; workspaceId: string }[]; stale: false }
   | { key: string; kind: 'incident'; projectId: string | null; workspaceId: string | null; incident: StorageIncidentView; count: number; paused: boolean; stale: boolean }
   | { key: string; kind: 'automation'; projectId: string; item: Extract<NeedsYouItem, { kind: 'automation' }>; stale: false }
-  | { key: string; kind: 'bot'; projectId: null; item: Extract<NeedsYouItem, { kind: 'bot' }>; stale: false }
   | { key: string; kind: 'api-clients'; projectId: null; item: Extract<NeedsYouItem, { kind: 'api-clients' }>; stale: false }
   | { key: string; kind: 'environment'; projectId: string; item: Extract<NeedsYouItem, { kind: 'environment' }>; stale: false }
   | { key: string; kind: 'script'; projectId: string; item: Extract<NeedsYouItem, { kind: 'script' }>; stale: false }
@@ -203,11 +202,9 @@ export function accountItems(sources: InboxSources, scope: Scope, now: number): 
     const paused = open.some(incident => incident.kind === 'quarantine');
     return [{ key: `incident:${newest.objectId}`, kind: 'incident', ...place, incident: newest, count: open.length, paused, stale: !paused && !fresh(newest.at, now) }];
   }).sort((left, right) => right.incident.at.localeCompare(left.incident.at));
-  const serverRows = sources.needsYou.items.flatMap((item): AccountItem[] => item.kind === 'bot'
-    ? [{ key: `needs-you:${item.id}`, kind: 'bot', projectId: null, item, stale: false }]
-    : item.kind === 'api-clients' ? [{ key: `needs-you:${item.id}`, kind: 'api-clients', projectId: null, item, stale: false }]
+  const serverRows = sources.needsYou.items.flatMap((item): AccountItem[] => item.kind === 'api-clients' ? [{ key: `needs-you:${item.id}`, kind: 'api-clients', projectId: null, item, stale: false }]
     // `settings` has these, with every other row that is dealt with in Settings.
-    : item.kind === 'slack-update' || item.kind === 'machine-profile' || item.kind === 'profile-machine' || !inScope(scope, item.projectId) ? []
+    : item.kind === 'bot' || item.kind === 'slack-update' || item.kind === 'machine-profile' || item.kind === 'profile-machine' || !inScope(scope, item.projectId) ? []
     : item.kind === 'environment' ? [{ key: `needs-you:${item.id}`, kind: 'environment', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script' ? [{ key: `needs-you:${item.id}`, kind: 'script', projectId: item.projectId, item, stale: false }]
     : item.kind === 'script-prompt' ? [{ key: `needs-you:${item.id}`, kind: 'script-prompt', projectId: item.projectId, item, stale: false }]

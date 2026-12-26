@@ -44,8 +44,11 @@ vi.mock('../SynchronizationProvider.js', () => ({
   useViewer: () => ({ principalId: session.principalId, accountRole: session.accountRole, owner: { principalId: 'maya', name: 'Maya Park' }, team: session.team }),
   useAccountSettings: () => ({ refetch: session.refetch }),
   useAccountDirectorySnapshot: () => ({ value: { projects: [], joinable: session.joinable, workspaces: [{ id: 'winter-menu', projectId: 'riverbend', name: 'Winter menu', archivedAt: null }, { id: 'old-menu', projectId: 'riverbend', name: 'Old menu', archivedAt: '2026-11-01T00:00:00.000Z' }] } }),
+  useSynchronizationOwner: () => ({ channel: () => ({ refresh: async () => undefined }) }), useSynchronizedResource: vi.fn(),
 }));
 
+/** The address a row of Needs you opens. */
+const asked = (item: string, does: string, page = 'people') => window.history.replaceState(null, '', `/settings?page=${page}&item=${item}&do=${does}`);
 const stamp = '2026-11-30T00:00:00.000Z';
 const person = (principalId: string, displayName: string, accountRole: AccountRole, extra: Partial<PersonView> = {}): PersonView => ({
   principalId, kind: 'person', displayName, email: `${principalId}@crumbco.example`, accountRole, status: 'active', createdAt: stamp, passkeys: 1, lastPasskeyUse: null, bot: null, ...extra,
@@ -470,11 +473,10 @@ it('refuses to invite somebody on the team, or a whole public provider', async (
 it('says an invite is running out, and makes a new link or cancels it', async () => {
   answers('invites.list', [invite('inv-lee', 'lee@crumbco.example', -1)]);
   answers('invites.revoke', invite('inv-lee', 'lee@crumbco.example', -1));
+  asked('inv-lee', 'cancel-invite');
   await render();
-  expect(container.querySelector('[data-need="late-inv-lee"]')?.textContent).toBe('lee@crumbco.example hasn’t joined yet');
-  await open('inv-lee');
   expect(panel()?.textContent).toContain('This invite has expired.');
-  await click('Cancel invite…');
+  expect(sent('invites.revoke')).toEqual([]);
   await click('Cancel invite');
   expect(sent('invites.revoke')).toEqual([{ inviteId: 'inv-lee' }]);
 });
@@ -576,9 +578,7 @@ it('keeps a paused automation at the revision the dialog shows, and turns one of
   answers('automations.list', { automations: [paused] });
   rpc.answers.set('automations.settlePaused', () => refused('Someone changed Morning list'));
   await render();
-  // It is in what Nora left: not a row of its own too.
-  expect(container.querySelector('[data-need="paused-a-menu"]')).toBeNull();
-  await click('Sort out what Nora Bell left');
+  await open('left-nora');
   await click('Turn off Morning list');
   expect(sent('automations.settlePaused')).toEqual([{ projectId: 'riverbend', automationId: 'a-menu', revision: 7, keep: false }]);
   expect(line()).toContain('Someone changed Morning list');
@@ -592,12 +592,17 @@ it('keeps a paused automation at the revision the dialog shows, and turns one of
   expect(line()).toContain('Morning list runs again, in your name.');
 });
 
-it('shows a Lead what paused when someone left their project', async () => {
+it('lets a Lead turn off what paused when someone left their project, from its row in Needs you', async () => {
   answers('automations.list', { automations: [automation('a-shop', 'Shop window', { projectId: 'storefront', enabled: false, pausedFor: { principalId: 'sam', name: 'Sam Ode' } })] });
+  answers('automations.settlePaused', automation('a-shop', 'Shop window'));
+  asked('a-shop', 'turn-off', 'my-people');
   await renderAs('mina', 'member');
-  expect(container.querySelector('[data-need="paused-a-shop"]')?.textContent).toBe('Shop window is paused');
   // Mina leads Storefront only: Riverbend Bakery's automations are not hers to decide.
   expect(sent('automations.list')).toEqual([{ projectId: 'storefront' }]);
+  expect(sent('automations.settlePaused')).toEqual([]);
+  await click('Turn it off');
+  expect(sent('automations.settlePaused')).toEqual([{ projectId: 'storefront', automationId: 'a-shop', revision: 7, keep: false }]);
+  expect(line()).toContain('Shop window is off.');
 });
 
 it('sorts out computers, workspaces and a project without a Lead, and says what ended and what still runs', async () => {
@@ -662,7 +667,12 @@ it('says why a bot is blocked, and lets the viewer take it over', async () => {
   answers('bots.reassign', releaseBot);
   await render();
   expect(container.querySelector('[data-item="b-release"]')?.textContent).toContain('Blocked');
-  await click('Take over Release bot');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  asked('b-release', 'take-over');
+  await render();
+  expect(sent('bots.reassign')).toEqual([]);
+  await press(button('Take it over', dialog() ?? undefined));
   expect(sent('bots.reassign')).toEqual([{ principalId: 'b-release', sponsorId: 'maya' }]);
   expect(line()).toContain('You answer for Release bot now. It can work again.');
 });
@@ -754,7 +764,11 @@ it('says what GitHub did to who is on the team until Got it, and which organizat
   expect(container.querySelector('[data-news="5"]')?.textContent).toBe('Ines Faro joined with GitHub, from @crumbco');
   await click('Got it: Ines Faro joined with GitHub, from @crumbco');
   expect(sent('people.clearNews')).toEqual([{ ids: [5] }]);
-  expect(container.textContent).toContain('Ines joined from it, and stays until you remove them.');
-  await click('Leave @ovenworks as it is');
+  await act(() => root.unmount());
+  root = createRoot(container);
+  asked('organization-42', 'keep-people');
+  await render();
+  expect(sent('team.join.keepPeople')).toEqual([]);
+  await click('Leave it');
   expect(sent('team.join.keepPeople')).toEqual([{ organizationId: 42 }]);
 });

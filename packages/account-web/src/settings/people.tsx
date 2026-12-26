@@ -1,11 +1,11 @@
 // Settings › People & roles, for Owners and Admins, and You › People in your projects, for everyone: people, bots and invites
-// in one list, with what someone who left still leaves to sort out. `?tab=` shows who can join and what roles can do. What
-// waits for the viewer here, and who joined or left with GitHub, stands over the list. Everything about one row is in its
-// panel (`people-panel.tsx`, `people-left.tsx`) and is changed in a dialog (`people-dialogs.tsx`).
+// in one list, with what someone who left still leaves to sort out. `?tab=` shows who can join and what roles can do. Who
+// joined or left with GitHub stands over the list. Everything about one row is in its panel (`people-panel.tsx`,
+// `people-left.tsx`) and is changed in a dialog (`people-dialogs.tsx`), which a row of Needs you opens too.
 import { Button, TabsSubtle, TabsSubtleItem } from '@gitspace/ui';
 import { FolderPlus, Plus } from '@untitledui/icons';
 import { useState, type ReactNode } from 'react';
-import type { LeftBehind, TeamNews } from '@gitspace/protocol/people-contract';
+import { leftCount, type LeftBehind, type TeamNews } from '@gitspace/protocol/people-contract';
 import type { PersonView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { accountRoleName, whyAccount } from '@gitspace/protocol/teams';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
@@ -18,14 +18,16 @@ import { useAccountDirectorySnapshot, useViewer, type Viewer } from '../Synchron
 import { SettingsCanvas, useAddressParam, useChangeLine, useSettingsProject, type SettingsHeading } from './frame.js';
 import { ItemList, ListBar, ListFilter, useOpenItem, type ListColumn, type ListItem } from './list.js';
 import { PeopleDialog, type PeopleFlow } from './people-dialogs.js';
-import { InstallAgain, JoinTab, cameFrom } from './people-join.js';
-import { LeftPanel, PausedActions, leftCount, leftWords } from './people-left.js';
-import { BotPanel, InvitePanel, PersonPanel, blockedText, giveBot, lastSeen } from './people-panel.js';
+import { useRefreshNeedsYou } from '../inbox/data.js';
+import { useNeedAction, useSettingsNeeds } from './needs.js';
+import { JoinTab } from './people-join.js';
+import { LeftPanel } from './people-left.js';
+import { BotPanel, InvitePanel, PersonPanel, lastSeen } from './people-panel.js';
 import { RolesTab } from './people-roles.js';
-import { askLead, askTeam, callOf, managesMembers, memberIn, ownersText, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
-import { LEAD, daysLeft, inviteEnds, joined, sentence } from './people-words.js';
-import { JoinProjectDialog, firstName, personName, type InviteProject } from './team-flows.js';
-import { FlowError, Hint, Note, Row, Rows, refusalOf } from './team-kit.js';
+import { askLead, askTeam, callOf, managesMembers, memberIn, personOf, projectName, roleView, usePeopleData, usePeopleScene, type PeopleScene } from './people-scene.js';
+import { LEAD, inviteEnds, joined } from './people-words.js';
+import { JoinProjectDialog, personName, type InviteProject } from './team-flows.js';
+import { FlowError, Note, Row, Rows, refusalOf } from './team-kit.js';
 import { TeamName } from './team-name.js';
 
 type Subject = { kind: 'person' | 'bot'; person: PersonView } | { kind: 'invite'; invite: TeamInvite } | { kind: 'left'; left: LeftBehind };
@@ -50,7 +52,8 @@ function rolesHeld(scene: PeopleScene, projects: readonly { projectId: string; r
   return lines.length > 2 ? [lines[0] ?? '', `and ${lines.length - 1} more`] : lines;
 }
 
-function itemsOf(scene: PeopleScene, team: boolean): PeopleItem[] {
+/** `needed`: the rows something needs the viewer about. */
+function itemsOf(scene: PeopleScene, team: boolean, needed: ReadonlySet<string>): PeopleItem[] {
   const { viewer, projects, picked, data } = scene;
   const ownerHolds = [picked === null ? 'Lead in every project' : 'Lead, as Owner'];
   const wordsOf = (parts: readonly (string | null | undefined)[]) => parts.filter(Boolean).join(' ').toLowerCase();
@@ -64,7 +67,7 @@ function itemsOf(scene: PeopleScene, team: boolean): PeopleItem[] {
       : github ? `${own ? 'You · ' : ''}With GitHub, from @${github.organization}` : `${own ? 'You · ' : ''}${email ?? 'No email'}`;
     return {
       id: principalId, name: personName(person), detail, subject: { kind, person }, teamRole: accountRoleName(accountRole), held: accountRole === 'owner' ? ownerHolds : rolesHeld(scene, roles),
-      seen: kind === 'bot' ? sponsor === null ? 'Blocked' : 'Bot' : lastSeen(scene, principalId), needs: team && kind === 'bot' && sponsor === null,
+      seen: kind === 'bot' ? sponsor === null ? 'Blocked' : 'Bot' : lastSeen(scene, principalId), needs: needed.has(principalId),
       words: wordsOf([personName(person), email, detail, bot?.handle, accountRoleName(accountRole), ...rolesHeld({ ...scene, picked: null }, roles), ...roles.map(({ projectId }) => projectName(scene, projectId))]), inProject: (id) => memberIn(scene, principalId, id) !== undefined,
     };
   });
@@ -72,74 +75,34 @@ function itemsOf(scene: PeopleScene, team: boolean): PeopleItem[] {
     const roles = rolesHeld(scene, invite.projects);
     return {
       id: invite.inviteId, name: invite.email, detail: `Invited by ${callOf(scene, invite.createdBy)}`, subject: { kind: 'invite', invite }, teamRole: accountRoleName(invite.accountRole), held: invite.accountRole === 'owner' ? ownerHolds : roles,
-      seen: inviteEnds(invite.expiresAt), needs: daysLeft(invite.expiresAt) <= 1, words: wordsOf([invite.email, 'invited', ...roles]), inProject: (id) => invite.accountRole === 'owner' || invite.projects.some(({ projectId }) => projectId === id),
+      seen: inviteEnds(invite.expiresAt), needs: needed.has(invite.inviteId), words: wordsOf([invite.email, 'invited', ...roles]), inProject: (id) => invite.accountRole === 'owner' || invite.projects.some(({ projectId }) => projectId === id),
     };
   });
   const gone = data.left.map((left): PeopleItem => {
-    const needs = leftCount(left) + left.withoutLead.length + left.unfinished.length > 0;
-    return { id: `left-${left.principalId}`, name: left.name, detail: left.email ?? 'No email', subject: { kind: 'left', left }, teamRole: '', held: ['None'], seen: needs ? 'To sort out' : 'Removed', needs, words: wordsOf([left.name, left.email, 'removed left']), inProject: () => false };
+    const id = `left-${left.principalId}`, open = leftCount(left) + left.withoutLead.length + left.unfinished.length > 0;
+    return { id, name: left.name, detail: left.email ?? 'No email', subject: { kind: 'left', left }, teamRole: '', held: ['None'], seen: open ? 'To sort out' : 'Removed', needs: open, words: wordsOf([left.name, left.email, 'removed left']), inProject: () => false };
   });
   return [...present, ...invited, ...gone];
 }
 
-// ── What waits for the viewer ──
-
-/** `projectIds`: the projects it is about; null for none in particular. */
-interface Need { id: string; projectIds: readonly string[] | null; title: string; text: string; actions: ReactNode }
-function needsOf(scene: PeopleScene, team: boolean, onFlow: (flow: PeopleFlow) => void): Need[] {
+/** The dialog a row of Needs you asks for: null when what it was about is gone, undefined for a word this page doesn't
+ * know. */
+function flowOf(scene: PeopleScene, does: string, item: string): PeopleFlow | null | undefined {
   const { data } = scene;
-  // What someone who left the team left is one row, below: here are those of people who left just one project.
-  const listed = new Set(data.left.flatMap(({ automations }) => automations.map(({ automationId }) => automationId)));
-  const paused = data.paused.filter(({ id }) => !listed.has(id)).map((automation): Need => {
-    const by = automation.pausedFor?.name.split(' ')[0] ?? 'someone';
-    return { id: `paused-${automation.id}`, projectIds: [automation.projectId], title: `${automation.name} is paused`, text: `Paused when ${by} left.`,
-      actions: <PausedActions scene={scene} onFlow={onFlow} paused={{ projectId: automation.projectId, project: projectName(scene, automation.projectId), automationId: automation.id, revision: automation.revision, name: automation.name, by }} /> };
-  });
-  if (!team) return paused;
-  const { viewer } = scene;
-  const unseen = (data.join?.organizations ?? []).filter(({ state, kept, joined: count }) => state === 'uninstalled' && !kept && count > 0).map(({ organizationId, login }): Need => {
-    const names = cameFrom(scene, login).map(firstName);
-    return { id: `unseen-${organizationId}`, projectIds: null, title: `GitSpace can’t see who leaves @${login}`, text: `Its GitHub App was uninstalled there. ${names.length ? `${joined(names)} joined from it, and ${names.length === 1 ? 'stays' : 'stay'} until you remove them.` : 'Who joined from it stays until you remove them.'}`, actions: <>
-      <Button variant="ghost" size="compact" aria-label={`Leave @${login} as it is`} disabled={scene.busy(`keep:${organizationId}`)} onClick={() => void scene.run(`keep:${organizationId}`, 'Leave it', () => rpcClient.team.join.keepPeople({ organizationId }), () => ({ text: `People from @${login} stay, until somebody removes them.` }))}>Leave it</Button>
-      <InstallAgain scene={scene} login={login} />
-    </> };
-  });
-  const late = data.invites.filter((invite) => (invite.status === 'pending' || invite.status === 'expired') && daysLeft(invite.expiresAt) <= 1).map((invite): Need => {
-    const days = daysLeft(invite.expiresAt);
-    const changes = whyAccount(viewer.accountRole, invite.accountRole === 'owner' ? 'account.owners' : 'account.team') === null;
-    return { id: `late-${invite.inviteId}`, projectIds: invite.projects.length ? invite.projects.map(({ projectId }) => projectId) : null, title: `${invite.email} hasn’t joined yet`, text: `The invite ${days < 0 ? 'has expired' : days === 0 ? 'expires today' : 'expires tomorrow'}. A new link works for 7 days.`, actions: changes ? <>
-      <Button variant="ghost" size="compact" aria-label={`Cancel the invite for ${invite.email}…`} onClick={() => onFlow({ kind: 'cancel-invite', invite })}>Cancel it…</Button>
-      <Button variant="tertiary" size="compact" aria-label={`Make a new link for ${invite.email}…`} onClick={() => onFlow({ kind: 'new-link', invite })}>Make a new link…</Button>
-    </> : null };
-  });
-  const left = data.left.filter((entry) => leftCount(entry) > 0).map((entry): Need => ({ id: `left-${entry.principalId}`, projectIds: null, title: `Sort out what ${entry.name.split(' ')[0]} left`, text: `${sentence(leftWords(entry))}. ${entry.name.split(' ')[0]} can’t reach any of it.`,
-    actions: <Button variant="tertiary" size="compact" aria-label={`Sort out what ${entry.name} left`} onClick={() => scene.openItem(`left-${entry.principalId}`)}>Sort it out</Button> }));
-  const leadless = data.left.flatMap(({ principalId, withoutLead }) => withoutLead.map((project): Need => ({ id: `lead-${project.projectId}`, projectIds: [project.projectId], title: `${project.project} has no Lead`, text: `Until you choose one, only ${ownersText(scene)} can run it.`,
-    actions: <Button variant="tertiary" size="compact" aria-label={`Choose a Lead for ${project.project}…`} onClick={() => onFlow({ kind: 'pick-lead', principalId, project })}>Choose a Lead…</Button> })));
-  const blocked = data.people.filter((person) => person.kind === 'bot' && person.status === 'active' && person.bot?.sponsor === null).map((bot): Need => ({ id: `bot-${bot.principalId}`, projectIds: null, title: `${personName(bot)} is blocked`, text: `${blockedText(bot)} It can’t work until someone answers for it.`,
-    actions: <Button variant="tertiary" size="compact" aria-label={`Take over ${personName(bot)}`} loading={scene.busy(bot.principalId)} disabled={scene.busy(bot.principalId)} onClick={() => void giveBot(scene, bot, viewer.principalId)}>Take it over</Button> }));
-  return [...paused, ...unseen, ...late, ...left, ...leadless, ...blocked];
-}
-/** What waits, over the list. `onShowAll`: shows what waits in projects that aren't picked. */
-function NeedsBand({ scene, needs, onShowAll }: { scene: PeopleScene; needs: readonly Need[]; onShowAll(): void }) {
-  const here = needs.filter(({ projectIds }) => scene.picked === null || projectIds === null || projectIds.includes(scene.picked));
-  const more = needs.length - here.length;
-  if (!needs.length) return null;
-  return <section aria-label="Needs you" className="mb-6 flex flex-col gap-3 rounded-xl bg-[color-mix(in_oklab,var(--warning)_10%,transparent)] px-4 py-3.5 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]">
-    {here.length ? <><h2 className="text-body font-semibold text-foreground">Needs you · {here.length}</h2>
-      <ul className="flex flex-col gap-3">{here.map((need) => {
-        const about = (need.projectIds ?? []).map((id) => projectName(scene, id));
-        return <li key={need.id} className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex min-w-0 grow basis-64 flex-col gap-0.5 text-caption text-muted-foreground [overflow-wrap:anywhere]">
-            <span data-need={need.id} className="text-body font-medium text-foreground">{need.title}</span>
-            {about.length > 0 && about.length < 3 && !about.every((name) => need.title.includes(name)) ? <span>{joined(about)}</span> : null}
-            <span>{need.text}</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">{need.actions}</div>
-        </li>;
-      })}</ul></> : null}
-    {more ? <Hint>{more} {here.length ? 'more ' : ''}{more === 1 ? 'needs' : 'need'} you in other projects · <button type="button" className="underline underline-offset-2" onClick={onShowAll}>Show</button></Hint> : null}
-  </section>;
+  const paused = () => {
+    const automation = data.paused.find(({ id }) => id === item);
+    return automation === undefined ? null : { projectId: automation.projectId, project: projectName(scene, automation.projectId), automationId: automation.id, revision: automation.revision, name: automation.name, by: automation.pausedFor?.name.split(' ')[0] ?? 'Someone' };
+  };
+  switch (does) {
+    case 'keep': { const found = paused(); return found && { kind: 'keep-automation', paused: found }; }
+    case 'turn-off': { const found = paused(); return found && { kind: 'turn-off', paused: found }; }
+    case 'new-link': case 'cancel-invite': { const invite = data.invites.find(({ inviteId }) => inviteId === item); return invite ? { kind: does, invite } : null; }
+    case 'keep-people': case 'install-again': { const organization = data.join?.organizations.find(({ organizationId }) => item === `organization-${organizationId}`); return organization ? { kind: does, organization } : null; }
+    case 'take-over': { const bot = data.people.find(({ principalId }) => principalId === item); return bot ? { kind: 'take-over', bot } : null; }
+  }
+  if (!does.startsWith('pick-lead:')) return undefined;
+  const left = data.left.find(({ principalId }) => item === `left-${principalId}`), project = left?.withoutLead.find(({ projectId }) => does === `pick-lead:${projectId}`);
+  return left && project ? { kind: 'pick-lead', principalId: left.principalId, project } : null;
 }
 
 /** What GitHub did to someone, in a sentence, and what goes with it. */
@@ -181,12 +144,13 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   const directory = useAccountDirectorySnapshot().value;
   // An Admin picks a project they aren't in to join it.
   const outside = team ? (directory?.joinable ?? []).map(({ projectId, name, memberCount }) => ({ id: projectId, name, memberCount })) : [];
-  const { project, pick, picker } = useSettingsProject([...projects, ...outside]);
+  const { project, picker } = useSettingsProject([...projects, ...outside]);
   const { item: openId, open, close } = useOpenItem();
   const { line, said, failed } = useChangeLine((error) => refusalOf(error, 'Undo the change'));
   const read = usePeopleData({ viewer, projects, team });
+  const refreshNeeds = useRefreshNeedsYou();
   const shared = usePeopleScene({
-    viewer, projects, machines, view: devices?.find((device) => device.current), picked: project, round: read.round, reload: read.reload, said, failed,
+    viewer, projects, machines, view: devices?.find((device) => device.current), picked: project, round: read.round, reload: () => { read.reload(); void refreshNeeds(); }, said, failed,
     openItem: (id) => { if (id !== openId) open(id); },
   });
   const [flow, setFlow] = useState<PeopleFlow | null>(() => {
@@ -212,11 +176,18 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   };
   const tabLinks = <TabsSubtle size="compact" aria-label="View" selectedIndex={tabs.indexOf(tab)} onSelect={(index) => showTab(tabs[index] ?? 'people')}>{tabs.map((id, index) => <TabsSubtleItem key={id} index={index} label={TAB_LABEL[id]} />)}</TabsSubtle>;
   const { data } = read;
+  const { rows: needs } = useSettingsNeeds();
+  useNeedAction((does, item) => {
+    const next = data === null || item === null ? undefined : flowOf({ ...shared, data }, does, item);
+    if (next === undefined) return false;
+    if (next !== null) setFlow(next);
+    return true;
+  }, read.settled);
   if (data === null) return <SettingsCanvas {...heading} picker={picker} line={line}>{read.error ? <FlowError>{read.error}</FlowError> : <Note>Loading people…</Note>}</SettingsCanvas>;
   const joinable = outside.find(({ id }) => id === project);
 
   const scene: PeopleScene = { ...shared, data };
-  const items = itemsOf(scene, team);
+  const items = itemsOf(scene, team, new Set(needs.flatMap(({ page, item }) => page === (team ? 'people' : 'my-people') && item !== null ? [item] : [])));
   const found = items.filter((entry) => (project === null || entry.inProject(project)) && entry.words.includes(filter.trim().toLowerCase())).sort((left, right) => left.name.localeCompare(right.name));
   const groups = [
     { title: 'Left the team', items: found.filter(({ subject, needs }) => subject.kind === 'left' && needs) }, { title: 'People', items: found.filter(({ subject }) => subject.kind === 'person') },
@@ -237,7 +208,6 @@ function PeoplePage({ viewer, team, heading, projects, devices, machines }: Page
   const ledHere = project === null ? led.length > 0 : led.some(({ id }) => id === project);
   const panelProps = { scene, line, onFlow: setFlow, onClose: close };
   return <SettingsCanvas {...heading} kicker={team ? <>{heading.kicker}<TeamName viewer={viewer} line={{ said, failed }} /></> : heading.kicker} picker={tab === 'people' ? picker : undefined} line={line} actions={actions} panel={at && tab === 'people' ? <Panel key={at.id} subject={at.subject} team={team} {...panelProps} /> : null}>
-    {tab === 'people' ? <NeedsBand scene={scene} needs={needsOf(scene, team, setFlow)} onShowAll={() => pick(null)} /> : null}
     {tab !== 'roles' ? <NewsBand scene={{ ...scene, openItem: (id) => { if (tab !== 'people') showTab('people'); scene.openItem(id); } }} openId={openId} /> : null}
     {read.problems.map((problem) => <FlowError key={problem}>{problem}</FlowError>)}
     {tab === 'people' ? <>

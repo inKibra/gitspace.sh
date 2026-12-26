@@ -285,25 +285,6 @@ it('shows a failing automation with who enabled it and counts it; Run again runs
   expect(rpc.retryRun).toHaveBeenCalledExactlyOnceWith({ projectId: 'crumb', runId: 'run-9' });
 });
 
-it('shows a blocked bot in every project’s scope, says why and when its sign-ins expire, and Take it over makes the viewer its sponsor after Undo runs out', async () => {
-  const bot = { principalId: 'b-release', name: 'Release bot', formerSponsor: { principalId: 'p-theo', name: 'Theo' }, reason: 'lost Admin' as const, blockedAt: minutesAgo(60), expiresAt: '2026-12-23T11:00:00.000Z' };
-  const blocked = { id: 'row-3', kind: 'bot' as const, since: minutesAgo(60), updatedAt: minutesAgo(60), count: 1, bot: { ...bot, stage: 'blocked' as const } };
-  const value = sources([], { viewer: 'p-maya', needsYou: { items: [blocked], notices: [] } });
-  render(value, <AccountRows scope={new Set(['crumb'])} onOpen={() => {}} />);
-  const card = container.querySelector('[data-needs-you="row-3"]')?.textContent;
-  expect(card).toContain('Release bot is blocked');
-  expect(card).toContain('Team · bots · its sponsor Theo lost Admin · its sign-ins are refused and expire Dec 23');
-  expect(inboxCount(value, new Set(['other']), () => false, NOW)).toBe(1);
-
-  act(() => button('Take it over').click());
-  expect(container.textContent).toContain('Taking it over · Release bot');
-  await act(async () => { vi.advanceTimersByTime(UNDO_MS + 100); });
-  expect(rpc.reassign).toHaveBeenCalledExactlyOnceWith({ principalId: 'b-release', sponsorId: 'p-maya' });
-
-  render(sources([], { viewer: 'p-maya', needsYou: { items: [{ ...blocked, id: 'row-4', bot: { ...bot, stage: 'expired' } }], notices: [] } }), <AccountRows scope={null} onOpen={() => {}} />);
-  expect(container.querySelector('[data-needs-you="row-4"]')?.textContent).toContain('its sign-ins expired Dec 23');
-});
-
 it('shows a bot’s request to use its own secret once, naming the workspace and the use, and Deny sends the reason', async () => {
   const ask = { requestId: 'req-1', bot: { principalId: 'b-release', name: 'Release bot' }, name: 'NPM_PUBLISH_TOKEN', workspaceId: 'ws-1', workspace: 'release-2026-11', use: { kind: 'script' as const, label: 'publish v2' }, expiresAt: '2026-11-23T12:50:00.000Z' };
   const value = sources([], { viewer: 'p-theo', needsYou: { items: [{ id: 'row-9', kind: 'bot-secret', projectId: 'crumb', since: minutesAgo(10), updatedAt: minutesAgo(10), count: 1, botSecret: ask }], notices: [] } });

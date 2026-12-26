@@ -4,7 +4,7 @@
 import { Button, InputCopy } from '@gitspace/ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AutomationView } from '@gitspace/protocol/automations-contract';
-import { isLeftStep, type LeftBehind, type LeftStep } from '@gitspace/protocol/people-contract';
+import { isLeftStep, leftCount, type LeftBehind, type LeftStep } from '@gitspace/protocol/people-contract';
 import { whyProject } from '@gitspace/protocol/teams';
 import { rpcClient } from '../rpc-client.js';
 import { PanelSection, SidePanel } from './list.js';
@@ -21,13 +21,6 @@ type LeftProject = LeftBehind['withoutLead'][number];
 export interface PausedAutomation { projectId: string; project: string; automationId: string; revision: number; name: string; by: string }
 
 const calledOf = (left: LeftBehind): string => left.name.split(/[\s@]/u)[0] ?? left.name;
-/** How many rows wait to be sorted out: their workspaces are one. */
-export function leftCount(left: LeftBehind): number {
-  return left.machines.length + left.automations.length + (left.workspaces.length ? 1 : 0);
-}
-export function leftWords(left: LeftBehind): string {
-  return joined([left.machines.length ? plural(left.machines.length, 'computer') : '', left.automations.length ? plural(left.automations.length, 'paused automation') : '', left.workspaces.length ? `${plural(left.workspaces.length, 'workspace')} nobody is driving` : ''].filter(Boolean));
-}
 
 const DONE: Readonly<Record<LeftStep, (names: string) => string>> = {
   'signed-out': () => 'Signed out of every browser, passkey and app', automations: (names) => `Paused: ${names || 'their automations'}`, agents: (names) => names ? `Agents stopped in ${names}` : 'Agents stopped',

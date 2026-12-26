@@ -235,7 +235,7 @@ export function giveBot(scene: PeopleScene, bot: PersonView, sponsorId: string):
     } }),
   }));
 }
-export function blockedText(bot: PersonView): string {
+function blockedText(bot: PersonView): string {
   const blocked = bot.bot?.blocked;
   return blocked ? `${blocked.formerSponsor.name}, who answered for it, ${blocked.reason === 'left' ? 'left the team' : 'is no longer an Owner or Admin'}.` : 'Nobody answers for it.';
 }

@@ -2,13 +2,17 @@
 import type { JoinOrganization, LeftBehind } from '@gitspace/protocol/people-contract';
 import type { PersonConnections, PersonView, ProjectRoleView, TeamInvite } from '@gitspace/protocol/rpc-contract';
 import { whyAccount, type AccountRole } from '@gitspace/protocol/teams';
+import { Button } from '@gitspace/ui';
 import type { ReactNode } from 'react';
+import { rpcClient } from '../rpc-client.js';
 import { AddMemberDialog, CancelInviteDialog, CreateBotDialog, DomainsDialog, InviteDialog, LostDeviceDialog, NewLinkDialog, OffProjectDialog, RemovePersonDialog, SignInLinkDialog, TeamRoleDialog } from './people-flows.js';
-import { JoinDialog, JoinFixDialog, JoinOffDialog } from './people-join.js';
+import { InstallAgain, JoinDialog, JoinFixDialog, JoinOffDialog } from './people-join.js';
 import { DeleteStoredDialog, KeepAutomationDialog, LeftMachineGiveDialog, LeftMachineRemoveDialog, LeftWorkspacesDialog, PickLeadDialog, type PausedAutomation } from './people-left.js';
+import { giveBot } from './people-panel.js';
 import { DeleteRoleDialog, RoleDialog } from './people-roles.js';
 import type { PeopleScene } from './people-scene.js';
-import { RevokeCredentialDialog, type RevokeTarget } from './team-flows.js';
+import { personName, RevokeCredentialDialog, type RevokeTarget } from './team-flows.js';
+import { ActionDialog, FlowDialog } from './team-kit.js';
 
 export type PeopleFlow =
   | { kind: 'invite'; email: string } | { kind: 'new-link' | 'cancel-invite'; invite: TeamInvite } | { kind: 'domains' }
@@ -25,7 +29,8 @@ export type PeopleFlow =
   | { kind: 'keep-automation'; paused: PausedAutomation }
   | { kind: 'left-machine-remove'; machine: LeftBehind['machines'][number] } | { kind: 'left-machine-give'; machine: LeftBehind['machines'][number]; name: string }
   | { kind: 'left-workspaces' | 'delete-stored'; left: LeftBehind }
-  | { kind: 'pick-lead'; principalId: string; project: LeftBehind['withoutLead'][number] };
+  | { kind: 'pick-lead'; principalId: string; project: LeftBehind['withoutLead'][number] }
+  | { kind: 'turn-off'; paused: PausedAutomation } | { kind: 'keep-people' | 'install-again'; organization: JoinOrganization } | { kind: 'take-over'; bot: PersonView };
 
 /** `flow`: the open dialog. `onFlow` opens another in its place. */
 export function PeopleDialog({ scene, flow, onFlow, onClose }: { scene: PeopleScene; flow: PeopleFlow; onFlow(flow: PeopleFlow): void; onClose(): void }): ReactNode {
@@ -63,5 +68,29 @@ export function PeopleDialog({ scene, flow, onFlow, onClose }: { scene: PeopleSc
     case 'left-workspaces': return <LeftWorkspacesDialog {...shared} left={scene.data.left.find(({ principalId }) => principalId === flow.left.principalId) ?? flow.left} />;
     case 'delete-stored': return <DeleteStoredDialog {...shared} left={flow.left} />;
     case 'pick-lead': return <PickLeadDialog {...shared} principalId={flow.principalId} project={flow.project} />;
+    case 'turn-off': {
+      const { projectId, automationId, revision, name } = flow.paused;
+      return <ActionDialog id="turn-off-automation" title={`Turn off ${name}?`} label="Turn it off" onClose={onClose}
+        act={() => scene.run(automationId, `Turn off ${name}`, () => rpcClient.automations.settlePaused({ projectId, automationId, revision, keep: false }), () => { onClose(); return { text: `${name} is off.` }; })}>
+        <p className="text-body text-foreground">It stays off until somebody turns it on again, in their own name.</p>
+      </ActionDialog>;
+    }
+    case 'keep-people': {
+      const { organizationId, login } = flow.organization;
+      return <ActionDialog id="keep-people" title={`Leave @${login} as it is?`} label="Leave it" onClose={onClose}
+        act={() => scene.run(`keep:${organizationId}`, 'Leave it', () => rpcClient.team.join.keepPeople({ organizationId }), () => { onClose(); return { text: `People from @${login} stay, until somebody removes them.` }; })}>
+        <p className="text-body text-foreground">GitSpace won’t see who leaves the organization, so nobody comes off the team by themselves. Remove them here when they go.</p>
+      </ActionDialog>;
+    }
+    case 'install-again': {
+      const { login } = flow.organization;
+      return <FlowDialog id="install-again" title={`Install the GitHub App on @${login} again?`} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><InstallAgain scene={scene} login={login} /></>}>
+        <p className="text-body text-foreground">GitHub asks you where to install it. Once it is back, GitSpace sees who leaves @{login}.</p>
+      </FlowDialog>;
+    }
+    case 'take-over': return <ActionDialog id="take-over-bot" title={`Take over ${personName(flow.bot)}?`} label="Take it over" onClose={onClose}
+      act={async () => { const refusal = await giveBot(scene, flow.bot, scene.viewer.principalId); if (refusal === null) onClose(); return refusal; }}>
+      <p className="text-body text-foreground">You answer for it from now on, and it can work again.</p>
+    </ActionDialog>;
   }
 }

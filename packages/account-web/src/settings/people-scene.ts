@@ -38,12 +38,12 @@ export interface PeopleData {
 type Rosters = Pick<PeopleData, 'roles' | 'members' | 'invites' | 'domains' | 'left' | 'news' | 'join'>;
 
 /** Reads the page for `viewer`. `team`: the team's page, which only Owners and Admins open. `error`: why there is nothing to
- * show; `problems`: what else could not be read. */
-export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer; projects: readonly InviteProject[]; team: boolean }): { data: PeopleData | null; error: string | null; problems: readonly string[]; round: number; reload(): void } {
+ * show; `problems`: what else could not be read; `settled`: all of it was read once. */
+export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer; projects: readonly InviteProject[]; team: boolean }): { data: PeopleData | null; error: string | null; problems: readonly string[]; round: number; settled: boolean; reload(): void } {
   const [round, setRound] = useState(0);
   const [people, setPeople] = useState<Pick<PeopleData, 'people' | 'presence'> | null>(null);
   const [rosters, setRosters] = useState<Rosters | null>(null);
-  const [paused, setPaused] = useState<readonly AutomationView[]>([]);
+  const [paused, setPaused] = useState<readonly AutomationView[] | null>(null);
   const [peopleError, setPeopleError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<readonly string[]>([]);
@@ -95,7 +95,7 @@ export function usePeopleData({ viewer, projects, team }: { viewer: PeopleViewer
     })();
     return () => { live = false; };
   }, [round, projectKey, team, viewer.principalId, viewer.accountRole]);
-  return { data: people && rosters ? { ...people, ...rosters, paused } : null, error: peopleError ?? error, problems, round, reload: () => setRound((now) => now + 1) };
+  return { data: people && rosters ? { ...people, ...rosters, paused: paused ?? [] } : null, error: peopleError ?? error, problems, round, settled: people !== null && rosters !== null && paused !== null, reload: () => setRound((now) => now + 1) };
 }
 
 /** A workspace someone is driving. */

@@ -16,7 +16,7 @@ import { PasskeyDialog, firstName } from './team-flows.js';
 import { ActionDialog, Act, Callout, FlowDialog, FlowError, Hint, Pill, Row, Rows, Section, refusalOf } from './team-kit.js';
 
 /** The people on the team who joined from an organization. */
-export const cameFrom = (scene: PeopleScene, login: string) => scene.data.people.filter((person) => person.status === 'active' && person.github?.organization === login);
+const cameFrom = (scene: PeopleScene, login: string) => scene.data.people.filter((person) => person.status === 'active' && person.github?.organization === login);
 
 /** Installs the App on GitHub again, which only Owners do. */
 export function InstallAgain({ scene, login }: { scene: PeopleScene; login: string }) {
