@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { cp, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
-import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { hashArtifactPath, DeploymentSqliteConnection, prepareBootstrapMigration } from '@gitspace/deployment';
 import { prepareMachineNativeRuntime } from '../../deployment/src/native-runtime.js';
 import { executableManifestPath, sha256 } from '@gitspace/deployment/manifest';
 import { assembleMachineGenerationFrom, MACHINE_ASSEMBLY_COMMAND } from '@gitspace/deployment/machine-assembly';
 import { z } from 'zod';
+import { alive, isMachineProcess, startedWith } from './machine-process.js';
 
 /** `machine-update-failure.json`: the release an update failed to apply and why, which the next generation's release
  * follower reports to the account. Updaters older than `at` wrote it without one. `unanswered`: how many times in a row
@@ -117,20 +118,6 @@ async function syncSelection(selection: MachineSelection): Promise<void> {
   if (!runtime && existsSync(manifest)) await syncEntry(manifest);
   await syncEntry(dirname(runtime ?? selection.path));
 }
-export function alive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    if (process.platform === 'linux') {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      if (stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')) return false;
-    }
-    return true;
-  } catch (error) {
-    if (['ESRCH', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
-    throw error;
-  }
-}
 export async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path, 'utf8')) as T;
@@ -140,10 +127,13 @@ export async function readJson<T>(path: string): Promise<T | null> {
   }
 }
 export async function verifyMachine(selection: MachineSelection): Promise<void> {
-  if ((await hashArtifactPath(selection.path)) !== selection.hash)
-    throw new Error('Complete machine artifact integrity mismatch');
+  const hash = await hashArtifactPath(selection.path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (hash !== selection.hash) throw new Error(`The machine files at ${selection.path} are damaged`);
   for (const file of ['host-runtime.js', 'machine-update.js', 'machine-bootstrap.js', 'machine.js', 'machine-worker.js']) {
-    if (!existsSync(join(selection.path, file))) throw new Error(`Complete machine artifact missing ${file}`);
+    if (!existsSync(join(selection.path, file))) throw new Error(`The machine files at ${selection.path} lack ${file}`);
   }
 }
 
@@ -183,50 +173,6 @@ async function detached(entry: string, environment: NodeJS.ProcessEnv, bun = pro
   }
 }
 
-async function parentEnvironment(pid: number): Promise<{ args: string[]; environment: NodeJS.ProcessEnv }> {
-  let args: string[];
-  let entries: string[];
-  if (process.platform === 'linux') {
-    args = (await readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0').filter(Boolean);
-    entries = (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0').filter(Boolean);
-  } else if (process.platform === 'darwin') {
-    // KERN_PROCARGS2 returns the actual argv and environment, without ps quoting/truncation.
-    const { dlopen, FFIType, ptr } = await import('bun:ffi');
-    const libc = dlopen('/usr/lib/libSystem.B.dylib', {
-      sysctl: {
-        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
-        returns: FFIType.i32,
-      },
-    });
-    try {
-      const mib = new Int32Array([1, 49, pid]);
-      const bytes = new Uint8Array(2 * 1024 * 1024);
-      const size = new BigUint64Array([BigInt(bytes.length)]);
-      if (libc.symbols.sysctl(ptr(mib), 3, ptr(bytes), ptr(size), null, 0) !== 0)
-        throw new Error('Cannot read legacy macOS host process environment');
-      const count = new DataView(bytes.buffer).getInt32(0, true);
-      const end = Number(size[0]);
-      let offset = 4;
-      while (offset < end && bytes[offset] !== 0) offset++;
-      while (offset < end && bytes[offset] === 0) offset++;
-      const parts = new TextDecoder().decode(bytes.subarray(offset, end)).split('\0');
-      args = parts.slice(0, count);
-      entries = parts.slice(count).filter(Boolean);
-    } finally {
-      libc.close();
-    }
-  } else throw new Error(`Legacy host discovery is unsupported on ${process.platform}`);
-  return {
-    args,
-    environment: Object.fromEntries(
-      entries.map((entry) => {
-        const split = entry.indexOf('=');
-        return [entry.slice(0, split), entry.slice(split + 1)];
-      }),
-    ),
-  };
-}
-
 /** Whether a machine update is pending: running, or interrupted after it stopped anything, which bootstrap recovery
  * finishes when the host next starts. An update whose updater ended before it stopped anything left the running
  * machine as it was: its transaction is cleared, and its failure recorded for the release follower to report, so the
@@ -244,7 +190,8 @@ export async function machineUpdatePending(root: string, byHost = false): Promis
   try {
     const transaction = await readJson<UpdateTransaction>(path);
     if (!transaction) return false;
-    if ((alive(transaction.pid) && !(byHost && transaction.pid === process.pid)) || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
+    const updaterRuns = transaction.pid === process.pid ? !byHost : await isMachineProcess(root, transaction.pid);
+    if (updaterRuns || transaction.phase !== 'prepared' || (transaction.stopRequested && !byHost) || transaction.migration) return true;
     await atomicJson(join(root, 'machine-update-failure.json'), {
       sha: transaction.candidate.releaseSha,
       hash: transaction.candidate.hash,
@@ -287,6 +234,64 @@ export async function replaceGoneUpdater(root: string, selection: MachineSelecti
   updateEvent('updater-replaced', { updater: await detached(join(selection.path, 'machine-update.js'), environment, selection.bun) });
 }
 
+/** A pid no process has, on Linux or macOS. */
+const NO_PROCESS = 2 ** 30;
+
+/** What whoever starts the machine finds of an update. `running`: an updater runs, or its host does, and brings the
+ * machine up. `interrupted`: the candidate's updater is to go on; the pids the update recorded that are no longer this
+ * machine's are cleared, so that no release's updater waits for or signals another process. `none`: the selected release
+ * starts; an interrupted update whose candidate's files are damaged is undone here, and fetched anew when it is tried
+ * again. The update lock says whether an updater runs; one just started holds it a moment later than the update names it. */
+export async function settleInterruptedUpdate(root: string): Promise<'running' | 'interrupted' | 'none'> {
+  const path = join(root, 'machine-update.json');
+  if (!existsSync(path)) return 'none';
+  let release: () => void;
+  try {
+    release = acquireMachineLock(root, 'update');
+  } catch {
+    return 'running';
+  }
+  try {
+    const recorded = await readJson<UpdateTransaction>(path);
+    if (!recorded) return 'none';
+    if (await isMachineProcess(root, recorded.pid) || await isMachineProcess(root, recorded.hostPid)) return 'running';
+    const { successorPid, ...rest } = recorded;
+    const transaction: UpdateTransaction = {
+      ...rest, pid: NO_PROCESS, hostPid: NO_PROCESS, machinePid: await isMachineProcess(root, recorded.machinePid) ? recorded.machinePid : NO_PROCESS,
+      ...(successorPid !== undefined && await isMachineProcess(root, successorPid) ? { successorPid } : {}),
+    };
+    const damage = await verifyMachine(transaction.candidate).then(() => null, (error: unknown) => error);
+    if (damage === null) {
+      await atomicJson(path, transaction);
+      return 'interrupted';
+    }
+    // The computer's runtime is the candidate's by then, or its host is from before complete updates.
+    if (transaction.migration || (transaction.phase === 'committed' && transaction.runtimeSelection)) throw damage;
+    updateEvent('damaged', { phase: transaction.phase, candidate: transaction.candidate.releaseSha, error: String(damage) });
+    if (transaction.successorPid) await stopHost(root, transaction.successorPid, undefined, true);
+    if (transaction.checkpointComplete) await restore(root, transaction.checkpoint);
+    await atomicJson(join(root, 'host-selection.json'), transaction.predecessor);
+    await atomicJson(join(root, 'machine-update-failure.json'), {
+      sha: transaction.candidate.releaseSha, hash: transaction.candidate.hash, error: `The update was interrupted: ${String(damage)}`, at: new Date().toISOString(),
+    } satisfies MachineUpdateFailure);
+    await removeCandidate(root, transaction);
+    await rm(path, { force: true });
+    await rm(transaction.checkpoint, { recursive: true, force: true });
+    return 'none';
+  } finally {
+    release();
+  }
+}
+
+/** Removes a candidate that was downloaded, or built with its own runtime. Nothing runs from it. */
+async function removeCandidate(root: string, { candidate, predecessor }: UpdateTransaction): Promise<void> {
+  if (candidate.path === predecessor.path) return;
+  if (dirname(candidate.path) === join(root, 'candidates')) {
+    await rm(executableManifestPath(candidate.path), { force: true });
+    await rm(candidate.path, { recursive: true, force: true });
+  } else if (dirname(dirname(candidate.path)) === join(dirname(root), 'runtimes')) await rm(dirname(candidate.path), { recursive: true, force: true });
+}
+
 /** Secrets never enter the update journal; recovery reads the private host control credential. A candidate naming a
  * Bun (`MachineSelection.bun`) is checked to start on it before anything stops. */
 export async function requestMachineUpdate(candidate: MachineSelection, hostUrl: string, token: string): Promise<void> {
@@ -298,7 +303,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
   try {
     const pending = await readJson<UpdateTransaction>(join(root, 'machine-update.json'));
     if (pending) {
-      if (alive(pending.pid)) return;
+      if (await isMachineProcess(root, pending.pid)) return;
       throw new Error('An interrupted complete-machine update requires bootstrap recovery');
     }
     let environment = { ...process.env };
@@ -306,7 +311,7 @@ export async function requestMachineUpdate(candidate: MachineSelection, hostUrl:
     let legacyHostEntry: string | undefined;
     if (!hostPid) {
       hostPid = process.ppid;
-      const parent = await parentEnvironment(hostPid);
+      const parent = await startedWith(hostPid);
       legacyHostEntry = parent.args.find((arg) => arg.endsWith('/host.js'));
       if (
         !legacyHostEntry ||
@@ -597,7 +602,7 @@ export async function runMachineUpdate(limits = UPDATE_LIMITS): Promise<void> {
   try {
     const transaction = await readJson<UpdateTransaction>(path);
     if (!transaction) return;
-    if (transaction.pid !== process.pid && alive(transaction.pid))
+    if (transaction.pid !== process.pid && await isMachineProcess(root, transaction.pid))
       throw new Error('An updater still owns the transaction');
     await verifyMachine(transaction.candidate);
     updateEvent('begin', { phase: transaction.phase, candidate: transaction.candidate.releaseSha, predecessor: transaction.predecessor.releaseSha });

@@ -655,6 +655,14 @@ before execution; there is no silent legacy alias.
   host the update was to replace drops the update, and its machine reports it
   (`machineUpdatePending`). An updater that is killed between stopping the one and
   starting the other leaves nothing running until `gitspace machine start`.
+- `gitspace machine start` and the bootstrap settle an interrupted update first
+  (`settleInterruptedUpdate`): the client does it itself, because the bootstrap is
+  as old as the computer's installation. The update lock says whether an updater
+  runs. A recorded pid counts only when its process was started with this
+  machine's environment root (`isMachineProcess`); others are cleared, so nothing
+  waits for or signals another process. When a power cut damaged the new
+  release's files, the update is undone, the old release starts, and the files are
+  removed so that the next try fetches them again.
 - After an account release, a Durable Object can run the former code for some
   minutes. What a machine asks is then answered at once from the methods that
   code has (`onEitherRelease`, `release-worker.ts`), logged as

@@ -7,7 +7,8 @@ import { signedCredentialAuthorityGrantSchema } from '@gitspace/protocol/credent
 import { MachineRelayConnector } from './relay-connector.js';
 import { sampleMachineTelemetry } from './machine-telemetry.js';
 import { commandSandbox } from './command-sandbox.js';
-import { acquireMachineLock, alive, atomicJson, readJson, replaceGoneUpdater, UPDATER_GONE_MS, verifyMachine } from './machine-update.js';
+import { alive, isMachineProcess } from './machine-process.js';
+import { acquireMachineLock, atomicJson, readJson, replaceGoneUpdater, UPDATER_GONE_MS, verifyMachine } from './machine-update.js';
 import type { MachineSelection } from './machine-update.js';
 
 function requiredEnvironment(name: string): string {
@@ -47,8 +48,8 @@ process.env.GITSPACE_HOST_HASH = selection.hash;
 const previousMachine = await readJson<{ pid: number; hostPid: number; url: string }>(
   join(environmentRoot, 'host-machine.json'),
 );
-if (previousMachine && alive(previousMachine.pid)) {
-  if (alive(previousMachine.hostPid)) throw new Error('Another host still owns the running machine');
+if (previousMachine && await isMachineProcess(environmentRoot, previousMachine.pid)) {
+  if (await isMachineProcess(environmentRoot, previousMachine.hostPid)) throw new Error('Another host still owns the running machine');
   const retired = await fetch(`${previousMachine.url}/__control/retire`, {
     method: 'POST',
     headers: { authorization: `Bearer ${process.env.GITSPACE_CONTROL_TOKEN}` },
