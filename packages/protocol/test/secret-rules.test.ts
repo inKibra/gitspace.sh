@@ -2,6 +2,8 @@ import { describe, expect, it } from 'bun:test';
 import {
   DELIVERY_KINDS,
   SecretRuleSchema,
+  askRule,
+  botSecretRule,
   legacyRule,
   narrowRule,
   offeredDeliveries,
@@ -10,7 +12,6 @@ import {
   secretRefusal,
   secretRuleSubject,
   ruleAdmits,
-  startingRule,
   turnedOn,
   withShellForbidden,
   type Delivery,
@@ -107,7 +108,7 @@ describe('a bot is never offered a shell', () => {
   it('its own secret offers scripts and its sponsor, never a shell', () => {
     expect(offeredDeliveries(botOwn)).toEqual(['scripts', 'sponsor']);
     expect(ruleRefusal(botOwn, rule(DELIVERIES.shell))).toBe('A bot has no passkey, so PUBLISH_TOKEN never opens in a cleared shell');
-    expect(startingRule(botOwn, false).delivery).toEqual({ kind: 'scripts' });
+    expect(botSecretRule().delivery).toEqual({ kind: 'scripts' });
   });
   for (const kind of DELIVERY_KINDS) {
     it(`under ${kind}, a bot's turn gets no shell and no autofill`, () => {
@@ -151,7 +152,7 @@ describe('Owners count as Admins', () => {
     expect(secretRefusal({ secret: team, rule: teamRule, actor: outsider('member'), use: USES.script, names })).not.toBeNull();
   });
   it('a rule naming Owners and Admins reads as Owners and Admins', () => {
-    expect(ruleLine(team, startingRule(team, true), names)).toBe('Owners and Admins · only while holding · only to approved scripts');
+    expect(ruleLine(team, { ...teamRule, accountRoles: ['owner', 'admin'], whileHolding: true }, names)).toBe('Owners and Admins · only while holding · only to approved scripts');
   });
 });
 
@@ -169,8 +170,8 @@ describe('refusals name role and level', () => {
       .toBe('Your team role (Member) can’t use STRIPE_KEY: its rule allows Owners and Admins');
   });
   it('a person’s own secret is theirs alone', () => {
-    expect(secretRefusal({ secret: own, rule: startingRule(own, false), actor: engineer, use: USES.script, names })).toBe('Only Rina uses their own NPM_TOKEN');
-    expect(secretRefusal({ secret: own, rule: startingRule(own, false), actor: { ...engineer, principalId: 'rina' }, use: USES.shell, names })).toBeNull();
+    expect(secretRefusal({ secret: own, rule: rule(DELIVERIES.shell, { projectRoles: [] }), actor: engineer, use: USES.script, names })).toBe('Only Rina uses their own NPM_TOKEN');
+    expect(secretRefusal({ secret: own, rule: rule(DELIVERIES.shell, { projectRoles: [] }), actor: { ...engineer, principalId: 'rina' }, use: USES.shell, names })).toBeNull();
   });
 });
 
@@ -232,14 +233,13 @@ describe('legacyRule allows exactly today’s deliveries', () => {
   });
 });
 
-describe('startingRule', () => {
-  it('by scope, kind and sensitivity', () => {
-    expect(startingRule(team, true)).toEqual({ accountRoles: ['owner', 'admin'], projectRoles: [], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false });
-    expect(startingRule(project, false).delivery).toEqual({ kind: 'shell', minutes: 15 });
-    expect(startingRule(project, false).projectRoles).toEqual([{ projectId: 'crumb', roles: ['lead', 'engineer'] }]);
-    expect(startingRule(own, true).delivery).toEqual({ kind: 'shell', minutes: 30 });
-    expect(ruleLine(own, startingRule(own, true), names)).toBe('Only Rina · only while holding · in a cleared shell for 30 min with a passkey');
-    expect(ruleLine(value, startingRule(value, false), names)).toBe('Leads and Engineers in Crumb · only while holding · plain env, not secret');
+describe('the rules a bot’s secret and an ask start with', () => {
+  it('a bot’s own goes only to scripts; an ask is for the roles that may hold a workspace, in a short shell', () => {
+    expect(ruleLine(botOwn, botSecretRule(), names)).toBe('Only Deploy bot · only while holding · only to approved scripts');
+    expect(ruleRefusal(botOwn, botSecretRule())).toBeNull();
+    const ask = askRule('crumb', ['lead', 'engineer', 'designer']);
+    expect(ruleLine(project, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · in a cleared shell for 15 min with a passkey');
+    expect(ruleLine(value, ask, names)).toBe('Leads, Engineers and Designers in Crumb · only while holding · plain env, not secret');
   });
 });
 

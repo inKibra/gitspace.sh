@@ -203,8 +203,8 @@ test('an ask whose rule a Lead set to browser autofill is offered as Save as sec
     return page(body, person.phone, encodeStepUpProof({ challengeId: view.challengeId, proof: { kind: 'root', signature: credentialProtocolBase64.encode(ed25519.sign(passkeyChallengePayload(view.payload), tenantRootPrivateKey)) } }));
   };
   const spaces = workspace();
-  await f.secrets.setAsk({ projectId: f.projectId, name: 'GITHUB_TOKEN', description: 'Your GitHub token', updatedBy: env.ACCOUNT_ID });
-  await f.secrets.setAsk({ projectId: f.projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token', updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'GITHUB_TOKEN', description: 'Your GitHub token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
+  await f.secrets.setAsk({ projectId: f.projectId, name: 'FIGMA_TOKEN', description: 'Your Figma token', holderRoles: ['lead', 'engineer'], updatedBy: env.ACCOUNT_ID });
   await f.secrets.setAskRule({ projectId: f.projectId, name: 'GITHUB_TOKEN', roleIds: f.roleIds, updatedBy: env.ACCOUNT_ID,
     rule: { accountRoles: [], projectRoles: [{ projectId: f.projectId, roles: ['lead', 'engineer'] }], whileHolding: true, delivery: { kind: 'autofill', origins: ['github.com'] }, shellForbidden: false } });
   const asked = await request(person.vault, 'https://github.com', 15 * 60_000, { projectId: f.projectId, workspaceId: f.workspaceId });

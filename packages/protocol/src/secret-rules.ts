@@ -88,22 +88,15 @@ export function withShellForbidden(rule: SecretRule, forbidden: boolean): Secret
   return { ...rule, shellForbidden: true, delivery: rule.delivery.kind === 'shell' ? { kind: 'scripts' } : rule.delivery };
 }
 
-/** The roles `startingRule` names. */
-function defaultRoles(secret: SecretSubject): Pick<SecretRule, 'accountRoles' | 'projectRoles'> {
-  if (secret.scope === 'team') return { accountRoles: ['owner', 'admin'], projectRoles: [] };
-  if (secret.scope === 'project') return { accountRoles: [], projectRoles: [{ projectId: secret.scopeId, roles: ['lead', 'engineer'] }] };
-  return { accountRoles: [], projectRoles: [] };
+/** The rule a bot's own secret starts with: only while holding, only to approved scripts. */
+export function botSecretRule(): SecretRule {
+  return { accountRoles: [], projectRoles: [], whileHolding: true, delivery: { kind: 'scripts' }, shellForbidden: false };
 }
 
-/** The rule a person's or a bot's own secret and a project's ask start with: only while holding; a person's own in a
- * 30-minute cleared shell, a bot's own only to approved scripts; one of a team's or project's scope only to approved
- * scripts when sensitive, else a 15-minute cleared shell. A value's delivery is unused (Q-S7). A new team or project
- * secret has no rule instead (`legacyRule`). */
-export function startingRule(secret: SecretSubject, sensitive: boolean): SecretRule {
-  const delivery: Delivery = secret.kind === 'value' || secret.ownerKind === 'bot' ? { kind: 'scripts' }
-    : secret.scope === 'personal' ? { kind: 'shell', minutes: 30 }
-    : sensitive ? { kind: 'scripts' } : { kind: 'shell', minutes: 15 };
-  return { ...defaultRoles(secret), whileHolding: true, delivery, shellForbidden: false };
+/** The rule a value `projectId` asks each holder for starts with: for `holderRoles`, the project roles that may hold a
+ * workspace, only while holding, in a 15-minute cleared shell. */
+export function askRule(projectId: string, holderRoles: readonly string[]): SecretRule {
+  return { accountRoles: [], projectRoles: [{ projectId, roles: [...holderRoles] }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false };
 }
 
 type RuleProject = SecretRule['projectRoles'][number];

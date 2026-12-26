@@ -386,7 +386,7 @@ describe('ProjectSecretsDO', () => {
     /** A store where project-a asks holders for TOKEN and the team's TOKEN is granted to it. */
     async function asked(instance: ProjectSecretsDO): Promise<void> {
       instance.bootstrap({ userId: 'user-a', vaultKey: credentialProtocolBase64.encode(new Uint8Array(32).fill(6)) });
-      instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', updatedBy: 'p-lead' });
+      instance.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your own deploy token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-lead' });
       await instance.putAccount({ name: 'TOKEN', value: 'team-value', updatedBy: 'owner' });
       instance.grantAccount({ name: 'TOKEN', projectId: 'project-a', ...GRANTED_BY });
       instance.setRule({ target: { scope: 'team', name: 'TOKEN' }, rule: { ...STAFF_ONLY, projectRoles: [{ projectId: 'project-a', roles: ROLES }] }, roleIds: ROLES, updatedBy: 'p-owner' });
@@ -440,6 +440,21 @@ describe('ProjectSecretsDO', () => {
       });
     });
 
+    it('asks the roles that may hold a workspace, keeps the rule of an ask that is there, and lists it to nobody else', async () => {
+      const stub = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
+      await runInDurableObject(stub, async (instance: ProjectSecretsDO) => {
+        const holderRoles = ['lead', 'engineer', 'designer', 'contributor'];
+        const ask = { projectId: 'project-a', name: 'TOKEN', updatedBy: 'p-lead' };
+        const starts = (roles: string[]) => ({ accountRoles: [], projectRoles: [{ projectId: 'project-a', roles }], whileHolding: true, delivery: { kind: 'shell', minutes: 15 }, shellForbidden: false });
+        // One asked before, of Leads and Engineers: a new description, sent with today's roles, leaves its rule alone.
+        instance.setAsk({ ...ask, description: 'Your token', holderRoles: ['lead', 'engineer'] });
+        expect(instance.setAsk({ ...ask, description: 'Your own token', holderRoles })).toMatchObject({ description: 'Your own token', rule: starts(['lead', 'engineer']) });
+        expect(instance.setAsk({ ...ask, name: 'OWN_LOGIN', description: 'Your login', holderRoles }).rule).toEqual(starts(holderRoles));
+        const askedOf = (projectRole: string) => instance.askedStates('project-a', `p-${projectRole}`, { accountRole: 'member', projectRole }).map(({ name }) => name);
+        expect(['engineer', 'contributor', 'viewer'].map(askedOf)).toEqual([['OWN_LOGIN', 'TOKEN'], ['OWN_LOGIN'], []]);
+      });
+    });
+
     it('keeps the asks and values of the release before, whose last editor counts as who asked, through a new edit', async () => {
       const seeded = env.PROJECT_SECRETS.getByName(`secrets-${crypto.randomUUID()}`);
       await runInDurableObject(seeded, async (instance: ProjectSecretsDO, state) => {
@@ -451,13 +466,13 @@ describe('ProjectSecretsDO', () => {
       await runInDurableObject(seeded, (_instance, state) => { state.abort('restart'); }).catch(() => undefined);
       const stub = env.PROJECT_SECRETS.get(seeded.id);
       expect(await stub.askRecords(['project-a'])).toMatchObject([{ name: 'TOKEN', askedBy: 'p-lead', set: ['p-eng'], replies: [] }]);
-      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', updatedBy: 'p-owner' });
+      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-owner' });
       await stub.declineAsk({ owner: 'p-other', projectId: 'project-a', name: 'TOKEN', note: '' });
       expect(await stub.askRecords(['project-a'])).toMatchObject([{ description: 'Your token', askedBy: 'p-lead', set: ['p-eng'], replies: [{ principalId: 'p-other', answer: null }] }]);
       expect(await delivered(stub, 'project-a', ['TOKEN'], 'workspace-a', engineer(true))).toEqual({ TOKEN: 'own-value' });
       // The ask gone, what people said about it is gone too.
       await stub.deleteAsk('project-a', 'TOKEN');
-      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', updatedBy: 'p-owner' });
+      await stub.setAsk({ projectId: 'project-a', name: 'TOKEN', description: 'Your token', holderRoles: ['lead', 'engineer'], updatedBy: 'p-owner' });
       expect(await stub.askRecords(['project-a'])).toMatchObject([{ askedBy: 'p-owner', set: [], replies: [] }]);
     });
 

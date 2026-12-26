@@ -64,7 +64,7 @@ export function environmentCloudProcedures(env: Env, userId: string, deviceId: s
     const [global, metadata, asked, shells, offers, current, retired] = await Promise.all([
       projects.getEnvironmentValues(),
       secrets.listEffective(lifecycle.projectId, workspaceId, user),
-      acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId)),
+      acrossRelease(() => secrets.askedStates(lifecycle.projectId, principalId, user.actor)),
       acrossRelease(() => secrets.listShells(spaceId)),
       acrossRelease(() => secrets.shellOffers(lifecycle.projectId, spaceId, { ...user, actor: { ...user.actor, device: 'browser' } })),
       acrossRelease(() => accountObject(env.PROJECT_AUTHORITY, `${userId}:${lifecycle.projectId}`).currentEnvironment()),
