@@ -2,10 +2,11 @@
 // starts with "← Back to work", then, for someone who manages a bot, "Settings for", then the page groups; the page sits
 // beside it. On a phone one of the two shows at a time. `SettingsCanvas` is a page: the group it is in and, where a
 // project changes what it shows, the project dropdown, over its title, one line and Learn more; its body; and beside
-// that the side panel of an open row (`list.tsx`).
+// that the side panel of an open row (`list.tsx`). What waits for the viewer on a page (`CanvasTop`) heads its body, and
+// its nav entry counts it.
 import { Button, Select, SelectContent, SelectItem, SelectTrigger, Tooltip, type IconComponent } from '@gitspace/ui';
 import { ArrowLeft } from '@untitledui/icons';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { PageCanvas, PageHeader } from '../GitSpaceShell.js';
 import { glyph } from '../glyph.js';
 import { ProjectPicker } from '../ProjectPicker.js';
@@ -47,15 +48,17 @@ export function NavGroup({ id, title, children }: { id: string; title: ReactNode
   </div>;
 }
 
-/** A page's nav entry: a link to its own address, so it opens in a new tab too; a plain click stays in place. */
-export function NavItem({ id, label, icon: Icon, href, active, onOpen }: { id: string; label: string; icon: IconComponent; href: string; active: boolean; onOpen(): void }) {
+/** A page's nav entry: a link to its own address, so it opens in a new tab too; a plain click stays in place. `count`:
+ * how many things there need the viewer. */
+export function NavItem({ id, label, icon: Icon, href, active, count = 0, onOpen }: { id: string; label: string; icon: IconComponent; href: string; active: boolean; count?: number; onOpen(): void }) {
   const link = useRef<HTMLAnchorElement>(null);
   // A page opened by its address may be far down the nav.
   useEffect(() => { if (active) link.current?.scrollIntoView({ block: 'nearest' }); }, [active]);
-  return <a ref={link} href={href} data-settings-nav={id} title={label} aria-current={active ? 'page' : undefined}
+  return <a ref={link} href={href} data-settings-nav={id} title={label} aria-label={count ? `${label}, ${count} ${count === 1 ? 'needs' : 'need'} you` : undefined} aria-current={active ? 'page' : undefined}
     onClick={(event) => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); onOpen(); }}
     className={`flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] max-md:min-h-10 ${active ? 'bg-active font-medium text-foreground' : 'text-muted-foreground hover:bg-hover hover:text-foreground'}`}>
     <span className="shrink-0"><Icon size={15} strokeWidth={1.5} /></span><span className="truncate">{label}</span>
+    {count ? <span aria-hidden data-count="" className="ml-auto min-w-5 shrink-0 rounded-full bg-[color-mix(in_oklab,var(--warning)_18%,transparent)] px-1.5 text-center text-caption font-medium tabular-nums text-foreground">{count}</span> : null}
   </a>;
 }
 
@@ -75,15 +78,20 @@ export function SettingsFor({ choices, current, onPick }: { choices: readonly { 
  * says more. */
 export interface SettingsHeading { kicker: ReactNode; title: ReactNode; description?: ReactNode; learnMore?: string }
 
+/** What heads the body of every page: what waits for the viewer there. Null draws nothing. */
+export const CanvasTop = createContext<ReactNode>(null);
+
 /** A Settings page. `picker`: the project dropdown (`useSettingsProject`), where a project changes what the page shows.
  * `panel`: the side panel of its open row; on a phone it takes the page's place. `line`: what the last change did. */
 export function SettingsCanvas({ kicker, title, description, learnMore, picker, actions, panel, line, children }: SettingsHeading & { picker?: ReactNode; actions?: ReactNode; panel?: ReactNode; line?: ReactNode; children: ReactNode }) {
+  const top = useContext(CanvasTop);
   return <div className="relative flex min-h-0 min-w-0 flex-1">
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${panel ? 'max-md:hidden' : ''}`}>
       <PageCanvas className="max-md:px-4 max-md:pb-12 max-md:pt-1 max-md:[&_h1]:text-[22px]">
         <PageHeader title={title} actions={actions}
           kicker={<span className="flex min-h-7 flex-wrap items-center gap-x-1.5">{kicker}{picker ? <><span aria-hidden>/</span>{picker}</> : null}</span>}
           description={description || learnMore ? <>{description}{learnMore ? <> <a href={`${DOCS_URL}${learnMore}`} target="_blank" rel="noreferrer" className="underline underline-offset-2">Learn more</a></> : null}</> : undefined} />
+        {top}
         {children}
       </PageCanvas>
       {panel ? null : line}

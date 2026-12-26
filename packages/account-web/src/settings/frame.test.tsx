@@ -7,6 +7,7 @@ import type { PersonView } from '@gitspace/protocol/rpc-contract';
 import type { AccountRole } from '@gitspace/protocol/teams';
 import type { SettingsPageProps } from './props.js';
 import { SettingsPage, type SettingsFrameProps } from './pages.js';
+import { CanvasTop, NavItem, SettingsCanvas } from './frame.js';
 import { HandleContext, type HandleApi } from '../handle.js';
 
 const rpc = vi.hoisted(() => ({ peopleList: vi.fn(), botRpcClient: vi.fn(), settingsGet: vi.fn(), githubGet: vi.fn(), agentGet: vi.fn(), scriptsList: vi.fn() }));
@@ -82,6 +83,18 @@ async function render(page: SettingsFrameProps['page'], bot: string | null) {
 }
 const labels = (group: string) => [...document.body.querySelectorAll(`[data-settings-group="${group}"] [data-settings-nav]`)].map((item) => item.textContent);
 const options = () => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')];
+
+it('counts what needs the viewer in a page’s nav entry, in words too, and heads the page with it', async () => {
+  const entry = (id: string, count: number) => <NavItem id={id} label="Secrets & values" icon={() => null} href={`/settings?page=${id}`} active={false} count={count} onOpen={() => undefined} />;
+  await act(() => root.render(<>
+    {entry('none', 0)}{entry('one', 1)}{entry('three', 3)}
+    <CanvasTop.Provider value={<p>Three things wait</p>}><SettingsCanvas kicker="You" title="Secrets & values"><p>The list</p></SettingsCanvas></CanvasTop.Provider>
+  </>));
+  const names = ['none', 'one', 'three'].map((id) => { const link = document.body.querySelector(`[data-settings-nav="${id}"]`); return link?.getAttribute('aria-label') ?? link?.textContent; });
+  expect(names).toEqual(['Secrets & values', 'Secrets & values, 1 needs you', 'Secrets & values, 3 need you']);
+  expect(document.body.querySelector('[data-settings-nav="three"] [data-count]')?.textContent).toBe('3');
+  expect(document.body.textContent).toMatch(/Secrets & valuesThree things waitThe list$/);
+});
 
 it('hides Settings for from someone who manages no bot (Q-B9)', async () => {
   session.role = 'member';
