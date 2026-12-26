@@ -195,7 +195,7 @@ function AuditLog({ heading, viewerId, projects }: { heading: SettingsHeading; v
         <span>{rows !== null && cursor === null ? `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · ` : ''}{words.join(' · ')}</span>
         <Button size="compact" variant="ghost" onClick={clear}>Clear filters</Button>
       </div> : null}
-      {error ? <FlowError>{error}</FlowError> : rows === null ? <Note>Loading the log…</Note> : rows.length === 0
+      {error ? <FlowError>{error}</FlowError> : rows === null ? <EmptyState title="Loading the log…" /> : rows.length === 0
         ? words.length ? <EmptyState title="Nothing matches." description="Clear a filter, or choose a longer time." action={<Button variant="tertiary" size="compact" onClick={clear}>Clear filters</Button>} /> : <EmptyState title="Nothing recorded yet." description="What people and agents do in the team appears here." />
         : <ItemList label="Audit log" nameLabel="What happened" columns={columns} groups={days} openId={openId} onOpen={open} />}
       {rows !== null && cursor !== null ? <div><Button variant="ghost" onClick={() => setMore((value) => value + 1)}>Show older</Button></div> : null}
