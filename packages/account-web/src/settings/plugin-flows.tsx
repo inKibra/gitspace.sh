@@ -272,7 +272,7 @@ export function ConnectComputerServer({ whose, projects, picked, taken, machines
       {runs ? <>
         <Field label="Command" value={command} placeholder="bunx postgres-mcp@1.4.2 --stdio" hint={`With its arguments. ${COMMAND_RULE}`} onChange={fresh(setCommand)} />
         <TextArea mono label="GitSpace secrets it gets, one VARIABLE=SECRET_NAME a line" value={secrets} placeholder="DATABASE_URL=DATABASE_URL" onChange={fresh(setSecrets)} />
-        {keepsValues ? <TextArea mono label={`Values kept on ${machine.label}, one VARIABLE a line`} value={kept} placeholder="LICENSE_KEY" hint="GitSpace never sees them. You set them on that computer." onChange={fresh(setKept)} /> : null}
+        {keepsValues ? <TextArea mono label={`Values kept on ${machine.label}, one VARIABLE a line`} value={kept} placeholder="LICENSE_KEY" hint="GitSpace never sees them. You set them on that computer." onChange={fresh(setKept)} />
           : <Hint>To keep values on {machine.label} itself, update it to the latest GitSpace release.</Hint>}
       </> : <Field label="Local address" value={url} onChange={fresh(setUrl)} />}
       <Hint>{whose === 'team' ? 'A team server gets no secret that is only for someone who is driving, because nobody drives it.' : 'It gets each secret under that secret’s own rule.'}</Hint>
