@@ -74,6 +74,44 @@ test('a request after its broker exited (idle or reconciled) starts a new broker
   }
 }, 30_000);
 
+test('a broker that ends tells a caller whose request has not arrived, instead of closing on it', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'gitspace-broker-unread-'));
+  process.env.GITSPACE_SUPERVISOR_HOME = join(base, 'home');
+  const project = join(base, 'project');
+  await mkdir(project);
+  const client = await daemonClientForProject(project);
+  try {
+    const quiet = createConnection(join(getDaemonRuntimeDir(project), 'broker.sock'));
+    await once(quiet, 'connect');
+    const answered = once(quiet, 'data');
+    // Connections are accepted in order: once this one is answered, the broker holds the quiet one.
+    await client.request({ op: 'list' });
+    await client.request({ op: 'shutdown' });
+    expect(JSON.parse(String((await answered)[0]))).toMatchObject({ ok: false, code: 'SHUTTING_DOWN' });
+  } finally { await rm(base, { recursive: true, force: true }); }
+}, 10_000);
+
+test('a broker asked to end when idle ends unless something runs there or was just used', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'gitspace-broker-idle-'));
+  process.env.GITSPACE_SUPERVISOR_HOME = join(base, 'home');
+  const project = join(base, 'project');
+  await mkdir(project);
+  const client = await daemonClientForProject(project);
+  try {
+    await client.request({ op: 'start', spec: sleeper(project) });
+    await expect(client.request({ op: 'shutdown', idle: true })).rejects.toThrow('in use');
+    await client.request({ op: 'stop', name: 'dev-server' });
+    // Whoever ran it may still ask how it ended.
+    await expect(client.request({ op: 'shutdown', idle: true })).rejects.toThrow('in use');
+    expect(await client.request({ op: 'describe', name: 'dev-server' })).toMatchObject({ daemon: { state: 'exited' } });
+    await client.request({ op: 'shutdown' });
+    // Looking is no use: this one was only asked what it runs.
+    const next = await daemonClientForProject(project);
+    await next.request({ op: 'list' });
+    expect(await next.request({ op: 'shutdown', idle: true })).toEqual({ op: 'shutdown' });
+  } finally { await rm(base, { recursive: true, force: true }); }
+}, 30_000);
+
 test('a request that reaches a broker while it ends goes to the next one', async () => {
   const base = await mkdtemp(join(tmpdir(), 'gitspace-broker-ending-'));
   process.env.GITSPACE_SUPERVISOR_HOME = join(base, 'home');

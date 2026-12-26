@@ -40,7 +40,7 @@ const LOCKED = 75;
  * be. */
 const brokerGone = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED' || error.code === 'SHUTTING_DOWN');
 /** The socket of a broker inside a boundary is there before the broker: a connection waiting for one that ended is
- * reset. Whether the broker had read the request is not known. */
+ * reset, or closed without an answer. Whether the broker had read the request is not known. */
 const brokerReset = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ECONNRESET' || error.code === 'EPIPE');
 /** Requests to the broker whose runtime directory is `runtimeDir` (`getDaemonRuntimeDir(project)`). With `reacquire`,
  * a request that reached no broker, or one that was ending, is sent once more through a newly started broker.
@@ -77,9 +77,9 @@ export class DaemonBrokerClient {
     for (const broker of [...this.earlier]) {
       const listed = await broker.send({ op: 'list' }, signal).catch(() => null);
       const live = listed?.op === 'list' ? listed.daemons.filter(daemon => !FINISHED.includes(daemon.state)) : [];
-      if (!live.length) {
+      // Its answer above may be outdated already, so the broker itself decides whether it can end.
+      if (!live.length && await broker.send({ op: 'shutdown', idle: true }).then(() => true, (error: unknown) => !(error instanceof SupervisorRequestError && error.code === 'IN_USE'))) {
         this.earlier = this.earlier.filter(other => other !== broker);
-        await broker.send({ op: 'shutdown' }).catch(() => null);
         continue;
       }
       kept.push({ broker, live });
@@ -115,7 +115,7 @@ export class DaemonBrokerClient {
       if (!socket.destroyed) socket.write(JSON.stringify({ ...request, token: this.token }) + '\n');
     });
     socket.on('error', error => result.reject(error));
-    socket.on('close', () => { signal?.removeEventListener('abort', abort); result.reject(new Error('Supervisor connection closed before a response')); });
+    socket.on('close', () => { signal?.removeEventListener('abort', abort); result.reject(Object.assign(new Error('Supervisor connection closed before a response'), { code: 'ECONNRESET' })); });
     socket.on('data', (data: string) => {
       const newline = data.indexOf('\n');
       parts.push(newline === -1 ? data : data.slice(0, newline));

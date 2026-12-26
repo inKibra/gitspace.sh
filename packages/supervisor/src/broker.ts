@@ -1,4 +1,4 @@
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { existsSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -14,6 +14,8 @@ const TokenSchema = z.object({ token: z.string().optional() });
 /** A broker with nothing to supervise and no requests for this long exits; the next caller starts one again. */
 const IDLE_EXIT_MS = 10 * 60_000;
 const IDLE_CHECK_MS = 60_000;
+/** Whoever ran a command asks for its end and its output within this. */
+const SETTLE_MS = 10_000;
 /** A broker writes `owner.json` right after creating `broker.lock` (milliseconds; seconds on a loaded machine). An
  * ownerless lock older than this belongs to a broker killed in between and is taken over. It is well inside the
  * client's `SHUTDOWN_DEADLINE_MS + 10s` respawn loop, so the acquisition that meets such a lock still succeeds. */
@@ -51,7 +53,11 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   await supervisor.recover();
   const secret = Buffer.from(process.env.GITSPACE_SUPERVISOR_TOKEN ?? await brokerToken(root));
   let lastRequestAt = Date.now();
+  /** When a request that wasn't only a look last came or was answered. */
+  let lastUseAt = 0;
   let stopping: Promise<Error | null> | undefined;
+  /** Connections whose request has not arrived whole. */
+  const unread = new Set<Socket>();
   /** Stops accepting connections, then shuts the supervisor down and removes the socket and lock, whatever the
    * shutdown's outcome. A caller connecting meanwhile is refused the connection and starts the next broker once this one
    * has exited, instead of being answered "shutting down" for as long as the shutdown takes or forever if it fails. */
@@ -69,6 +75,15 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
     // The lock goes last: a broker that takes it next listens on a new socket this one must not remove.
     if (handedSocket === undefined) await rm(socketPath, { force: true });
     await rm(lock, { recursive: true, force: true });
+    // A caller whose request hasn't arrived sends it to the next broker. Closed without an answer, it couldn't tell
+    // whether the request was carried out.
+    const refusal = JSON.stringify({ ok: false, code: 'SHUTTING_DOWN', error: 'Supervisor is shutting down' }) + '\n';
+    await Promise.all([...unread].map(socket => {
+      const { promise, resolve: told } = Promise.withResolvers<void>();
+      socket.once('close', () => told());
+      socket.end(refusal, () => told());
+      return promise;
+    }));
     return outcome;
   })();
   const exitAfterStop = () => { void stop().then(() => process.exit(0)); };
@@ -81,7 +96,8 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   const server = createServer(socket => {
     let pending = '';
     const controller = new AbortController();
-    socket.on('close', () => controller.abort());
+    unread.add(socket);
+    socket.on('close', () => { unread.delete(socket); controller.abort(); });
     socket.on('error', () => controller.abort());
     socket.setEncoding('utf8');
     socket.on('data', (data: string) => {
@@ -90,6 +106,7 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
       if (pending.length > 16 * 1024 * 1024) { socket.destroy(new Error('Supervisor request too large')); return; }
       const newline = pending.indexOf('\n');
       if (newline === -1) return;
+      unread.delete(socket);
       const frame = pending.slice(0, newline); pending = '';
       socket.pause();
       void (async () => {
@@ -99,12 +116,15 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
           if (given.length !== secret.length || !timingSafeEqual(given, secret)) throw new Error('This supervisor answers only its own workspace');
           const request = DaemonRequestSchema.parse(message);
           if (request.op === 'shutdown') {
+            if (request.idle && (supervisor.hasLiveProcesses() || Date.now() - lastUseAt < SETTLE_MS)) throw new SupervisorRequestError('IN_USE', 'This supervisor is in use');
             const failure = await stop();
             socket.end(JSON.stringify(failure ? { ok: false, code: 'SUPERVISOR_FAILURE', error: failure.message } : { ok: true, value: { op: 'shutdown' } }) + '\n', () => process.exit(0));
             return;
           }
-          const value = await supervisor.request(request, controller.signal);
-          socket.end(JSON.stringify({ ok: true, value }) + '\n');
+          const looks = request.op === 'list' || request.op === 'watch';
+          if (!looks) lastUseAt = Date.now();
+          try { socket.end(JSON.stringify({ ok: true, value: await supervisor.request(request, controller.signal) }) + '\n'); }
+          finally { if (!looks) lastUseAt = Date.now(); }
         } catch (error) { socket.end(JSON.stringify({ ok: false, code: error instanceof SupervisorRequestError ? error.code : 'SUPERVISOR_FAILURE', error: error instanceof Error ? error.message : String(error) }) + '\n'); }
       })();
     });

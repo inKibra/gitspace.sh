@@ -8,7 +8,7 @@ export const SHUTDOWN_DEADLINE_MS = 30_000;
 /** `ENVIRONMENT_UNAVAILABLE`: a `restart` without `env` of a process whose start environment the supervisor no longer
  * holds (it was recovered after a supervisor restart); it was refused before anything stopped.
  * `SHUTTING_DOWN`: the supervisor is ending and did nothing with the request; another takes its place. */
-export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'ENVIRONMENT_UNAVAILABLE', 'SHUTTING_DOWN', 'SUPERVISOR_FAILURE']);
+export const SupervisorErrorCodeSchema = z.enum(['DETACHED_REQUIRES_PERSISTENCE', 'ENVIRONMENT_UNAVAILABLE', 'IN_USE', 'SHUTTING_DOWN', 'SUPERVISOR_FAILURE']);
 export class SupervisorRequestError extends Error {
   constructor(readonly code: z.infer<typeof SupervisorErrorCodeSchema>, message: string) {
     super(message);
@@ -71,7 +71,9 @@ export const DaemonRequestSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('output'), name, remove: z.boolean() }),
   /** Long-poll until the inventory revision differs from `revision` (absent: answer at once) or the named process's output cursor differs from `cursor`. */
   z.object({ op: z.literal('watch'), revision: z.number().int().nonnegative().optional(), name: name.optional(), cursor: z.number().int().nonnegative().optional(), timeoutMs: timeout.optional() }),
-  z.object({ op: z.literal('shutdown') }),
+  /** `idle`: only when nothing runs there and nobody used it in the last seconds, else refused (`IN_USE`). The broker
+   * decides in one step, so a command that starts meanwhile isn't ended. */
+  z.object({ op: z.literal('shutdown'), idle: z.boolean().optional() }),
 ]);
 export type DaemonRequest = z.infer<typeof DaemonRequestSchema>;
 export const DaemonResponseSchema = z.discriminatedUnion('op', [
