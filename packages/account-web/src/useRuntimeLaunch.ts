@@ -19,6 +19,9 @@ export interface RuntimeLaunch {
   /** Every target returns to the default release; the account applies it, and this page follows it as a launch. A
    * direct install has none, and it is refused without asking the account. */
   backToDefault(): Promise<void>;
+  /** Launches a release the account already holds to `targets`; the account applies it, and this page follows it. A
+   * direct install takes machines only, and refuses the rest without asking the account. */
+  launchRelease(sha: string, targets: readonly ReleaseTarget[]): Promise<void>;
   /** Stop following a running launch whose building machine is gone; a later report from that machine still wins. */
   discard(launchId: string): Promise<void>;
 }
@@ -106,11 +109,18 @@ export function useRuntimeLaunch(status: DeploymentStatusView | null | undefined
     if (!result.value.launch) throw new Error('GitSpace did not start Back to default.');
     return result.value.launch;
   });
+  const launchRelease = (sha: string, targets: readonly ReleaseTarget[]) => run({ kind: 'release', sha }, targets, 'Launch the release', async () => {
+    if (installManaged(status) && targets.some(target => target !== 'machine')) throw new Error(INSTALL_UPGRADES_SENTENCE);
+    const result = await rpcClient.deployment.launchRelease({ sha, targets: [...targets] });
+    if (result.status === 'error') throw result.error;
+    if (!result.value.launch) throw new Error('GitSpace did not start the launch.');
+    return result.value.launch;
+  });
   const discard = async (launchId: string) => {
     const result = await rpcClient.deployment.discardLaunch({ launchId });
     if (result.status === 'error') throw result.error;
     await refreshRef.current();
   };
   const dismiss = () => { window.sessionStorage.removeItem(LAUNCHED_STORAGE_KEY); setMark(null); };
-  return { launch, open, setOpen, mark, dismiss, start, backToDefault, discard };
+  return { launch, open, setOpen, mark, dismiss, start, backToDefault, launchRelease, discard };
 }

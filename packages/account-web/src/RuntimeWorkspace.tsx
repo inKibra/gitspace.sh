@@ -450,6 +450,11 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     </QuestionCardsContext.Provider>
     {launchRequest?.source.kind === 'workspace' ? <LaunchMachineDialog key={launchRequest.source.workspaceId} projectId={props.projectId} workspaceId={launchRequest.source.workspaceId} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
     {launchRequest?.source.kind === 'canonical' ? <CanonicalLaunchDialog canonical={launchRequest.source} machines={inspection.machines} machinesOnly={install} onClose={() => setLaunchRequest(null)} onLaunch={async machineId => { await launch.start(launchRequest.source, machineId, launchRequest.targets); setLaunchRequest(null); }} /> : null}
-    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={launch.launch.source.kind === 'release' ? install ? undefined : () => perform(launch.backToDefault) : () => setLaunchRequest({ source: launch.launch!.source, targets: install ? targets : launch.launch!.targets })} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
+    {launch.launch ? <LaunchSheet launch={launch.launch} open={launch.open && !launchRequest} onOpenChange={launch.setOpen} onRetry={() => {
+      const { source, targets: asked } = launch.launch!;
+      if (source.kind !== 'release') setLaunchRequest({ source, targets: install ? targets : asked });
+      // Before the account named its default release, only Back to default can have failed.
+      else void perform(deploymentValue?.defaultRelease == null && !install ? launch.backToDefault : () => launch.launchRelease(source.sha, asked));
+    }} onDiscard={() => launch.discard(launch.launch!.launchId)} /> : null}
   </>;
 }
