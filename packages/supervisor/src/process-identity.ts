@@ -28,6 +28,13 @@ export async function bootIdentity(): Promise<string | null> {
     return null;
   }
 }
+/** Which start of this computer it is, or of the container this runs in: every program of an earlier one has ended.
+ * Linux: when the first process began. macOS: the session's id, since the boot time there moves with the clock. */
+export async function computerStart(): Promise<string | null> {
+  if (process.platform === 'darwin') return exec('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']).then(({ stdout }) => stdout.trim() || null, () => null);
+  const first = await processIdentity(1).catch(() => null);
+  return first && `${first.boot} ${first.started}`;
+}
 export async function processIdentity(pid: number): Promise<ProcessIdentity | null> {
   try {
     if (process.platform === 'linux') {

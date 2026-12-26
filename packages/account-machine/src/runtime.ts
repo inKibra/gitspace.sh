@@ -182,8 +182,8 @@ export async function startMachineRuntime() {
     if (folder === undefined) throw new Error('This machine has no folder for its workspaces');
     return folder;
   });
-  // Credential folders of releases without gateways: nothing answers there.
-  await Promise.all(['github-credentials', 'executor/credentials'].map(folder => rm(join(environmentRoot, folder), { recursive: true, force: true })));
+  // A credential folder of releases without gateways: nothing answers there. `startCommandSandbox` removes the other.
+  await rm(join(environmentRoot, 'executor/credentials'), { recursive: true, force: true });
   const github = createGitHubCredentialHelper(gateway, cloudRuntime, machineCheckouts);
   /** The workspace's checkout here, its newest attachment. */
   const heldCheckout = (workspaceId: string): LocalAttachment => {

@@ -67,7 +67,8 @@ describe.skipIf(!full).each(['off', 'partial'] as const)('from %s to the whole s
       expect(commandSandboxReport()).toBe('earlier');
       expect(everythingInside()).toBe(false);
       await renewal(60_000).run();
-      expect(commandSandboxReport()).toBe('full');
+      // It was off since the computer started.
+      expect(commandSandboxReport()).toBe('restart');
       expect(changes).toBeGreaterThan(0);
       expect(started).toEqual(['shop']);
       // The confined agent changes the files they watched, and nothing outside does what they say.
@@ -108,7 +109,7 @@ describe.skipIf(!full).each(['off', 'partial'] as const)('from %s to the whole s
     working.endNow();
     expect(await cut).toContain(`begun\n[${ENDED}]`);
     await ending;
-    expect(commandSandboxReport()).toBe('full');
+    expect(commandSandboxReport()).toBe('restart');
     expect(await readFile(join(storefront.rootPath, 'hung-up'), 'utf8')).toBe('saved\n');
     const closed = (await hub.list('storefront')).find(({ name }) => name === 'terminal');
     expect(closed).toMatchObject({ state: 'exited', notice: ENDED });
@@ -132,7 +133,7 @@ describe.skipIf(!full).each(['off', 'partial'] as const)('from %s to the whole s
       expect(await running()).toEqual([true, true, true, true, true]);
       await after();
       await renewal(60_000).run();
-      expect(commandSandboxReport()).toBe('full');
+      expect(commandSandboxReport()).toBe('restart');
       expect(await running()).toEqual([false, false, true, true, true]);
     } finally { await Promise.all(pids.map(async pid => { if (await processIdentity(pid)) process.kill(pid); })); }
   }, 60_000);

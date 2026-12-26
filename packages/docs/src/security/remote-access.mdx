@@ -101,11 +101,12 @@ A new workspace's home folder is empty, or a copy of its [project's home](/envir
 | Commands refused | The computer can't apply the whole sandbox, and an Owner or Admin set the machine to require it. |
 | Commands stopped | The computer could sandbox commands before, or could if GitSpace were started elsewhere, and can't now. It runs none until it can again: restart GitSpace from an ordinary terminal, not from inside another sandbox. An Owner or Admin can turn the sandbox off instead. |
 | Not everything is inside yet | New commands are sandboxed, but programs from before still run outside. GitSpace [is ending them](#when-the-sandbox-starts-to-apply). |
+| Full once this computer restarts | Commands run in the whole sandbox, but the machine ran without one since the computer started. A program hidden then [can still run outside](#when-the-sandbox-starts-to-apply). Keep a team machine to one project until it says Full. |
 
 Owners and Admins choose **on**, **required** or **off** for a machine in **Settings > Machines**. A change applies to new commands at once.
 
 - **on** (the default): commands run in as much of the sandbox as the computer can apply.
-- **required**: commands run only where the label says **Full**. Choose it for a team machine whose projects must never share a computer without the whole sandbox.
+- **required**: commands run only where the computer applies the whole sandbox. Choose it for a team machine whose projects must never share a computer without it.
 - **off**: no sandbox.
 
 On Linux the sandbox uses user, mount and PID namespaces with Landlock, and on macOS Seatbelt.
@@ -118,9 +119,11 @@ A program started before the sandbox applied runs outside it. So when a machine 
 - Declared services start again, inside.
 - Terminals, processes an agent or a person started, and programs a command left running stay ended. A closed terminal keeps its last screen, with why it closed, until you dismiss it or the machine restarts. The agent is told why a command or process of its ended.
 
-Your own programs on the computer are left alone, and so is what approved machine setup started. One exception: a release up to v0.2.0-rc.130 did not mark what setup started, so the first update from such a release ends that too. Run the setup again.
+Your own programs on the computer are left alone, and so is what approved machine setup started. One exception: a release up to v0.2.0-rc.131 did not mark what setup started, so the first update from such a release ends that too. Run the setup again.
 
 Until all of it is gone the label says **Not everything is inside yet** and how many programs of which workspace still run. Owners and Admins can press **End them now**.
+
+A program somebody made to go unnoticed can survive that. Restarting the computer ends it. So after a time without a sandbox (a release up to v0.2.0-rc.131, or the setting **off**) the label says **Full once this computer restarts**, and **Full** after the restart. Restart it when it suits the people who work there: on Windows with WSL run `wsl --shutdown` in Windows, and for a cloud machine press **Stop**, then **Start**. Commands run in the sandbox meanwhile. What somebody planted on the computer before it had a sandbox, such as a line in a shell profile or a cron job, isn't undone by any of this.
 
 ### The whole sandbox on Ubuntu
 

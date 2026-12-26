@@ -10,7 +10,7 @@ const FILE_WORK: Readonly<Record<string, readonly [count: number, reason: string
   'account-machine/src/artifacts-credential-helper.ts': [2, 'the folder a workspace’s commands only read'],
   'account-machine/src/browser-relay.ts': [10, 'the browser extension’s folder in GitSpace’s state'],
   'account-machine/src/checkout-gc.ts': [9, 'the folders projects and trash lie in, /proc, and whole checkouts, which no workspace can rename'],
-  'account-machine/src/command-sandbox.ts': [13, 'GitSpace’s state and programs'],
+  'account-machine/src/command-sandbox.ts': [16, 'GitSpace’s state and programs'],
   'account-machine/src/commit-attribution.ts': [17, 'the hooks every workspace only reads'],
   'account-machine/src/container-engines.ts': [12, 'engines’ folders but for their storage, which containers write, and whole checkouts'],
   'account-machine/src/container-programs.ts': [13, 'Docker’s programs in GitSpace’s state, which engines and commands only read'],

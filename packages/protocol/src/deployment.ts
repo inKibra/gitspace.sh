@@ -345,9 +345,11 @@ export const MACHINE_FEATURES: readonly string[] = ['repositories', COMMIT_ATTRI
  * - `lost`: the computer applied one before, or could if GitSpace were started elsewhere, and can't now: commands are
  *   refused until it can again or an Owner or Admin turns it off.
  * - `earlier`: programs it started before its sandbox applied, or kept less in, still run outside; it is ending them
- *   (`reportedOutside`).
+ *   (`reportedOutside`);
+ * - `restart`: `full`, but it ran without a sandbox since the computer started: what was made then to go unnoticed can
+ *   still run outside.
  * The machine reports it in `features` as `command-sandbox:<value>`, after its build's `MACHINE_FEATURES`. */
-export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost', 'earlier'] as const;
+export const COMMAND_SANDBOX_REPORTS = ['full', 'partial', 'restricted', 'none', 'off', 'refused', 'lost', 'earlier', 'restart'] as const;
 /** What an administrator of the computer runs there, once, to make a `restricted` sandbox `full`. */
 export const ALLOW_FULL_SANDBOX = 'gitspace machine allow-full-sandbox';
 export type CommandSandboxReport = (typeof COMMAND_SANDBOX_REPORTS)[number];
@@ -395,6 +397,7 @@ export function commandSandboxLabel(sandbox: CommandSandboxReport | null, shared
     case 'refused': return 'Commands refused';
     case 'lost': return 'Commands stopped';
     case 'earlier': return 'Not everything is inside yet';
+    case 'restart': return 'Full once this computer restarts';
   }
 }
 const PARTIAL_DETAIL = 'Commands can’t reach other projects’ files, logins or GitSpace’s keys. They can still see other programs’ command lines and whether a file exists, and open the same user’s other terminals and shared memory.';
@@ -411,12 +414,13 @@ export function commandSandboxDetail(sandbox: CommandSandboxReport | null, share
     case 'refused': return `This computer can’t apply the whole sandbox, and an Owner or Admin set it to run no commands without it. On Ubuntu this may allow it, run there once by an administrator of the computer: ${ALLOW_FULL_SANDBOX}`;
     case 'lost': return 'This computer can keep projects apart, but not as GitSpace runs now, so it runs no commands. Restart GitSpace there from an ordinary terminal, not from inside another sandbox. If a system update changed it, an Owner or Admin can turn the sandbox off.';
     case 'earlier': return 'New commands run in the sandbox. Programs GitSpace started before it applied still run outside, where they can reach other projects. GitSpace ends them once running commands are done, within a minute, and starts declared services again inside.';
+    case 'restart': return `Commands run in the whole sandbox. This machine ran without one since the computer last started, and a program somebody hid then could still run outside. Restarting the computer ends it (WSL: run wsl --shutdown in Windows).${short}`;
   }
 }
 /** Whether people should be warned: commands here run with nothing around them, or stopped running, or programs from
  * before still run outside, or, on a team machine (`shared`), with less around them than keeping projects apart takes. */
 export function commandSandboxWarns(sandbox: CommandSandboxReport | null, shared = false): boolean {
-  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === 'earlier' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted'));
+  return sandbox === 'none' || sandbox === 'off' || sandbox === 'lost' || sandbox === 'earlier' || sandbox === null || (shared && (sandbox === 'partial' || sandbox === 'restricted' || sandbox === 'restart'));
 }
 /** A machine's setting: `on` (the default) sandboxes commands as far as the computer can and runs them without where it
  * never could, `required` runs them only where it applies the whole sandbox, `off` never sandboxes. */

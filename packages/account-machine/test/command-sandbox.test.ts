@@ -67,11 +67,40 @@ test('a machine says what still runs outside until nothing does, and a start rem
   expect(told()).toEqual(['full', []]);
   await start();
   expect(told()).toEqual(['full', []]);
-  // Whatever starts while it is off is outside when it is on again, after a restart too.
+  // Whatever starts while it is off is outside when it is on again, after a start too. What goes unnoticed ends with the
+  // computer's next restart.
   await applyCommandSandboxSetting('off');
   await applyCommandSandboxSetting('on');
   await start();
   expect(told()).toEqual(['earlier', []]);
+  await makeSure();
+  await start();
+  expect(told()).toEqual(['restart', []]);
+  await writeFile(join(options.environmentRoot, 'command-sandbox-bare'), 'an earlier start of the computer');
+  await start();
+  expect(told()).toEqual(['full', []]);
+});
+
+test('a machine says Full only once the computer restarted since a release without a sandbox ran', async () => {
+  const options = await machine(), former = join(options.environmentRoot, 'github-credentials');
+  const run = async () => {
+    await startCommandSandbox(options, async () => ({ namespaces: true, landlock: 7, sockets: true, seatbelt: false }));
+    const first = commandSandboxReport();
+    await makeSure();
+    return [first, hostCommandSandboxReport(options.environmentRoot)];
+  };
+  // Such a release makes this folder at every start.
+  await mkdir(former);
+  expect(await run()).toEqual(['earlier', 'restart']);
+  expect(await run()).toEqual(['restart', 'restart']);
+  await writeFile(join(options.environmentRoot, 'command-sandbox-bare'), 'an earlier start of the computer');
+  expect(await run()).toEqual(['full', 'full']);
+  // It ran again: a release that was not kept, or went back.
+  await mkdir(former);
+  expect(await run()).toEqual(['earlier', 'restart']);
+  // One with a sandbox that kept no such record.
+  await rm(join(options.environmentRoot, 'command-sandbox-bare'));
+  expect(await run()).toEqual(['earlier', 'restart']);
 });
 
 test('a computer that can apply none says so, and one set to require the whole sandbox refuses commands without it', async () => {

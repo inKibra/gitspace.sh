@@ -1,10 +1,10 @@
 // This machine's command sandbox (#173): what the computer can apply, measured once when the machine starts, and the
 // setting its Owners and Admins gave it (`commandSandbox` on its definition). `@gitspace/supervisor` applies it.
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { CONTAINERS_REPORTS, MACHINE_FEATURES, OUTSIDE_NAMED_MAX, commandSandboxFeature, containersFeature, homeCopiesFeature, outsideFeature, parseCommandSandbox, commandSandboxSettingSchema, type CommandSandboxReport, type CommandSandboxSetting } from '@gitspace/protocol/deployment';
-import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, configureCommandSandbox, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
+import { BoundaryStrengthSchema, CommandSandbox, checkCommandSandbox, commandSandbox, computerStart, configureCommandSandbox, isBehind, measureCommandSandbox, type BoundaryStrength, type CommandSandboxOptions } from '@gitspace/supervisor';
 import { clonesFiles } from './project-home-files.js';
 
 /** What the machine's process last reported, for the host that started it: the host runs no commands and measures
@@ -20,6 +20,13 @@ const settingFile = (environmentRoot: string) => join(environmentRoot, 'command-
 const insideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-inside');
 const outsideFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-outside');
 let inside: BoundaryStrength | null = null;
+/** The start of the computer (`computerStart`) during which this machine last ran commands with nothing around them;
+ * empty when it never did. A program made then to go unnoticed (`programsLeft`) can run until the computer restarts. */
+const bareFile = (environmentRoot: string) => join(environmentRoot, 'command-sandbox-bare');
+let untilRestart = false;
+/** Every release without a sandbox makes this folder when it starts, and none with one does: it tells that one ran since
+ * this machine last looked. */
+const FORMER_CREDENTIALS = 'github-credentials';
 const readText = (path: string): string => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 
 /** What this machine tells its sandbox; what the computer can apply and the setting are found here. */
@@ -30,6 +37,22 @@ export type MachineSandboxOptions = Omit<CommandSandboxOptions, 'measured' | 'se
 export async function sourcePrograms(root: string): Promise<string[]> {
   const packages = join(root, 'packages');
   return [join(root, 'node_modules'), join(root, 'package.json'), ...(await readdir(packages)).flatMap(name => ['src', 'node_modules', 'package.json', 'tsconfig.json'].map(part => join(packages, name, part)))];
+}
+
+/** What this machine knows of its earlier runs: whether one had no sandbox since the computer started, and else whether
+ * everything was found inside. */
+async function readHistory(environmentRoot: string): Promise<void> {
+  const text = (path: string) => readFile(path, 'utf8').catch(() => null);
+  const [bare, reported, start] = await Promise.all([text(bareFile(environmentRoot)), text(reportFile(environmentRoot)), computerStart()]);
+  const former = join(environmentRoot, FORMER_CREDENTIALS);
+  if (existsSync(former) || (bare === null && reported !== null)) {
+    await ranBare(environmentRoot);
+    await rm(former, { recursive: true, force: true });
+    return;
+  }
+  if (bare === null) await replaceFile(bareFile(environmentRoot), '');
+  untilRestart = Boolean(bare) && (start === null || bare === start);
+  inside = await readFile(insideFile(environmentRoot), 'utf8').then(value => BoundaryStrengthSchema.parse(JSON.parse(value)), () => null);
 }
 
 /** Measures the computer and applies the sandbox to every command from here on. That it applied one is kept: a later
@@ -56,19 +79,25 @@ export async function startCommandSandbox(options: MachineSandboxOptions, measur
   const sandbox = new CommandSandbox({ ...options, measured, setting, expected });
   if (sandbox.level !== 'none' && !expected) await replaceFile(applied, sandbox.level);
   if (sandbox.lost) console.error(JSON.stringify({ event: 'command_sandbox_lost', measured }));
-  inside = await readFile(insideFile(options.environmentRoot), 'utf8').then(text => BoundaryStrengthSchema.parse(JSON.parse(text)), () => null);
+  await readHistory(options.environmentRoot);
   await configure(sandbox);
 }
 
 async function configure(sandbox: CommandSandbox): Promise<void> {
+  const { environmentRoot, setting } = sandbox.options;
+  // Whatever starts from here on is in no boundary.
+  if (setting === 'off' || !(sandbox.applies || sandbox.refuses || sandbox.lost)) await ranBare(environmentRoot);
   configureCommandSandbox(sandbox);
-  const { environmentRoot } = sandbox.options;
-  // Whatever starts from here on is in no boundary: a later one finds it outside.
-  if (sandbox.strength === null) {
-    inside = null;
-    await rm(insideFile(environmentRoot), { force: true });
-  }
   await replaceFile(reportFile(environmentRoot), commandSandboxReport());
+}
+
+/** Records that commands run, or ran, with nothing around them during this start of the computer. A later boundary finds
+ * what they left outside. */
+async function ranBare(environmentRoot: string): Promise<void> {
+  inside = null;
+  untilRestart = true;
+  await replaceFile(bareFile(environmentRoot), await computerStart() ?? 'unknown');
+  await rm(insideFile(environmentRoot), { force: true });
 }
 
 async function replaceFile(path: string, text: string): Promise<void> {
@@ -134,7 +163,8 @@ export function commandSandboxReport(): CommandSandboxReport {
   if (sandbox.refuses) return 'refused';
   if (sandbox.lost) return 'lost';
   if (!everythingInside()) return 'earlier';
-  return sandbox.level === 'partial' && sandbox.options.measured.restricted ? 'restricted' : sandbox.level;
+  if (sandbox.level === 'full') return untilRestart ? 'restart' : 'full';
+  return sandbox.options.measured.restricted ? 'restricted' : sandbox.level;
 }
 
 /** The folders project homes and workspaces' own homes are kept in: a copy goes from the first to the second. */
@@ -148,7 +178,7 @@ export const containersReportFile = (environmentRoot: string) => join(environmen
  * The host reports for the machine it started, whose answer (`report`) and state folder it passes. */
 export function reportedMachineFeatures(report: CommandSandboxReport = commandSandboxReport(), environmentRoot = commandSandbox()?.options.environmentRoot): string[] {
   const features = [...MACHINE_FEATURES, commandSandboxFeature(report)];
-  if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier'].includes(report)) return features;
+  if (environmentRoot === undefined || !['full', 'partial', 'restricted', 'earlier', 'restart'].includes(report)) return features;
   if (report === 'earlier') features.push(...readText(outsideFile(environmentRoot)).split('\n').filter(Boolean));
   const written = readText(containersReportFile(environmentRoot)), containers = CONTAINERS_REPORTS.find(value => value === written);
   if (containers) features.push(containersFeature(containers));

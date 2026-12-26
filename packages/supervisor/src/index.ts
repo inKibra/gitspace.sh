@@ -5,7 +5,7 @@ export { BoundaryStrengthSchema, CommandSandbox, CommandSandboxRefusal, SandboxM
 export { brokersBehind, endBroker, endPrograms, noteEnded, programsLeft, whyEnded, type BrokerBehind, type ProgramLeft } from './earlier.js';
 export { checkoutGit, checkoutProgram, gitCommandName, gitOutput, GitScratch, hardenedGitEnvironment, inheritedCommandEnvironment, ownGit, withGitConfig, type GitInput, type GitOptions, type GitProcess } from './git.js';
 export { launcherProfile } from './launcher-profile.js';
-export { getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';
+export { computerStart, getDaemonRuntimeDir, processIdentity, sameProcess, supervisorHome } from './process-identity.js';
 export { reconcileBrokers, type BrokerReconciliation } from './reconcile.js';
 export { ProcessSupervisor } from './supervisor.js';
 export { DAEMON_BROKER_WORKER_ARG, TERMINAL_OUTPUT_WORKER_ARG, ProcessIdentitySchema, DaemonSpecSchema, DaemonStartSpecSchema, DaemonSnapshotSchema, DaemonStateSchema, DaemonRequestSchema, DaemonResponseSchema, SupervisorRequestError } from './protocol.js';

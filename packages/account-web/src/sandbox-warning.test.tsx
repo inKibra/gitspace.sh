@@ -8,8 +8,8 @@ import type { Toast } from './toasts.js';
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 afterEach(() => window.localStorage.clear());
 
-const machines = [{ id: 'desk', label: 'Studio desk' }, { id: 'laptop', label: 'Maya’s laptop' }, { id: 'old', label: 'Old desk' }, { id: 'ubuntu', label: 'Ubuntu desk' }, { id: 'mayas', label: 'Maya’s Ubuntu', owner: 'maya' }];
-const features = { desk: ['command-sandbox:none'], laptop: ['command-sandbox:full'], old: ['command-sandbox:lost'], ubuntu: ['command-sandbox:restricted'], mayas: ['command-sandbox:restricted'] };
+const machines = [{ id: 'desk', label: 'Studio desk' }, { id: 'laptop', label: 'Maya’s laptop' }, { id: 'old', label: 'Old desk' }, { id: 'ubuntu', label: 'Ubuntu desk' }, { id: 'new', label: 'New desk' }, { id: 'mayas', label: 'Maya’s Ubuntu', owner: 'maya' }];
+const features = { desk: ['command-sandbox:none'], laptop: ['command-sandbox:full'], old: ['command-sandbox:lost'], ubuntu: ['command-sandbox:restricted'], new: ['command-sandbox:restart'], mayas: ['command-sandbox:restart'] };
 
 async function warning(manager: boolean) {
   const root = createRoot(document.createElement('div'));
@@ -24,7 +24,7 @@ it('tells an Owner or Admin once about a machine that can’t sandbox commands',
   expect(first.seen.toast?.message).toContain('Not sandboxed: Studio desk.');
   expect(first.seen.toast?.message).toContain('Commands stopped: Old desk.');
   // Maya's own computer is hers alone; the team's is for any project.
-  expect(first.seen.toast?.message).toContain('Not enough for several projects: Ubuntu desk.');
+  expect(first.seen.toast?.message).toContain('Not enough for several projects: Ubuntu desk, New desk.');
   await act(() => first.seen.toast?.onDismiss?.());
   expect(first.seen.toast).toBeNull();
   await first.close();

@@ -20,8 +20,8 @@ export function useSandboxWarning(input: { manager: boolean; machines: readonly 
   // A machine that reports nothing hasn't been updated yet: its card says so.
   const untold = input.machines.flatMap(({ id, label, owner }) => {
     const report = reportedCommandSandbox(input.features?.[id] ?? []);
-    const which = report === 'none' ? 'bare' : report === 'lost' ? 'lost' : (report === 'partial' || report === 'restricted') && owner === undefined ? 'short' : null;
-    const key = which === 'bare' ? id : `${which}:${id}`;
+    const which = report === 'none' ? 'bare' : report === 'lost' ? 'lost' : (report === 'partial' || report === 'restricted' || report === 'restart') && owner === undefined ? 'short' : null;
+    const key = which === 'bare' ? id : `${report === 'restart' ? report : which}:${id}`;
     return which === null || told.includes(key) ? [] : [{ key, label, which }];
   });
   if (!untold.length) return null;
