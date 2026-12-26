@@ -11,11 +11,11 @@ GitSpace has an MCP server. Apps such as Claude, ChatGPT and Claude Code connect
 
 ## Connect an MCP client
 
-Your team's MCP endpoint is shown on **Settings › MCP clients**, under **Endpoint**. Clients connect over Streamable HTTP.
+Your team's MCP address is at the top of **Settings › MCP clients**. Clients connect over Streamable HTTP.
 
 ### Apps that sign in with OAuth
 
-Give the app the endpoint only. It opens GitSpace's consent page, **Allow** the app **to use your GitSpace?**, where you choose:
+On **Settings › MCP clients**, choose **Connect a client…**, then **An app that signs in**, and paste the address into the app. The app opens GitSpace's consent page, **Allow** the app **to use your GitSpace?**, where you choose:
 
 - **Permissions:** Read, Write, Talk to agents, Fleet, Deployment, Device management, Team administration, Lifecycle control and Decide as you. Permissions your roles don't have are shown disabled with the reason. **Decide as you** is off unless the app asks for it; answering agents' questions needs it.
 - **Projects:** **Whole team** (Owners and Admins only) or **Only the projects I choose**.
@@ -25,13 +25,13 @@ Powerful permissions need your passkey; **Allow** asks for it. The page shows wh
 
 Owners and Admins who manage [bots](/teams#bots) can choose **Connect as** to connect the app as a bot instead.
 
-### Clients configured by hand
+### Clients with a token
 
-Choose **Add connection**, give it a **Label**, and pick its permissions, projects and lifetime. GitSpace shows the **Streamable HTTP URL**, a **Bearer token** and an **MCP client configuration** once. Send the token in the `Authorization` header, not in the URL. The token can't be shown again; **Rotate token** issues a new one.
+Choose **Connect a client…**, then **With a token**. Give it a **Name**, and pick where it may work, what it may do and until when. GitSpace shows its address, the **Token** and the whole configuration once. Send the token in the `Authorization` header, not in the URL. The token can't be shown again; **Replace token…** issues a new one and stops the old one.
 
 ### Manage clients
 
-**Settings › MCP clients** lists only your own clients, with their projects, permissions and expiry. **Edit** changes what a client may do: narrowing needs nothing, widening needs your passkey. **Revoke** (OAuth apps) or **Disable** (clients configured by hand) ends it. Owners and Admins revoke anyone's client from that person's page under **People**.
+**Settings › MCP clients** lists only your own clients. Choose one to see its projects, permissions and end date. **Edit access…** changes what it may do: giving less needs nothing, giving more needs your passkey. **Revoke…** ends it. Owners and Admins revoke anyone's client from that person's page under **People & roles**.
 
 A client acts as you, never as more than you. It holds your [handle](/teams#the-handle) when you do, and the audit log records its actions as yours, marked with an **MCP** pill and the client's name. What it posts in Chatter shows your name and the client's ("Maya via Claude Code"). An action that needs a passkey from you in the browser needs it over MCP too: the call returns a link to confirm in GitSpace. A reply in the client confirms nothing.
 

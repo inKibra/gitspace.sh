@@ -374,7 +374,7 @@ resources a turn uses.
   approving projects. Chromes paired before owners existed were unpaired once by that release, and the Owners and
   Admins told.
 - **The team's Slack bot** is a team resource, one bot per team: installed once by an Admin from a generated app
-  manifest (Settings › Plugins), it posts phase moves, merged pull requests and failed automation runs to the channels
+  manifest (Settings › Slack), it posts phase moves, merged pull requests and failed automation runs to the channels
   added for a project, in sentences GitSpace writes. It is also the GitSpace assistant in Slack:
   - **Where it answers.** A mention in a channel or group DM is answered in the thread, for everyone there, after
     anything private is sent to the asker alone. A direct message is answered with a normal message. A group DM
@@ -419,7 +419,7 @@ resources a turn uses.
     a new assistant thread offers three starter questions drawn from the assistant's playbooks, keeps the channel it
     is opened beside (whose one project becomes the default subject), shows "is thinking…" while it is answered, and
     is titled with what it is about. Off, or without the scope, direct messages are answered as above.
-  - **Scopes.** Settings › Plugins lists what each scope is for. The same assistant answers MCP clients as
+  - **Scopes.** Settings › Slack lists what each scope is for. The same assistant answers MCP clients as
     `gitspace_assistant_ask`. People's own Slack connections are separate.
 - **Personal machines** use the member's own SSH key and GitHub setup, never the team key. A secret reaches one only
   when its owner may use that secret too, whoever the run or connection is for, and nobody else's own value ever does.

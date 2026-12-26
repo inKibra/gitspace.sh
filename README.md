@@ -184,7 +184,7 @@ Use `--help` for build, native-input, `--publish`, and rollback options. A real 
 
 Account deployment progress comes from `DeploymentLauncher` through `deployment.status`. The client uses this account-owned record for its Source indicator and launch progress sheet. A rejected Worker or frontend activation marks the launch failed even when another target applied; machine hosts report their asynchronous convergence separately. Direct calls to builders, blob storage, or desired-release APIs bypass that progress flow.
 
-In **Settings > Releases > Running**, **Worker** reports the version stamp of the Worker answering the request. A separate **Platform record** row appears when the platform's last recorded deployment differs. The platform record does not prove which Worker answered.
+In **Settings > Releases**, **Running now** names the release of the Worker answering the request, from its own version stamp. Its row also says when the platform's last recorded deployment differs. The platform record does not prove which Worker answered.
 
 Do not manually write runtime-selection files or call `/__environment/launch` as an alternate deployment procedure. Those are implementation details of the product's replacement path. If the supported path fails, diagnose that failure and fix the path rather than bypassing it. **Back to default** uses the account's `deployment.backToDefault` operation.
 

@@ -40,6 +40,7 @@ Use the existing product client or an available, authorized integration. These a
 - `deployment.launch({ source, machineId, targets })`: start the source build and launch on exactly the named, online, enrolled build machine. `source` is a workspace checkout (`{ kind: 'workspace', workspaceId }`) or a commit of the GitSpace project's repository (`{ kind: 'canonical', repository, branch, commit }`). No available-machine fallback exists. For a workspace source, ensure that machine has the checkout and resume a paused cache before calling. It returns progress immediately, not proof of activation.
 - Progress arrives through `deployment` fact events and `deployment.status({}).launch`. The launch has finished when `launch.status` is `succeeded` or `failed` (it is `running` until then). `launch.phase` is a step label (`checkout`, `install`, `build`, `upload`, `stage`, `launch`, then `launched` on success or `failed`), not the outcome. Check `launch.launchId` is yours, and read status again only while it is `running`.
 - `deployment.backToDefault({})`: launch the account's default release to every target, ending any trial. The account runs it with no machine and reports it as the latest launch; the browser labels this **Back to default**.
+- `deployment.launchRelease({ sha, targets })`: launch a release the account already holds, to the targets named. No machine builds it. It is refused, before anything changes, when `releases[].refusal` says why.
 - `deployment.launchPublished({ tag })`: launch a published GitSpace release from the channel by reference to every target, with no machine; it becomes the default once its Worker runs.
 
 Use the authenticated browser if no suitable API integration is available. Do not scrape credentials, edit deployment pointers or databases, or invent a `gitspace deploy` command.
@@ -68,6 +69,6 @@ Channel builds that predate complete-host packaging cannot serve as complete mac
 - [RPC contracts](../../../packages/protocol/src/rpc-contract.ts): `deploymentStatusContract`, `deploymentLaunchContract`, `deploymentRevertContract`.
 - [Browser launch wiring](../../../packages/account-web/src/RuntimeWorkspace.tsx), [machine chooser](../../../packages/account-web/src/LaunchSheet.tsx), and [progress hook](../../../packages/account-web/src/useRuntimeLaunch.ts).
 - [Workspace launch menu](../../../packages/account-web/src/AppSidebar.tsx): `SpaceMenu` and `SourcePill`.
-- [Source settings](../../../packages/account-web/src/SettingsPage.tsx): `SourceSettings`.
+- [Releases page](../../../packages/account-web/src/settings/releases.tsx): `ReleasesPage`; its launches are in `release-flows.tsx`.
 - [Convergence rules](../../../packages/account-web/src/release.ts): worker, frontend, and machine selections.
 - [Architecture and recovery constraints](../../../docs/FLEET.md).
