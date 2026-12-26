@@ -5200,8 +5200,10 @@ async function launchRelease(env: Env, userId: string, payload: Record<string, u
   const outcome = await deployReleaseWorker(env, userId, launched.record);
   const record = await releases.setWorkerStatus(input.sha, outcome) ?? launched.record;
   await releases.finishLaunch(record, input.targets);
-  if (outcome.status === 'applied') await restartObjectsForRelease(env, userId, input.sha);
-  return { ...launched, record };
+  if (outcome.status !== 'applied') return { record, desired: (await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired };
+  await restartObjectsForRelease(env, userId, input.sha);
+  // Its other targets were selected as the Worker went live.
+  return { record, desired: { ...launched.desired, ...Object.fromEntries(input.targets.map((target) => [target, input.sha])) } };
 }
 
 const FRONTEND_CONTENT_TYPES: Record<string, string> = {
