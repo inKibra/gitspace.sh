@@ -76,6 +76,7 @@ export class ScriptAskList {
 
   /** Answers request `askId` as `by`, one of the people it was sent to, while it is open. */
   answer(input: { readonly askId: string; readonly by: string; readonly answer: 'yes' | 'no'; readonly note: string | null }, now = Date.now()): ScriptAskRecord {
+    refuseValue(input.note);
     return this.storage.transactionSync(() => {
       const ask = this.live().find((entry) => entry.id === input.askId && entry.to.includes(input.by));
       if (ask === undefined) throw new Error('No request to you waits under that id: the script may have been decided or changed since');
