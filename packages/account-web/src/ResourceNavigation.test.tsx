@@ -88,7 +88,11 @@ describe('Markdown resource navigation', () => {
     await act(async () => root.render(<Harness read={(uri) => loadInspectorResource(transport, { spaceId: 'workspace', projectId: 'project', generation: 3, sessionId: 'session-a', runtimeAvailable: true }, uri)} />));
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
     await clickLink('Plan');
-    expect(container.querySelector('[aria-label="Workspace Inspector"]')?.textContent).toContain('The resource body');
+    // The first file loads the part of the viewer that draws it.
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.querySelector('[aria-label="Workspace Inspector"]')?.textContent).toContain('The resource body');
+    });
     await clickLink('Output');
     expect(container.querySelector('[aria-label="Workspace Inspector"]')?.textContent).toContain('Published tool output');
     await clickLink('Missing');
