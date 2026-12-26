@@ -213,8 +213,8 @@ describe('Inspector artifact uploads', () => {
     props.onRequestArtifact = () => Promise.withResolvers<never>().promise;
     await render();
     await act(async () => [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('notes'))!.click());
-    await act(async () => [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('plan.md'))!.click());
-    expect(container.querySelector('[aria-label="Workspace Inspector"] header strong')?.textContent).toBe('notes/plan.md');
+    await act(async () => { [...container.querySelectorAll('button')].find((node) => node.textContent?.startsWith('plan.md'))!.click(); await vi.dynamicImportSettled(); });
+    expect(container.querySelector('[data-viewer]')?.getAttribute('aria-label')).toBe('plan.md');
     expect(container.querySelector('nav[aria-label="Folder"]')?.closest('[hidden]')).not.toBeNull();
 
     await click('Drive');

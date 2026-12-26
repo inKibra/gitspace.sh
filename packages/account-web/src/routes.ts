@@ -1,6 +1,7 @@
 import { SCRIPT_APPROVAL_PAGE, scriptApprovalPage } from '@gitspace/protocol/approved-scripts';
 import { SLACK_LINK_PARAM } from '@gitspace/protocol/slack';
 import { z } from 'zod';
+import { SHOW_PARAM, showParam } from './viewer/live-view.js';
 
 const PRODUCT_ROUTES = ['agent', 'board', 'projects', 'people', 'machines', 'browsers', 'usage', 'automations', 'monitoring', 'settings'] as const;
 export type ProductRoute = (typeof PRODUCT_ROUTES)[number];
@@ -457,8 +458,9 @@ export function leaveProjectSettings(projectId: string): void {
   returnFromSettings(shown === null || shown === projectId ? held : null, inspectionUrl(projectId, null));
 }
 
-/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture. */
-const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture'];
+/** What a link into one workspace asks to see there: a message, a question's card, an Inspector panel, a capture, or one
+ * thing alone in a window of its own. */
+const WORKSPACE_LINK_PARAMS = ['entry', 'question', 'panel', 'capture', SHOW_PARAM];
 
 /** The address of a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 function inspectionUrl(projectId: string, workspaceId: string | null): URL {
@@ -473,6 +475,13 @@ function inspectionUrl(projectId: string, workspaceId: string | null): URL {
 /** Shows a project's agent view: one of its workspaces, or the project agent's when `workspaceId` is null. */
 export function selectInspection(projectId: string, workspaceId: string | null): void {
   navigateProductUrl(inspectionUrl(projectId, workspaceId));
+}
+
+/** The address of a window that shows one thing of a workspace and nothing else. The project page's space is its own. */
+export function viewWindowUrl(projectId: string, spaceId: string, shown: Parameters<typeof showParam>[0]): URL {
+  const url = inspectionUrl(projectId, spaceId === projectId ? null : spaceId);
+  url.searchParams.set(SHOW_PARAM, showParam(shown));
+  return url;
 }
 
 /** `href` as an address this page opens in place: a project or one of its workspaces in this account, the board, Settings

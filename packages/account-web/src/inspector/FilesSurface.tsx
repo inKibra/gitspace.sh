@@ -1,7 +1,7 @@
 import { DIFFS_TAG_NAME, FileDiff, getLineAnnotationName, parsePatchFiles, type DiffLineAnnotation, type FileDiffOptions, type SelectedLineRange, type ThemeTypes } from '@pierre/diffs';
 import { FileTree, useFileTree } from '@pierre/trees/react';
 import type { GitStatusEntry } from '@pierre/trees';
-import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, ThinkingIndicator, useShape } from '@gitspace/ui';
+import { Badge, Button, Select, SelectTrigger, TabsSubtle, TabsSubtleItem, ThinkingIndicator } from '@gitspace/ui';
 import type { RepositoryFileView, RepositoryMode, RepositoryTreeEntry, ReviewThreadView } from '@gitspace/protocol';
 import type { GitLfsHeldBack } from '@gitspace/protocol-workspace';
 import { File02, FileCode02, MessageSquare01 } from '@untitledui/icons';
@@ -10,37 +10,9 @@ import { useDarkScheme } from '../appearance.js';
 import { EmptyState } from '../GitSpaceShell.js';
 import { syncRepositoryTreePaths } from './repository-tree-paths.js';
 import { selectOptions, type ThreadSelection, type ThreadIdentities, repositoryModes, ic, Padded } from './inspector-shared.js';
-import { PreviewFrame } from './ArtifactDocuments.js';
 
-/** Repository files the Files tab renders instead of showing their bytes as text. */
-export const REPOSITORY_FILE_TYPES: Record<string, string> = {
-  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
-};
-
-/** A PDF in the browser's viewer; a browser set to download PDFs shows a download link instead of navigating away. */
-export function PdfPreview({ url, name }: { url: string; name: string }) {
-  const shape = useShape();
-  return <PreviewFrame><object data={url} type="application/pdf" aria-label={name} className={`${shape.container} h-full min-h-90 w-full bg-surface-3 shadow-surface-1`}>
-    <a href={url} download={name} className="text-body text-primary underline">Download {name}</a>
-  </object></PreviewFrame>;
-}
-
-/** A PDF in the browser's viewer, an image as an image, any other binary file as a download. */
-export function RepositoryBinaryFile({ file }: { file: RepositoryFileView }) {
-  const shape = useShape();
-  const name = file.path.split('/').at(-1) ?? file.path;
-  const mediaType = REPOSITORY_FILE_TYPES[name.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream';
-  const url = useMemo(() => {
-    const bytes = file.encoding === 'base64' ? Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0)) : new TextEncoder().encode(file.content);
-    return URL.createObjectURL(new Blob([bytes], { type: mediaType }));
-  }, [file.content, file.encoding, mediaType]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
-  if (mediaType === 'application/pdf') return <PdfPreview url={url} name={name} />;
-  if (mediaType.startsWith('image/')) return <PreviewFrame><img src={url} alt={name} className={`${shape.container} max-h-full max-w-full bg-surface-3 object-contain shadow-surface-1`} /></PreviewFrame>;
-  return <Padded><EmptyState icon={ic(File02, 22)} title="Binary file" description="This file has no inline preview." action={<a href={url} download={name} className="text-body text-primary underline">Download {name}</a>} /></Padded>;
-}
-
-export function repositoryPatch(file: RepositoryFileView): string {
+/** A file's text as a patch that changes nothing, which is what Pierre draws. */
+export function repositoryPatch(file: Pick<RepositoryFileView, 'path' | 'content'>): string {
   const lines = file.content.split('\n');
   return `diff --git a/${file.path} b/${file.path}\n--- a/${file.path}\n+++ b/${file.path}\n@@ -1,${lines.length} +1,${lines.length} @@\n${lines.map((line) => ` ${line}`).join('\n')}\n`;
 }
@@ -105,7 +77,9 @@ export function PierreViewer({ path, identities, patch, threads = [], onSelectTh
   </div>;
 }
 
-function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; changedOnly: boolean; onOpen: (entry: RepositoryTreeEntry) => void; onLoadDirectory?: (path: string) => void }) {
+/** Opens a file; `among`: the files beside it, which next and previous go through: the changed ones, or its folder's. */
+type OpenRepositoryFile = (entry: RepositoryTreeEntry, among: readonly string[]) => void;
+function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; changedOnly: boolean; onOpen: OpenRepositoryFile; onLoadDirectory?: (path: string) => void }) {
   const shownFiles = useMemo(() => entries.filter((entry) => entry.kind !== 'directory' && (!changedOnly || entry.status !== 'clean')), [changedOnly, entries]);
   const directoryPaths = useMemo(() => {
     if (changedOnly) return [] as string[];
@@ -125,7 +99,11 @@ function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { ent
   const status = useMemo<GitStatusEntry[]>(() => shownFiles.filter((entry) => entry.status !== 'clean').map((entry) => ({ path: entry.path, status: entry.status === 'untracked' ? 'untracked' : entry.status === 'clean' ? 'modified' : entry.status } as GitStatusEntry)), [shownFiles]);
   const entriesRef = useRef(shownFiles); entriesRef.current = shownFiles;
   const dirsRef = useRef(directoryPaths); dirsRef.current = directoryPaths;
-  const openRef = useRef(onOpen); openRef.current = onOpen;
+  const openRef = useRef<(entry: RepositoryTreeEntry) => void>(() => undefined);
+  openRef.current = (entry) => {
+    const folder = entry.path.slice(0, entry.path.lastIndexOf('/') + 1);
+    onOpen(entry, shownFiles.map(({ path }) => path).filter((path) => changedOnly || path.slice(0, path.lastIndexOf('/') + 1) === folder));
+  };
   const loadDirRef = useRef(onLoadDirectory); loadDirRef.current = onLoadDirectory;
   const { model } = useFileTree({ paths, gitStatus: status, initialExpandedPaths: onLoadDirectory ? [] : [...new Set(paths.map((path) => path.split('/')[0]!).filter(Boolean))], density: 'compact', onSelectionChange: (selected) => { const entry = entriesRef.current.find((candidate) => selected.includes(candidate.path)); if (entry) openRef.current(entry); } });
   const loadedPaths = useRef(paths);
@@ -148,7 +126,7 @@ function RepositoryTree({ entries, changedOnly, onOpen, onLoadDirectory }: { ent
   return <FileTree model={model} className="h-full" />;
 }
 
-export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack, loading = false, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: (entry: RepositoryTreeEntry) => void; onOpenHeldBack(path: string): void; loading?: boolean; onLoadDirectory?: (path: string) => void }) {
+export function FilesSurface({ entries, heldBack, mode, onModeChange, changedOnly, setChangedOnly, onOpen, onOpenHeldBack, loading = false, onLoadDirectory }: { entries: readonly RepositoryTreeEntry[]; heldBack: readonly GitLfsHeldBack[]; mode: RepositoryMode; onModeChange: (mode: RepositoryMode) => void; changedOnly: boolean; setChangedOnly: (value: boolean) => void; onOpen: OpenRepositoryFile; onOpenHeldBack(path: string): void; loading?: boolean; onLoadDirectory?: (path: string) => void }) {
   const changed = new Set([...entries.filter((entry) => entry.kind !== 'directory' && entry.status !== 'clean').map(entry => entry.path), ...heldBack.map(item => item.path)]).size;
   const ordinaryEntries = entries.filter(entry => !heldBack.some(item => item.path === entry.path));
   return <div className="flex min-h-0 flex-1 flex-col">

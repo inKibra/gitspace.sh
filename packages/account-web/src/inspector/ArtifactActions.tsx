@@ -13,7 +13,8 @@ export interface ArtifactActionsHandlers {
   revokeShare(id: string): Promise<void>;
 }
 
-export function ArtifactActions({ selected, actions }: { selected: readonly ArtifactReference[]; actions: ArtifactActionsHandlers }) {
+/** Copying drive files to the project and sharing one by a link. `dialogs` has to be drawn where they are used. */
+export function useArtifactActions(actions: ArtifactActionsHandlers) {
   const formId = useId();
   const [copying, setCopying] = useState<ArtifactReference[] | null>(null);
   const [destinations, setDestinations] = useState<string[]>([]);
@@ -24,7 +25,8 @@ export function ArtifactActions({ selected, actions }: { selected: readonly Arti
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const canCopy = selected.length > 0 && selected.every((reference) => reference.url.startsWith('drive://workspace/'));
+  /** Only a workspace's own files are copied to its project. */
+  const canCopy = (selected: readonly ArtifactReference[]): boolean => selected.length > 0 && selected.every((reference) => reference.url.startsWith('drive://workspace/'));
   const existingFile = (path: string) => actions.projectFiles.find((file) => file.path === path);
   const conflict = (path: string, index: number): boolean =>
     actions.projectFiles.some((file) => file.path !== path && (path.startsWith(`${file.path}/`) || file.path.startsWith(`${path}/`)))
@@ -71,12 +73,15 @@ export function ArtifactActions({ selected, actions }: { selected: readonly Arti
     catch (cause) { setError(rpcErrorMessage(cause, 'Revoke artifact share')); }
     finally { setPending(false); }
   };
-  return <div className="flex flex-wrap items-center gap-2">
-    <Button variant="secondary" size="compact" className="min-h-10" disabled={!canCopy} onClick={() => {
-      setError(null); setNotice(null); setReplacements({}); setCopying([...selected]); setDestinations(selected.map((reference) => decodeURIComponent(new URL(reference.url).pathname).replace(/^\/+/, '')));
-    }}>Copy to project artifacts</Button>
-    <Button variant="secondary" size="compact" className="min-h-10" disabled={selected.length !== 1} onClick={() => { setError(null); setNotice(null); setExpiry('never'); setSharing(selected[0]!); }}>Share</Button>
-    {notice ? <span role="status" className="text-caption text-muted-foreground">{notice}</span> : null}
+  const startCopy = (selected: readonly ArtifactReference[]): void => {
+    setError(null);
+    setNotice(null);
+    setReplacements({});
+    setCopying([...selected]);
+    setDestinations(selected.map((reference) => decodeURIComponent(new URL(reference.url).pathname).replace(/^\/+/, '')));
+  };
+  const startShare = (reference: ArtifactReference): void => { setError(null); setNotice(null); setExpiry('never'); setSharing(reference); };
+  const dialogs = <>
     <Dialog open={copying !== null} onOpenChange={(open) => { if (!open && !pending) setCopying(null); }}>
       <DialogContent size="lg">
         <DialogHeader><DialogTitle>Copy to project artifacts</DialogTitle><DialogDescription>Copy these published versions into independent project files. Originals and their provenance are preserved. Choose new destination paths or explicitly confirm each replacement.</DialogDescription></DialogHeader>
@@ -122,5 +127,18 @@ export function ArtifactActions({ selected, actions }: { selected: readonly Arti
         <DialogFooter><Button variant="secondary" disabled={pending} onClick={() => setSharing(null)}>Done</Button></DialogFooter>
       </DialogContent>
     </Dialog>
+  </>;
+  return { canCopy, startCopy, startShare, notice, dialogs };
+}
+
+/** The two actions as buttons, for the files selected in the Drive. */
+export function ArtifactActions({ selected, actions }: { selected: readonly ArtifactReference[]; actions: ArtifactActionsHandlers }) {
+  const { canCopy, startCopy, startShare, notice, dialogs } = useArtifactActions(actions);
+  const [only] = selected;
+  return <div className="flex flex-wrap items-center gap-2">
+    <Button variant="secondary" size="compact" className="min-h-10" disabled={!canCopy(selected)} onClick={() => startCopy(selected)}>Copy to project artifacts</Button>
+    <Button variant="secondary" size="compact" className="min-h-10" disabled={selected.length !== 1} onClick={() => { if (only) startShare(only); }}>Share</Button>
+    {notice ? <span role="status" className="text-caption text-muted-foreground">{notice}</span> : null}
+    {dialogs}
   </div>;
 }

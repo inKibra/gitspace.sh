@@ -17,10 +17,13 @@ export function EvidenceBlock({ reference, onOpen }: { reference: EvidenceRefere
   return <span data-block-type="Evidence" data-evidence={reference.kind} className="inline-flex">{disabled ? <Tooltip content={openWorkspaceFirst}><span>{button}</span></Tooltip> : button}</span>;
 }
 
+/** Opens a reference; `among`: the list it is in, which the viewer's next and previous go through. */
+export type OpenEvidence = (reference: EvidenceReference, among?: readonly EvidenceReference[]) => void;
+
 /** Evidence blocks in a row. */
-export function EvidenceList({ evidence, onOpen, prefix }: { evidence: readonly EvidenceReference[]; onOpen: (reference: EvidenceReference) => void; prefix: string }) {
+export function EvidenceList({ evidence, onOpen, prefix }: { evidence: readonly EvidenceReference[]; onOpen: OpenEvidence; prefix: string }) {
   if (!evidence.length) return null;
-  return <div className="flex flex-wrap gap-1">{evidence.map((reference, index) => <EvidenceBlock reference={reference} onOpen={onOpen} key={`${prefix}:${index}`} />)}</div>;
+  return <div className="flex flex-wrap gap-1">{evidence.map((reference, index) => <EvidenceBlock reference={reference} onOpen={() => onOpen(reference, evidence)} key={`${prefix}:${index}`} />)}</div>;
 }
 
 /** A person by the device id a record names: "you" for this browser's device. */
