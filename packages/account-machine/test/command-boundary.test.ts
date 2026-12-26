@@ -2,6 +2,7 @@
 // GitSpace's state and services, somebody's logins, other processes, Docker.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -88,10 +89,11 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
   });
 
   test('a child of a child and a detached process are inside too', async () => {
-    const output = await bash(`sh -c 'python3 -c "import subprocess; subprocess.run([\\"cat\\", \\"${secret}\\"])"' 2>&1; (setsid nohup sh -c 'sleep 0.3; cat ${secret} > "$TMPDIR/late" 2>&1; echo done >> "$TMPDIR/late"' >/dev/null 2>&1 &); true`);
+    // The detached process reads the secret only once the command that started it has ended.
+    const output = await bash(`mkfifo "$TMPDIR/go" "$TMPDIR/finished"; sh -c 'python3 -c "import subprocess; subprocess.run([\\"cat\\", \\"${secret}\\"])"' 2>&1; (setsid nohup sh -c 'read -r _ < "$TMPDIR/go"; cat ${secret} > "$TMPDIR/late" 2>&1; echo done >> "$TMPDIR/late"; echo up > "$TMPDIR/finished"' >/dev/null 2>&1 &); true`);
     expect(output).not.toContain('prices of ledger');
     const late = join(root, 't/storefront/late');
-    for (let wait = 0; wait < 100 && !(await readFile(late, 'utf8').catch(() => '')).includes('done'); wait++) await Bun.sleep(50);
+    await bash('echo go > "$TMPDIR/go"; read -r _ < "$TMPDIR/finished"');
     expect(await readFile(late, 'utf8')).toContain('done');
     expect(await readFile(late, 'utf8')).not.toContain('prices of ledger');
   });
@@ -114,19 +116,21 @@ describe.skipIf(!applicable).each(boundaries)('%s boundary', (name, applied) => 
   });
 
   test('another workspace’s process keeps its memory, environment and files to itself', async () => {
-    const child: ChildProcess = spawn('/bin/sh', ['-c', 'exec sleep 60'], { cwd: ledger.rootPath, env: { LEDGER_TOKEN: 'ledger-token' }, stdio: 'ignore' });
+    const child: ChildProcess = spawn('/bin/sleep', ['60'], { cwd: ledger.rootPath, env: { LEDGER_TOKEN: 'ledger-token' }, stdio: 'ignore' });
     stops.push(() => child.kill('SIGKILL'));
-    await Bun.sleep(100);
+    const ended = once(child, 'exit');
+    await once(child, 'spawn');
     const output = await bash(`cat /proc/${child.pid}/environ /proc/${child.pid}/maps /proc/${child.pid}/cwd/prices.txt /proc/${child.pid}/root${secret}; cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep LEDGER_TOKEN; kill -9 ${child.pid}; true`);
     expect(output).not.toContain('ledger-token');
     expect(output).not.toContain('prices of ledger');
     expect(output).not.toContain('sleep\n');
-    await Bun.sleep(100);
-    expect(child.exitCode === null && child.signalCode === null).toBe(true);
     // The whole boundary doesn't show it at all.
     const listed = await bash(`ps axo args; tr '\\0' ' ' < /proc/${child.pid}/cmdline`);
     expect(listed).toContain('ps axo args');
     if (namespaces) expect(listed).not.toContain('sleep 60');
+    // It was still there for this signal: the command's own ended nothing.
+    child.kill('SIGTERM');
+    expect(await ended).toEqual([null, 'SIGTERM']);
   });
 
   test('a command stops one an earlier command of its workspace left running', async () => {
@@ -423,9 +427,10 @@ END`);
       expect(typed.op === 'logs' ? typed.text : '').not.toContain('prices of ledger');
       await hub.send('storefront', terminal.name, 'exit\r');
     } finally { if (shell === undefined) delete process.env.SHELL; else process.env.SHELL = shell; }
-    await hub.startService('storefront', 'web', '/bin/sh', ['-c', `cat ${secret} > served 2>&1; echo done >> served`], storefront.rootPath, { PATH: '/usr/bin:/bin' });
+    await bash('mkfifo served-up');
+    await hub.startService('storefront', 'web', '/bin/sh', ['-c', `cat ${secret} > served 2>&1; echo done >> served; echo up > served-up`], storefront.rootPath, { PATH: '/usr/bin:/bin' });
+    await bash('read -r _ < served-up; rm served-up');
     const served = join(storefront.rootPath, 'served');
-    for (let wait = 0; wait < 100 && !(await readFile(served, 'utf8').catch(() => '')).includes('done'); wait++) await Bun.sleep(50);
     expect(await readFile(served, 'utf8')).toContain('done');
     expect(await readFile(served, 'utf8')).not.toContain('prices of ledger');
     const script = [{ id: 'setup', kind: 'script' as const, command: 'setup.sh', content: `cat ${secret}` }];
@@ -438,10 +443,10 @@ END`);
   });
 
   test('what a workspace left running ends with its brokers', async () => {
-    const pidFile = join(root, 't/storefront/left');
-    await bash(`(setsid nohup sh -c 'touch ${pidFile}.up; exec sleep 7531' >/dev/null 2>&1 &); true`);
-    for (let wait = 0; wait < 100 && !existsSync(`${pidFile}.up`); wait++) await Bun.sleep(20);
-    const left = () => new Response(Bun.spawn(['ps', '-axo', 'args'], { stdout: 'pipe' }).stdout).text().then(text => text.includes('sleep 7531'));
+    const lasting = `sleep 7531.${process.pid}`;
+    // Reading the pipe returns once the command left running has started.
+    await bash(`mkfifo "$TMPDIR/up"; (setsid nohup sh -c 'echo up > "$TMPDIR/up"; exec ${lasting}' >/dev/null 2>&1 &); read -r _ < "$TMPDIR/up"`);
+    const left = () => new Response(Bun.spawn(['ps', '-axo', 'args'], { stdout: 'pipe' }).stdout).text().then(text => text.includes(lasting));
     expect(await left()).toBe(true);
     await stopProjectBrokers(storefront.rootPath);
     expect(await left()).toBe(false);

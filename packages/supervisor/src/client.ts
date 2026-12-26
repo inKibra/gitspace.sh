@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { BrokerReplySchema, DAEMON_BROKER_WORKER_ARG, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError, type DaemonRequest, type DaemonResponse } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess, signalIdentity, supervisorHome } from './process-identity.js';
-import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { link, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { CommandSandboxRefusal, commandSandbox } from './command-sandbox.js';
 
@@ -19,7 +19,18 @@ export const readBrokerRecord = (directory: string): Promise<BrokerRecord | null
 
 /** The secret a broker's callers send with each request, in its runtime directory. Commands in a boundary see no other
  * broker's directory; without one, only the machine's user can read it. */
-export const BROKER_TOKEN = 'token';
+const BROKER_TOKEN = 'token';
+/** The secret of the broker in `directory`, made when it has none. It stays with the directory, so callers that hold a
+ * client keep it across brokers. The file appears with its content: a caller may read it while it is being made. */
+export async function brokerToken(directory: string): Promise<string> {
+  const file = join(directory, BROKER_TOKEN);
+  const made = `${file}.${randomUUID()}`;
+  await writeFile(made, randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 });
+  try { await link(made, file); }
+  catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error; }
+  finally { await rm(made, { force: true }); }
+  return readFile(file, 'utf8');
+}
 
 const FINISHED = ['exited', 'failed'];
 /** The launcher's exit when another broker holds the directory's lock. */
@@ -90,8 +101,6 @@ export class DaemonBrokerClient {
     return { op: 'restart', daemon: started.daemon };
   }
   private async send(request: DaemonRequest, signal?: AbortSignal): Promise<DaemonResponse> {
-    // A broker of an earlier release has none and asks for none.
-    this.token ??= await readFile(join(this.runtimeDir, BROKER_TOKEN), 'utf8').catch(() => undefined);
     const result = Promise.withResolvers<DaemonResponse>();
     if (signal?.aborted) { result.reject(signal.reason); return result.promise; }
     const socket = createConnection(join(this.runtimeDir, 'broker.sock'));
@@ -99,7 +108,11 @@ export class DaemonBrokerClient {
     const abort = () => socket.destroy(new Error('Supervisor request aborted', { cause: signal?.reason }));
     signal?.addEventListener('abort', abort, { once: true });
     socket.setEncoding('utf8');
-    socket.on('connect', () => socket.write(JSON.stringify({ ...request, token: this.token }) + '\n'));
+    // Read once connected: a broker has its secret before it listens. One of an earlier release has none and asks for none.
+    socket.on('connect', async () => {
+      this.token ??= await readFile(join(this.runtimeDir, BROKER_TOKEN), 'utf8').catch(() => undefined);
+      if (!socket.destroyed) socket.write(JSON.stringify({ ...request, token: this.token }) + '\n');
+    });
     socket.on('error', error => result.reject(error));
     socket.on('close', () => { signal?.removeEventListener('abort', abort); result.reject(new Error('Supervisor connection closed before a response')); });
     socket.on('data', (data: string) => {
@@ -208,9 +221,6 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
   if (!sandbox) throw new Error('The command sandbox was removed while a broker started');
   const state = join(runtimeDir, 'state');
   await mkdir(state, { recursive: true, mode: 0o700 });
-  const token = randomBytes(32).toString('base64url');
-  const tokenFile = join(runtimeDir, BROKER_TOKEN);
-  await writeFile(tokenFile, token, { flag: 'wx', mode: 0o600 }).catch(() => undefined);
   const socket = join(runtimeDir, 'broker.sock');
   const linux = process.platform === 'linux';
   // On macOS the broker makes the socket itself, in a place where it may make nothing else.
@@ -223,7 +233,7 @@ async function startConfined(project: string, runtimeDir: string, boundary: stri
   const kept = ['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TZ'].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]);
   const env = {
     ...Object.fromEntries(kept), ...await sandbox.environment(project),
-    GITSPACE_SUPERVISOR_PROJECT: project, GITSPACE_SUPERVISOR_STATE: state, GITSPACE_SUPERVISOR_SOCKET: linux ? 'descriptor' : socket, GITSPACE_SUPERVISOR_TOKEN: await readFile(tokenFile, 'utf8'),
+    GITSPACE_SUPERVISOR_PROJECT: project, GITSPACE_SUPERVISOR_STATE: state, GITSPACE_SUPERVISOR_SOCKET: linux ? 'descriptor' : socket, GITSPACE_SUPERVISOR_TOKEN: await brokerToken(runtimeDir),
   };
   const log = join(runtimeDir, 'start.log');
   const output = await open(log, 'w', 0o600);

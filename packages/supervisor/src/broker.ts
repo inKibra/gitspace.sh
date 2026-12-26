@@ -1,13 +1,13 @@
 import { createServer } from 'node:net';
 import { existsSync } from 'node:fs';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { DaemonRequestSchema, ProcessIdentitySchema, SHUTDOWN_DEADLINE_MS, SupervisorRequestError } from './protocol.js';
 import { getDaemonRuntimeDir, processIdentity, sameProcess } from './process-identity.js';
 import { ProcessSupervisor } from './supervisor.js';
-import { BROKER_RECORD, BROKER_TOKEN } from './client.js';
+import { BROKER_RECORD, brokerToken } from './client.js';
 
 const TokenSchema = z.object({ token: z.string().optional() });
 
@@ -49,13 +49,7 @@ export async function startDaemonBrokerFromEnvironment(): Promise<void> {
   if (handedSocket === undefined) await rm(socketPath, { force: true });
   const supervisor = new ProcessSupervisor(root);
   await supervisor.recover();
-  let token = process.env.GITSPACE_SUPERVISOR_TOKEN;
-  if (token === undefined) {
-    // It stays with the directory, so callers that hold a client keep it across brokers.
-    await writeFile(join(root, BROKER_TOKEN), randomBytes(32).toString('base64url'), { flag: 'wx', mode: 0o600 }).catch(() => undefined);
-    token = await readFile(join(root, BROKER_TOKEN), 'utf8');
-  }
-  const secret = Buffer.from(token);
+  const secret = Buffer.from(process.env.GITSPACE_SUPERVISOR_TOKEN ?? await brokerToken(root));
   let lastRequestAt = Date.now();
   let stopping: Promise<Error | null> | undefined;
   /** Stops accepting connections, then shuts the supervisor down and removes the socket and lock, whatever the
