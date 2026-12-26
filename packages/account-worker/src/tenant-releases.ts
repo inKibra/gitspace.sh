@@ -62,7 +62,11 @@ export type MachineChannelAppliedInput = z.infer<typeof machineChannelAppliedInp
 const workerLaunchSchema = z.object({
   sha: z.string(),
   targets: z.array(releaseTargetSchema),
-  previous: tenantDesiredSchema.omit({ updatedAt: true }).extend({ frontendStatus: releaseStatusSchema, defaultRelease: z.string().nullable() }),
+  previous: tenantDesiredSchema.omit({ updatedAt: true }).extend({
+    defaultRelease: z.string().nullable(),
+    /** What its launch replaced on the release's record: `failures` by machine, with their reasons. */
+    frontendStatus: releaseStatusSchema, failures: z.record(z.string(), z.string().nullable()), machineLaunchedAt: z.string().optional(),
+  }),
 });
 type WorkerLaunch = z.infer<typeof workerLaunchSchema>;
 
@@ -424,48 +428,58 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   async launch(inputValue: LaunchReleaseInput): Promise<LaunchResult | null> {
     const cutover = await this.inferenceCutover();
     const input = launchReleaseInputSchema.parse(inputValue);
-    const record = this.findRelease(input.sha);
-    if (!record) return null;
-    if (input.targets.includes('worker')) this.requireInferenceCompatibility(record.inferenceVersion, record.sha, cutover);
+    const staged = this.findRelease(input.sha);
+    if (!staged) return null;
+    if (input.targets.includes('worker')) this.requireInferenceCompatibility(staged.inferenceVersion, staged.sha, cutover);
     const targets: ReleaseTarget[] = [...new Set(input.targets)];
     for (const target of targets) {
       // Machines follow a release through its portable files when it has no single-platform machine build.
-      const missing = target === 'machine' ? record.artifacts.machine === null && !record.artifacts.portable : record.artifacts[target] === null;
-      if (missing || (target === 'worker' && record.worker === null)) {
-        throw new Error(`Release ${record.sha} has no ${target} artifact`);
+      const missing = target === 'machine' ? staged.artifacts.machine === null && !staged.artifacts.portable : staged.artifacts[target] === null;
+      if (missing || (target === 'worker' && staged.worker === null)) {
+        throw new Error(`Release ${staged.sha} has no ${target} artifact`);
       }
     }
-    record.error = null;
     const waiting = this.workerLaunch();
     if (!targets.includes('worker')) {
       // These targets are this launch's now, whatever a launch of a Worker that is not live yet would select for them.
       if (waiting) this.saveWorkerLaunch({ ...waiting, targets: waiting.targets.filter(target => !targets.includes(target)) });
-      return { record, desired: this.select(record, targets) };
+      staged.error = null;
+      return { record: staged, desired: this.select(staged, targets) };
     }
+    // This launch takes the place of one whose Worker never ran.
+    const replaced = waiting !== null && waiting.sha === this.stored().worker ? this.findRelease(waiting.sha) : null;
+    if (waiting !== null && replaced !== null) {
+      replaced.status.worker = 'skipped';
+      this.restore(replaced, waiting);
+    }
+    const record = this.findRelease(staged.sha) ?? staged;
+    const { worker, machine, frontend } = this.stored();
+    const failures = Object.fromEntries(Object.entries(record.status.machines).filter(([, status]) => status === 'failed').map(([machineId]) => [machineId, record.machineErrors?.[machineId] ?? null]));
+    this.saveWorkerLaunch({
+      sha: record.sha, targets: targets.filter(target => target !== 'worker'),
+      previous: { worker, machine, frontend, defaultRelease: this.defaultRelease(), frontendStatus: record.status.frontend, failures, machineLaunchedAt: record.machineLaunchedAt },
+    });
     // The platform may still refuse or roll back this Worker: computers and the web app of a release whose Worker does
     // not run would ask the running one for what it lacks. So its other targets are stored now, for the code of any
     // release that may answer next, and count once the Worker is live (`desired`).
     record.status.worker = 'pending';
-    const before = this.desired(), defaultRelease = this.defaultRelease();
-    if (waiting !== null && waiting.sha === before.worker) before.worker = waiting.previous.worker;
-    this.saveWorkerLaunch({ sha: record.sha, targets: targets.filter(target => target !== 'worker'), previous: { worker: before.worker, machine: before.machine, frontend: before.frontend, frontendStatus: record.status.frontend, defaultRelease } });
-    this.saveDefault(defaultRelease);
-    this.store(record, targets, before);
+    record.error = null;
+    this.store(record, targets);
     return { record, desired: this.desired() };
   }
 
   /** Selects `record` for `targets`, and tells every machine when they follow one of them: also about the release already
    * selected, which asks the machines that failed it to try again. */
   private select(record: ReleaseRecord, targets: readonly ReleaseTarget[]): TenantDesired {
-    this.store(record, targets, this.stored());
+    this.store(record, targets);
     if (targets.includes('machine') || targets.includes('frontend')) this.ctx.waitUntil(notifyMachines(this.env, 'all', ['release']));
     // Its Worker may have been applied by an earlier launch; selecting its last target makes it the default.
     if (record.status.worker === 'applied') this.promoteDefault(record);
     return this.desired();
   }
 
-  /** Stores `record` as the selection of `targets`, the others as in `selected`. */
-  private store(record: ReleaseRecord, targets: readonly ReleaseTarget[], selected: TenantDesired): void {
+  /** Stores `record` as the selection of `targets`. */
+  private store(record: ReleaseRecord, targets: readonly ReleaseTarget[]): void {
     if (targets.includes('frontend')) record.status.frontend = 'applied';
     if (targets.includes('machine')) {
       for (const [machineId, status] of Object.entries(record.status.machines)) if (status === 'failed') delete record.status.machines[machineId];
@@ -473,7 +487,7 @@ export class TenantReleasesDO extends BudgetedDurableObject {
       record.machineLaunchedAt = new Date().toISOString();
     }
     this.saveRecord(record);
-    const next = { ...selected, updatedAt: new Date().toISOString() };
+    const next = { ...this.stored(), updatedAt: new Date().toISOString() };
     for (const target of targets) next[target] = record.sha;
     this.saveDesired(next);
   }
@@ -539,21 +553,34 @@ export class TenantReleasesDO extends BudgetedDurableObject {
   /** The platform does not run the Worker of `record`, as its status and error say: what was selected before its launch
    * is selected again, the error names the parts that stayed, and the launch failed. */
   private putBack(record: ReleaseRecord, waiting: WorkerLaunch): void {
-    const { previous } = waiting;
     const kept = waiting.targets.map(target => target === 'machine' ? 'the computers' : 'the web app');
     if (kept.length > 0) {
       const reason = (record.error ?? 'The Worker was not replaced').slice(0, 3_900).replace(/[.\s]+$/, '');
       record.error = `${reason}. Nothing else changed. Still on the release from before: ${kept.join(' and ')}.`;
     }
-    record.status.frontend = previous.frontendStatus;
+    this.restore(record, waiting);
+    // Kept for `workerRuns`, unless the platform ran this Worker before too: then its running proves nothing.
+    if (waiting.previous.worker === record.sha) this.ctx.storage.sql.exec('DELETE FROM worker_launch');
+    const launch = this.latestLaunch();
+    if (launch?.sha === record.sha && launch.status !== 'failed' && launch.targets.includes('worker')) this.recordLaunchEnd(launch, record);
+  }
+
+  /** Undoes what the launch of a Worker that never ran wrote: the selection, the default release, and on its `record`
+   * the web app's status and the computers' failures. What a later launch or a computer wrote since stays. */
+  private restore(record: ReleaseRecord, { targets, previous }: WorkerLaunch): void {
+    if (targets.includes('frontend')) record.status.frontend = previous.frontendStatus;
+    if (targets.includes('machine')) {
+      record.machineLaunchedAt = previous.machineLaunchedAt;
+      for (const [machineId, error] of Object.entries(previous.failures)) {
+        if (record.status.machines[machineId] !== undefined) continue;
+        record.status.machines[machineId] = 'failed';
+        if (error !== null) record.machineErrors = { ...record.machineErrors, [machineId]: error };
+      }
+    }
     this.saveRecord(record);
     const defaultRelease = this.defaultRelease();
     this.saveDesired({ ...this.desired(), worker: previous.worker, updatedAt: new Date().toISOString() });
     this.saveDefault(defaultRelease);
-    // Kept for `workerRuns`, unless the platform ran this Worker before too: then its running proves nothing.
-    if (previous.worker === record.sha) this.ctx.storage.sql.exec('DELETE FROM worker_launch');
-    const launch = this.latestLaunch();
-    if (launch?.sha === record.sha && launch.status !== 'failed' && launch.targets.includes('worker')) this.recordLaunchEnd(launch, record);
   }
 
   /**
@@ -702,14 +729,14 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     // The platform records a Worker as active once it answered with its version. A swap that replaced this object, or
     // whose answer was lost, is known only from there.
     if (platformWorker.sha !== null) this.workerRuns(platformWorker.sha, cutover);
-    // The code of a former release records its Worker as applied while the platform still probes it. This version
-    // running again says that the probe failed, also when the launch that would have recorded so was cut off.
+    // The code of a former release records its own Worker as applied while the platform still probes it, and a failed
+    // answer without putting anything back. This version running again says that the probe failed.
     const waiting = this.workerLaunch();
-    if (waiting !== null && waiting.sha !== platformWorker.sha && platformWorker.sha === WORKER_VERSION) {
+    if (waiting !== null && waiting.sha === this.stored().worker && waiting.sha !== platformWorker.sha && platformWorker.sha === WORKER_VERSION) {
       const record = this.findRelease(waiting.sha);
-      if (record?.status.worker === 'applied') {
+      if (record && record.status.worker !== 'pending') {
+        if (record.status.worker === 'applied') record.error = `The platform went back to ${platformWorker.sha}`;
         record.status.worker = 'failed';
-        record.error = `The platform went back to ${platformWorker.sha}`;
         this.putBack(record, waiting);
       }
     }

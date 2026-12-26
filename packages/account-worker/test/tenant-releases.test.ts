@@ -706,6 +706,43 @@ describe('tenant releases', () => {
     expect((await releases.status(userId, { sha: null, version: null, startupTimeMs: null })).desired).toMatchObject({ worker: 'second', machine: 'runs', frontend: 'second' });
   });
 
+  it('a refused Worker launch gives the release back its web app status and the failures of its computers, except what changed since', async () => {
+    const { userId } = await tenant();
+    const releases = env.TENANT_RELEASES.getByName(userId);
+    const read = async (sha: string) => {
+      const { desired, releases: records } = deploymentStatusSchema.parse(await releases.status(userId, { sha: null, version: null, startupTimeMs: null }));
+      return { desired, record: records.find(release => release.sha === sha) };
+    };
+    const refuse = (sha: string) => releases.setWorkerStatus(sha, { status: 'failed', error: 'refused', startupTimeMs: null });
+    for (const sha of ['again', 'other']) await releases.stage(stageInput(sha), 'machine-a');
+    await releases.launch({ sha: 'again', targets: ['machine'] });
+    for (const machineId of ['machine-a', 'machine-b']) await releases.machineApplied(machineId, { sha: 'again', target: 'machine', generation: 'generation-a', status: 'failed', error: `${machineId} is out of space` });
+    const before = await read('again');
+
+    // Launched twice before the platform refuses it: the second launch does not take the first one's marks for its own.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await refuse('again');
+    const { status, machineErrors, machineLaunchedAt } = before.record ?? {};
+    expect((await read('again')).record).toMatchObject({ status: { ...status, worker: 'failed' }, machineErrors, machineLaunchedAt, error: expect.stringContaining('refused') });
+
+    // Another Worker's launch takes its place.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.launch({ sha: 'other', targets: ['worker'] });
+    expect((await read('again')).record).toMatchObject({ status: { ...status, worker: 'skipped' }, machineErrors, machineLaunchedAt });
+    await refuse('other');
+
+    // What a computer reports, and what a person launches, while the Worker is being replaced stays.
+    await releases.launch({ sha: 'again', targets: ['worker', 'machine', 'frontend'] });
+    await releases.machineApplied('machine-b', { sha: 'again', target: 'machine', generation: 'generation-b', status: 'applied' });
+    await releases.launch({ sha: 'again', targets: ['frontend'] });
+    await refuse('again');
+    expect(await read('again')).toMatchObject({
+      desired: { worker: null, machine: 'again', frontend: 'again' },
+      record: { status: { worker: 'failed', frontend: 'applied', machines: { 'machine-a': 'failed', 'machine-b': 'applied' } }, machineErrors: { 'machine-a': 'machine-a is out of space' } },
+    });
+  });
+
   it('the code of a former release that starts before the platform\'s answer is recorded finds every target of its launch selected, and what it selects later stands', async () => {
     const { userId } = await tenant();
     await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
@@ -730,7 +767,7 @@ describe('tenant releases', () => {
     });
   });
 
-  it.each(['answered', 'cut off'])('a former release\'s Worker that recorded itself as applied during the probe and was rolled back moves nothing: launch %s', async (ended) => {
+  it.each(['answered', 'answered to its code', 'cut off'])('a former release\'s Worker that recorded itself as applied during the probe and was rolled back moves nothing: launch %s', async (ended) => {
     const { userId } = await tenant();
     await runInDurableObject(env.TENANT_RELEASES.getByName(userId), async (releases, state) => {
       const all: ReleaseTarget[] = ['worker', 'machine', 'frontend'];
@@ -744,6 +781,7 @@ describe('tenant releases', () => {
       state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'applied') WHERE sha = 'former'");
       state.storage.sql.exec("UPDATE default_release SET sha = 'former'");
       state.storage.sql.exec("UPDATE latest_launch SET record_json = json_set(record_json, '$.status', 'succeeded', '$.phase', 'launched')");
+      if (ended === 'answered to its code') state.storage.sql.exec("UPDATE releases SET record_json = json_set(record_json, '$.status.worker', 'failed', '$.error', 'The platform rolled it back') WHERE sha = 'former'");
 
       const again = new TenantReleasesDO(state, env);
       const kept = { defaultRelease: RUNNING, desired: { machine: RUNNING, frontend: RUNNING } };
