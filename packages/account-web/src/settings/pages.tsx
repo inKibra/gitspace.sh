@@ -109,7 +109,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsPageId, SettingsPageEntry>>
   'team-slack': { group: 'team', icon: glyph(MessageChatCircle), description: 'Where GitSpace posts in Slack, and what it reads.', learnMore: '/slack', Canvas: SlackPage },
   github: { group: 'team', icon: glyph(GitPullRequest), description: 'How GitSpace reads your repositories, hears about changes, and pushes. The team has one GitHub App, which you install on each organization.', learnMore: '/multi-repo#github-access', Canvas: GitHubPage },
   domains: { group: 'team', icon: glyph(Globe02), description: 'The team’s address on GitSpace, and the ones made from it.', Canvas: DomainsPage },
-  source: { group: 'team', icon: glyph(Rocket02), description: 'The release of GitSpace the team runs: what runs now, and how to go back.', learnMore: '/concepts#team-releases', Canvas: ReleasesPage },
+  source: { group: 'team', icon: glyph(Rocket02), description: 'The release of GitSpace the team runs: what runs now, what you can launch, and how to go back.', learnMore: '/concepts#team-releases', Canvas: ReleasesPage },
   runtime: { group: 'team', icon: glyph(Settings02), description: 'How every agent in the team runs, whichever inference profile it uses. Models and accounts are under Inference.', Canvas: RuntimePage },
   audit: { group: 'team', icon: glyph(ClipboardCheck), action: 'account.audit', description: 'Who did what in the team, newest first. Kept for a year.', learnMore: '/teams#audit-log', Canvas: AuditLogPage },
   mail: { group: 'team', icon: glyph(Mail01), description: 'The team’s inbound mailbox domain, outbound send_email transport, and default-deny Contacts inherited by every project.', Page: AccountMailSettings, Actions: NoActions },

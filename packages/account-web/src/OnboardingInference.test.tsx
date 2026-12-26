@@ -25,19 +25,20 @@ const connected: ProviderView = { id: 'anthropic', credentialProvider: 'anthropi
 const noop = async (): Promise<void> => undefined;
 const unused = async (): Promise<never> => { throw new Error('Not used by the onboarding inference step'); };
 
-interface Scenario { providers: readonly ProviderView[]; models: readonly AvailableModel[]; modelsReady: boolean; defaultModel: string | null; credits?: GitSpaceCreditsProps; profileSettings?: InferenceProfile['settings']; onUpdate?(settings: InferenceProfile['settings']): void }
+interface Scenario { providers: readonly ProviderView[]; models: readonly AvailableModel[]; modelsReady: boolean; defaultModel: string | null; credits?: GitSpaceCreditsProps; profileSettings?: InferenceProfile['settings']; /** The settings draft setup starts with. */ start?: UserSettings; onUpdate?(settings: InferenceProfile['settings']): void }
 
-function Onboarding({ providers, models, modelsReady, defaultModel, credits, profileSettings, onUpdate }: Scenario) {
+function Onboarding({ providers, models, modelsReady, defaultModel, credits, profileSettings, start = settings, onUpdate }: Scenario) {
+  const [draft, setDraft] = useState(start);
   const current: InferenceProfile = { version: INFERENCE_PROFILE_VERSION, id: DEFAULT_INFERENCE_PROFILE_ID, name: 'Default', revision: 1, settings: profileSettings ?? (defaultModel === null ? {} : { modelRoles: { default: defaultModel } }), createdAt: stamp, updatedAt: stamp };
   const state: InferenceState = { version: INFERENCE_PROFILE_VERSION, revision: 1, profiles: [current], assignments: [] };
   const inference: InferenceController = { state, loading: false, pending: false, error: null, refresh: noop, create: async () => state, update: async (_profile, _name, next) => { onUpdate?.(next); return state; }, remove: async () => state, assign: async () => state };
   const section: ProvidersSectionProps = { providers, usage: null, usageStatus: 'idle', onShow: () => undefined, onRefreshUsage: noop, onSignIn: noop, onDisableAccount: noop, onEnableAccount: noop, onRemoveAccount: noop, onSetApiKey: noop, login: { flow: null, respond: noop, cancel: noop }, ...(credits ? { credits } : {}) };
   const gate = onboardingInferenceGate({ profile: current, models, modelsReady, modelsError: null, providers: section });
   return <Toasts><OnboardingPage
-    settings={settings} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
+    settings={draft} machines={[]} runtimeSettings={[]} runtimeGeneration={1}
     inferenceSetup={<InferencePage onboarding initialTab="Providers" inference={inference} selectedProfileId={DEFAULT_INFERENCE_PROFILE_ID} onSelectProfile={() => undefined} projects={[]} schema={schema} schemaLoading={false} schemaError={null} onRefreshSchema={() => undefined} models={models} imageModels={[]} decisionModels={[]} modelsReady={modelsReady} modelsLoading={!modelsReady} modelsError={null} providers={section} />}
     inferenceGate={gate}
-    teamGitIdentity={null} onChange={() => undefined} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
+    teamGitIdentity={null} onChange={setDraft} onSave={noop} onSetRuntimeSetting={noop} onUpdateMachine={noop} onSetMachineAgentAttach={noop} onCreateSandbox={noop}
     cloudImages={[]} cloudImageDefault={null} cloudImageError={null} onChangeCloudImage={noop} onRecoverCloudImage={noop} onSetCloudImageDefault={noop}
     onControlMachine={noop} onDestroyMachine={noop} onRemoveMachine={noop} machineViewer={null} machinePeople={[]} viewerEmail={null} onSetMachineOwner={noop} devices={[]} onRevokeDevice={noop} onSignOut={noop}
     canManageMcp={false} canCreateMcp={false} onMcpStatus={unused} onMcpCreate={unused} onMcpRotate={unused} onMcpDisable={unused} onMcpRegrant={unused}
@@ -74,6 +75,18 @@ async function openInferenceStep(scenario: Scenario): Promise<void> {
 }
 const selectedTab = () => container.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
 const status = () => container.querySelector('[aria-label="Inference setup status"]')?.textContent ?? '';
+
+it('takes a whole handle typed letter by letter on the first step, and goes on only with one', async () => {
+  await render({ providers: [], models: [], modelsReady: true, defaultModel: null, start: { ...settings, profile: { displayName: 'Maya', handle: null } } });
+  expect(button('Continue')?.disabled).toBe(true);
+  for (const typed of ['c', 'cr', 'cru', 'crum', 'crumb']) {
+    const field = container.querySelector<HTMLInputElement>('input[placeholder="handle"]');
+    if (!field || field.disabled) throw new Error(`The handle takes no more letters before ${typed}`);
+    await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, typed); field.dispatchEvent(new Event('input', { bubbles: true })); });
+  }
+  expect(container.querySelector<HTMLInputElement>('input[placeholder="handle"]')?.value).toBe('crumb');
+  expect(button('Continue')?.disabled).toBe(false);
+});
 
 it('blocks Continue until a provider is connected', async () => {
   await openInferenceStep({ providers: [], models: [], modelsReady: true, defaultModel: null });

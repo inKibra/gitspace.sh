@@ -42,7 +42,7 @@ export function ReleaseDialog({ flow, ...props }: FlowProps & { flow: ReleaseFlo
     case 'release': case 'branch': return <LaunchDialog flow={flow} {...props} />;
     case 'discard': return <ActionDialog id="discard-launch" title="Discard this launch?" label="Discard launch" close="Keep it going" onClose={onClose}
       act={() => makeChange(line, 'Discard the launch', async () => { await launch.discard(flow.launchId); onClose(); }, 'The launch is discarded.')}>
-      <p className="text-body text-foreground">Do this when the machine that builds it is gone for good. Everything stays on the release it runs now, and you can start another launch.</p>
+      <p className="text-body text-foreground">Do this when it has stopped for good: the machine that builds it is gone, or nothing moves any more. What has changed over already stays, and you can start another launch.</p>
     </ActionDialog>;
     case 'default': {
       const { defaultRelease } = status;

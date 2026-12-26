@@ -89,7 +89,8 @@ export function McpClientsPage({ heading, projects, ...calls }: Pick<SettingsPag
     panel={at ? <ClientPanel item={at} projectName={projectName} roleIn={(id) => view?.ceiling?.projects.find((entry) => entry.id === id)?.roleName ?? null} refusal={refusal} line={line} onFlow={setFlow} onClose={close} /> : null}>
     {view ? <div className="mb-5"><InputCopy label="Address" value={view.endpoint} /></div> : null}
     <ListBar><ListFilter rows={items.length} value={filter} onChange={setFilter} label="Filter MCP clients" /></ListBar>
-    {shown.length ? <ItemList label="MCP clients" columns={columns} groups={[{ title: null, items: shown }]} openId={openId} onOpen={open} /> : empty}
+    {/* Beside a panel, which says what its client may do, the names need that column's room. */}
+    {shown.length ? <ItemList label="MCP clients" columns={at ? columns.filter(({ id }) => id !== 'may') : columns} groups={[{ title: null, items: shown }]} openId={openId} onOpen={open} /> : empty}
     <div className="mt-4"><Note>{viewer !== null && viewer.accountRole !== 'member' ? <>Other people’s are on their own pages in <PageLink page="people">People & roles</PageLink>.</> : 'Only you see yours. Owners and Admins can revoke them.'}</Note></div>
     {flow && view ? <McpDialog key={flow.kind} flow={flow} view={view} projects={projects} calls={calls} change={change} onClose={() => setFlow(null)} /> : null}
   </SettingsCanvas>;

@@ -153,10 +153,8 @@ function AuditLog({ heading, viewerId, projects }: { heading: SettingsHeading; v
     id: String(row.id), name: row.redacted ? 'Hidden' : row.text, row,
     detail: <span data-audit-row={row.id} data-redacted={row.redacted ? '' : undefined}>{[KIND_LABEL[row.group], row.projectId ? projectName(row.projectId) : row.group === 'team' ? null : 'Team-wide', row.confirmedWith ? `confirmed with ${CONFIRMED[row.confirmedWith]}` : null].filter(Boolean).join(' · ')}{row.outcome === 'unknown' ? <span data-outcome="unknown"> · outcome unknown</span> : null}</span>,
   }));
-  const who = (row: AuditRow) => row.redacted ? <span className="text-muted-foreground">Hidden</span>
-    : <span data-audit-who={row.id}><UserName name={row.actor} person={row.actorId === null ? undefined : person.get(row.actorId)} you={row.actorId === viewerId} />{row.via ? <span className="text-muted-foreground"> via {row.via}</span> : null}</span>;
   const columns: ListColumn<EntryItem>[] = [
-    { id: 'who', label: 'Who', width: 210, cell: ({ row }) => who(row) },
+    { id: 'who', label: 'Who', width: 210, cell: ({ row }) => <span data-audit-who={row.id}>{row.redacted ? <span className="text-muted-foreground">Hidden</span> : <><UserName name={row.actor} person={row.actorId === null ? undefined : person.get(row.actorId)} you={row.actorId === viewerId} />{row.via ? <span className="text-muted-foreground"> via {row.via}</span> : null}</>}</span> },
     { id: 'when', label: 'When', width: 80, stays: true, cell: ({ row }) => <time dateTime={row.at} className="tabular-nums">{clock(row.at)}</time> },
   ];
   const days = [...Map.groupBy(items, ({ row }) => dayName(row.at, now))].map(([title, entries]): ListGroup<EntryItem> => ({ title, items: entries }));

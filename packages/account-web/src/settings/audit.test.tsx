@@ -106,7 +106,7 @@ it('shows an Admin a project they are not in as a hidden row, in the list and it
   expect(document.body.querySelector('[data-audit-row="2"]')?.hasAttribute('data-redacted')).toBe(true);
   expect(entry(2)?.textContent).toContain('Hidden');
   expect(entry(2)?.textContent).toContain('Prompt · Crumb');
-  expect(entry(2)?.querySelector('[data-user-name]')).toBeNull();
+  expect(entry(2)?.querySelector('[data-audit-who]')?.textContent).toBe('Hidden');
   await click(entry(2));
   expect(container.textContent).toContain('You’re not in this project.');
   expect([...document.body.querySelectorAll('button')].filter((candidate) => candidate.textContent?.startsWith('Everything by'))).toEqual([]);

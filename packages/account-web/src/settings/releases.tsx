@@ -6,7 +6,7 @@
 import { INSTALL_UPGRADES_SENTENCE, type DeploymentStatusView, type ReleaseTarget } from '@gitspace/protocol';
 import { whyAccount } from '@gitspace/protocol/teams';
 import { Button } from '@gitspace/ui';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EmptyState, StatusDot } from '../GitSpaceShell.js';
 import { launchSteps } from '../LaunchSheet.js';
 import { installManaged, machineUpdate, releaseLabel, RELEASE_STATUS_LABEL, RELEASE_TARGET_LABEL, RELEASE_TARGETS, shortSha, type LaunchTrack, type ReleaseRecordView } from '../release.js';
@@ -112,7 +112,7 @@ export function ReleasesPage({ heading, deployment, onRefreshDeployment, machine
       {shown ? <LaunchProgress launch={shown} name={shown.source.kind === 'release' ? name(shown.source.sha) : shown.source.kind === 'canonical' ? `${shown.source.branch}, at ${shortSha(shown.source.commit)}` : `From the workspace ${workspaceName(shown.source.workspaceId)}`} refusal={refusal}
         onDiscard={() => setFlow({ kind: 'discard', launchId: shown.launchId })} onAgain={again && (() => setFlow(again))} onDismiss={() => { launch.setOpen(false); setDismissed(shown.launchId); }} /> : null}
       {broken.length ? <div data-failed-machines=""><Callout warn title={`${andList(broken.map(({ label }) => label))} couldn’t update.`} actions={machineRelease && !machineRelease.refusal ? <Act reason={waits} variant="tertiary" size="compact" onClick={() => setFlow({ kind: 'release', release: machineRelease, parts: ['machine'] })}>Launch {machineRelease.label} to machines…</Act> : undefined}>
-        <span>{broken.length === 1 ? `${machineUpdate(deployment, broken[0]?.id ?? '').reason ?? 'The machine gave no reason'}. It keeps` : 'They keep'} running the older release. A failed machine doesn’t try again by itself: fix it, then launch {name(wanted(deployment, 'machine'))} to machines again.</span>
+        <span>{broken.length === 1 ? `${machineUpdate(deployment, broken[0]?.id ?? '').reason ? `It said: ${machineUpdate(deployment, broken[0]?.id ?? '').reason}` : 'It gave no reason'}. It keeps` : 'They keep'} running the older release. A failed machine doesn’t try again by itself: fix it, then launch {name(wanted(deployment, 'machine'))} to machines again.</span>
       </Callout></div> : null}
       <Section title="Running now" description={defaultRelease === null ? 'There is no default release yet. Launching the branch or a published release to every part makes one.'
         : install ? <>This install was last deployed with <strong className="font-medium text-foreground">{name(defaultRelease)}</strong>. A machine launch is a trial in front of it.</>
@@ -123,7 +123,10 @@ export function ReleasesPage({ heading, deployment, onRefreshDeployment, machine
           <Row title={<span className="flex flex-wrap items-center gap-2" data-running="machine">{RELEASE_TARGET_LABEL.machine}{isTrial('machine') ? <Pill tone="blue">Trial</Pill> : null}</span>}
             description={<>{PART_HELP.machine} {machines.length ? <strong className="font-medium text-foreground">{caught} of {machines.length} {machines.length === 1 ? 'machine' : 'machines'} {caught === 1 ? 'is' : 'are'} on it.</strong> : 'No machine yet.'}</>}
             extra={<div className="mt-2 flex flex-col gap-2">
-              {listed.length ? <ul className="flex flex-col gap-1.5 text-caption">{listed.map(({ machine, why }) => <li key={machine.id} data-release-machine={machine.id} className="flex flex-wrap items-baseline justify-between gap-x-3"><span className="min-w-0"><span className="text-foreground">{machine.label}</span>{why ? <span className="ml-2 inline-flex items-center gap-1.5 text-muted-foreground">{why.tone === null ? null : <StatusDot color={why.tone} />}{why.text}</span> : null}</span><span className="shrink-0 text-muted-foreground">{machineUpdate(deployment, machine.id).running ?? 'Unknown'}</span></li>)}</ul> : null}
+              {listed.length ? <ul className="flex flex-col divide-y divide-border text-caption">{listed.map(({ machine, why }) => <li key={machine.id} data-release-machine={machine.id} className="flex items-baseline justify-between gap-x-3 py-2">
+                <span className="flex min-w-0 flex-col gap-0.5"><span className="text-foreground">{machine.label}</span>{why ? <span className="text-muted-foreground">{why.tone === null ? null : <span className="mr-1.5 inline-block align-middle"><StatusDot color={why.tone} /></span>}{why.text}</span> : null}</span>
+                <span className="shrink-0 text-muted-foreground">{machineUpdate(deployment, machine.id).running ?? 'Unknown'}</span>
+              </li>)}</ul> : null}
               {caught ? <div><Button variant="ghost" size="compact" className="-ml-2" aria-expanded={allMachines} onClick={() => setAllMachines((now) => !now)}>{allMachines ? late.length ? 'Show only those behind' : 'Hide machines' : `Show all ${machines.length} ${machines.length === 1 ? 'machine' : 'machines'}`}</Button></div> : null}
             </div>}>
             <span className="text-caption text-foreground">{name(wanted(deployment, 'machine'))}</span>
@@ -154,7 +157,11 @@ function LaunchProgress({ launch, name, refusal, onDiscard, onAgain, onDismiss }
   const steps = launchSteps(launch).slice(launch.source.kind === 'release' ? 3 : 0);
   const parts = andList(PARTS.filter((part) => launch.targets.includes(part)).map((part) => RELEASE_TARGET_LABEL[part]));
   const done = launch.status === 'succeeded' && steps.every(({ state }) => state === 'done');
-  return <Section title={launch.status === 'failed' ? 'Launch failed' : done ? 'GitSpace launched' : 'Launching GitSpace'} description={launch.status === 'running' ? 'You can leave this page. If the machine that builds it is gone for good, discard the launch.' : undefined}>
+  const built = launch.source.kind !== 'release';
+  // It is above the list it was started from.
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => { top.current?.scrollIntoView({ block: 'nearest' }); }, [launch.launchId]);
+  return <div ref={top}><Section title={launch.status === 'failed' ? 'Launch failed' : done ? 'GitSpace launched' : 'Launching GitSpace'} description={launch.status === 'running' ? `You can leave this page.${built ? ' If the machine that builds it is gone for good, discard the launch.' : ''}` : undefined}>
     <Rows label="Launch"><Row title={name} description={parts} extra={<>
       <ol aria-label="Launch steps" className="mt-2 flex flex-col gap-1.5 text-caption">{steps.map((step) => <li key={step.id} data-state={step.state} className="flex flex-wrap items-center gap-2">
         <StatusDot color={step.state === 'done' ? 'green' : step.state === 'active' ? 'blue' : step.state === 'failed' ? 'red' : 'dim'} pulse={step.state === 'active'} />
@@ -169,7 +176,7 @@ function LaunchProgress({ launch, name, refusal, onDiscard, onAgain, onDismiss }
         <Button variant="tertiary" size="compact" onClick={onDismiss}>Close</Button>
       </>}
     </Row></Rows>
-  </Section>;
+  </Section></div>;
 }
 
 /** One release: where it went, where it came from, and launching it again. `refusal`: why nothing can be launched now. */
