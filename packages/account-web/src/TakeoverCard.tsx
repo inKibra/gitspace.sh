@@ -1,16 +1,17 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { questionState, TAKEOVER_ANSWERS, TAKEOVER_CHOICES, type RuntimeQuestion, type RuntimeTakeoverQuestion } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand } from '@gitspace/protocol-runtime/session-controls';
 import { Badge, Button, useShape } from '@gitspace/ui';
 import { Cloud01, Monitor01 } from '@untitledui/icons';
 import { GitSpaceMarkdown } from './GitSpaceMarkdown.js';
 import { CLOSED_REASON, type QuestionCards } from './QuestionCards.js';
+import { ResourceNavigation } from './ResourceNavigation.js';
 import { rpcErrorMessage } from './rpc-error-message.js';
 
 /**
  * An ask_takeover card (docs/APERTURE-DESIGN.md §7.2), in the look of the agent's questions: why the agent asks, the
  * browser and the tab, and Take over or Not now. Take over makes you the tab's holder, then brings the tab to the front
- * in Chrome or opens the Watch dialog on the cloud browser; while you hold it the card says so and offers Resume agent.
+ * in Chrome or shows the cloud browser's in the viewer; while you hold it the card says so and offers Resume agent.
  * Until you take the tab you can Dismiss the card. A card that ended (handed back, Not now, or closed unanswered) is
  * read-only and says how it ended.
  */
@@ -18,7 +19,8 @@ export function TakeoverCard({ question, card, cards }: { question: RuntimeQuest
   const shape = useShape();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [watching, setWatching] = useState(false);
+  const openResource = useContext(ResourceNavigation);
+  const watch = (): void => openResource?.({ view: { kind: 'tab', browser: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser } });
   const target = { groupId: card.groupId, targetId: card.targetId };
   const chrome = card.source === 'chrome';
   const state = questionState(question);
@@ -58,17 +60,16 @@ export function TakeoverCard({ question, card, cards }: { question: RuntimeQuest
         {yours
           ? <>
               {chrome ? <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform('Focus in Chrome', [{ type: 'browserFocusTab', ...target }])}>Focus in Chrome</Button>
-                : <Button variant="ghost" size="sm" onClick={() => setWatching(true)}>Watch</Button>}
+                : openResource ? <Button variant="ghost" size="sm" onClick={watch}>Watch</Button> : null}
               <Button variant="primary" size="sm" disabled={busy} onClick={() => void perform('Resume agent', [{ type: 'browserResume', ...target }])}>Resume agent</Button>
             </>
           : <>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform('Dismiss', [{ type: 'dismissQuestion', id: question.id }])}>Dismiss</Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => void perform(TAKEOVER_CHOICES.notNow, [{ type: 'answerAsk', id: question.id, answers: [{ id: question.id, selectedOptions: [TAKEOVER_CHOICES.notNow], customInput: null }] }])}>{TAKEOVER_CHOICES.notNow}</Button>
-              {/* Chrome brings the tab you now hold to the front; the cloud browser has no window of yours, so its Watch dialog opens. */}
-              <Button variant="primary" size="sm" disabled={busy} onClick={() => void perform(TAKEOVER_CHOICES.takeOver, chrome ? [{ type: 'browserTakeOver', ...target }, { type: 'browserFocusTab', ...target }] : [{ type: 'browserTakeOver', ...target }], chrome ? undefined : () => setWatching(true))}>{TAKEOVER_CHOICES.takeOver}</Button>
+              {/* Chrome brings the tab you now hold to the front; the cloud browser has no window of yours, so the viewer shows its tab. */}
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => void perform(TAKEOVER_CHOICES.takeOver, chrome ? [{ type: 'browserTakeOver', ...target }, { type: 'browserFocusTab', ...target }] : [{ type: 'browserTakeOver', ...target }], chrome ? undefined : watch)}>{TAKEOVER_CHOICES.takeOver}</Button>
             </>}
       </div>
     </div> : null}
-    {watching && open && !chrome ? cards.watch(card, () => setWatching(false)) : null}
   </section>;
 }

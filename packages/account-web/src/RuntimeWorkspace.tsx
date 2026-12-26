@@ -40,7 +40,6 @@ import { QuestionCardsContext, type QuestionCards } from './QuestionCards.js';
 import { WorkspaceServicesContext, type WorkspaceServiceRecord, type WorkspaceServicesBridge } from './blocks/InteractiveFrames.js';
 import type { RuntimeServiceResult } from '@gitspace/protocol-runtime/services';
 import { InlineGuideContext, type InlineGuideSource } from './guide/InlineChangeGuide.js';
-import { BrowserWatchDialog } from './BrowserWatchDialog.js';
 import { accountLiveKey } from '@gitspace/protocol/live-notice';
 import { useLiveChanges } from './live-notices.js';
 import { useEventRefresh, useProjectChanges } from './SynchronizationProvider.js';
@@ -315,8 +314,7 @@ export function RuntimeWorkspaceShell({ snapshot, inspection, connected, reads, 
     answer: async (questionId, answer) => {
       const response = await rpcClient.runtime.answer({ ...identity, questionId, answer });
       if (response.status === 'error') throw response.error;
-    },
-    watch: (card, onClose) => <BrowserWatchDialog identity={identity} request={sessionCommand} target={{ source: card.source, groupId: card.groupId, targetId: card.targetId, title: card.title, url: card.url, label: card.browser }} focusInChrome={card.source === 'chrome'} takeover onClose={onClose} /> }), [snapshot.questions, sessionCommand, identity]);
+    } }), [snapshot.questions, sessionCommand, identity]);
   const servicesBridge = useMemo<WorkspaceServicesBridge>(() => {
     type ListedMachine = Extract<RuntimeServiceResult, { op: 'list' }>['machines'][number];
     const flatten = (machines: readonly ListedMachine[]): WorkspaceServiceRecord[] =>

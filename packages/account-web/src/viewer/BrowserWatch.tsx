@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { BROWSER_WATCH_PATH, RuntimeBrowserWatchServerMessageSchema, type RuntimeBrowserCommentBox, type RuntimeBrowserRemoteInput, type RuntimeBrowserWatchClientMessage, type RuntimeBrowserWatchQuery, type RuntimeBrowserWatchServerMessage } from '@gitspace/protocol-runtime';
+import { BROWSER_WATCH_PATH, RuntimeBrowserWatchServerMessageSchema, type RuntimeBrowserRemoteInput, type RuntimeBrowserWatchClientMessage, type RuntimeBrowserWatchQuery, type RuntimeBrowserWatchServerMessage } from '@gitspace/protocol-runtime';
 import type { RuntimeSessionCommand, RuntimeSessionResult } from '@gitspace/protocol-runtime/session-controls';
 import { DEVICE_SOCKET_PROTOCOL } from '@gitspace/protocol/socket-auth';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useTouchPrimary } from '@gitspace/ui';
-import { CommentPin } from './comment-threads.js';
-import { signDeviceRequest } from './device.js';
-import { currentDevice } from './device-session.js';
-import { usePaneActive } from './pane.js';
-import { rpcErrorMessage } from './rpc-error-message.js';
-import { Throttle } from './throttle.js';
+import { Button, useTouchPrimary } from '@gitspace/ui';
+import { CommentPin } from '../comment-threads.js';
+import { signDeviceRequest } from '../device.js';
+import { currentDevice } from '../device-session.js';
+import { usePaneActive } from '../pane.js';
+import { viewWindowUrl } from '../routes.js';
+import { rpcErrorMessage } from '../rpc-error-message.js';
+import { Throttle } from '../throttle.js';
+import type { LiveView } from './live-view.js';
+import type { ViewFrame } from './room.js';
+import { ViewerFrame } from './ViewerFrame.js';
 
-/** A tab to watch: on your Chrome's group or the cloud browser's (`groupId`), with what the dialog names it by. `label`
- * names the browser and group ("Cloud browser", "Studio desktop · Its group"). */
-export type BrowserWatchTarget = { source: 'chrome' | 'cloud'; groupId: string; targetId: string; title: string; url: string; label: string };
+/** A tab to watch: on your Chrome's group or in the cloud browser. */
+export type BrowserWatchTarget = Extract<LiveView, { kind: 'tab' }> & { browser: 'chrome' | 'cloud' };
 type Request = (command: RuntimeSessionCommand, signal?: AbortSignal) => Promise<RuntimeSessionResult>;
 type Frame = Extract<RuntimeBrowserWatchServerMessage, { type: 'frame' }>;
 type Page = Extract<RuntimeBrowserWatchServerMessage, { type: 'page' }>;
@@ -59,7 +62,7 @@ export function keyInput(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode' |
   return { type: 'key', event: down ? 'down' : 'up', key: event.key.slice(0, 64), code: event.code.slice(0, 64), keyCode: Math.min(255, Math.max(0, event.keyCode)), ...(text === undefined ? {} : { text }), location: Math.min(3, Math.max(0, event.location)), repeat: event.repeat, modifiers: modifiers(event) };
 }
 
-/** The Watch dialog's socket for one tab, signed by this browser's device in `Sec-WebSocket-Protocol`. */
+/** The socket that watches one tab, signed by this browser's device in `Sec-WebSocket-Protocol`. */
 async function openWatch(query: RuntimeBrowserWatchQuery): Promise<WebSocket> {
   const device = await currentDevice();
   if (!device) throw new Error('This browser is not signed in to GitSpace');
@@ -71,16 +74,16 @@ async function openWatch(query: RuntimeBrowserWatchQuery): Promise<WebSocket> {
 }
 
 /**
- * Watching one tab live (docs/APERTURE-DESIGN.md §7.1–7.2): its screencast frames while the dialog is open (closing it
- * stops them), Take over and Resume agent, and while you hold the tab from this device, your pointer, wheel, keys and
- * touches go to it, positions mapped from the frame to the tab's viewport. On a touch screen a text field types into
- * the tab's focused element. `takeover`: the browser can be taken over from GitSpace (else "Update the extension").
- * `focusInChrome` adds Focus in Chrome. `pin` (Show on page) highlights a comment thread's pin, numbered `n`, where
- * its anchor was in the tab's viewport.
+ * One tab live in the viewer (docs/APERTURE-DESIGN.md §7.1–7.2): its screencast frames while it shows (leaving it stops
+ * them), Take over and Resume agent, and while you hold the tab from this device, your pointer, wheel, keys and touches
+ * go to it, positions mapped from the frame to the tab's viewport. On a touch screen a text field types into the tab's
+ * focused element. `takeover`: the browser can be taken over from GitSpace (else "Update the extension"); null until the
+ * workspace's browsers are read. `focusInChrome` adds Focus in Chrome. The view's `pin` (Show on page) highlights a
+ * comment thread's pin where its anchor was in the tab's viewport.
  */
-export function BrowserWatchDialog({ identity, request, target, focusInChrome, takeover, pin, onClose }: { identity: { projectId: string; workspaceId: string }; request: Request; target: BrowserWatchTarget; focusInChrome: boolean; takeover: boolean; pin?: { n: number; box: RuntimeBrowserCommentBox }; onClose(): void }) {
+export function BrowserWatch({ request, target, focusInChrome, takeover, frame }: { request: Request; target: BrowserWatchTarget; focusInChrome: boolean; takeover: boolean | null; frame: ViewFrame }) {
   const touch = useTouchPrimary();
-  const [frame, setFrame] = useState<Frame | null>(null);
+  const [picture, setPicture] = useState<Frame | null>(null);
   const [page, setPage] = useState<Page | null>(null);
   const [control, setControl] = useState<Control>({ holder: null, input: false });
   const [online, setOnline] = useState(true);
@@ -91,7 +94,7 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
   const [actionError, setActionError] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
   const live = useRef<WebSocket | null>(null);
-  // The element showing the frame, once the dialog's portal mounted it.
+  // The element showing the tab, once it is mounted.
   const [screen, setScreen] = useState<HTMLDivElement | null>(null);
   const size = useRef<Size | null>(null);
   const touches = useRef(new Map<number, { id: number; x: number; y: number }>());
@@ -116,7 +119,7 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
   }), [send]);
   useEffect(() => () => { throttles.move.cancel(); throttles.size.cancel(); throttles.wheel.cancel(); }, [throttles]);
 
-  const { projectId, workspaceId } = identity, { source, groupId, targetId } = target;
+  const { projectId, spaceId: workspaceId } = frame, { browser: source, groupId, targetId } = target;
   const active = usePaneActive();
   useEffect(() => {
     if (!active) return;
@@ -124,7 +127,7 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
     let disposed = false, finished = false, failures = 0, timer: number | undefined;
     const receive = (message: RuntimeBrowserWatchServerMessage) => {
       switch (message.type) {
-        case 'frame': setFrame(message); return;
+        case 'frame': setPicture(message); return;
         case 'page': setPage(message); return;
         case 'control': setControl({ holder: message.holder, input: message.input }); return;
         case 'presence': setOnline(message.online); return;
@@ -159,7 +162,7 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
       failures += 1;
     }
     connect();
-    // Closing the dialog, or leaving the workspace it is open in, closes the socket, which stops the tab's screencast.
+    // Leaving the view, or the workspace it is open in, closes the socket, which stops the tab's screencast.
     return () => { disposed = true; window.clearTimeout(timer); const socket = live.current; live.current = null; socket?.close(1000); };
   }, [active, projectId, workspaceId, source, groupId, targetId]);
 
@@ -180,12 +183,12 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
     return () => observer.disconnect();
   }, [screen, throttles]);
 
-  const shown = frame ?? page;
+  const shown = picture ?? page;
   const pointAt = (client: Point) => {
     const rect = screen?.getBoundingClientRect();
     return rect && shown ? framePoint(rect, shown, client) : null;
   };
-  // The wheel scrolls the tab, not the dialog: React's wheel listener is passive, so this one is the element's own.
+  // The wheel scrolls the tab, not the viewer: React's wheel listener is passive, so this one is the element's own.
   useEffect(() => {
     if (!screen || !input) return;
     const scroll = (event: WheelEvent) => {
@@ -275,14 +278,16 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
 
   const title = page?.title || target.title || page?.url || target.url;
   const held = control.holder?.holder === 'you' ? control.holder : null;
-  const status = ended ? ENDED[ended] : !online ? 'This Chrome is offline. The tab comes back when it reconnects.' : !connected && !frame ? 'Connecting…' : !frame ? 'Waiting for the tab…' : null;
+  const status = ended ? ENDED[ended] : !online ? 'This Chrome is offline. The tab comes back when it reconnects.' : !connected && !picture ? 'Connecting…' : !picture ? 'Waiting for the tab…' : null;
   const aspect = shown ?? { width: 16, height: 10 };
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent size="lg" className="sm:max-w-[min(960px,calc(100vw-4rem))]">
-    <DialogHeader>
-      <DialogTitle className="truncate pr-8">{title}</DialogTitle>
-      <DialogDescription>{target.label} · {ended ? 'ended' : connected ? 'live' : 'connecting'}</DialogDescription>
-    </DialogHeader>
-    {held ? <div role="status" className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-neutral-200 bg-white px-3 py-2 text-neutral-800 shadow-sm">
+  const controls = <>
+    <span className="min-w-0 truncate px-1 text-caption text-muted-foreground">{target.label}</span>
+    {held || ended || takeover === null ? null : takeover ? <Button size="compact" variant="secondary" type="button" loading={pending === 'takeOver'} disabled={pending !== null && pending !== 'takeOver'} onClick={() => void act('takeOver')}>Take over</Button>
+      : <span className="px-1 text-caption text-muted-foreground">Update the extension to take over from here</span>}
+    {focusInChrome ? <Button size="compact" variant="ghost" type="button" loading={pending === 'focus'} disabled={pending !== null && pending !== 'focus'} onClick={() => void act('focus')}>Focus in Chrome</Button> : null}
+  </>;
+  return <ViewerFrame name={title} detail={page?.url ?? target.url} run={frame.run} controls={controls} windowUrl={viewWindowUrl(projectId, workspaceId, { view: target })} room={frame.room}>
+    {held ? <div role="status" className="mx-2 mt-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-neutral-200 bg-white px-3 py-2 text-neutral-800 shadow-sm">
       <img src="/favicon.png" alt="" width={18} height={18} className="shrink-0 rounded-md" />
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-semibold">You’re in control{input ? '' : held.by === 'chrome' ? ' in Chrome' : ' on another device'}</p>
@@ -291,36 +296,31 @@ export function BrowserWatchDialog({ identity, request, target, focusInChrome, t
       {!input && takeover ? <button type="button" disabled={pending !== null} onClick={() => void act('takeOver')} className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-[12px] font-medium hover:bg-neutral-50 disabled:opacity-60">Control from here</button> : null}
       <button type="button" disabled={pending !== null} onClick={() => void act('resume')} className="rounded-lg px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-60" style={{ background: BLUE }}>{pending === 'resume' ? 'Resuming…' : 'Resume agent'}</button>
     </div> : null}
-    <div className="flex justify-center">
+    {/* The tab as large as the room allows, at its own shape. */}
+    <div className="m-2 flex min-h-0 flex-1 items-center justify-center [container-type:size]">
       <div
         ref={setScreen}
         role="application"
         aria-label={input ? `Remote control of ${title}` : `Live view of ${title}`}
         tabIndex={input ? 0 : -1}
         className={`relative overflow-hidden rounded-lg border bg-black/90 outline-none ${input ? 'touch-none select-none border-[#1a73e8] ring-2 ring-[#1a73e8]/40' : 'border-border'}`}
-        style={{ aspectRatio: `${aspect.width} / ${aspect.height}`, width: `min(100%, calc(62dvh * ${aspect.width} / ${aspect.height}))` }}
+        style={{ aspectRatio: `${aspect.width} / ${aspect.height}`, width: `min(100cqw, calc(100cqh * ${aspect.width} / ${aspect.height}))` }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={event => onPointerUp(event, false)} onPointerCancel={event => onPointerUp(event, true)}
         onKeyDown={event => onKey(event, true)} onKeyUp={event => onKey(event, false)} onContextMenu={event => { if (input) event.preventDefault(); }}
       >
-        {frame ? <img className="size-full object-contain" src={`data:image/jpeg;base64,${frame.data}`} alt={`Live view of ${title}`} draggable={false} /> : null}
-        {frame && pin ? <CommentPin n={pin.n} box={pin.box} resolved={false} highlighted /> : null}
+        {picture ? <img className="size-full object-contain" src={`data:image/jpeg;base64,${picture.data}`} alt={`Live view of ${title}`} draggable={false} /> : null}
+        {picture && target.pin ? <CommentPin n={target.pin.n} box={target.pin.box} resolved={false} highlighted /> : null}
         {status ? <p className="absolute inset-0 flex items-center justify-center p-4 text-center text-caption text-white/80">{status}</p> : null}
       </div>
     </div>
-    {input && touch ? <form aria-label="Type into the tab" onSubmit={typeText} className="mt-3 flex items-center gap-2">
+    {input && touch ? <form aria-label="Type into the tab" onSubmit={typeText} className="mx-2 mb-2 flex shrink-0 items-center gap-2">
       <input value={typed} onChange={event => setTyped(event.currentTarget.value)} placeholder="Type into the page" aria-label="Text for the page" autoCapitalize="off" autoComplete="off" className="min-w-0 flex-1 rounded-lg border border-border bg-surface-1 px-3 py-2 text-body" />
       <Button type="submit" size="compact" variant="secondary" disabled={!typed}>Type</Button>
       <Button type="button" size="icon-compact" variant="ghost" aria-label="Press Enter" onClick={() => pressKey('Enter')}>⏎</Button>
       <Button type="button" size="icon-compact" variant="ghost" aria-label="Press Backspace" onClick={() => pressKey('Backspace')}>⌫</Button>
     </form> : null}
-    {input && !touch ? <p className="mt-2 text-caption text-muted-foreground">Your pointer, scrolling and keys go to the tab. Click the page first to type into it.</p> : null}
-    {notice && !ended ? <p role="alert" className="mt-2 text-caption text-destructive">{notice}</p> : null}
-    {actionError ? <p role="alert" className="mt-2 text-caption text-destructive">{actionError}</p> : null}
-    <DialogFooter className="flex-wrap">
-      {focusInChrome ? <Button variant="ghost" loading={pending === 'focus'} disabled={pending !== null && pending !== 'focus'} onClick={() => void act('focus')}>Focus in Chrome</Button> : null}
-      {held || ended ? null : takeover ? <Button variant="secondary" loading={pending === 'takeOver'} disabled={pending !== null && pending !== 'takeOver'} onClick={() => void act('takeOver')}>Take over</Button>
-        : <span className="self-center text-caption text-muted-foreground">Update the extension to take over from here</span>}
-      <Button variant="primary" onClick={onClose}>Done</Button>
-    </DialogFooter>
-  </DialogContent></Dialog>;
+    {input && !touch ? <p className="mx-2 mb-2 shrink-0 text-caption text-muted-foreground">Your pointer, scrolling and keys go to the tab. Click the page first to type into it.</p> : null}
+    {notice && !ended ? <p role="alert" className="mx-2 mb-2 shrink-0 text-caption text-destructive">{notice}</p> : null}
+    {actionError ? <p role="alert" className="mx-2 mb-2 shrink-0 text-caption text-destructive">{actionError}</p> : null}
+  </ViewerFrame>;
 }

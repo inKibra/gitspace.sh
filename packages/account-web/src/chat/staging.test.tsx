@@ -158,7 +158,7 @@ it('shows the workspace\'s staged answer as a chip with its question; a send wit
   const cards: QuestionCards = {
     questions: [{ id: 'block-ask:m1:bucket', conversationId: 'main', kind: 'ask', prompt: 'Which bucket?', choices: ['assets', 'uploads'], answer: null }],
     async request(command) { requested.push(command); return { control: SessionControlSchema.parse({ sessionId: 'main', role: null, roleLabel: null, roles: [], provider: null, models: [], model: null, thinking: null, fastMode: false, planMode: false, context: null, cost: 0, todos: [], queue: { steering: [], followUp: [] }, historyAnchorId: null, history: [], goal: null, pendingAsk: null }) }; },
-    async answer() { throw new Error('no answer expected'); }, watch: () => null,
+    async answer() { throw new Error('no answer expected'); },
   };
   const answer = [{ id: 'bucket', selectedOptions: ['uploads'], customInput: null }];
   await act(() => root.render(<QuestionCardsContext.Provider value={cards}><ComposerStagingProvider answers={[{ questionId: 'block-ask:m1:bucket', answer, stagedAt: '2026-11-16T10:00:00.000Z', deviceId: 'browser' }]}>

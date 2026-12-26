@@ -23,7 +23,7 @@ let requested: RuntimeSessionCommand[];
 beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container); requested = []; });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 async function render(questions: RuntimeQuestion[]) {
-  const cards: QuestionCards = { questions, async request(command) { requested.push(command); return { control }; }, async answer() { throw new Error('A secure-input card has no approval answer'); }, watch: () => null };
+  const cards: QuestionCards = { questions, async request(command) { requested.push(command); return { control }; }, async answer() { throw new Error('A secure-input card has no approval answer'); } };
   await act(async () => root.render(<QuestionCardsContext.Provider value={cards}><TranscriptItemView item={block} active /></QuestionCardsContext.Provider>));
 }
 function buttons(): string[] { return [...container.querySelectorAll('button')].map(button => button.textContent?.trim() ?? ''); }

@@ -137,6 +137,8 @@ export interface CapturePlayerProps {
   actions: CapturePlayerActions;
   /** The header row: the capture's name and where it comes from. */
   header: ReactNode;
+  /** Takes the height its place gives it, instead of a share of the window's. */
+  fill?: boolean;
 }
 
 /**
@@ -145,7 +147,7 @@ export interface CapturePlayerProps {
  * sidebar of comments and steps that seeks on a click, and "Comment at m:ss": hovering the frame outlines the element
  * the layout track kept at that moment, a click anchors to it and a drag to an area.
  */
-export function CapturePlayer({ capture, files, threads, threadsError, as, canComment, canResolve, actions, header }: CapturePlayerProps) {
+export function CapturePlayer({ capture, files, threads, threadsError, as, canComment, canResolve, actions, header, fill = false }: CapturePlayerProps) {
   const media = captureMedia(capture, files);
   const steps = useTrackFile(capture.tracks.steps ? files[CAPTURE_TRACK_FILES.steps] : undefined, text => RuntimeBrowserCaptureStepsSchema.parse(JSON.parse(text)).toSorted((a, b) => a.atMs - b.atMs));
   const layout = useTrackFile(capture.tracks.layout ? files[CAPTURE_TRACK_FILES.layout] : undefined, text => text.split('\n').flatMap(line => {
@@ -230,10 +232,10 @@ export function CapturePlayer({ capture, files, threads, threadsError, as, canCo
   const page = stepAtTime && stepAtTime.url !== capture.page.url ? { url: stepAtTime.url, title: '' } : capture.page;
 
   const hoverBox = drag ? { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) } : hover?.box ?? null;
-  return <div className="flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-surface-1">
+  return <div className={`@container flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-surface-1 ${fill ? 'flex-1' : ''}`}>
     <header className="flex min-w-0 items-center gap-2.5 border-b border-border px-4 py-2.5">{header}</header>
-    <div className="flex min-h-0 flex-col md:h-[min(60vh,520px)] md:flex-row">
-      <aside aria-label="Comments and steps" className="flex max-h-56 w-full shrink-0 flex-col gap-1 overflow-hidden border-b border-border p-2 md:max-h-none md:w-64 md:border-b-0 md:border-r">
+    <div className={`flex min-h-0 flex-col @3xl:flex-row ${fill ? 'flex-1' : '@3xl:h-[min(60vh,520px)]'}`}>
+      <aside aria-label="Comments and steps" className="order-last flex max-h-56 w-full shrink-0 flex-col gap-1 overflow-hidden border-t border-border p-2 @3xl:order-none @3xl:max-h-none @3xl:w-64 @3xl:border-r @3xl:border-t-0">
         <TabsSubtle size="compact" selectedIndex={SIDEBAR_ORDER.indexOf(sidebar)} onSelect={index => setSidebar(SIDEBAR_ORDER[index] ?? 'comments')} idPrefix={`capture-sidebar-${capture.captureId}`} aria-label="Capture track">
           <TabsSubtleItem index={0} label={`Comments · ${timed.length}`} />
           <TabsSubtleItem index={1} label={`Steps · ${capture.tracks.steps?.count ?? steps.value?.length ?? 0}`} />
@@ -268,7 +270,7 @@ export function CapturePlayer({ capture, files, threads, threadsError, as, canCo
           </>}
         </div>
       </aside>
-      <div ref={stage} className="relative flex h-[min(50vh,420px)] min-w-0 flex-1 items-center justify-center bg-neutral-950 md:h-auto">
+      <div ref={stage} className={`relative flex min-w-0 flex-1 items-center justify-center bg-neutral-950 ${fill ? 'min-h-40' : 'h-[min(50vh,420px)] @3xl:h-auto'}`}>
         <div className="relative overflow-hidden" style={{ width: frame.width, height: frame.height }}>
           {media?.kind === 'video' ? <video
             ref={video} aria-label={`Video of ${capture.name}`} className="block h-full w-full bg-black" src={media.url} poster={files[CAPTURE_THUMBNAIL]} preload="metadata" playsInline
