@@ -753,8 +753,9 @@ export class TenantReleasesDO extends BudgetedDurableObject {
     // A machine whose launch call this version's start cut off reads the outcome here, once (`launchRelease`).
     if (requestingMachineId !== undefined && this.workerLaunch()?.sha === (WORKER_VERSION ?? null)) await Promise.race([this.ownLaunch, scheduler.wait(OWN_LAUNCH_WAIT_MS)]);
     // The platform records a Worker as active once it answered with its version. A swap that replaced this object, or
-    // whose answer was lost, is known only from there.
-    if (platformWorker.sha !== null) this.workerRuns(platformWorker.sha, cutover);
+    // whose answer was lost, is known only from there. Of a release that already ran before its launch it says nothing.
+    const launched = this.workerLaunch();
+    if (platformWorker.sha !== null && !(launched?.sha === platformWorker.sha && ranBefore(launched))) this.workerRuns(platformWorker.sha, cutover);
     // The code of a former release records its own Worker as applied while the platform still probes it, and a failed
     // answer without putting anything back. This version running again says that the probe failed.
     const waiting = this.workerLaunch();

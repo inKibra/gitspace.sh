@@ -674,6 +674,8 @@ describe('tenant releases', () => {
     const before = await read();
     await control('deploy.launchProgress', { launchId: crypto.randomUUID(), source: { kind: 'workspace', workspaceId: 'workspace-a' }, targets: ['worker', 'machine'], sha, phase: 'launch', message: 'launching', status: 'running', error: null, startedAt: '2026-10-09T10:00:00.000Z', updatedAt: '2026-10-09T10:01:00.000Z' });
     await releases.launch({ sha, targets: ['worker', 'machine'] });
+    // A page reads the status meanwhile: that this Worker runs says nothing about its launch.
+    expect(await read()).toMatchObject({ desired: { machine: null }, launch: { status: 'running' } });
     // The machine that launched it is told that its launch failed.
     expect(await releases.setWorkerStatus(sha, { status: 'failed', error: 'upload refused', startupTimeMs: null })).toMatchObject({ status: { worker: 'failed' }, error: expect.stringContaining('upload refused') });
     const after = await read();
