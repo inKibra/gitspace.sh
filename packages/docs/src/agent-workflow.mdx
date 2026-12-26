@@ -21,7 +21,7 @@ In Plan, the agent proposes a plan with `propose_plan`: a Markdown summary and i
 
 The workspace agent runs in a cloud-owned Pi Session. Conversation history, questions, and task records survive a machine disconnect. Provider requests and credential refresh run in the cloud; they do not require an online machine. Repository file reads, edits, and `code_search` use the cloud-owned working copy. Shell commands, `grep`, `ast_grep`, and lifecycle execution need an attached machine.
 
-An agent attaches a machine itself when it first needs one, with its `machines` tool, on machines whose **Agents may attach** switch is on (the default) under **Settings › Machines**. It receives a notice when an attached machine goes offline for more than a minute, comes back, fails setup, or has a sync conflict.
+An agent attaches a machine itself when it first needs one, with its `machines` tool, on machines where **Agents can choose this machine** is on (the default): open the machine under **Settings › Machines**. It receives a notice when an attached machine goes offline for more than a minute, comes back, fails setup, or has a sync conflict.
 
 Structured agent questions appear as native interactions. Answer the decision directly without searching terminal output for a prompt.
 

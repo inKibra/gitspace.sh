@@ -53,29 +53,30 @@ The heading a page sits under says whose it is: nothing personal is under Team, 
 | Where | A Member | An Owner or Admin |
 |---|---|---|
 | Settings › **User · You** | Their own setup | Their own setup |
-| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, and an **Everyone** section on the pages where other people's own items belong |
+| Settings › **Team** | Not shown: no group in the nav; a direct link reads "Owners and Admins manage this" | The team's setup, with other people's own items on the pages where they belong |
 | Top-level pages (Board, Projects, People, Services, Machines, Browsers, Sessions, Usage) | Their own and the team's | The team's and everyone's |
 
 - **"Settings for" picker** at the top of the nav: you, then each bot you may manage (bots you sponsor; every bot for
   Owners and Admins). It switches the personal section between you and that bot. It is hidden when you manage no bots.
 - **The personal section**, titled "You · <name>" (e.g. "You · Maya"): Profile (your name and appearance, who signs your
-  commits, your GitHub, the SSH key your own machines use, and your Slack links, on one page), Defaults (your default
-  machine), Agent preferences, Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome
-  offers Mine first), Skills, Secrets & values, Approved scripts, Machines (your own, and your decisions on machine
-  profiles for them), Passkeys and devices (your passkeys, your **signed-in browsers** and any legacy API clients of
-  yours), MCP clients. Each lists only the viewer's own. For a bot, see section 10. On a phone the menu and the page
-  show one at a time.
+  commits, your GitHub, the SSH key your own machines use, and your Slack links, on one page), Agent preferences,
+  Inference (your own provider accounts), Plugins, Browsers (your Chromes; Pair a Chrome offers Mine first), Skills,
+  Secrets & values, Approved scripts, Machines (your own, with your decisions on machine profiles for them and which
+  machine your new work starts on; a Member sees the team's there too, and can't change them), Passkeys and devices
+  (your passkeys, your **signed-in browsers** and any legacy API clients of yours), MCP clients. Each other page lists
+  only the viewer's own. For a bot, see section 10. On a phone the menu and the page show one at a time.
 - **The team section**, titled "Team · <team name>" (e.g. "Team · Crumb & Co"), for Owners and Admins only: People &
   roles (with Bots, and everyone's signed-in browsers, each with whose it is and Revoke as `whyRevokeCredential`
   allows), Inference (profiles and team accounts), Plugins (with the Composio setup and the Slack app), Browsers (team
   Chromes and the cloud browser), Skills, Secrets & values, Approved scripts, Machines, Machine profiles, GitHub (the
-  App and the team machines' SSH key), Domains (with the team's GitSpace handle), Source, Runtime (with Run setup
+  App and the team machines' SSH key), Domains (with the team's GitSpace handle), Releases, Runtime (with Run setup
   again), Audit log. A Member's nav has no Team group, and a direct link to any of these pages shows "Owners and
   Admins manage this". An Owners' action an Admin sees (the GitHub App, Back to default) renders disabled with the
   role refusal.
-- **Everyone**, on Team › Machines, Browsers and Approved scripts: other people's own machines, Chromes and personal
-  scripts, each named, with the controls an Owner or Admin has on them (Give to, Forget). Team › Inference, Plugins and
-  Skills list no one's own items.
+- **Everyone else's**, for Owners and Admins: Team › Machines is one list of every machine, with whose it is and the
+  tabs All, Team and People's. Team › Browsers and Approved scripts have an **Everyone** section: other people's own
+  Chromes and personal scripts, each named, with the controls an Owner or Admin has on them (Forget). Team ›
+  Inference, Plugins and Skills list no one's own items.
 - **Each page's kicker is its section's title.** User-facing text calls the team "team", never "account"; "account"
   names only a provider, GitHub or Slack account, or the sign-in identity (passkeys, recovery key).
 - **Signed-in browsers and paired Chromes are different things.** A signed-in browser is a browser signed in to
@@ -128,7 +129,7 @@ is the pattern that works: one page, "All projects" above the title, a project p
 
 | Group | Pages | Who |
 |---|---|---|
-| **You** | Profile (with Git identity and the Slack link), Defaults, Agent preferences, Passkeys and devices, MCP clients | Everyone |
+| **You** | Profile (with Git identity and the Slack link), Agent preferences, Passkeys and devices, MCP clients | Everyone |
 | **Library** | Skills, Approved scripts, Plugins, Secrets & values | Everyone; each sees what reaches them |
 | **Fleet** | Machines, Browsers, Machine profiles | Everyone; each sees their own and the team's |
 | **Team** | People & roles, Inference (profiles and the team's accounts), Slack, GitHub, Domains, Releases, Runtime, Audit log | Owners and Admins |
@@ -180,7 +181,7 @@ roles. **Owners count as Admins in every rule** in this doc.
 
 ### Onboarding (proposed 2026-12-12; not built)
 
-Today one wizard (Profile, Machine, Inference, Voice, Advanced, Git, Defaults) runs for the first Owner only. Its
+Today one wizard (Profile, Machine, Inference, Voice, Advanced, Git, New work) runs for the first Owner only. Its
 Inference step edits the team's Default profile, so the Owner's own subscription becomes the team's without saying so
 (#268). A person who joins by invite gets no setup at all: `applyTeamJoins` marks their onboarding complete. A new
 team's Default profile lets no one's own account pay (`providers.personal` is `[]`).
@@ -207,7 +208,7 @@ Two flows replace it:
 
    It ends on the AI page.
 
-Voice, the Advanced runtime settings and Defaults leave the wizard; they stay settings.
+Voice, the Advanced runtime settings and New work leave the wizard; they stay settings.
 
 ## 4. Project roles
 
@@ -447,7 +448,7 @@ that acts as the whole account): clean cutover, one concept.
 - **Sponsor:** an Admin or Owner. Creating a bot needs a passkey, like any identity.
 - **Roles:** account role Member at most; project memberships and project roles as for a person. Refusals name the
   bot's role.
-- **Pages**, picked with **Settings for** (section 2): Profile (with its commits and GitHub), Defaults, Inference (its own providers;
+- **Pages**, picked with **Settings for** (section 2): Profile (with its commits and GitHub), Inference (its own providers;
   subscriptions refused), Plugins (sign-ins made as the bot), Skills, Machines, **<bot>'s secrets**, **<bot>'s
   approved scripts**, and **Sign-ins**. Not shown for a bot: Voice and step-up (passkeys).
 - **Sign-ins:** connected MCP clients and client secrets, each with its slice of projects and capabilities. MCP clients
